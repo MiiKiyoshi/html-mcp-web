@@ -38,7 +38,8 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
   background: var(--bg-elev);
 }
 
-.artifact-meta { align-self: stretch; display: flex; align-items: center; padding: 0 1rem; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+/* The file starts the bar, and a line parts it from the view tabs after it. */
+.artifact-meta { align-self: stretch; display: flex; align-items: center; padding-right: 1rem; border-right: 1px solid var(--border); }
 /* More tabs than the row holds scroll sideways, each label on one line: on a phone the
    labels broke over three lines and the tabs past the screen's right edge could not be
    reached. */
