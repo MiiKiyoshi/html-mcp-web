@@ -196,6 +196,11 @@ html[data-html-mcp-fullscreen] .html-mcp-highlight-layer {
     print-color-adjust: exact;
     transform: none !important;
     margin: 0 !important;
+    /* A page is one sheet, and size containment makes it one the printer never splits. A
+       page it may split, Chrome lays its nested positioned boxes out on the sheet, past the
+       page's clip: a figure label placed beyond the right edge in the figure's own units,
+       before the figure's scale, widened the document, and every sheet was shrunk to fit. */
+    contain: size !important;
   }
 
   /* Backgrounds inside a page print too: print-color-adjust does not inherit, and a

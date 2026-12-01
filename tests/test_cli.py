@@ -395,6 +395,22 @@ def test_render_prints_each_artifact_into_its_folder_and_leaves_the_project_as_i
     assert blue(page.convert("RGB").getpixel((640, 360)))
 
 
+@pytest.mark.skipif(CHROME is None, reason="pages are printed in Chrome")
+def test_a_page_prints_on_its_whole_sheet_whatever_its_figure_labels_measure(tmp_path: Path, capsys) -> None:
+    """A label past a page's right edge in its figure's units, before the figure's scale,
+    once widened the printed document, and every sheet came out shrunk to about 80% with a
+    white band right and below. The page reaches the sheet's corner."""
+    from PIL import Image
+
+    project = project_with(tmp_path / "project", {"talk": LABELLED_DECK})
+
+    assert main(["render", str(project), "--artifact", "talk", "--out", str(tmp_path / "pages")]) == 0
+
+    for number in (1, 2):
+        page = Image.open(tmp_path / "pages" / f"p{number}.png").convert("RGB")
+        assert blue(page.getpixel((1277, 717))), f"page {number}"
+
+
 def test_render_names_what_it_cannot_print(tmp_path: Path, capsys) -> None:
     project = project_with(tmp_path / "project", {"talk": LABELLED_DECK})
 
