@@ -10,9 +10,11 @@
 #help-dialog { max-width: 40rem; height: 40rem; }
 #help-dialog[open] { display: flex; flex-direction: column; }
 #help-form { flex: 1; min-height: 0; }
+/* A clear border above each tab as thick as the line under the one shown keeps the words in the
+   middle. */
 .help-tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
 .help-tabs [role="tab"] {
-  margin-bottom: -1px; padding: 0.35rem 0.75rem; border: none; border-bottom: 2px solid transparent;
+  margin-bottom: -1px; padding: 0.35rem 0.75rem; border: 2px solid transparent; border-width: 2px 0;
   background: none; color: var(--fg-dim); font-size: var(--text-body); white-space: nowrap;
 }
 .help-tabs [role="tab"]:hover { color: var(--fg); }

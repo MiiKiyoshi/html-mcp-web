@@ -1965,6 +1965,52 @@ def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
 
 
 @needs_browser
+def test_the_top_bar_starts_with_the_file_and_every_tab_keeps_its_words_in_the_middle(tmp_path: Path) -> None:
+    """The top bar starts with the artifact's file, with no name of the tool before it. The
+    view tabs, the artifacts' tabs, the sidebar's tabs and Help's tabs each have as much room
+    above their words as below them, the line under the tab shown included."""
+    for name, html in (("slides", slides_html()), ("report", report_html())):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.html").write_text(html, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides/slides.html"},
+                      "report": {"layout": "report", "main": "report/report.html"}},
+        "watch": ["**/*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+        assert browser.execute_script('return document.querySelector(".topbar h1")') is None
+        assert browser.execute_script('return document.querySelector(".topbar").firstElementChild.className') \
+            == "artifact-meta"
+        browser.execute_script('document.querySelector("#help-btn").click()')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#help-dialog")?.open === true'))
+        tabs = browser.execute_script('''
+          return [...document.querySelectorAll(".view-tab, .artifact-tab, .tab-btn, #help-tabs [role=tab]")].map((tab) => {
+            const s = getComputedStyle(tab), px = (name) => parseFloat(s[name]);
+            return [tab.className || tab.id, px("borderTopWidth") + px("paddingTop") - px("borderBottomWidth") - px("paddingBottom")];
+          });''')
+        kinds = {name.split()[0] if not name.startswith("help-tab-") else "help" for name, _ in tabs}
+        assert {"view-tab", "artifact-tab", "tab-btn", "help"} <= kinds
+        assert [tab for tab in tabs if tab[1]] == []
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_a_narrow_screen_puts_the_comments_under_the_artifact(tmp_path: Path) -> None:
     """Side by side, a phone left the artifact 150px of a 450px screen and pushed the row of
     controls past the right edge, the control that hides the comments among them. A phone is

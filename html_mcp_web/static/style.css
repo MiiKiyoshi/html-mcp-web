@@ -38,25 +38,25 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
   background: var(--bg-elev);
 }
 
-.topbar h1 { margin: 0; font-size: .9rem; font-weight: 600; letter-spacing: .01em; }
 .artifact-meta { align-self: stretch; display: flex; align-items: center; padding: 0 1rem; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
 /* More tabs than the row holds scroll sideways, each label on one line: on a phone the
    labels broke over three lines and the tabs past the screen's right edge could not be
    reached. */
 /* The view tabs sit on the left, as in the LaTeX review page, and the artifacts' tabs on the
-   right beside the actions. */
+   right beside the actions. A tab has a clear border above as thick as the line under the one
+   shown, which keeps its words in the middle, as the sidebar's tabs have. */
 .artifact-tabs { display: flex; align-self: stretch; min-width: 0; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
-.artifact-tab { flex: none; white-space: nowrap; min-width: 72px; padding: .1rem .8rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
+.artifact-tab { flex: none; white-space: nowrap; min-width: 72px; padding: .1rem .8rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .artifact-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 .view-tabs { display: flex; align-self: stretch; }
 .topbar .view-tabs { padding-right: .75rem; border-right: 1px solid var(--border); }
-.view-tab { min-width: 58px; padding: .1rem .6rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
+.view-tab { min-width: 58px; padding: .1rem .6rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .view-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
 .main-file { padding-right: .75rem; color: var(--fg-dim); font-family: var(--mono); font-size: var(--text-fine); }
 .artifact-status { align-self: stretch; display: flex; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); color: var(--fg-dim); font-size: var(--text-body); }
 .artifact-status.error { color: var(--err); }
 .topbar-actions { display: flex; flex: 0 0 auto; align-self: stretch; gap: .5rem; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); }
-.topbar h1, .topbar-actions button, .download-btn { white-space: nowrap; }
+.topbar-actions button, .download-btn { white-space: nowrap; }
 #more-btn, #fullscreen-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
 #more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
 /* The ⋯ menu offers Settings only on a phone, where the top bar has no room for its button. */
@@ -371,8 +371,8 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .tab-btn {
   flex: 1;
   padding: 0 .5rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  border: 2px solid transparent;
+  border-width: 2px 0;
   border-radius: 0;
   color: var(--fg-dim);
   background: none;
@@ -441,7 +441,6 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 
 @media (max-width: 780px) {
   .layout { grid-template-columns: minmax(0, 1fr) min(var(--html-mcp-sidebar-width, 300px), 70vw); }
-  .topbar h1 { display: none; }
 }
 
 @media (max-width: 950px) {
@@ -493,7 +492,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
   /* One row on a phone: the artifacts' tabs take what the actions leave and scroll
      sideways. */
   .topbar { flex-wrap: nowrap; gap: .4rem; padding: .3rem .5rem; }
-  .topbar h1, .artifact-meta { display: none; }
+  .artifact-meta { display: none; }
   .artifact-tabs { flex: 1 1 auto; padding-left: 0; border-left: 0; }
   .topbar-actions { gap: .3rem; padding-left: .4rem; }
   .topbar-actions button { padding: .1rem .35rem; }

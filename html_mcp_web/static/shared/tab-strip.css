@@ -1,7 +1,8 @@
 /* The tabs along the top of a review page's sidebar (tab-strip.js) and the panes they show. The
    tabs keep the page's own size whatever Settings makes the text, so their measures are in em.
    Each tab is as wide as its words, which stay on one line with its count beside them, and the
-   room left is shared; a strip too narrow for the words ends them in an ellipsis. A pane
+   room left is shared; a strip too narrow for the words ends them in an ellipsis. A clear
+   border above as thick as the line under the tab shown keeps the words in the middle. A pane
    scrolls as a whole, and comment-panel.css makes the Comments pane a column.
 
    Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies it
@@ -22,9 +23,9 @@
   justify-content: center;
   white-space: nowrap;
   padding: 0 0.5em;
-  border: none;
+  border: 2px solid transparent;
+  border-width: 2px 0;
   background: none;
-  border-bottom: 2px solid transparent;
   color: var(--fg-dim);
   font: inherit;
   cursor: pointer;
