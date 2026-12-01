@@ -53,11 +53,16 @@ program's file while it runs, the running server is that program, and this step 
 its file.
 
     DIR="$HOME/.local/share/html-mcp-web"
-    git clone https://github.com/MiiKiyoshi/html-mcp-web.git "$DIR"   # update: git -C "$DIR" pull --ff-only
+    URL="https://github.com/MiiKiyoshi/html-mcp-web.git"
+    TAG=$(git ls-remote --tags --refs --sort=-v:refname "$URL" 'v*' | head -n 1 | sed 's#.*/##')   # the newest release
+    git clone -q --branch "$TAG" "$URL" "$DIR"   # update: git -C "$DIR" fetch -q --tags && git -C "$DIR" merge -q --ff-only "$TAG"
     python3 -m venv "$DIR/.venv"
     "$DIR/.venv/bin/python" -m pip install -q -U pip                    # editable installs need a recent pip
     "$DIR/.venv/bin/python" -m pip install -e "${DIR}[mcp]"
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
+
+The checkout is the newest release, not the newest commit on GitHub. An update moves it to the
+newest release by a fast-forward only, which leaves a checkout already past it as it is.
 
 Chrome, when the user chose to install it:
 

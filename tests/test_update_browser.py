@@ -1,6 +1,6 @@
 """The ⋯ menu's Update in Chrome, for an install from a git clone: the version line names the
-version with the clone's commit, the menu offers Update when the clone's upstream has commits
-the clone lacks, and the band under the top bar says what is left once an update is in."""
+version with the clone's commit, the menu offers Update when a release of a higher version is
+out, and the band under the top bar says what is left once an update is in."""
 
 import asyncio
 from pathlib import Path
@@ -11,20 +11,20 @@ from tests.test_comment_panel_browser import SERVERS, needs_browser, review_page
 
 @needs_browser
 def test_the_more_menu_updates_the_clone_and_says_what_is_left(tmp_path: Path, monkeypatch) -> None:
-    """The ⋯ menu names what runs and offers Update only when the upstream has new commits. A
-    click updates, and a band stays under the top bar: first to reconnect the agent, since the
+    """The ⋯ menu names what runs and offers Update only when a release of a higher version than
+    what runs is out, never for commits between releases. A click updates, and a band stays under the top bar: first to reconnect the agent, since the
     server keeps its code, and once the new code's server answers, to reload the page. An
     install that cannot update itself says to ask the agent, and a failed update says why."""
-    newest = {"ahead": None}
+    newest = {"latest": None}
     ran = []
 
     async def news(self):
-        return None, newest["ahead"]
+        return newest["latest"]
 
     async def run(self):
         ran.append(True)
-        monkeypatch.setattr(Update, "on_disk", lambda self: "0.1.0+abc1234")
-        return "0.1.0+abc1234"
+        monkeypatch.setattr(Update, "on_disk", lambda self: "0.3.0+abc1234")
+        return "0.3.0+abc1234"
 
     monkeypatch.setattr(Update, "news", news)
     monkeypatch.setattr(Update, "run", run)
@@ -54,16 +54,20 @@ def test_the_more_menu_updates_the_clone_and_says_what_is_left(tmp_path: Path, m
         assert "+" in update.version and not shown("#update-btn") and not shown("#update-alert")
         assert script('return document.querySelector("#more-menu").lastElementChild.id') == "version-line"
         assert script('return document.querySelector("#update-alert").previousElementSibling.matches("header.topbar")')
-        newest["ahead"] = 1
+        # The release that runs, named without the commit, is nothing newer.
+        newest["latest"] = update.version.split("+")[0]
+        asked_again()
+        assert not shown("#update-btn")
+        newest["latest"] = "0.2.0"
         asked_again()
         wait_until(lambda: shown("#update-btn"), timeout=10)
-        assert script('return document.querySelector("#update-btn").textContent') == "Update (1 new commit)"
-        newest["ahead"] = 3
+        assert script('return document.querySelector("#update-btn").textContent') == "Update to v0.2.0"
+        newest["latest"] = "0.3.0"
         asked_again()
-        wait_until(lambda: script('return document.querySelector("#update-btn").textContent') == "Update (3 new commits)")
+        wait_until(lambda: script('return document.querySelector("#update-btn").textContent') == "Update to v0.3.0")
         # An install that cannot update itself runs nothing and says who can.
         script('document.querySelector("#update-btn").click()')
-        wait_until(lambda: said() == "3 new commits are out. Ask your agent to update html-mcp-web.")
+        wait_until(lambda: said() == "v0.3.0 is out. Ask your agent to update html-mcp-web.")
         assert ran == [] and shown("#update-alert-how")
         assert script('return document.querySelector("#update-alert-how").href').endswith("html-mcp-web/blob/main/INSTALL.md")
         # A failed update says why, and the button stays for another try.
@@ -82,17 +86,16 @@ def test_the_more_menu_updates_the_clone_and_says_what_is_left(tmp_path: Path, m
         # connect again, and the menu offers no second update.
         monkeypatch.setattr(Update, "run", run)
         script('document.querySelector("#update-btn").click()')
-        wait_until(lambda: said() == "Updated to v0.1.0+abc1234. Reconnect html-mcp in your agent to start using it.")
+        wait_until(lambda: said() == "Updated to v0.3.0+abc1234. Reconnect html-mcp in your agent to start using it.")
         assert ran == [True] and not shown("#update-btn") and not shown("#update-reload-btn")
         # The server that answers after the agent connected again runs the new code: the page,
         # loaded from the old one, asks to be reloaded.
-        monkeypatch.setattr(update, "version", "0.1.0+abc1234")
-        newest["ahead"] = 0
+        monkeypatch.setattr(update, "version", "0.3.0+abc1234")
         asked_again()
-        wait_until(lambda: said() == "html-mcp-web v0.1.0+abc1234 is now running. Reload this page to use it.", timeout=10)
+        wait_until(lambda: said() == "html-mcp-web v0.3.0+abc1234 is now running. Reload this page to use it.", timeout=10)
         assert shown("#update-reload-btn") and not shown("#update-alert-how")
         script('document.querySelector("#update-reload-btn").click()')
         wait_until(lambda: script('return document.querySelector("#update-alert")?.hidden === true'
-                                  ' && document.querySelector("#version-line").textContent') == "html-mcp-web v0.1.0+abc1234",
+                                  ' && document.querySelector("#version-line").textContent') == "html-mcp-web v0.3.0+abc1234",
                    timeout=10)
         assert not shown("#update-btn")

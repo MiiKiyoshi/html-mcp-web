@@ -1,20 +1,21 @@
-"""The page's Update: whether something newer than this install is out, and bringing the
-install to it.
+"""The page's Update: whether a newer release of the tool is out, and bringing the install to
+it.
 
 A tool's page server runs inside the agent's MCP process, so an update changes the files on
 disk and the running process keeps the code it loaded. The page says so until the agent
 connects again, by comparing what is on disk with what runs.
 
-What is newer depends on where the tool is published. A tool with a project on PyPI
-(Tool.pypi) is behind when PyPI's newest release has a higher version. A tool without one is
-installed from a git clone, whose version stays the same from one commit to the next: what runs
-and what is on disk are its version with the clone's commit, as 0.1.0+27a1a82, and the clone is
-behind when its upstream, fetched, has commits it lacks.
+Only releases are offered, never the commits between them. A tool with a project on PyPI
+(Tool.pypi) has its newest release there. A tool without one has its releases as version tags,
+v0.1.0 and on, in its git repository, and its newest is the highest tag of the clone's
+upstream, fetched. Such a tool's version stays the same from one commit to the next, so what
+runs and what is on disk are its version with the clone's commit, as 0.1.0+27a1a82.
 
 An install updates itself when it is a git clone with its own virtual environment, as each
-tool's INSTALL.md makes it, by git pull --ff-only and pip install -e of the clone with the
-tool's extras, and, for a tool on PyPI, when it is the package in a virtual environment, by
-pip install -U.
+tool's INSTALL.md makes it: it fetches the tags, moves to the newest release's tag by a
+fast-forward only, which leaves a clone already past it as it is and never discards anything,
+and installs the clone again by pip install -e with the tool's extras. For a tool on PyPI, the
+package in a virtual environment updates by pip install -U.
 """
 
 from __future__ import annotations
@@ -43,14 +44,23 @@ class UpdateError(RuntimeError):
     """An update that did not go through, in words for the page."""
 
 
+# A release's tag, v and the version it names.
+RELEASE = re.compile(r"v(\d+(?:\.\d+)*)")
+
+
+def release_order(version: str) -> tuple[int, ...]:
+    """*version* in the order releases come: 0.10.0 after 0.9.7."""
+    return tuple(int(part) for part in version.split("."))
+
+
 class Update:
     """The Update of the install this module is part of: *tool*, which loaded *version*.
     *check()* says, each time the page asks, whether the configuration lets the server ask
     what is newer. add_routes() serves the page GET /update and POST /update."""
 
-    # What is newer is asked at most once in ASK_EVERY seconds by one process, and again after
-    # RETRY seconds when no answer came: from PyPI within ASK_TIMEOUT seconds, and by a fetch of
-    # the clone's upstream within FETCH_TIMEOUT.
+    # The newest release is asked at most once in ASK_EVERY seconds by one process, and again
+    # after RETRY seconds when no answer came: from PyPI within ASK_TIMEOUT seconds, and by a
+    # fetch of the clone's upstream within FETCH_TIMEOUT.
     ASK_EVERY = 24 * 3600.0
     RETRY = 3600.0
     ASK_TIMEOUT = 5.0
@@ -69,7 +79,7 @@ class Update:
         # and what runs, read as the server starts.
         self._commit = self._read_commit()
         self.version = self._label(version)
-        self._news: tuple[str | None, int | None] = (None, None)
+        self._news: str | None = None
         self._ask_again = 0.0
         self._updating = asyncio.Lock()
 
@@ -100,15 +110,18 @@ class Update:
             return "checkout" if shutil.which("git") else None
         return "package" if self.tool.pypi is not None else None
 
-    async def news(self) -> tuple[str | None, int | None]:
-        """What is newer than this install: the newest release's version, for a tool on PyPI,
-        and how many commits the clone's upstream has that the clone lacks, for one that is
-        not, each None while it is not known. Never raises."""
+    async def news(self) -> str | None:
+        """The newest release's version, which the page offers when it is higher than what
+        runs, or None while it is not known or there is none. Never raises."""
         if time.monotonic() < self._ask_again:
             return self._news
         self._ask_again = time.monotonic() + self.RETRY
         try:
-            self._news = (await self._latest(), None) if self.tool.pypi is not None else (None, await self._ahead())
+            if self.tool.pypi is not None:
+                self._news = await self._latest()
+            elif self._git() is not None:
+                await self._fetch_tags()
+                self._news = await self._newest_tag()
             self._ask_again = time.monotonic() + self.ASK_EVERY
         except Exception:
             pass
@@ -121,14 +134,15 @@ class Update:
                 answer.raise_for_status()
                 return str((await answer.json())["info"]["version"])
 
-    async def _ahead(self) -> int | None:
-        git = self._git()
-        if git is None:
-            return None
-        await self._run(git, "-C", str(self.root), "fetch", "-q", timeout=self.FETCH_TIMEOUT)
-        # The count is the last line, after any warning git wrote first.
-        counted = await self._run(git, "-C", str(self.root), "rev-list", "--count", "HEAD..@{upstream}")
-        return int(counted.splitlines()[-1])
+    async def _fetch_tags(self) -> None:
+        await self._run(self._git() or "git", "-C", str(self.root), "fetch", "-q", "--tags", timeout=self.FETCH_TIMEOUT)
+
+    async def _newest_tag(self) -> str | None:
+        """The highest version a release tag of the clone names, or None with no release. Any
+        warning git writes first names no release."""
+        tags = await self._run(self._git() or "git", "-C", str(self.root), "tag", "--list", "v*")
+        versions = [found.group(1) for tag in tags.split() if (found := RELEASE.fullmatch(tag))]
+        return max(versions, key=release_order, default=None)
 
     def _git(self) -> str | None:
         """git, for an install that is a git clone and a system that has it."""
@@ -198,7 +212,11 @@ class Update:
                               "it registers the server so that later updates work from this page.")
         pip = (sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check")
         if how == "checkout":
-            await self._run(shutil.which("git") or "git", "-C", str(self.root), "pull", "-q", "--ff-only")
+            await self._fetch_tags()
+            newest = await self._latest() if self.tool.pypi is not None else await self._newest_tag()
+            if newest is None:
+                raise UpdateError(f"No release of {name} is out yet.")
+            await self._run(shutil.which("git") or "git", "-C", str(self.root), "merge", "-q", "--ff-only", f"v{newest}")
             await self._run(*pip, "-e", f"{self.root}{self.tool.extras}")
         else:
             await self._run(*pip, "-U", f"{self.tool.pypi}{self.tool.extras}")
@@ -206,11 +224,11 @@ class Update:
 
     async def _handle_state(self, request: web.Request) -> web.Response:
         """What the page's menu offers: what runs, what is on disk, which differs once an
-        update is installed and until the agent connects again, what is newer, unless the
+        update is installed and until the agent connects again, the newest release, unless the
         configuration says not to ask, and whether this install updates itself."""
-        latest, ahead = await self.news() if self.check() else (None, None)
+        latest = await self.news() if self.check() else None
         return web.json_response({"version": self.version, "on_disk": self.on_disk(), "latest": latest,
-                                  "ahead": ahead, "self_update": self.way() is not None})
+                                  "self_update": self.way() is not None})
 
     async def _handle_update(self, request: web.Request) -> web.Response:
         """Bring this install up to date. The running server keeps its code, so the page then
