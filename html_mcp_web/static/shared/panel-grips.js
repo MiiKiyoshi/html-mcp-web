@@ -6,7 +6,8 @@
 // keeps each size under the page's prefix, as <prefix>SidebarWidth and <prefix>PanelHeight,
 // and the size is set on .layout as the CSS variable the page names, which the page's CSS lays
 // the panel out by. The page's CSS also shows the grip its layout has. Their look is
-// panel-grips.css.
+// panel-grips.css. follow() and stepped(), the drag and the keys of a grip, also serve a page's
+// own grips.
 //
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
@@ -150,7 +151,7 @@ export function attachPanelGrips({
 // each one resized what is reviewed and wrote the size to storage, so the grip answered late
 // and the drag read as stuck: one size per frame is all a drag can show, and the size is kept
 // once, at the end.
-function follow(grip, down, frame, end) {
+export function follow(grip, down, frame, end) {
   down.preventDefault();
   try { grip.setPointerCapture(down.pointerId); } catch { /* a synthetic or lost pointer */ }
   let pointer = null;
@@ -178,7 +179,7 @@ function follow(grip, down, frame, end) {
 
 // The size a key on a focused grip asks for, from the size now: a step larger or smaller by
 // the arrows named, the largest by Home and the smallest by End; null for any other key.
-function stepped(event, larger, smaller, current) {
+export function stepped(event, larger, smaller, current) {
   if (event.key === "Home") return Infinity;
   if (event.key === "End") return 0;
   if (event.key === larger) return current + STEP;
