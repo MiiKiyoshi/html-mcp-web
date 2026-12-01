@@ -3,10 +3,9 @@
 // an update changes the files on disk and the server keeps the code it runs until the agent
 // connects again: the band says which step is left, the agent's, while what is on disk is not
 // what runs, and then the page's own, to load what the new server serves. The server says
-// what runs and the newest release (GET /update), from PyPI for a tool there and from the
-// version tags of the tool's git repository for one that is not, and the menu offers that
-// release when its version is higher. Commits between releases are never offered. Its look is
-// update.css.
+// what is newer (GET /update): a release with a higher version, for a tool on PyPI, or the
+// commits the upstream of the tool's git clone has that the clone lacks, for one that is not.
+// Its look is update.css.
 //
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
@@ -21,13 +20,14 @@ function higher(version, than) {
   return at !== -1 && a[at] > (b[at] ?? 0);
 }
 
-// The release the server says is newer, as the menu offers it and as the band names it, or
-// null. What runs from a git clone is named with its commit, as 0.1.0+27a1a82, which is the
-// version 0.1.0 here.
+// What the server says is newer, as the menu offers it and as the band names it, or null.
 function offerOf(told) {
-  const [running] = told.version.split("+");
-  if (told.latest && higher(told.latest, running)) {
+  if (told.latest && higher(told.latest, told.version)) {
     return { item: `Update to v${told.latest}`, out: `v${told.latest} is out` };
+  }
+  if (told.ahead > 0) {
+    const commits = `${told.ahead} new ${told.ahead === 1 ? "commit" : "commits"}`;
+    return { item: `Update (${commits})`, out: `${commits} ${told.ahead === 1 ? "is" : "are"} out` };
   }
   return null;
 }

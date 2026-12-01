@@ -196,16 +196,15 @@ port: 8765
 | `ignore` | Patterns excluded even when they match `watch`. |
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
 | `agents` | Agents the bell can call beside the session that is listening. See [Calling a second agent](#calling-a-second-agent). |
-| `update_check` | `true` unless set to `false`: the page asks once a day whether a newer release is out on GitHub, which the ⋯ menu then offers as **Update to v…**. |
+| `update_check` | `true` unless set to `false`: the page asks once a day whether GitHub has commits this install lacks, which the ⋯ menu then offers as **Update**. |
 
 ## Updating
 
-When a newer release is out on GitHub, the ⋯ menu at the top of the page shows **Update to
-v…** above the running version. Click it to install that release. Only releases are offered,
-never the commits on GitHub between them. The page's server runs inside your agent, which keeps
-running the code it started with, so a band across the page then asks you to reconnect
-html-mcp in your agent: in Claude Code with `/mcp`, and in any agent by starting it again. The
-page then asks you to reload it.
+When GitHub has commits your install lacks, the ⋯ menu at the top of the page shows
+**Update (N new commits)** above the running version. Click it to pull them and install them.
+The page's server runs inside your agent, which keeps running the code it started with, so a
+band across the page then asks you to reconnect html-mcp in your agent: in Claude Code with
+`/mcp`, and in any agent by starting it again. The page then asks you to reload it.
 
 An install that was not made with the steps in [INSTALL.md](INSTALL.md) cannot update itself,
 and the page tells you to ask your agent to update html-mcp-web.

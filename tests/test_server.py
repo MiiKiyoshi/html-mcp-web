@@ -1839,28 +1839,29 @@ async def test_a_write_that_lands_while_its_content_builds_is_built_in_turn(tmp_
 
 
 async def test_the_page_is_told_what_is_newer_and_updates_the_install(client, monkeypatch):
-    """GET /update names what runs, what is on disk and the newest release, which is not asked
-    when the config says so. POST /update runs the update once, and its failure comes back in
-    words."""
+    """GET /update names what runs, what is on disk and how many commits the clone's upstream
+    has that it lacks, which is not asked when the config says so. POST /update runs the update
+    once, and its failure comes back in words."""
     from html_mcp_web.shared.update import UpdateError
 
     test_client, server = client
     update = server.update
     asked = []
 
-    async def newest():
+    async def ahead():
         asked.append(True)
-        return "0.2.0"
+        return None, 3
 
-    monkeypatch.setattr(update, "news", newest)
+    monkeypatch.setattr(update, "news", ahead)
     monkeypatch.setattr(update, "way", lambda: "checkout")
     told = await (await test_client.get("/update")).json()
-    assert told == {"version": update.version, "on_disk": update.on_disk(), "latest": "0.2.0", "self_update": True}
+    assert told == {"version": update.version, "on_disk": update.on_disk(), "latest": None, "ahead": 3,
+                    "self_update": True}
     assert told["version"].startswith(f"{__import__('html_mcp_web').__version__}+")
     server.config.update_check = False
     monkeypatch.setattr(update, "way", lambda: None)
     told = await (await test_client.get("/update")).json()
-    assert (told["latest"], told["self_update"], len(asked)) == (None, False, 1)
+    assert (told["ahead"], told["self_update"], len(asked)) == (None, False, 1)
 
     async def updated():
         return "0.1.0+abc1234"

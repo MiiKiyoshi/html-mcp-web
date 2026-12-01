@@ -33,7 +33,7 @@ def no_update(monkeypatch):
     """No test fetches the upstream of the clone it runs from to see what is newer, and none
     updates the install. A test of the page's Update puts its own answers in their place."""
     async def unknown(self):
-        return None
+        return None, None
 
     async def refused(self, *command, timeout=None):
         raise AssertionError("a test ran a real update")

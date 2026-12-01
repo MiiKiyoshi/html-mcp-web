@@ -1,8 +1,7 @@
 """The page's Update for html-mcp-web, which is installed from a git clone and not from PyPI:
-what runs and what is on disk carry the clone's commit, the newest release is the highest
-version tag of the clone's upstream, and an update moves the clone to that tag and installs it
-again with its [mcp] extra. The shared module is tex-mcp-web's (shared/update.py), tested there
-in full."""
+what runs and what is on disk carry the clone's commit, what is newer is the commits the
+clone's upstream has that it lacks, and an update pulls the clone and installs it again with its
+[mcp] extra. The shared module is tex-mcp-web's (shared/update.py), tested there in full."""
 
 import subprocess
 import sys
@@ -46,7 +45,7 @@ def test_what_runs_and_what_is_on_disk_carry_the_clones_commit(tmp_path: Path) -
 
 def test_only_a_git_clone_with_its_own_environment_updates_itself(tmp_path: Path, monkeypatch) -> None:
     """html-mcp-web has no package on PyPI to upgrade: a clone with its own virtual
-    environment updates by git, and anything else says to ask the agent."""
+    environment updates by git pull, and anything else says to ask the agent."""
     update = Update(TOOL, __version__, lambda: True)
     update.root = tmp_path
     monkeypatch.setattr(sys, "base_prefix", sys.prefix + "-base")
@@ -57,47 +56,42 @@ def test_only_a_git_clone_with_its_own_environment_updates_itself(tmp_path: Path
     assert update.way() is None
 
 
-async def test_an_update_moves_the_clone_to_the_newest_release_and_installs_it_with_its_mcp_extra(
-        tmp_path: Path, monkeypatch) -> None:
-    """The clone fetches the tags and moves to the newest release's, fast-forward only, and the
-    install again takes a changed dependency of the MCP server, which the [mcp] extra holds. A
-    failed command is the error."""
+async def test_an_update_pulls_the_clone_and_installs_it_again_with_its_mcp_extra(tmp_path: Path, monkeypatch) -> None:
+    """The pull is fast-forward only, and the install again takes a changed dependency of the
+    MCP server, which the [mcp] extra holds. A failed command is the error."""
     ran = []
 
     async def note(self, *command, timeout=None):
         ran.append(command)
-        if command[3:5] == ("merge", "-q") and len(ran) > 4:
+        if command[3:5] == ("pull", "-q") and len(ran) > 2:
             raise UpdateError("fatal: Not possible to fast-forward, aborting.")
-        return "v0.1.0\nv0.2.0" if command[3:5] == ("tag", "--list") else ""
+        return ""
 
     monkeypatch.setattr(Update, "_run", note)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
     update = Update(TOOL, __version__, lambda: True)
     update.root = tmp_path
-    (tmp_path / ".git").mkdir()
     monkeypatch.setattr(update, "way", lambda: "checkout")
     await update.run()
-    git = ("/usr/bin/git", "-C", str(tmp_path))
     pip = (sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check")
-    assert ran == [(*git, "fetch", "-q", "--tags"), (*git, "tag", "--list", "v*"),
-                   (*git, "merge", "-q", "--ff-only", "v0.2.0"), (*pip, "-e", f"{tmp_path}[mcp]")]
+    assert ran == [("/usr/bin/git", "-C", str(tmp_path), "pull", "-q", "--ff-only"), (*pip, "-e", f"{tmp_path}[mcp]")]
     with pytest.raises(UpdateError, match="Not possible to fast-forward"):
         await update.run()
-    assert len(ran) == 7
+    assert len(ran) == 3
     monkeypatch.setattr(update, "way", lambda: None)
     with pytest.raises(UpdateError, match="Ask your agent to update html-mcp-web"):
         await update.run()
 
 
-async def test_the_newest_release_is_the_upstreams_highest_tag_fetched_once_a_day(tmp_path: Path, monkeypatch) -> None:
-    """The clone's tags are fetched once a day, and the highest version a release tag names
-    is the newest release; PyPI is never asked."""
+async def test_what_is_newer_is_the_upstreams_commits_fetched_once_a_day(tmp_path: Path, monkeypatch) -> None:
+    """The clone's upstream is fetched, and the commits it has that the clone lacks are
+    counted, once a day; PyPI is never asked."""
     monkeypatch.setattr(Update, "news", NEWS)
     ran = []
 
     async def git(self, *command, timeout=None):
         ran.append(command[3:])
-        return "v0.1.0\nv0.2.0" if command[3] == "tag" else ""
+        return "2" if command[3] == "rev-list" else ""
 
     async def pypi(self):
         raise AssertionError("asked PyPI")
@@ -107,5 +101,5 @@ async def test_the_newest_release_is_the_upstreams_highest_tag_fetched_once_a_da
     update = Update(TOOL, __version__, lambda: True)
     update.root = tmp_path
     (tmp_path / ".git").mkdir()
-    assert await update.news() == "0.2.0" and await update.news() == "0.2.0"
-    assert ran == [("fetch", "-q", "--tags"), ("tag", "--list", "v*")]
+    assert await update.news() == (None, 2) and await update.news() == (None, 2)
+    assert ran == [("fetch", "-q"), ("rev-list", "--count", "HEAD..@{upstream}")]
