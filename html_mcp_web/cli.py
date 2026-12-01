@@ -132,6 +132,21 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_render(args: argparse.Namespace) -> int:
+    from .png_export import export
+
+    if not 36 <= args.dpi <= 300:
+        print("--dpi must be in 36..300", file=sys.stderr)
+        return 1
+    try:
+        given = Path(args.project).expanduser().resolve() if args.project is not None else None
+        config = load_config(given / DEFAULT_CONFIG_NAME if given is not None and given.is_dir() else given)
+        return export(config, args.artifact, Path(args.out).expanduser().resolve(), args.dpi, args.gray)
+    except (FileNotFoundError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     if args.check:
         from .mcp_server import check
@@ -163,6 +178,19 @@ def build_parser() -> argparse.ArgumentParser:
     config.add_argument("key", nargs="?")
     config.add_argument("value", nargs="?")
     config.set_defaults(handler=cmd_config)
+
+    render = subcommands.add_parser(
+        "render", help="print a project's artifacts into folders of png pages, the project left as it was")
+    render.add_argument("project", nargs="?",
+                        help="the project folder or its .html-mcp-web.yaml; by default the one found from here")
+    render.add_argument("--artifact", action="append", default=[],
+                        help="an artifact's alias or file, again for another; every artifact by default")
+    render.add_argument("--out", required=True,
+                        help="the folder the pages go into as p1.png, p2.png and on, or, for more than "
+                             "one artifact, a folder in it for each, named by its alias")
+    render.add_argument("--dpi", type=int, default=96, help="pixels to the inch, 96 by default")
+    render.add_argument("--gray", action="store_true", help="grayscale instead of colour")
+    render.set_defaults(handler=cmd_render)
 
     mcp = subcommands.add_parser("mcp")
     mcp.add_argument("--check", action="store_true",

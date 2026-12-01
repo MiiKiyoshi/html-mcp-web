@@ -21,7 +21,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlencode
 
 import yaml
@@ -294,6 +294,70 @@ def page_numbers(spec: str, count: int) -> list[int]:
             raise web.HTTPBadRequest(text=f"pages {spec!r}: {part.strip()!r} is not within 1..{count}")
         numbers.extend(number for number in span if number not in numbers)
     return numbers
+
+
+def page_pngs(pdf: bytes, spec: str | None, dpi: int, gray: bool) -> Iterator[tuple[int, bytes]]:
+    """The pages of a printed artifact that spec names, or every page, each with its
+    number as a png."""
+    pymupdf = pdf_reader()
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        numbers = page_numbers(spec, doc.page_count) if spec is not None else range(1, doc.page_count + 1)
+        colorspace = pymupdf.csGRAY if gray else pymupdf.csRGB
+        for number in numbers:
+            yield number, doc[number - 1].get_pixmap(dpi=dpi, colorspace=colorspace).tobytes("png")
+
+
+def artifact_css_version(static_dir: Path) -> int:
+    css = static_dir / "artifact.css"
+    return int(css.stat().st_mtime) if css.is_file() else 0
+
+
+def artifact_html(main_file: Path, layout: str, static_dir: Path, for_print: bool = False) -> str:
+    """The main file as the review page shows it and the printer prints it: its links read
+    from the project folder, with the page size and the review's own styles."""
+    source = main_file.read_text(encoding="utf-8")
+    if for_print:
+        # Speaker scripts are screen-only. Hiding them with CSS is not enough for the
+        # printer: a hidden block between pages made the printing browser drop the
+        # background layer of the page before it, so the print copy carries no script
+        # blocks at all.
+        source = strip_script_blocks(source)
+    page_size = PRINT_PAGE_SIZES[layout]
+    head_content = (
+        '<base href="/project/">'
+        f'<link rel="stylesheet" href="/static/artifact.css?v={artifact_css_version(static_dir)}">'
+        f'<style id="html-mcp-page-style">@page {{ size: {page_size}; margin: 0; }}</style>'
+    )
+    source = re.sub(
+        r"(<html\b)([^>]*>)",
+        rf'\1 data-html-mcp-layout="{layout}"\2',
+        source,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if re.search(r"<head\b", source, flags=re.IGNORECASE):
+        return re.sub(r"(<head\b[^>]*>)", rf"\1{head_content}", source, count=1, flags=re.IGNORECASE)
+    return f"{head_content}{source}"
+
+
+def static_file(static_dir: Path, name: str) -> web.FileResponse:
+    # The tag names a moment rather than a directory: the file beneath it is the one
+    # in the static directory, whatever tag was asked for.
+    target = (static_dir / re.sub(r"^v\d+/", "", name)).resolve()
+    if not target.is_relative_to(static_dir.resolve()) or not target.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(target, headers=NO_CACHE)
+
+
+def project_file(project_dir: Path, path: str) -> web.FileResponse:
+    target = (project_dir / path).resolve()
+    if not target.is_relative_to(project_dir) or not target.is_file():
+        raise web.HTTPNotFound()
+    # Judged by where the path leads, in any case of its letters: macOS and Windows take
+    # .HTML-MCP-WEB for the same folder, and Windows a backslash for a slash.
+    if target.relative_to(project_dir).parts[0].casefold() in (DEFAULT_CONFIG_NAME, ".html-mcp-web"):
+        raise web.HTTPNotFound()
+    return web.FileResponse(target, headers={"Cache-Control": "no-store"})
 
 
 @dataclass
@@ -666,41 +730,13 @@ class HtmlReviewServer:
                             headers={"Cache-Control": "no-store"})
 
     async def static(self, request: web.Request) -> web.FileResponse:
-        # The tag names a moment rather than a directory: the file beneath it is the one
-        # in the static directory, whatever tag was asked for.
-        target = (self.static_dir / re.sub(r"^v\d+/", "", request.match_info["name"])).resolve()
-        if not target.is_relative_to(self.static_dir.resolve()) or not target.is_file():
-            raise web.HTTPNotFound()
-        return web.FileResponse(target, headers=NO_CACHE)
+        return static_file(self.static_dir, request.match_info["name"])
 
     def _artifact_html(self, runtime: ArtifactRuntime, for_print: bool = False) -> str:
-        source = runtime.main_file.read_text(encoding="utf-8")
-        if for_print:
-            # Speaker scripts are screen-only. Hiding them with CSS is not enough for the
-            # printer: a hidden block between pages made the printing browser drop the
-            # background layer of the page before it, so the print copy carries no script
-            # blocks at all.
-            source = strip_script_blocks(source)
-        page_size = PRINT_PAGE_SIZES[runtime.config.layout]
-        head_content = (
-            '<base href="/project/">'
-            f'<link rel="stylesheet" href="/static/artifact.css?v={self._artifact_css_version()}">'
-            f'<style id="html-mcp-page-style">@page {{ size: {page_size}; margin: 0; }}</style>'
-        )
-        source = re.sub(
-            r"(<html\b)([^>]*>)",
-            rf'\1 data-html-mcp-layout="{runtime.config.layout}"\2',
-            source,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        if re.search(r"<head\b", source, flags=re.IGNORECASE):
-            return re.sub(r"(<head\b[^>]*>)", rf"\1{head_content}", source, count=1, flags=re.IGNORECASE)
-        return f"{head_content}{source}"
+        return artifact_html(runtime.main_file, runtime.config.layout, self.static_dir, for_print)
 
     def _artifact_css_version(self) -> int:
-        css = self.static_dir / "artifact.css"
-        return int(css.stat().st_mtime) if css.is_file() else 0
+        return artifact_css_version(self.static_dir)
 
     async def artifact(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
@@ -873,15 +909,11 @@ class HtmlReviewServer:
             raise web.HTTPBadRequest(text="save names the folder the pages go into")
         folder = self._render_path(request.query["save"])
         pdf = await self._printed(runtime)
-        pymupdf = pdf_reader()
-        with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-            numbers = (page_numbers(request.query["pages"], doc.page_count)
-                       if "pages" in request.query else range(1, doc.page_count + 1))
-            colorspace = pymupdf.csGRAY if gray else pymupdf.csRGB
-            for number in numbers:
-                png = doc[number - 1].get_pixmap(dpi=dpi, colorspace=colorspace).tobytes("png")
-                self._save_render(str(folder / f"p{number}.png"), png)
-        return web.json_response({"path": str(folder), "pages": list(numbers)})
+        numbers = []
+        for number, png in page_pngs(pdf, request.query.get("pages"), dpi, gray):
+            self._save_render(str(folder / f"p{number}.png"), png)
+            numbers.append(number)
+        return web.json_response({"path": str(folder), "pages": numbers})
 
     async def render_page(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
@@ -971,14 +1003,7 @@ class HtmlReviewServer:
         return web.json_response({"path": str(self._save_render(request.query["save"], pdf))})
 
     async def project_file(self, request: web.Request) -> web.StreamResponse:
-        target = (self.project_dir / request.match_info["path"]).resolve()
-        if not target.is_relative_to(self.project_dir) or not target.is_file():
-            raise web.HTTPNotFound()
-        # Judged by where the path leads, in any case of its letters: macOS and Windows take
-        # .HTML-MCP-WEB for the same folder, and Windows a backslash for a slash.
-        if target.relative_to(self.project_dir).parts[0].casefold() in (DEFAULT_CONFIG_NAME, ".html-mcp-web"):
-            raise web.HTTPNotFound()
-        return web.FileResponse(target, headers={"Cache-Control": "no-store"})
+        return project_file(self.project_dir, request.match_info["path"])
 
     def source_file(self, runtime: ArtifactRuntime) -> tuple[Path, str]:
         path = runtime.content_file or runtime.main_file

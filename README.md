@@ -144,10 +144,22 @@ A browser extension that drives pages with Vim keys takes Escape and Ctrl+[ befo
 editor does and moves the focus out of it, which leaves the editor in Insert mode. Turn the
 extension off for the review page's address.
 
-## Export to PowerPoint and PDF
+## Export to PowerPoint, PDF and PNG
 
 **Export PPTX** in the ⋯ menu makes an editable PowerPoint deck of the slides, and **Export
 PDF** prints every page.
+
+From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
+saves each page as `p1.png`, `p2.png` and on:
+
+```
+html-mcp-web render ~/talks/autumn --artifact talk --out pages
+```
+
+Without `--artifact` it prints every artifact, each into a folder of its own named by its
+alias. `--dpi` sets the resolution, 96 by default, and `--gray` saves the pages in gray. The
+command prints through a server of its own and leaves the project as it was, so it can print
+a project whose review page is open in another session.
 
 ## On a tablet or phone
 

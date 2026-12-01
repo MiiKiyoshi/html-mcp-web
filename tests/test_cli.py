@@ -313,3 +313,95 @@ def test_what_a_child_process_prints_is_never_read_in_the_systems_code_page() ->
         if as_text and "encoding" not in keywords:
             unnamed.append(f"{name}:{node.lineno}")
     assert unnamed == []
+
+
+# A two-page deck whose first page has a figure: its labels sit on a layer drawn in the
+# figure's own units and scaled down to the figure, as a template's lifted figure HTML does,
+# one of them past the page's right edge before the scale.
+LABELLED_DECK = """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; }
+section.page { position: relative; width: 1280px; height: 720px; overflow: hidden; }
+.ground { position: absolute; inset: 0; background: rgb(30, 90, 200); }
+.figure { position: relative; width: 600px; height: 300px; }
+.labels { position: absolute; left: 0; top: 0; width: 1600px; height: 800px; transform-origin: 0 0; transform: scale(0.375); }
+.label { position: absolute; left: 1500px; top: 700px; width: 90px; height: 40px; }
+</style></head><body><main class="pages">
+<section class="page"><div class="ground"></div><div class="figure"><div class="labels"><div class="label">far</div></div></div></section>
+<section class="page"><div class="ground"></div></section>
+</main></body></html>
+"""
+
+
+def blue(pixel: tuple[int, int, int]) -> bool:
+    """The ground's colour, within the step the PDF's colour conversion moves it."""
+    return max(abs(value - wanted) for value, wanted in zip(pixel, (30, 90, 200))) <= 3
+
+
+def project_with(folder: Path, artifacts: dict[str, str]) -> Path:
+    """A slides project with these artifacts, each alias's main file holding its HTML."""
+    import yaml
+
+    folder.mkdir()
+    entries = {}
+    for number, (alias, page) in enumerate(artifacts.items()):
+        main = folder / f"a{number}" / "slides.html"
+        main.parent.mkdir()
+        main.write_text(page, encoding="utf-8")
+        entries[alias] = {"layout": "slides", "main": main.relative_to(folder).as_posix()}
+    (folder / ".html-mcp-web.yaml").write_text(yaml.safe_dump({"artifacts": entries, "port": 8799}),
+                                              encoding="utf-8")
+    return folder
+
+
+def files_in(folder: Path) -> dict[str, tuple[int, int] | None]:
+    return {path.relative_to(folder).as_posix(): (path.stat().st_mtime_ns, path.stat().st_size)
+            if path.is_file() else None for path in folder.rglob("*")}
+
+
+@pytest.mark.skipif(CHROME is None, reason="pages are printed in Chrome")
+def test_render_prints_each_artifact_into_its_folder_and_leaves_the_project_as_it_was(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    """Another session's project is printed from a shell with nothing of the command left in
+    it: no lock, no comment store, no rebuilt main file, and its own server's port unused. A
+    templated artifact whose content is newer than its main file is printed as last built,
+    and the command says so."""
+    import yaml
+    from PIL import Image
+
+    project = project_with(tmp_path / "project", {"talk/one": LABELLED_DECK, "notes": LABELLED_DECK})
+    data = yaml.safe_load((project / ".html-mcp-web.yaml").read_text(encoding="utf-8"))
+    data["artifacts"]["notes"].update(template="neutral-slides", content="a1/content.html")
+    (project / ".html-mcp-web.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    (project / "a1" / "content.html").write_text("<section data-title='Notes'><p>new</p></section>", encoding="utf-8")
+    later = (project / "a1" / "slides.html").stat().st_mtime + 60
+    os.utime(project / "a1" / "content.html", (later, later))
+    (project / ".html-mcp-web" / "comments").mkdir(parents=True)
+    (project / ".html-mcp-web" / "comments" / "notes.json").write_text('{"version": 2, "comments": []}', encoding="utf-8")
+    before = files_in(project)
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    monkeypatch.chdir(shell)
+
+    assert main(["render", str(project), "--out", "pages"]) == 0
+
+    printed = capsys.readouterr()
+    assert f"talk/one: 2 pages in {shell / 'pages' / 'talk%2Fone'}" in printed.out
+    assert f"notes: 2 pages in {shell / 'pages' / 'notes'}" in printed.out
+    assert "notes: its content changed after slides.html was built" in printed.err
+    assert files_in(project) == before
+    page = Image.open(shell / "pages" / "talk%2Fone" / "p1.png")
+    assert page.size == (1280, 720)
+    assert blue(page.convert("RGB").getpixel((640, 360)))
+
+
+def test_render_names_what_it_cannot_print(tmp_path: Path, capsys) -> None:
+    project = project_with(tmp_path / "project", {"talk": LABELLED_DECK})
+
+    assert main(["render", str(project), "--artifact", "keynote", "--out", str(tmp_path / "pages")]) == 1
+    assert "keynote" in capsys.readouterr().err
+    (project / "a0" / "slides.html").unlink()
+    assert main(["render", str(project), "--out", str(tmp_path / "pages")]) == 1
+    assert f"talk: {project / 'a0' / 'slides.html'} does not exist" in capsys.readouterr().err
+    assert main(["render", str(tmp_path / "nowhere"), "--out", str(tmp_path / "pages")]) == 1
+    assert not (tmp_path / "pages").exists()
