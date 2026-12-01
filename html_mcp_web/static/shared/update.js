@@ -1,7 +1,8 @@
 // The ⋯ menu's Update, the version line under it, and the band across the top that says what
-// is left once an update is installed. The page's server runs inside the agent's process, so
-// an update changes the files on disk and the server keeps the code it runs until the agent
-// connects again: the band says which step is left, the agent's, while what is on disk is not
+// is left once an update is installed. The page's server runs inside the agent's MCP process,
+// or apart from it as the tool's own server command, and an update changes the files on disk
+// while the server keeps the code it runs until it starts again: the band says which step is
+// left, the agent's connecting again or the server's restart, while what is on disk is not
 // what runs, and then the page's own, to load what the new server serves. The server says
 // what is newer (GET /update): a release with a higher version, for a tool on PyPI, or the
 // commits the upstream of the tool's git clone has that the clone lacks, for one that is not.
@@ -35,9 +36,11 @@ function offerOf(told) {
 // The Update item and the version line drawn at the end of *menu*, the page's ⋯ menu, and
 // the band before *before*. *name* is the tool's name, as tex-mcp-web, *server* the name the
 // agent knows its MCP server by, as tex-mcp, and *how* the address of the page that says how
-// to update, or null. read() asks the server what runs and what is newer: the page calls it
+// to update, or null. A page whose server runs apart from the agent gives *restart*, the step
+// that starts the new code, as "Restart pap-mcp-web serve"; without it that step is the agent's
+// connecting again. read() asks the server what runs and what is newer: the page calls it
 // each time its socket opens, since a server that comes back may be a new version's.
-export function createUpdate({ name, server, how, menu, before }) {
+export function createUpdate({ name, server, how, menu, before, restart = null }) {
   const button = h("button", { id: "update-btn", type: "button", role: "menuitem", hidden: "" });
   const line = h("p", { id: "version-line", class: "version-line" });
   menu.append(button, line);
@@ -73,7 +76,7 @@ export function createUpdate({ name, server, how, menu, before }) {
     if (told.version !== pageVersion) {
       say(`${name} v${told.version} is now running. Reload this page to use it.`, { showReload: true });
     } else if (told.on_disk !== told.version) {
-      say(`Updated to v${told.on_disk}. Reconnect ${server} in your agent to start using it.`, { showHow: true });
+      say(`Updated to v${told.on_disk}. ${restart ?? `Reconnect ${server} in your agent`} to start using it.`, { showHow: true });
     }
     return told;
   }

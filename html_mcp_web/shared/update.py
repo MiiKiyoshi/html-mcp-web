@@ -1,9 +1,10 @@
 """The page's Update: whether something newer than this install is out, and bringing the
 install to it.
 
-A tool's page server runs inside the agent's MCP process, so an update changes the files on
-disk and the running process keeps the code it loaded. The page says so until the agent
-connects again, by comparing what is on disk with what runs.
+A tool's page server runs inside the agent's MCP process, or apart from it as the tool's own
+server command, and an update changes the files on disk while the running process keeps the
+code it loaded. The page says so until the server starts again, when the agent connects again
+or the server command is restarted, by comparing what is on disk with what runs.
 
 What is newer depends on whether the tool makes releases. A tool with a project on PyPI
 (Tool.pypi) offers only its releases, never the commits between them: it is behind when PyPI's
