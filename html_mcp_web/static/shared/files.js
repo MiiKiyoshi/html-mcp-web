@@ -2,9 +2,9 @@
 // button in the top bar, which the browser keeps open or closed for next time. On a wide screen
 // the panel is a column of its own. On a narrow or upright one the page's style lays it over the
 // workspace, and it closes once a file is chosen. The server lists the folder's own files and
-// folders and nothing else in it (shared/files_panel.py). A file the page's editor opens goes to
-// the editor, an image or a PDF to a preview over the page, and any other file to a tab of its
-// own. Each row's ⋯ (or a right click) renames, downloads or deletes it into the trash, and the
+// folders and nothing else in it (shared/files_panel.py). A file the page opens itself, as its
+// editor opens a source, goes to the page, an image or a PDF to a preview over the page, and any
+// other file to a tab of its own. Each row's ⋯ (or a right click) renames, downloads or deletes it into the trash, and the
 // head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
 // computer upload into the folder they land on, and a row dragged onto a folder moves there.
 // While the server turns rename and move off, as tex-mcp-web's does while the files sync with
@@ -17,10 +17,10 @@
 //
 // createFiles takes prefix, which begins the names the browser keeps the panel's state under, as
 // "texMcp"; noun, what the folder is to the reader, as "paper"; example, a file name to suggest
-// for a new file; openSource(file), which opens a file the editor opens and says whether it did;
-// refreshSources(), after the files change; unsaved(), the file the editor holds unsaved edits
-// to, or null; letGo(path), which tells the editor that the reader agreed to lose the edits to
-// *path*, and null that the panel is done with them; and resized(), after the panel opens or
+// for a new file; openSource(file), which opens a file the page opens itself and says whether it
+// did; refreshSources(), after the files change; unsaved(), the file the editor holds unsaved
+// edits to, or null; letGo(path), which tells the editor that the reader agreed to lose the edits
+// to *path*, and null that the panel is done with them; and resized(), after the panel opens or
 // closes or its width changes. It gives attach() and refresh().
 //
 // On a wide screen the panel's right edge is dragged to widen or narrow it, as the comment

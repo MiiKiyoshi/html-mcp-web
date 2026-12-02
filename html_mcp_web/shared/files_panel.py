@@ -27,6 +27,7 @@ the others. A copy is never edited by hand.
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import os
 import shutil
@@ -45,6 +46,14 @@ MAX_UPLOAD = 200 * 1024 * 1024
 VIEWABLE = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf", ".txt", ".log", ".csv"}
 
 
+def _hidden(name: str) -> bool:
+    """Whether a file or folder of *name* is kept from the panel whatever the tool lists: a name
+    that starts with a dot, ``__pycache__``, and one that holds a control character or a line
+    break."""
+    return (name.startswith(".") or name == "__pycache__"
+            or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in name))
+
+
 class NotHandled(web.HTTPForbidden):
     """A path that is none of the folder's own files or folders."""
 
@@ -55,7 +64,7 @@ class FilesPanel:
     *noun* names the folder in what the panel answers, as "paper". *trash* is the folder, inside
     *root*, that deleted files go to. *listed(path)* says whether a file, by its path in *root*,
     is one of the folder's own files, beside the rule every tool keeps (handles), and
-    *source(path)* whether the page opens it in its editor. *named()* gives the files the tool's
+    *source(path)* whether the page opens it itself, as its editor opens a source. *named()* gives the files the tool's
     settings name, each with what it is to them, as "the main file the paper is built from".
     *rename_off()* says why rename and move are off, or None while they are on.
     *named_moving(moves)* is told of a rename or move that takes named files elsewhere, old path
@@ -91,10 +100,7 @@ class FilesPanel:
     def handles(self, relative: PurePosixPath, folder: bool) -> bool:
         """Whether *relative*, a path in the folder, is one of its folders, with *folder*, or one
         of its files, as the module says."""
-        if not relative.parts or any(
-                part.startswith(".") or part == "__pycache__"
-                or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in part)
-                for part in relative.parts):
+        if not relative.parts or any(_hidden(part) for part in relative.parts):
             return False
         return folder or self.listed(relative.as_posix())
 
@@ -146,36 +152,49 @@ class FilesPanel:
     # ----- handlers -----
 
     async def _list(self, request: web.Request) -> web.Response:
-        """The folder's own folders and files, each file marked with whether the page's editor
-        opens it, why rename and move are off, or None while they are on, and where the trash is
+        """The folder's own folders and files, each file marked with whether the page opens it
+        itself, why rename and move are off, or None while they are on, and where the trash is
         and how many days it keeps what is deleted."""
         self._empty_trash()
-        entries = []
+        # A folder that holds a project's data may hold a few hundred thousand files, and the
+        # walk then takes seconds, which the page's other requests do not wait out.
+        entries = await asyncio.get_running_loop().run_in_executor(None, self._walk)
+        return web.json_response({"root": self.root.name, "entries": entries, "rename_off": self.rename_off(),
+                                  "trash": self._relative(self.trash), "trash_days": TRASH_DAYS})
 
-        def walk(folder: Path) -> None:
+    def _walk(self) -> list[dict]:
+        """The entries _list gives, folders first and then by name, each folder followed by what
+        it holds. A folder is walked only once it is one the panel handles, so of each path only
+        its last name is left to judge (handles)."""
+        entries: list[dict] = []
+
+        def walk(folder: str, inside: str) -> None:
             try:
-                children = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+                with os.scandir(folder) as found:
+                    children = sorted(found, key=lambda child: (not child.is_dir(), child.name.lower()))
             except OSError:
                 return
             for child in children:
-                is_dir = child.is_dir() and not child.is_symlink()
-                relative = PurePosixPath(self._relative(child))
-                if not self.handles(relative, is_dir):
+                if _hidden(child.name):
                     continue
-                entry = {"path": relative.as_posix(), "dir": is_dir, "link": child.is_symlink()}
+                link = child.is_symlink()
+                is_dir = child.is_dir() and not link
+                relative = f"{inside}{child.name}"
+                if not (is_dir or self.listed(relative)):
+                    continue
+                entry = {"path": relative, "dir": is_dir, "link": link}
                 if not is_dir:
-                    entry["source"] = self.source(relative.as_posix())
+                    entry["source"] = self.source(relative)
                     try:
                         entry["size"] = child.stat().st_size
                     except OSError:
                         entry["size"] = None
                 entries.append(entry)
                 if is_dir:
-                    walk(child)
+                    walk(child.path, f"{relative}/")
 
-        walk(self.root)
-        return web.json_response({"root": self.root.name, "entries": entries, "rename_off": self.rename_off(),
-                                  "trash": self._relative(self.trash), "trash_days": TRASH_DAYS})
+        walk(str(self.root), "")
+        return entries
 
     async def _raw(self, request: web.Request) -> web.StreamResponse:
         path = self._path(request.query.get("path"))

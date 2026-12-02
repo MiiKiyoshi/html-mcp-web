@@ -1,5 +1,5 @@
 {
-  "source": "tex-mcp-web fa21563",
+  "source": "tex-mcp-web 3c294aa",
   "files": {
     "agent-bell.css": "4c4474b0b75c4f41697df70dc22988067b3ae76da2bad550ef551338db713428",
     "agent-bell.js": "fc8dc5a734ab0d74a87b910d99ebb5fe76883fc4e7f4981b03c8bb928e0ca582",
@@ -18,7 +18,7 @@
     "comment-views.js": "ccdd60d3ece74b36e745a0ce428433be9d89e6b0d6ed72d11b79c1cfedfb50ae",
     "dom.js": "41ff298b5c4b735e094f4d9b8823b958b9f68e912fb195060da3b0b6b8f13013",
     "files.css": "5cf4da8b734ce3cc581f180f0e8a86f9f8860ab7c97bc6974e4ae52309cdae7e",
-    "files.js": "8b07c8aa0a1a56c887abc5e120860605daa84115402a7b87bc457db911e10e41",
+    "files.js": "05acf5c7b129430d320c010cd148547b631be7407a4be2bb79a8f3d000b1ae8f",
     "help.css": "e79ba21d40ef78fad9616c236e12ef9dd6c490c6452bb26e1bba97deb266d543",
     "help.js": "a1cc775ce09f6cb0a391ba85eeae609ba39e304aa203a37fffec844afb0a3286",
     "listeners.js": "0af56930ee7b0344c3ebb82466b285fd61bb304079e1a6de9a7d63c0aa52b0a0",

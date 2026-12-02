@@ -147,17 +147,20 @@ extension off for the review page's address.
 ## Files
 
 The folder button at the left of the top bar opens the project's files as a tree. It lists the
-folders, PDFs, and the files whose names match the `watch` patterns, by default the artifacts'
-pages, styles, scripts and pictures. Names that start with a dot, such as `.html-mcp-web.yaml`,
-are not listed, and the panel does not read or change them.
+folders, the pictures and PDFs, and the files whose names match the `watch` patterns, by default
+the artifacts' pages, styles and scripts. Names that start with a dot, such as
+`.html-mcp-web.yaml`, are not listed, and the panel does not read or change them.
 
-Click a file to open it: an artifact's own source opens in the Source with its artifact, a
-picture or a PDF over the page, and any other file downloads. A row's ⋯, or a right click,
-renames, downloads or deletes it, and the ⋯ at the top makes a file or a folder or uploads
-files. Drop files or folders from your computer onto a folder to upload them there, and drag a
-row onto a folder to move it. A deleted file goes to `.html-mcp-web/trash` in the project and
-stays there for seven days. An artifact's `main` and `content` files, and the folders that hold
-them, keep their names and places, since `.html-mcp-web.yaml` names them there.
+Click a file to open it. An artifact's files open with the artifact, its source in the Source
+and the page a template built from it in the Preview. A picture or a PDF shows over the page,
+and any other file downloads.
+
+A row's ⋯, or a right click, renames, downloads or deletes it, and the ⋯ at the top makes a
+file or a folder or uploads files. Drop files or folders from your computer onto a folder to
+upload them there, and drag a row onto a folder to move it. A deleted file goes to
+`.html-mcp-web/trash` in the project and stays there for seven days. An artifact's `main` and
+`content` files, and the folders that hold them, keep their names and places, since
+`.html-mcp-web.yaml` names them there.
 
 In the tree, the up and down arrows move from row to row, the right arrow opens a folder and the
 left arrow closes it. Enter opens a file, F2 renames it, Delete deletes it, and Shift+F10 opens
@@ -223,7 +226,7 @@ port: 8765
 | `artifacts.<alias>.main` | The HTML file the page shows. Each artifact keeps its `main` and `content` in a folder of its own, and two artifacts with either file in one folder stop the configuration with an error naming both. |
 | `artifacts.<alias>.template`, `.content` | A template name and the content file it builds `main` from. |
 | `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides` or `neutral-report`. A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of the other layout follows its own neutral guideline. |
-| `watch` | Files whose saves refresh the page. The file panel lists them, and PDFs. |
+| `watch` | Files whose saves refresh the page. The file panel lists them, and pictures and PDFs. |
 | `ignore` | Patterns excluded even when they match `watch`. |
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
 | `agents` | Agents the bell can call beside the session that is listening. See [Calling a second agent](#calling-a-second-agent). |

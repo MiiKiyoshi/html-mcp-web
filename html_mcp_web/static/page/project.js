@@ -8,8 +8,9 @@
 // before the page reloads for other code; the readers project(), the description; alias(), the
 // artifact shown, null before the first description; artifact(), the shown artifact's
 // description as last taken; revision(), the revision of it the page shows; base(), the route of
-// its calls, null before there is one; url(), the address of the revision shown; and
-// editedIn(path), the artifact whose edit file is *path*, a path in the project, or undefined.
+// its calls, null before there is one; url(), the address of the revision shown; and, for
+// *path*, a path in the project, editedIn(path), the artifact whose edit file it is, and
+// shownIn(path), the artifact whose main file it is, each undefined when there is none.
 // Its commands: adopt(description), which answers whether the page goes on with it; read(), which
 // asks the server and shows the artifact a link's ?artifact= names, else the one the reader last
 // chose, else the first, and answers as adopt does; show(alias); choose(alias), shown and kept for
@@ -48,6 +49,9 @@ function plain(path) {
 
 export function createProject() {
   const leaving = createListeners();
+  // The artifact whose file of *kind*, edit_file or main_file, is *path*.
+  const named = (kind, path) => Object.keys(described?.artifacts ?? {})
+    .find((alias) => plain(described.artifacts[alias][kind]) === path);
   let described = null;
   let shownAlias = null;
   let shownArtifact = null;
@@ -97,8 +101,8 @@ export function createProject() {
     revision: () => shownRevision,
     base,
     url: () => `${base()}/artifact?v=${encodeURIComponent(shownRevision)}&shared=1`,
-    editedIn: (path) => Object.keys(described?.artifacts ?? {})
-      .find((alias) => plain(described.artifacts[alias].edit_file) === path),
+    editedIn: (path) => named("edit_file", path),
+    shownIn: (path) => named("main_file", path),
     adopt,
     read,
     show,

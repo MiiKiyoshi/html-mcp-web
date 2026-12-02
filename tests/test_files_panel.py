@@ -1,6 +1,6 @@
-"""The page's file panel on a project: the files the page watches and PDFs listed, opened and
-added, renamed, moved and deleted into the trash, while the files the configuration names keep
-their names and places, and the page answers only its own pages."""
+"""The page's file panel on a project: the files the page watches, pictures and PDFs listed,
+opened and added, renamed, moved and deleted into the trash, while the files the configuration
+names keep their names and places, and the page answers only its own pages."""
 
 from pathlib import Path
 
@@ -10,39 +10,50 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from html_mcp_web.config import ArtifactConfig, Config
 from html_mcp_web.server import HtmlReviewServer
+from tests.test_server import _symlink
 
 DECK = "<!doctype html><html><head><title>Deck</title></head><body><p>Words.</p></body></html>"
 CONTENT = ('<!doctype html><meta charset="utf-8"><title>Deck</title>'
            '<body data-author="A" data-meta="B"><section data-title="One"><p>Words.</p></section></body>')
 
 
-@pytest.fixture
-async def files(tmp_path: Path):
-    """A project of two artifacts, one built from its content by a template, with a figure, a
-    reference PDF and files that are none of the page's."""
-    (tmp_path / "talk" / "figures").mkdir(parents=True)
-    (tmp_path / "talk" / "content.html").write_text(CONTENT, encoding="utf-8")
+def project(root: Path) -> None:
+    """A project of two artifacts in *root*, one built from its content by a template, with a
+    figure, a reference PDF and files that are none of the page's."""
+    (root / "talk" / "figures").mkdir(parents=True)
+    (root / "talk" / "content.html").write_text(CONTENT, encoding="utf-8")
     # As the template built it.
-    (tmp_path / "talk" / "slides.html").write_text(DECK, encoding="utf-8")
-    (tmp_path / "talk" / "figures" / "plot.png").write_bytes(b"png")
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "page.html").write_text(DECK, encoding="utf-8")
-    (tmp_path / "references").mkdir()
-    (tmp_path / "references" / "survey.pdf").write_bytes(b"%PDF-1.4\n")
-    (tmp_path / "plot.py").write_text("print(1)\n", encoding="utf-8")
-    (tmp_path / "CLAUDE.md").write_text("Rules.\n", encoding="utf-8")
-    (tmp_path / ".html-mcp-web.yaml").write_text("artifacts: {}\n", encoding="utf-8")
+    (root / "talk" / "slides.html").write_text(DECK, encoding="utf-8")
+    (root / "talk" / "figures" / "plot.png").write_bytes(b"png")
+    (root / "notes").mkdir()
+    (root / "notes" / "page.html").write_text(DECK, encoding="utf-8")
+    (root / "references").mkdir()
+    (root / "references" / "survey.pdf").write_bytes(b"%PDF-1.4\n")
+    (root / "plot.py").write_text("print(1)\n", encoding="utf-8")
+    (root / "CLAUDE.md").write_text("Rules.\n", encoding="utf-8")
+    (root / ".html-mcp-web.yaml").write_text("artifacts: {}\n", encoding="utf-8")
+
+
+async def served(config_path: Path) -> TestClient:
+    """The project's page, its watch patterns the pages alone, as a configuration may trim them."""
     review = HtmlReviewServer(Config(
         artifacts={"talk": ArtifactConfig(layout="slides", main="talk/slides.html", template="neutral-slides",
                                           content="talk/content.html"),
                    "notes": ArtifactConfig(layout="report", main="notes/page.html")},
-        config_path=tmp_path / ".html-mcp-web.yaml",
+        watch=["*.html"], config_path=config_path,
     ))
     app = review.create_app()
     app.on_startup.clear()
     app.on_cleanup.clear()
     client = TestClient(TestServer(app))
     await client.start_server()
+    return client
+
+
+@pytest.fixture
+async def files(tmp_path: Path):
+    project(tmp_path)
+    client = await served(tmp_path / ".html-mcp-web.yaml")
     yield client, tmp_path
     await client.close()
 
@@ -53,14 +64,18 @@ async def listing(client) -> dict:
     return await response.json()
 
 
-async def test_the_panel_lists_the_watched_files_and_pdfs_and_marks_the_files_the_source_opens(files) -> None:
+async def test_the_panel_lists_the_watched_files_pictures_and_pdfs_and_marks_the_artifacts_files(files) -> None:
+    """The pages the watch patterns name, and pictures and PDFs whatever they name, are listed.
+    An artifact's files are marked as the page's to open: its edit file in the Source, and the
+    file a template builds in the Preview."""
     client, root = files
     (root / ".html-mcp-web" / "kept.html").write_text(DECK, encoding="utf-8")
     data = await listing(client)
     entries = {entry["path"]: entry for entry in data["entries"]}
     assert set(entries) == {"notes", "notes/page.html", "references", "references/survey.pdf", "talk",
                             "talk/content.html", "talk/figures", "talk/figures/plot.png", "talk/slides.html"}
-    assert [path for path, entry in entries.items() if entry.get("source")] == ["notes/page.html", "talk/content.html"]
+    assert [path for path, entry in entries.items() if entry.get("source")] == [
+        "notes/page.html", "talk/content.html", "talk/slides.html"]
     assert data["trash"] == ".html-mcp-web/trash" and data["rename_off"] is None
 
 
@@ -132,3 +147,18 @@ async def test_the_page_answers_only_its_own_pages_at_localhost(files) -> None:
     response = await client.post("/files/delete", json={"path": "talk/figures/plot.png"},
                                  headers={"Origin": f"http://127.0.0.1:{port}"})
     assert response.status == 200 and not (root / "talk" / "figures" / "plot.png").exists()
+
+
+async def test_a_project_opened_through_a_link_keeps_its_named_files(tmp_path: Path) -> None:
+    """A project reached through a link to its folder names its files as the configuration
+    writes them, so they keep their names and places there too."""
+    project(tmp_path / "real")
+    _symlink(tmp_path / "linked", tmp_path / "real", target_is_directory=True)
+    client = await served(tmp_path / "linked" / ".html-mcp-web.yaml")
+    try:
+        response = await client.post("/files/delete", json={"path": "talk/content.html"})
+        assert response.status == 409
+        entries = {entry["path"]: entry for entry in (await listing(client))["entries"]}
+        assert entries["talk/content.html"]["source"] is True
+    finally:
+        await client.close()

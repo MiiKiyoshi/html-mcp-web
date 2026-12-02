@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -21,7 +22,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlencode
 
@@ -79,9 +80,9 @@ logger = logging.getLogger(__name__)
 
 PRINT_PAGE_SIZES = {"slides": "13.333in 7.5in", "report": "A4 portrait"}
 NO_CACHE = {"Cache-Control": "no-cache"}
-# What the file panel lists beside the files the watch patterns name: PDFs, which a reader opens
-# there, though the page does not reload when one changes.
-PANEL_ALSO = ("*.pdf",)
+# What the file panel lists beside the files the watch patterns name: the pictures and PDFs a
+# reader opens there, whatever the page reloads for.
+PANEL_ALSO = ("*.pdf", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg", "*.webp")
 # A thread's status is the reviewer's to set, from the page, once the reply and the edit
 # have been read: an agent that closed its own work hid the reasoning it is judged by,
 # and a rule that only the instructions carried was read by some sessions and not others.
@@ -353,6 +354,15 @@ def static_file(static_dir: Path, name: str) -> web.FileResponse:
     if not target.is_relative_to(static_dir.resolve()) or not target.is_file():
         raise web.HTTPNotFound()
     return web.FileResponse(target, headers=NO_CACHE)
+
+
+@functools.lru_cache(maxsize=8)
+def name_matcher(patterns: tuple[str, ...]) -> Callable[[str], bool]:
+    """Whether a path in the project, or its name, matches one of *patterns*, as fnmatch tells
+    it for each pattern, in one pass: the file panel asks it of every file in the project."""
+    compiled = re.compile("|".join(fnmatch.translate(os.path.normcase(pattern)) for pattern in patterns))
+    return lambda path: bool(compiled.match(os.path.normcase(path.rsplit("/", 1)[-1]))
+                             or compiled.match(os.path.normcase(path)))
 
 
 def project_file(project_dir: Path, path: str) -> web.FileResponse:
@@ -1013,35 +1023,19 @@ class HtmlReviewServer:
 
     # ----- the file panel's rules (shared/files_panel.py) -----
 
-    def in_project(self, path: Path) -> str | None:
-        """*path*, an artifact's file as the configuration names it, as a path in the project,
-        or None when it lies outside."""
-        try:
-            return Path(os.path.normpath(path)).relative_to(self.project_dir).as_posix()
-        except ValueError:
-            return None
-
     def panel_lists(self, path: str) -> bool:
         """Whether the file panel lists *path*: a file the watch patterns name, as the page
         reloads for, or one of PANEL_ALSO."""
-        name = PurePosixPath(path).name
-        return any(fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(path, pattern)
-                   for pattern in [*self.config.watch, *PANEL_ALSO])
-
-    def edit_files(self) -> set[str]:
-        """The files the Source opens, one for each artifact: its content file, or its main file
-        when it has none."""
-        files = {self.in_project(runtime.content_file or runtime.main_file) for runtime in self.artifacts.values()}
-        return {path for path in files if path is not None}
+        return name_matcher((*self.config.watch, *PANEL_ALSO))(path)
 
     def named_files(self) -> dict[str, str]:
-        """The files the configuration names, each with what it is to its artifact."""
+        """The files the configuration names, each as a path in the project, which its check
+        keeps them in, with what it is to its artifact."""
         named: dict[str, str] = {}
-        for alias, runtime in self.artifacts.items():
-            if (main := self.in_project(runtime.main_file)) is not None:
-                named[main] = f"the file the artifact {alias} shows"
-            if runtime.content_file is not None and (content := self.in_project(runtime.content_file)) is not None:
-                named[content] = f"the content the artifact {alias} is built from"
+        for alias, artifact in self.config.artifacts.items():
+            named[posixpath.normpath(artifact.main)] = f"the file the artifact {alias} shows"
+            if artifact.content is not None:
+                named[posixpath.normpath(artifact.content)] = f"the content the artifact {alias} is built from"
         return named
 
     def named_stay(self, moves: dict[str, str]) -> Callable[[], Awaitable[None]]:
@@ -1947,7 +1941,7 @@ class HtmlReviewServer:
         self.review.add_routes(app)
         self.update.add_routes(app)
         FilesPanel(self.project_dir, self.broadcast, noun="project", trash=Path(".html-mcp-web") / "trash",
-                   listed=self.panel_lists, source=lambda path: path in self.edit_files(),
+                   listed=self.panel_lists, source=lambda path: path in self.named_files(),
                    named=self.named_files, rename_off=lambda: None, named_moving=self.named_stay).add_routes(app)
         app.router.add_get("/ws", self.websocket)
         app.on_startup.append(self.start_watcher)

@@ -230,15 +230,15 @@ const update = createUpdate({
   how: "https://github.com/MiiKiyoshi/html-mcp-web/blob/main/INSTALL.md",
 });
 
-// The project's files on the left. An artifact's edit file opens in the Source with its artifact,
-// and an image or a PDF shows over the page. The server keeps the files the configuration names
-// where they are, an edit file and the folders holding it included, so the panel never takes a
-// file the editor holds edits to.
+// The project's files on the left. An artifact's files open with their artifact, its edit file in
+// the Source and the file built from a template in the Preview, and an image or a PDF shows over
+// the page. The server keeps the files the configuration names where they are, an edit file and
+// the folders holding it included, so the panel never takes a file the editor holds edits to.
 const files = createFiles({
   prefix: PREFIX,
   noun: "project",
   example: "notes.html",
-  openSource: openEditFile,
+  openSource: openArtifactFile,
   refreshSources: async () => {},
   unsaved: () => null,
   letGo: () => {},
@@ -349,15 +349,18 @@ async function selectArtifact(alias) {
   deck.showOrLoad();
 }
 
-// The artifact whose edit file is *path*, a path in the project, shown with that file in the Source,
-// beside the Preview when Split shows: whether it is, which it is not when the reader keeps the
-// unsaved edits of the artifact shown.
-async function openEditFile(path) {
-  const alias = project.editedIn(path);
+// The artifact one of whose files is *path*, a path in the project, shown: with its edit file in
+// the Source, beside the Preview when Split shows, or with the file a template built from it in
+// the Preview. It answers whether it is, which it is not when the reader keeps the unsaved edits
+// of the artifact shown.
+async function openArtifactFile(path) {
+  const edited = project.editedIn(path);
+  const alias = edited ?? project.shownIn(path);
   if (alias === undefined) return false;
   await selectArtifact(alias);
   if (project.alias() !== alias) return false;
-  if (workspace.view() === "preview") await workspace.show("source");
+  if (edited !== undefined && workspace.view() === "preview") await workspace.show("source");
+  if (edited === undefined && workspace.view() === "source") await workspace.show("preview");
   return true;
 }
 
