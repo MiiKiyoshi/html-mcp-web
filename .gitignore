@@ -14,3 +14,6 @@ htmlcov/
 examples/neutral-slides/.html-mcp-web/
 examples/neutral-report/.html-mcp-web/
 examples/.html-mcp-web/
+
+# Scripts that make the README pictures, kept out of the repository
+private/

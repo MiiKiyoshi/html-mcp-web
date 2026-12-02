@@ -182,7 +182,7 @@ a project whose review page is open in another session.
 
 ## On a tablet or phone
 
-![The review page on a tablet and a phone, zoomed into a slide: the commented phrase above, its thread below.](docs/mobile.png)
+![The review page on a tablet and a phone: the commented phrase on its slide above, its thread below.](docs/mobile.png)
 
 Use the port number in the review page address, the `port` in `.html-mcp-web.yaml`. Forward
 that port over SSH from Termux on Android or iSH on iOS, then open the same address in the
