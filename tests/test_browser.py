@@ -1965,9 +1965,10 @@ def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
 
 
 @needs_browser
-def test_the_top_bar_starts_with_the_file_and_every_tab_keeps_its_words_in_the_middle(tmp_path: Path) -> None:
-    """The top bar starts with the artifact's file, with no name of the tool and no line before
-    it. The view tabs, the artifacts' tabs, the sidebar's tabs and Help's tabs each have as much
+def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its_words_in_the_middle(
+        tmp_path: Path) -> None:
+    """The top bar starts with the folder button and the artifact's file, with no name of the tool
+    and no line between them. The view tabs, the artifacts' tabs, the sidebar's tabs and Help's tabs each have as much
     room above their words as below them, the line under the tab shown included."""
     for name, html in (("slides", slides_html()), ("report", report_html())):
         (tmp_path / name).mkdir()
@@ -1992,9 +1993,9 @@ def test_the_top_bar_starts_with_the_file_and_every_tab_keeps_its_words_in_the_m
             'return document.querySelector("#artifact-status")?.textContent === "ready"'),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script('return document.querySelector(".topbar h1")') is None
-        assert browser.execute_script('return document.querySelector(".topbar").firstElementChild.className') \
-            == "artifact-meta"
-        # Nothing comes before the file, so no line parts it from the bar's edge.
+        assert browser.execute_script('return [...document.querySelector(".topbar").children].slice(0, 2)'
+                                      '.map((child) => child.id || child.className)') == ["files-btn", "artifact-meta"]
+        # No line parts the file from the folder button before it.
         assert browser.execute_script(
             'return getComputedStyle(document.querySelector(".artifact-meta")).borderLeftWidth') == "0px"
         browser.execute_script('document.querySelector("#help-btn").click()')

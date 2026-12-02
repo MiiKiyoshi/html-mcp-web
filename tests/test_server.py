@@ -1869,7 +1869,7 @@ async def test_the_page_is_told_what_is_newer_and_updates_the_install(client, mo
     monkeypatch.setattr(update, "run", updated)
     # Another site's page cannot start one: its POST needs no leave, and carries its origin.
     refused = await test_client.post("/update", headers={"Origin": "https://elsewhere.example"})
-    assert refused.status == 403 and "review page" in (await refused.json())["error"]
+    assert refused.status == 403 and await refused.text() == "html-mcp-web answers only its own pages"
     done = await test_client.post("/update", headers={"Origin": f"http://{test_client.host}:{test_client.port}"})
     assert done.status == 200 and await done.json() == {"on_disk": "0.1.0+abc1234"}
 

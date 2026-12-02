@@ -15,6 +15,7 @@ import { attachPanelGrips } from "./shared/panel-grips.js";
 import { attachEscapeKey } from "./shared/page-keys.js";
 import { attachSidebarToggle } from "./shared/sidebar.js";
 import { createSocket } from "./shared/socket.js";
+import { createFiles } from "./shared/files.js";
 import { fetchJson } from "./page/fetch-json.js";
 import { createProject } from "./page/project.js";
 import { createReloadPlace } from "./page/reload-place.js";
@@ -229,6 +230,24 @@ const update = createUpdate({
   how: "https://github.com/MiiKiyoshi/html-mcp-web/blob/main/INSTALL.md",
 });
 
+// The project's files on the left. An artifact's edit file opens in the Source with its artifact,
+// and an image or a PDF shows over the page. The server keeps the files the configuration names
+// where they are, an edit file and the folders holding it included, so the panel never takes a
+// file the editor holds edits to.
+const files = createFiles({
+  prefix: PREFIX,
+  noun: "project",
+  example: "notes.html",
+  openSource: openEditFile,
+  refreshSources: async () => {},
+  unsaved: () => null,
+  letGo: () => {},
+  resized: () => requestAnimationFrame(() => {
+    source.resize();
+    deckSetup.refit();
+  }),
+});
+
 // The server runs inside the agent's process. While it cannot be reached the bell says no agent
 // listens and the bar says the page is reconnecting.
 const socket = createSocket({
@@ -330,6 +349,18 @@ async function selectArtifact(alias) {
   deck.showOrLoad();
 }
 
+// The artifact whose edit file is *path*, a path in the project, shown with that file in the Source,
+// beside the Preview when Split shows: whether it is, which it is not when the reader keeps the
+// unsaved edits of the artifact shown.
+async function openEditFile(path) {
+  const alias = project.editedIn(path);
+  if (alias === undefined) return false;
+  await selectArtifact(alias);
+  if (project.alias() !== alias) return false;
+  if (workspace.view() === "preview") await workspace.show("source");
+  return true;
+}
+
 async function handleSocketMessage(message) {
   if (message.type === "config_error") {
     $("#artifact-status").textContent = `config error: ${message.error}`;
@@ -347,6 +378,10 @@ async function handleSocketMessage(message) {
       layout.show();
       deck.load(true);
     }
+    return;
+  }
+  if (message.type === "files_changed") {
+    files.refresh().catch((error) => console.error(error));
     return;
   }
   if (message.type === "review_waiters") {
@@ -369,6 +404,8 @@ async function handleSocketMessage(message) {
   }
   if (["artifacts_changed", "config_reloaded"].includes(message.type)) {
     if (!project.adopt(message)) return;
+    // A file saved or added beside an artifact shows in the file panel.
+    files.refresh().catch((error) => console.error(error));
     // An edited configuration can name other agents beside the session listening.
     panel.bell.show({ lanes: message.review.lanes });
     // An artifact shown that the configuration no longer names gives way to the first, with its
@@ -413,6 +450,7 @@ function attachControls() {
   // over the page when the address carries ?trace.
   if (new URLSearchParams(window.location.search).has("trace")) import("./page/trace.js");
   panel.attach();
+  files.attach();
   thumbs.attach();
   search.attachControls();
   scripts.attach();

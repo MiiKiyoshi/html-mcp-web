@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import fnmatch
 import functools
 import hashlib
 import html
@@ -20,7 +21,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlencode
 
@@ -59,6 +60,8 @@ from . import __version__
 from .pptx_export import export_pptx
 from .shared import shared_file
 from .shared.calls import Calls
+from .shared.files_panel import FilesPanel
+from .shared.own_pages import only_its_own_pages
 from .shared.update import Update
 from .tool import TOOL
 from .space import (
@@ -76,6 +79,9 @@ logger = logging.getLogger(__name__)
 
 PRINT_PAGE_SIZES = {"slides": "13.333in 7.5in", "report": "A4 portrait"}
 NO_CACHE = {"Cache-Control": "no-cache"}
+# What the file panel lists beside the files the watch patterns name: PDFs, which a reader opens
+# there, though the page does not reload when one changes.
+PANEL_ALSO = ("*.pdf",)
 # A thread's status is the reviewer's to set, from the page, once the reply and the edit
 # have been read: an agent that closed its own work hid the reasoning it is judged by,
 # and a rule that only the instructions carried was read by some sessions and not others.
@@ -1005,6 +1011,46 @@ class HtmlReviewServer:
     async def project_file(self, request: web.Request) -> web.StreamResponse:
         return project_file(self.project_dir, request.match_info["path"])
 
+    # ----- the file panel's rules (shared/files_panel.py) -----
+
+    def in_project(self, path: Path) -> str | None:
+        """*path*, an artifact's file as the configuration names it, as a path in the project,
+        or None when it lies outside."""
+        try:
+            return Path(os.path.normpath(path)).relative_to(self.project_dir).as_posix()
+        except ValueError:
+            return None
+
+    def panel_lists(self, path: str) -> bool:
+        """Whether the file panel lists *path*: a file the watch patterns name, as the page
+        reloads for, or one of PANEL_ALSO."""
+        name = PurePosixPath(path).name
+        return any(fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(path, pattern)
+                   for pattern in [*self.config.watch, *PANEL_ALSO])
+
+    def edit_files(self) -> set[str]:
+        """The files the Source opens, one for each artifact: its content file, or its main file
+        when it has none."""
+        files = {self.in_project(runtime.content_file or runtime.main_file) for runtime in self.artifacts.values()}
+        return {path for path in files if path is not None}
+
+    def named_files(self) -> dict[str, str]:
+        """The files the configuration names, each with what it is to its artifact."""
+        named: dict[str, str] = {}
+        for alias, runtime in self.artifacts.items():
+            if (main := self.in_project(runtime.main_file)) is not None:
+                named[main] = f"the file the artifact {alias} shows"
+            if runtime.content_file is not None and (content := self.in_project(runtime.content_file)) is not None:
+                named[content] = f"the content the artifact {alias} is built from"
+        return named
+
+    def named_stay(self, moves: dict[str, str]) -> Callable[[], Awaitable[None]]:
+        """A file the configuration names keeps its name and place: the file panel's rename or
+        move that takes one elsewhere is refused, and the configuration is edited by hand."""
+        name = next(iter(moves))
+        raise web.HTTPConflict(text=f"{name} is {self.named_files()[name]}, and {DEFAULT_CONFIG_NAME} names it "
+                                    "there, so it is not moved or renamed")
+
     def source_file(self, runtime: ArtifactRuntime) -> tuple[Path, str]:
         path = runtime.content_file or runtime.main_file
         try:
@@ -1861,7 +1907,7 @@ class HtmlReviewServer:
         # turned the check off with nothing on screen to say why. The body comes from the
         # page this server itself serves, over the loopback, so the ceiling only has to be
         # out of the way.
-        app = web.Application(client_max_size=64 * 1024 * 1024)
+        app = web.Application(client_max_size=64 * 1024 * 1024, middlewares=[only_its_own_pages("html-mcp-web")])
         app["review_server"] = self
         app.router.add_get("/", self.index)
         app.router.add_get("/static/{name:.*}", self.static)
@@ -1900,6 +1946,9 @@ class HtmlReviewServer:
         app.router.add_delete(f"{base}/comments/{{comment_id}}", self.delete_comment)
         self.review.add_routes(app)
         self.update.add_routes(app)
+        FilesPanel(self.project_dir, self.broadcast, noun="project", trash=Path(".html-mcp-web") / "trash",
+                   listed=self.panel_lists, source=lambda path: path in self.edit_files(),
+                   named=self.named_files, rename_off=lambda: None, named_moving=self.named_stay).add_routes(app)
         app.router.add_get("/ws", self.websocket)
         app.on_startup.append(self.start_watcher)
         app.on_startup.append(self.sweep_check_profiles)

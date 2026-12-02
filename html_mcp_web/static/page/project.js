@@ -8,12 +8,14 @@
 // before the page reloads for other code; the readers project(), the description; alias(), the
 // artifact shown, null before the first description; artifact(), the shown artifact's
 // description as last taken; revision(), the revision of it the page shows; base(), the route of
-// its calls, null before there is one; and url(), the address of the revision shown. Its commands: adopt(description), which answers
-// whether the page goes on with it; read(), which asks the server and shows the artifact a link's
-// ?artifact= names, else the one the reader last chose, else the first, and answers as adopt does;
-// show(alias); choose(alias), shown and kept for next time; take(artifact), the shown artifact's
-// description, with its revision; and checked(record), the shown artifact's description as the
-// layout check answered it, which the project's description keeps too. servedStatic() and
+// its calls, null before there is one; url(), the address of the revision shown; and
+// editedIn(path), the artifact whose edit file is *path*, a path in the project, or undefined.
+// Its commands: adopt(description), which answers whether the page goes on with it; read(), which
+// asks the server and shows the artifact a link's ?artifact= names, else the one the reader last
+// chose, else the first, and answers as adopt does; show(alias); choose(alias), shown and kept for
+// next time; take(artifact), the shown artifact's description, with its revision; and
+// checked(record), the shown artifact's description as the layout check answered it, which the
+// project's description keeps too. servedStatic() and
 // homePath() read what the server stamped into the page: the code it was built with, and the
 // folder a path is shown from as ~.
 
@@ -32,6 +34,16 @@ export function servedStatic() {
 // is shown from ~.
 export function homePath() {
   return document.querySelector('meta[name="html-mcp-home"]')?.content ?? "";
+}
+
+// *path* with its "." and ".." parts taken out, as the server writes a path in the project.
+function plain(path) {
+  const parts = [];
+  for (const part of path.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
 }
 
 export function createProject() {
@@ -85,6 +97,8 @@ export function createProject() {
     revision: () => shownRevision,
     base,
     url: () => `${base()}/artifact?v=${encodeURIComponent(shownRevision)}&shared=1`,
+    editedIn: (path) => Object.keys(described?.artifacts ?? {})
+      .find((alias) => plain(described.artifacts[alias].edit_file) === path),
     adopt,
     read,
     show,

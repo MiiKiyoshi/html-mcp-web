@@ -60,6 +60,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .topbar-actions button, .download-btn { white-space: nowrap; }
 #more-btn, #fullscreen-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
 #more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
+/* The folder button starts the bar, drawn as the buttons at its end are. */
+#files-btn { display: inline-flex; align-items: center; padding: .1rem .55rem; border-radius: 3px; line-height: 1; }
+#files-btn svg { display: block; }
 /* The ⋯ menu offers Settings only on a phone, where the top bar has no room for its button. */
 .more-menu #settings-menu-btn { display: none; }
 .more { position: relative; display: inline-flex; }
@@ -102,6 +105,38 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 
 .layout.sidebar-collapsed { grid-template-columns: minmax(0, 1fr) 0; }
 .layout.sidebar-collapsed #sidebar { display: none; }
+/* The file panel (shared/files.css), when the folder button opens it: on a wide screen in
+   landscape a column of its own at the left, the workspace and the comment panel beside it as
+   they were. Its right edge is dragged to widen or narrow it there (shared/files.js), as the
+   comment panel's left edge is. */
+.files-width-grip { display: none; }
+@media (width > 950px) and (orientation: landscape) {
+  .layout.files-open { grid-template-columns: min(var(--files-width, 240px), 50vw) minmax(0, 1fr)
+    min(var(--html-mcp-sidebar-width, 360px), 70vw); }
+  .layout.files-open.sidebar-collapsed { grid-template-columns: min(var(--files-width, 240px), 50vw) minmax(0, 1fr) 0; }
+  .layout.files-open .files-width-grip {
+    display: block; position: absolute; top: 0; bottom: 0; right: -4px; width: 7px; z-index: 5;
+    cursor: col-resize; touch-action: none;
+  }
+  .files-width-grip:hover, .files-width-grip:focus-visible, .files-width-grip.dragging {
+    background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 5px, transparent 5px);
+  }
+}
+/* Where the workspace stacks its panes (950px, as page/workspace.js reads it) or the comments
+   go under it, the file panel lies over the workspace's left side instead, out of the grid, so
+   the layout keeps its tracks. Choosing a file closes it (shared/files.js). */
+@media (max-width: 950px), (orientation: portrait) {
+  .layout.files-open { position: relative; }
+  .layout.files-open #files-panel {
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: 240px;
+    max-width: 85%;
+    box-shadow: 4px 0 14px rgba(0, 0, 0, 0.18);
+  }
+}
 
 #workspace {
   display: grid;

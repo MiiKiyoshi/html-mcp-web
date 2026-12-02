@@ -10,12 +10,14 @@
   <link rel="stylesheet" href="/static/shared/help.css">
   <link rel="stylesheet" href="/static/shared/update.css">
   <link rel="stylesheet" href="/static/shared/panel-grips.css">
+  <link rel="stylesheet" href="/static/shared/files.css">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/shared/look-early.js" data-prefix="htmlMcp"></script>
 </head>
 <body>
   <div id="app">
     <header class="topbar">
+      <button id="files-btn" type="button" title="Files" aria-label="Files" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
       <div class="artifact-meta" aria-label="Current artifact">
         <span id="main-file" class="main-file">loading</span>
         <span id="artifact-status" class="artifact-status">connecting</span>
@@ -48,6 +50,22 @@
     <!-- The update band goes here, from shared/update.js. -->
 
     <main class="layout view-preview">
+      <!-- The project's folder (shared/files.js), shown by the folder button in the top bar. -->
+      <aside id="files-panel" aria-label="Files">
+        <div class="files-head">
+          <span class="files-icon kind-folder" aria-hidden="true"></span>
+          <b id="files-root">Files</b>
+          <span id="files-count" class="files-count"></span>
+          <button id="files-root-more" class="files-more" type="button" title="New file, new folder, upload" aria-label="Folder menu" aria-haspopup="menu">⋯</button>
+          <input id="files-upload-input" type="file" multiple hidden>
+        </div>
+        <label class="files-search"><span class="files-icon" aria-hidden="true"></span>
+          <input id="files-search" type="search" placeholder="Search file names" aria-label="Search file names"></label>
+        <p id="files-status" class="files-status" role="status" hidden></p>
+        <div id="files-tree" role="tree" aria-label="Project files"></div>
+        <div id="files-width-grip" class="files-width-grip" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-controls="files-panel workspace" aria-label="Resize the file panel width" title="Drag to resize"></div>
+      </aside>
       <div id="workspace">
         <div class="workspace-toolbar">
           <button id="thumbs-btn" type="button" title="Show or hide slide previews"
