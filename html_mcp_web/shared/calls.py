@@ -23,6 +23,15 @@ from aiohttp import web
 from . import plugin_monitor, shared_file
 
 
+def _started(pid: int) -> float | None:
+    """When the process *pid* started, which tells it from a later one given its pid, or None
+    when it has ended."""
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
+
+
 class Lane:
     """The presses for one agent the configuration names: how many were made, how many its
     waiter took, and the model and effort picked at the last, kept across a restart, and the
@@ -91,6 +100,7 @@ class Calls:
         # whose own earlier waiter hears that it is that session listening on.
         self.listener: str | None = None
         self.listener_pid: int | None = None
+        self.listener_started: float | None = None
         self.listener_session: int | None = None
         self.listener_claimed = 0.0
         self.closing = False
@@ -191,6 +201,22 @@ class Calls:
         self.called = asyncio.Event()
         released.set()
 
+    def _takes_presses(self, pid: int) -> bool:
+        """Whether the waiter with this pid, of the listener presses go to, is the one they go
+        to: of two such waiters running, the one started last. Antigravity keeps one MCP
+        process for every conversation its agent opens, so a conversation asked to listen
+        runs its waiter by the listener of the conversation before it, whose waiter runs on."""
+        started = _started(pid)
+        if (pid != self.listener_pid and self.listener_pid is not None
+                and started is not None and self.listener_started is not None
+                and _started(self.listener_pid) == self.listener_started):
+            if started < self.listener_started:
+                return False
+            # The earlier waiter, parked, hears at once that its place is taken.
+            self._wake()
+        self.listener_pid, self.listener_started = pid, started
+        return True
+
     def _listener_alive(self) -> bool:
         if self.listener is None:
             return False
@@ -227,7 +253,7 @@ class Calls:
             raise web.HTTPBadRequest(text="listener is required, and session is a pid") from error
         if "if_free" in request.query and self._listener_alive():
             return web.json_response({"listening": False})
-        self.listener, self.listener_pid = listener, None
+        self.listener, self.listener_pid, self.listener_started = listener, None, None
         self.listener_session = session
         self.listener_claimed = asyncio.get_running_loop().time()
         # A waiter parked for the listener before is released to hear that it is not one.
@@ -255,15 +281,15 @@ class Calls:
         await self.broadcast({"type": "review_waiters", "waiters": self.waiters})
         try:
             while True:
-                if self.listener != listener:
-                    own = (self.listener_session is not None
-                           and plugin_monitor.session_of(pid) == self.listener_session)
+                if self.listener != listener or not self._takes_presses(pid):
+                    own = self.listener == listener or (
+                        self.listener_session is not None
+                        and plugin_monitor.session_of(pid) == self.listener_session)
                     return web.Response(
                         text="[moved] this session listens for Call agent with a newer waiter, so this one ends"
                         if own else "[moved] another session took over listening for Call agent, so "
                         "presses go to that session; call listen() to take them back",
                         headers={"X-Moved": "1"})
-                self.listener_pid = pid
                 if self.calls > self.consumed:
                     break
                 remaining = deadline - loop.time()
