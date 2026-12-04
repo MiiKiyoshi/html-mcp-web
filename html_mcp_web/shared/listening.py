@@ -95,6 +95,17 @@ def _wait_method(tool: Tool, client: str, command: str, lane: str | None) -> str
             f"Stop its process when the {tool.work} is finished or the user asks. "
             "Start another copy only after the previous process has ended."
         )
+    if "antigravity" in name:
+        return (
+            'Run <command> --antigravity "$ANTIGRAVITY_CONVERSATION_ID" with '
+            "run_command(BypassSandbox=true, WaitMsBeforeAsync=1000) so that it keeps running as a "
+            "background task, then end the turn and do not poll or read the task's output. "
+            "The waiter uses agentapi send-message to put each event in this conversation as a "
+            "message, which starts a turn while the conversation is idle. "
+            "Run one waiter at a time. "
+            f"Stop its task when the {tool.work} is finished or the user asks. "
+            "Start another copy only after the previous process has ended."
+        )
     return (
         "Run the command with your shell tool and read its output. If the tool returns a "
         "running session, read the later output with the tool that reads from that session. "

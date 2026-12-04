@@ -938,13 +938,14 @@ def test_listen(tmp_path: Path, monkeypatch, codex) -> None:
         assert "When it expires, leave it stopped" in told["how"]
         # The user opens the page themselves, so the agent is handed the address to give.
         assert f"http://localhost:{binding._shared.port}," in told["how"]
-        for name in ("codex-mcp-client", "other-client"):
+        for name in ("codex-mcp-client", "antigravity-client", "other-client"):
             context.session.client_params.clientInfo.name = name
             selected = answer(mcp.call_tool("listen", {}))
             assert "Monitor" not in selected["how"]
             assert "the user asks" in selected["how"]
             assert ("codex queue" in selected["how"]) == (name == "codex-mcp-client")
             assert ('sandbox_permissions="require_escalated"' in selected["how"]) == (name == "codex-mcp-client")
+            assert ("agentapi send-message" in selected["how"]) == (name == "antigravity-client")
         tool = next(t for t in asyncio.run(mcp.list_tools()) if t.name == "listen")
         assert "ctx" not in tool.inputSchema["properties"]
 
