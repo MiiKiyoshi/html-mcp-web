@@ -4,6 +4,15 @@
    Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies it
    to the others. A copy is never edited by hand. */
 
+/* The page says which colour schemes it has themes for, in its head, and here which one each
+   theme is. A browser that paints light-only pages dark by itself, as a phone set to dark may,
+   then leaves the page as its own theme draws it, and the document it shows as it is. Until the
+   script in the head has put the theme on the page, a dark device gets the dark scheme. */
+:root { color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { color-scheme: dark; }
+}
+
 :root {
   /* The page's own text, in the top bar, the panels and the dialogs, as Settings sizes it. What
      the page shows of the document, its editor among them, keeps sizes of its own, and so do

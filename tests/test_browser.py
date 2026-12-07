@@ -6045,6 +6045,10 @@ def test_a_browser_that_darkens_sites_leaves_the_pages_of_an_artifact_light(tmp_
     browser = None
     try:
         shared.ensure()
+        # Samsung Internet reads the tag in the head alone, and darkens a page whose tag does
+        # not name the dark scheme.
+        sent = urllib.request.urlopen(f"http://127.0.0.1:{port}/artifacts/slides/artifact").read().decode("utf-8")
+        assert '<head><meta name="color-scheme" content="light dark">' in sent
         browser = Darkening()
         # The browser darkens sites only while the system is dark.
         browser.prefer_scheme("dark")
@@ -6055,6 +6059,9 @@ def test_a_browser_that_darkens_sites_leaves_the_pages_of_an_artifact_light(tmp_
             "return [Math.round(box.left + box.width / 2), Math.round(box.bottom - 20)];")
         shot = Image.open(BytesIO(browser.driver.get_screenshot_as_png())).convert("RGB")
         assert min(shot.getpixel((x, y))) > 240, shot.getpixel((x, y))
+        # Naming both schemes in the tag does not turn the page's own words light.
+        assert browser.execute_script("return getComputedStyle(document.querySelector('.page h1')).color") == "rgb(17, 17, 17)"
+        assert browser.execute_script("return getComputedStyle(document.documentElement).colorScheme") == "light only"
     finally:
         if browser is not None:
             browser.quit()

@@ -330,7 +330,12 @@ def artifact_html(main_file: Path, layout: str, static_dir: Path, for_print: boo
         # blocks at all.
         source = strip_script_blocks(source)
     page_size = PRINT_PAGE_SIZES[layout]
+    # The pages are made for light, and artifact.css says so with `color-scheme: only light`,
+    # which keeps a browser's own dark painting off. Samsung Internet does not read that and
+    # paints any page dark that does not name the dark scheme in this tag, so the tag names
+    # both. The style sheet still decides what is drawn: light.
     head_content = (
+        '<meta name="color-scheme" content="light dark">'
         '<base href="/project/">'
         f'<link rel="stylesheet" href="/static/artifact.css?v={artifact_css_version(static_dir)}">'
         f'<style id="html-mcp-page-style">@page {{ size: {page_size}; margin: 0; }}</style>'
