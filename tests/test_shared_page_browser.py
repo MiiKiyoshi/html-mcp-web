@@ -136,3 +136,18 @@ def test_a_finger_on_a_field_keeps_an_iphone_from_zooming_into_it(tmp_path: Path
         browser.execute_script(FINGER, script_args=["touchstart", "#comment-search"], sandbox=None)
         browser.execute_script(FINGER, script_args=["touchstart", "#settings-btn"], sandbox=None)
         wait_until(lambda: browser.execute_script(VIEWPORT) == free)
+
+
+@needs_browser
+def test_the_page_installs_as_an_app_whose_bar_takes_the_ground_of_the_theme(tmp_path: Path) -> None:
+    """The page installs as an app, and the bar takes the ground of the theme shown."""
+    from tests import chrome
+
+    with review_page(tmp_path) as (browser, base):
+        bar = 'return document.querySelector("meta[name=theme-color]").content'
+        assert browser.execute_script(bar) == "#faf8f2"
+        if chrome.KIND != "safari":
+            wait_until(lambda: browser.driver.execute_cdp_cmd("Page.getInstallabilityErrors", {})["installabilityErrors"] == [])
+        browser.execute_script('document.querySelector("#settings-btn").click()')
+        browser.execute_script('document.querySelector("[data-theme-choice=dark]").click()')
+        assert browser.execute_script(bar) == "#4a4944"

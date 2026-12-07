@@ -69,13 +69,16 @@ export function createSettings({ prefix, onTheme = () => {}, onTextSize = () => 
     ...CHOICES.filter(([, , name]) => name !== "cursor" || onCursor !== null).flatMap(choiceGroup));
 
   // Light, dark or warm, as the reader last chose, else, under System, light or dark as the
-  // system is, following it as it changes.
+  // system is, following it as it changes. The browser's bar, and the bar of the page installed
+  // as an app, take the page's ground, on a page that names a theme-color.
   let themeChosen = null;
   const system = matchMedia("(prefers-color-scheme: dark)");
   const applyTheme = (chosen) => {
     themeChosen = THEMES.includes(chosen) ? chosen : null;
     const theme = themeChosen ?? (system.matches ? "dark" : "light");
     document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
     check("theme", themeChosen ?? "system");
     onTheme(theme);
   };
