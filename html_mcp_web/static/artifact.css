@@ -13,6 +13,9 @@ html[data-html-mcp-layout="report"] {
 }
 
 html[data-html-mcp-layout] { background: #faf8f2 !important; }
+/* The pages are made for light alone. A browser set to give every site a dark theme repaints a
+   page that does not say so: a white slide came out near black, its words light. */
+html[data-html-mcp-layout] { color-scheme: only light; }
 /* In the review page's dark theme the ground around the pages darkens; the pages do not. */
 html[data-html-mcp-layout][data-html-mcp-theme="dark"],
 html[data-html-mcp-layout][data-html-mcp-theme="dark"] body { background: #403f3b !important; }

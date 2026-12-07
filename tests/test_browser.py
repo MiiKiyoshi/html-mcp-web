@@ -6006,3 +6006,56 @@ return {served: doc.documentElement.dataset.htmlMcpServed, frames: document.quer
         if browser is not None:
             browser.quit()
         shared.stop()
+
+
+@needs_browser
+@not_in_safari("Safari has no setting that repaints the pages of a site dark")
+def test_a_browser_that_darkens_sites_leaves_the_pages_of_an_artifact_light(tmp_path: Path) -> None:
+    """On a phone set to dark, a browser that gives every site a dark theme repaints a page
+    that does not say which colour scheme it is made for: a white slide came out near black
+    with light words, under its own coloured title bar. The served artifact says it is made
+    for light alone, so its pages stay as they were drawn."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tests.html_chrome import Chrome
+
+    class Darkening(Chrome):
+        def options(self):
+            options = super().options()
+            options.add_argument("--blink-settings=forceDarkModeEnabled=true")
+            return options
+
+    slides = tmp_path / "slides.html"
+    slides.write_text(
+        '<!doctype html>\n<html><head><meta charset="utf-8"><title>Slides</title>'
+        "<style>.page { background: #fff; color: #111; }</style></head><body>"
+        '<main class="pages"><section class="page"><h1>First</h1></section></main></body></html>\n',
+        encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = Darkening()
+        # The browser darkens sites only while the system is dark.
+        browser.prefer_scheme("dark")
+        browser.navigate(f"http://127.0.0.1:{port}/artifacts/slides/artifact")
+        wait_until(lambda: browser.execute_script("return !!document.querySelector('.page h1')"))
+        x, y = browser.execute_script(
+            "const box = document.querySelector('.page').getBoundingClientRect();"
+            "return [Math.round(box.left + box.width / 2), Math.round(box.bottom - 20)];")
+        shot = Image.open(BytesIO(browser.driver.get_screenshot_as_png())).convert("RGB")
+        assert min(shot.getpixel((x, y))) > 240, shot.getpixel((x, y))
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()

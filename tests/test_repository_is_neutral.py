@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # repository, and a machine without it skips the check.
 MARKERS_FILE = Path.home() / ".config" / "html-mcp-web" / "private-markers.txt"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp"}
+# The icons of the page installed as an app: the README's logo at the two sizes a browser asks for.
+APP_ICONS = {Path("html_mcp_web/static/icon-192.png"), Path("html_mcp_web/static/icon-512.png")}
 
 
 def tracked_files() -> list[Path]:
@@ -30,10 +32,11 @@ def test_tracked_files_carry_no_private_identity() -> None:
         # A tracked file removed in the working tree is on its way out.
         if not path.is_file():
             continue
-        # docs/ holds curated, manually reviewed product screenshots for the README; every
-        # other raster image is refused so a private skin's assets cannot slip in.
+        # docs/ holds curated, manually reviewed product screenshots for the README, and the
+        # app's icons are its logo; every other raster image is refused so a private skin's
+        # assets cannot slip in.
         if path.suffix.lower() in IMAGE_SUFFIXES:
-            if Path("docs") not in path.relative_to(ROOT).parents:
+            if Path("docs") not in path.relative_to(ROOT).parents and path.relative_to(ROOT) not in APP_ICONS:
                 hits.append(f"{path.relative_to(ROOT)}: raster image tracked")
             continue
         try:
