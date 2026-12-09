@@ -27,7 +27,9 @@ from .mcp_contract import (
     parse_replies,
     parse_short_time,
     revision_of,
+    row_hands_over,
     short_time,
+    unread,
 )
 
 
@@ -193,7 +195,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             "'MM-DD HH:MM'. With new: read from that minute. In a listing: only threads the "
             "reviewer wrote to in or after it."))] = None,
         status: Literal["open", "resolved", "archived", "all"] = "open",
-        unanswered: Annotated[bool, Field(description="In a listing: only threads where the reviewer wrote to you after your last entry.")] = False,
+        unanswered: Annotated[bool, Field(description="In a listing: only threads with words of the reviewer's that you have not answered.")] = False,
         save: Annotated[bool, Field(description=(
             "With ids: write them as a Markdown draft and return its path. Edit only its "
             "Reply and Edit blocks."))] = False,
@@ -219,6 +221,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 latest = datetime.now(timezone.utc).isoformat()
             if latest != previous:
                 write_cursor(project_dir, artifact, latest)
+            handed = {comment["id"] for comment in fresh}
+            mark_read(project_dir, artifact, {
+                comment["id"]: comment["thread"][-1]["at"] for comment in payload["comments"] if comment["id"] in handed})
             return {
                 "comments": fresh,
                 **({"from": short_time(previous)} if previous is not None else {}),
@@ -229,13 +234,20 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 raise ValueError("ids reads those threads whole; it takes no since, status or unanswered")
             if not ids or len(set(ids)) != len(ids):
                 raise ValueError("ids must be nonempty and unique")
+            project_dir = Path((await client.request_json("GET", "/state"))["project_dir"])
             if save:
-                return await client.request_json("POST", f"{artifact_address(artifact)}/comments/export", {"comment_ids": ids})
+                # Read before the draft is written, so the mark is never past what the draft shows.
+                stored = (await client.request_json("GET", f"{artifact_address(artifact)}/comments"))["comments"]
+                draft = await client.request_json("POST", f"{artifact_address(artifact)}/comments/export", {"comment_ids": ids})
+                mark_read(project_dir, artifact, {
+                    comment["id"]: comment["thread"][-1]["at"] for comment in stored if comment["id"] in ids})
+                return draft
             comments = []
             for comment_id in ids:
                 comment = await client.request_json("GET", f"{artifact_address(artifact)}/comments/{comment_id}")
-                comments.append(agent_comment(comment))
-            return {"artifact": artifact, "comments": comments}
+                comments.append(comment)
+            mark_read(project_dir, artifact, {comment["id"]: comment["thread"][-1]["at"] for comment in comments})
+            return {"artifact": artifact, "comments": [agent_comment(comment) for comment in comments]}
         if save:
             raise ValueError("save needs ids")
         query = "" if status == "all" else f"?status={status}"
@@ -247,6 +259,12 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             comments = [comment for comment in comments if is_after(comment, cutoff)]
         # The newest are what was just written; a cap that kept the oldest would hide them.
         comments.sort(key=last_human_at, reverse=True)
+        # A row that shows all the agent has not been handed of its thread hands it over.
+        project_dir = Path((await client.request_json("GET", "/state"))["project_dir"])
+        marks = read_marks(project_dir, artifact)
+        mark_read(project_dir, artifact, {
+            comment["id"]: comment["thread"][-1]["at"] for comment in comments[:LIST_LIMIT]
+            if row_hands_over(comment, marks[comment["id"]] if comment["id"] in marks else None)})
         return {
             "artifact": artifact,
             "comments": [agent_comment_summary(comment, status == "all") for comment in comments[:LIST_LIMIT]],
@@ -275,7 +293,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             "suggest: [{old, new}], each old found once in guide()'s edit_file, as the file spells it."))] = None,
     ) -> dict[str, Any]:
         """Open a comment, reply, rewrite your own entries, or propose a source change for the
-        reviewer to apply, replacing that thread's proposal. A stale rev is refused."""
+        reviewer to apply, replacing that thread's proposal. A stale rev is refused. A reply
+        answers its thread as far as you have read it, and says when words in it are left
+        unread: those come as new."""
         client = binding.require_client()
         artifact = await alias_of(client, artifact)
         if action == "add":
@@ -308,7 +328,10 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             if (action == "suggest") != (changes is not None):
                 raise ValueError("changes go with suggest, and only with it")
             comment = await client.request_json("GET", f"{artifact_address(artifact)}/comments/{id}")
-            if revision_of(comment["updated"]) != rev:
+            # A rev may come from the agent's own reply, and says then that nothing changed
+            # after it, not that what the reviewer wrote before it was ever handed over.
+            marks = read_marks(Path((await client.request_json("GET", "/state"))["project_dir"]), artifact)
+            if revision_of(comment["updated"]) != rev or unread(comment["thread"], marks[id] if id in marks else None):
                 raise ValueError(f"stale: {id} changed since it was read; read it again")
             body: dict[str, Any] = {"updated": comment["updated"], "text": text}
             if changes is not None:
@@ -344,17 +367,29 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             return {"updated": _revisions(result)}
         updated: list[dict[str, Any]] = []
         notes: list[str] = []
+        # A reply answers its thread as far as it was handed over, so what the reviewer
+        # wrote in it since is still to come.
+        marks = read_marks(Path((await client.request_json("GET", "/state"))["project_dir"]), artifact)
+        left: list[str] = []
         for comment_id, message in parse_replies(text):
             result = await client.request_json("POST", f"{artifact_address(artifact)}/comments/update", {
                 "comment_ids": [comment_id],
                 "message": message,
                 **({"edited_files": edited_files} if edited_files is not None else {}),
+                **({"read_until": {comment_id: marks[comment_id]}} if comment_id in marks else {}),
             })
             updated.extend(_revisions(result))
+            if comment_id in marks:
+                thread = (await client.request_json("GET", f"{artifact_address(artifact)}/comments/{comment_id}"))["thread"]
+                if unread(thread, marks[comment_id]):
+                    left.append(comment_id)
             # Where the quoted text is still in the artifact unchanged after an edit was
             # reported for it: normal for a fix that landed elsewhere, a place to look otherwise.
             if "note" in result:
                 notes.append(result["note"])
+        if left:
+            notes.append(f"unread in {', '.join(left)}: words written after you last read the thread, "
+                         "which this reply does not answer; read them with new or ids")
         return {"updated": updated, **({"notes": notes} if notes else {})}
 
     @mcp.tool(structured_output=False)
@@ -543,6 +578,32 @@ def write_cursor(project_dir: Path, artifact: str, at: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(path.name + ".new")
     staging.write_text(json.dumps(cursors), encoding="utf-8")
+    shared_file.replace(staging, path)
+
+
+def _marks_path(project_dir: Path) -> Path:
+    return project_dir / ".html-mcp-web" / "agent-read.json"
+
+
+def read_marks(project_dir: Path, artifact: str) -> dict[str, str]:
+    """By comment, the stamp of the last entry of its thread when the agent was last
+    handed it: by read_comments(new=True), whole by ids, or in a draft."""
+    path = _marks_path(project_dir)
+    if not path.exists():
+        return {}
+    marks = json.loads(shared_file.read_text(path))
+    return marks[artifact] if artifact in marks else {}
+
+
+def mark_read(project_dir: Path, artifact: str, stamps: dict[str, str]) -> None:
+    if not stamps:
+        return
+    path = _marks_path(project_dir)
+    marks = json.loads(shared_file.read_text(path)) if path.exists() else {}
+    marks[artifact] = {**(marks[artifact] if artifact in marks else {}), **stamps}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(path.name + ".new")
+    staging.write_text(json.dumps(marks), encoding="utf-8")
     shared_file.replace(staging, path)
 
 

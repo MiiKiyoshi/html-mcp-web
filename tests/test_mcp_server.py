@@ -22,7 +22,7 @@ from mcp.client.stdio import stdio_client
 from html_mcp_web import config as config_module
 from html_mcp_web.config import load_config
 from html_mcp_web.mcp_client import CLI, INIT_GUIDE, ProjectBinding
-from html_mcp_web.mcp_contract import agent_comment, agent_comment_summary, revision_of, short_time
+from html_mcp_web.mcp_contract import REQUEST_PREVIEW, agent_comment, agent_comment_summary, revision_of, short_time
 from html_mcp_web.mcp_server import create_server
 from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.server import HtmlReviewServer
@@ -1568,6 +1568,105 @@ def test_a_press_counts_the_threads_new_gives_by_the_rule_unanswered_lists_by(tm
         assert ids(new=True) == [applied[0]]
         assert ids(unanswered=True) == [applied[0], request["id"]]
         assert "no new comments" in server._review_line()
+    finally:
+        binding.stop()
+
+
+def test_what_the_reviewer_writes_between_a_read_and_the_reply_still_reaches_the_agent(tmp_path: Path) -> None:
+    """The reviewer writes again in a thread after the agent has read it and before the
+    agent's reply lands. The reply answers what the agent had been given and says that
+    words are left unread, so the later word still waits: the press counts it,
+    read_comments(new=True) hands it over, and read_comments(unanswered=True) lists its
+    thread until the agent answers it."""
+    config = project(tmp_path)
+    prose(tmp_path)
+    binding = ProjectBinding(tmp_path)
+    try:
+        mcp = create_server(binding)
+        binding.require_client()
+        server = HtmlReviewServer(config)
+        base = f"http://127.0.0.1:{config.port}/artifacts/slides/comments"
+
+        def read(**arguments) -> list[tuple[str, list[str]]]:
+            told = answer(mcp.call_tool("read_comments", {"artifact": "slides", **arguments}))
+            return [(comment["id"], [entry["text"] for entry in comment["entries"]]) for comment in told["comments"]]
+
+        def unanswered() -> list[str]:
+            told = answer(mcp.call_tool("read_comments", {"artifact": "slides", "unanswered": True}))
+            return [comment["id"] for comment in told["comments"]]
+
+        def reply(text: str) -> dict:
+            return answer(mcp.call_tool("write_comments", {"artifact": "slides", "action": "reply", "text": f"{asked['id']}: {text}"}))
+
+        def waits() -> bool:
+            with urllib.request.urlopen(f"{base}/{asked['id']}") as response:
+                return "awaits_agent" in json.loads(response.read())
+
+        def write(rev: str, **arguments) -> dict:
+            return answer(mcp.call_tool("write_comments", {
+                "artifact": "slides", "id": asked["id"], "rev": rev, "text": "Shorter.", **arguments}))
+
+        asked = post_json(base, {"anchor": {"kind": "artifact"}, "text": "Tighten the opening."})
+        assert read(new=True) == [(asked["id"], ["Tighten the opening."])]
+        post_json(f"{base}/{asked['id']}/reply", {"text": "And name the source."})
+        early = reply("Tightened.")
+        rev = early["updated"][0]["rev"]
+        assert early["notes"] == [f"unread in {asked['id']}: words written after you last read the thread, "
+                                  "which this reply does not answer; read them with new or ids"]
+        # The rev a reply gives back says nothing changed since that reply, not that the
+        # agent has read the thread: a proposal made with it would answer words not read.
+        proposal = {"action": "suggest", "changes": [{"old": "Sentence 0 is long", "new": "Sentence 0"}]}
+        for refused in (proposal, {"action": "withdraw"}):
+            with pytest.raises(Exception, match="stale"):
+                write(rev, **refused)
+        seen = (server._review_line(), read(new=True), unanswered())
+        assert "new comments: 1 on 'slides'" in seen[0], seen
+        assert seen[1] == [(asked["id"], ["And name the source."])], seen
+        assert seen[2] == [asked["id"]], seen
+        # Handed over, it is not new again, and it waits until the agent answers it. The
+        # thread is read now, and the same rev proposes and withdraws.
+        assert "no new comments" in server._review_line()
+        assert read(new=True) == [] and unanswered() == [asked["id"]]
+        write(write(rev, **proposal)["rev"], action="withdraw")
+        assert unanswered() == []
+        post_json(f"{base}/{asked['id']}/reply", {"text": "Name it in the caption."})
+        assert read(new=True) == [(asked["id"], ["Name it in the caption."])]
+        assert "notes" not in reply("Named it.")
+        assert read(new=True) == [] and unanswered() == []
+
+        # What the agent read whole, or in a draft, and then answered is not handed to it
+        # again, and what was written after that reading is. Another connection reads
+        # where the thread was handed to from the project.
+        for reading in ({"ids": [asked["id"]]}, {"ids": [asked["id"]], "save": True}):
+            post_json(f"{base}/{asked['id']}/reply", {"text": "One more thing."})
+            answer(mcp.call_tool("read_comments", {"artifact": "slides", **reading}))
+            post_json(f"{base}/{asked['id']}/reply", {"text": "And another."})
+            mcp = create_server(binding)
+            reply("Done.")
+            assert read(new=True) == [(asked["id"], ["And another."])], reading
+            reply("Both done.")
+            assert read(new=True) == [] and unanswered() == [], reading
+
+        # A row of a listing that carries the one request not yet handed over, whole, hands
+        # its thread over, and the reply made from it answers. A row that carries less
+        # does not: of two requests it shows the last, and a long one it shows cut.
+        def listed() -> list[str]:
+            told = answer(mcp.call_tool("read_comments", {"artifact": "slides", "unanswered": True}))
+            return [comment["request"] for comment in told["comments"]]
+
+        post_json(f"{base}/{asked['id']}/reply", {"text": "A short one."})
+        assert listed() == ["A short one."]
+        assert "notes" not in reply("Did it.") and not waits() and read(new=True) == []
+        long = "Rewrite this paragraph so that it " + "says more " * 12 + "at the end."
+        assert len(long) > REQUEST_PREVIEW
+        for written, shown in ((["First of two.", "Second of two."], "Second of two."),
+                               ([long], long[:REQUEST_PREVIEW] + "…")):
+            for text in written:
+                post_json(f"{base}/{asked['id']}/reply", {"text": text})
+            assert listed() == [shown]
+            assert "unread in" in reply("Did that.")["notes"][0] and waits(), written
+            assert read(new=True) == [(asked["id"], written)]
+            assert "notes" not in reply("Did those.") and not waits(), written
     finally:
         binding.stop()
 

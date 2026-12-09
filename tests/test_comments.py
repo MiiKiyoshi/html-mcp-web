@@ -84,6 +84,26 @@ def test_a_version_2_store_is_raised_once_and_its_records_are_marked(tmp_path: P
         assert waiting(replied.thread)[-1].text == words
 
 
+def test_a_reply_answers_its_thread_as_far_as_the_agent_had_been_handed_it(tmp_path: Path) -> None:
+    """A reply that says how far the agent had been handed the thread answers up to
+    there, so the reviewer's word written after that and before the reply still waits.
+    The reply that has it answers it. A reply that says nothing answers what stands
+    before it, and the stamp is kept in the store."""
+    path = tmp_path / "comments.json"
+    store = CommentStore(path)
+    asked = store.add(anchor(), "Ask")
+    more = store.reply(asked.id, "More", "human")
+    early = store.update_many([asked.id], "agent", "Answer", read_until={asked.id: asked.thread[-1].at})[0]
+    assert [entry.text for entry in waiting(early.thread)] == ["More"]
+    assert [entry.text for entry in waiting(CommentStore(path).get(asked.id).thread)] == ["More"]
+    late = store.update_many([asked.id], "agent", "And that", read_until={asked.id: more.thread[-1].at})[0]
+    assert waiting(late.thread) == []
+
+    plain = store.add(anchor(), "Ask")
+    store.reply(plain.id, "More", "human")
+    assert waiting(store.reply(plain.id, "Answer", "agent").thread) == []
+
+
 def test_a_store_removed_while_in_use_starts_empty_again(tmp_path: Path) -> None:
     """A reader who empties the project folder and sets it up again removes the store under a
     running server. Every state it was asked for then failed until it was restarted."""

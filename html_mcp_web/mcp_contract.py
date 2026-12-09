@@ -95,14 +95,18 @@ def agent_comment(comment: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def last_human_at(comment: dict[str, Any]) -> str:
+def _request(comment: dict[str, Any]) -> dict[str, Any]:
+    """The entry a listing's row carries: the last one the reviewer wrote."""
     human_entries = [entry for entry in comment["thread"] if entry["author"] == "human"]
-    return (human_entries[-1] if human_entries else comment["thread"][0])["at"]
+    return human_entries[-1] if human_entries else comment["thread"][0]
+
+
+def last_human_at(comment: dict[str, Any]) -> str:
+    return _request(comment)["at"]
 
 
 def agent_comment_summary(comment: dict[str, Any], with_status: bool) -> dict[str, Any]:
-    human_entries = [entry for entry in comment["thread"] if entry["author"] == "human"]
-    request = human_entries[-1] if human_entries else comment["thread"][0]
+    request = _request(comment)
     anchor = comment["anchor"]
     anchor_summary: dict[str, Any] = {"kind": anchor["kind"]}
     if anchor["kind"] == "page":
@@ -188,7 +192,7 @@ def parse_entry_edits(text: str) -> list[tuple[str, str, str, str]]:
 
 
 def is_unanswered(comment: dict[str, Any]) -> bool:
-    # The server marks a thread whose reviewer wrote to the agent after its last entry.
+    # The server marks a thread holding words of the reviewer's that the agent has not answered.
     return "awaits_agent" in comment
 
 
@@ -199,6 +203,23 @@ def is_after(comment: dict[str, Any], since: datetime) -> bool:
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
     return at >= since
+
+
+def unread(thread: list[dict[str, Any]], mark: str | None) -> list[dict[str, Any]]:
+    """What others wrote in the thread after *mark*, the stamp the agent was last handed
+    it to. With no mark nothing says how far that was, and nothing is called unread."""
+    if mark is None:
+        return []
+    return [entry for entry in thread if entry["author"] != "agent" and _moment(entry["at"]) > _moment(mark)]
+
+
+def row_hands_over(comment: dict[str, Any], mark: str | None) -> bool:
+    """Whether a listing's row shows all of its thread the agent has not been handed: one
+    entry, the request the row carries, and whole. With no mark that is what waits for it."""
+    late = unread(comment["thread"], mark) if mark is not None else [
+        entry.to_dict() for entry in waiting([ThreadEntry.from_dict(entry) for entry in comment["thread"]])]
+    request = _request(comment)
+    return [entry["id"] for entry in late] == [request["id"]] and len(request["text"]) <= REQUEST_PREVIEW
 
 
 def _told(entry: ThreadEntry) -> dict[str, Any]:
@@ -215,8 +236,8 @@ def new_requests(comments: list[dict[str, Any]], edge: datetime | None) -> tuple
     """What the reviewer has written on open threads that the agent has neither been
     handed before nor already taken up, and the stamp of the newest such entry.
 
-    Unread and unanswered, both: edge says what was handed before, and the agent's last
-    entry in a thread says what it has taken up. With no edge the second half alone keeps
+    Unread and unanswered, both: edge says what was handed before, and the agent's
+    entries in a thread say what it has taken up. With no edge the second half alone keeps
     a first call off the whole history. The edge is exact and compared strictly, or the
     entry it names would be handed over on every call. The record of a suggestion the
     reviewer applied or rejected comes once, after an edge.

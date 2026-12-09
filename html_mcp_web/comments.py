@@ -394,6 +394,9 @@ class ThreadEntry:
     # pieces rejected. A record asks the agent nothing, and it stays as written.
     applied: bool = False
     rejected: bool = False
+    # On a reply of the agent's: the stamp of the last entry it had been handed when it
+    # wrote. The reply answers the thread up to there.
+    read_until: str | None = None
 
     @property
     def asks_agent(self) -> bool:
@@ -411,6 +414,8 @@ class ThreadEntry:
             data["applied"] = True
         if self.rejected:
             data["rejected"] = True
+        if self.read_until is not None:
+            data["read_until"] = self.read_until
         return data
 
     @classmethod
@@ -419,15 +424,27 @@ class ThreadEntry:
         return cls(author=data["author"], at=str(data["at"]), text=str(data["text"]), edits=edits,
                    id=str(data["id"]) if "id" in data else _new_entry_id(),
                    updated_at=str(data["updated_at"]) if "updated_at" in data else None,
-                   applied="applied" in data, rejected="rejected" in data)
+                   applied="applied" in data, rejected="rejected" in data,
+                   read_until=str(data["read_until"]) if "read_until" in data else None)
 
 
 def waiting(thread: list[ThreadEntry], after: datetime | None = None) -> list[ThreadEntry]:
-    """The entries of a thread that wait for the agent: the reviewer's words after the
-    agent's last entry. *after* leaves only those written after that moment, and with it
+    """The entries of a thread that wait for the agent: the reviewer's words that none of
+    the agent's entries answers. An entry of the agent's answers what stands before it, or
+    only as far as the agent had been handed the thread when it carries that stamp
+    (read_until), so what the reviewer wrote between the agent's reading and its reply
+    still waits. *after* leaves only those written after that moment, and with it
     the record of a suggestion applied or rejected is among them: it asks nothing, and the
     agent hears once what became of what it proposed."""
-    answered = max((position for position, entry in enumerate(thread) if entry.author == "agent"), default=-1)
+    answered = -1
+    for position, entry in enumerate(thread):
+        if entry.author != "agent":
+            continue
+        if entry.read_until is None:
+            answered = position
+            continue
+        handed = _moment(entry.read_until)
+        answered = max([answered, *(earlier for earlier in range(position) if _moment(thread[earlier].at) <= handed)])
     return [entry for entry in thread[answered + 1:]
             if (entry.asks_agent or (entry.applied or entry.rejected) and after is not None)
             and (after is None or _moment(entry.at) > after)]
@@ -707,12 +724,14 @@ class CommentStore:
         edits: list[str] | None = None,
         expected_updated: dict[str, str] | None = None,
         resolved_at: dict[str, str] | None = None,
+        read_until: dict[str, str] | None = None,
     ) -> list[Comment]:
         # Changing a comment's status may be silent: replies already carry the content, a
         # forced summary duplicates them, and reopening usually says no more than the
         # status itself does. A reply is only its text, so that one still needs some.
         # A comment resolved is stamped now, or at the moment resolved_at gives it by id,
-        # which an undo puts back.
+        # which an undo puts back. A reply of the agent's carries the stamp read_until
+        # gives its comment: how far the agent had been handed that thread.
         texts = text if isinstance(text, dict) else dict.fromkeys(comment_ids, text)
         if any(not value.strip() for value in texts.values()) and status is None:
             raise ValueError("thread text must not be empty")
@@ -736,9 +755,9 @@ class CommentStore:
                 index, comment = by_id[comment_id]
                 text = texts[comment_id]
                 if text.strip() or edits:
-                    comment.thread.append(
-                        ThreadEntry(author=author, at=now, text=text.strip(), edits=list(edits) if edits is not None else [])
-                    )
+                    comment.thread.append(ThreadEntry(
+                        author=author, at=now, text=text.strip(), edits=list(edits) if edits is not None else [],
+                        read_until=read_until[comment_id] if read_until is not None and comment_id in read_until else None))
                 if status is not None:
                     if status != comment.status:
                         given = resolved_at[comment_id] if resolved_at is not None and comment_id in resolved_at else now

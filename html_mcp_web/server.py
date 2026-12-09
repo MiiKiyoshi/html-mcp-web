@@ -93,8 +93,8 @@ STATUSES = ("open", "resolved", "archived")
 
 def comment_json(comment: Comment) -> dict[str, Any]:
     """A comment as the review page and the agent's tools read it: as stored, with stale on
-    one whose source selection is no longer found, and awaits_agent on a thread whose
-    reviewer wrote to the agent after its last entry."""
+    one whose source selection is no longer found, and awaits_agent on a thread holding
+    words of the reviewer's that the agent has not answered."""
     data = comment.to_dict()
     if isinstance(comment.anchor, SourceAnchor) and comment.anchor.stale:
         data["stale"] = True
@@ -1579,16 +1579,22 @@ class HtmlReviewServer:
                 not isinstance(edited_files, list) or not all(isinstance(value, str) for value in edited_files)
             ):
                 raise ValueError("edited_files must be a list of strings")
+            # By comment, the stamp of the last entry the agent had been handed.
+            read_until = data["read_until"] if "read_until" in data else None
+            if read_until is not None and (
+                not isinstance(read_until, dict) or not all(isinstance(value, str) for value in read_until.values())
+            ):
+                raise ValueError("read_until must map comment ids to stamps")
             if replies_file is not None:
                 if not isinstance(replies_file, str) or any(
-                    key in data for key in ("comment_ids", "message", "entry_edits")
+                    key in data for key in ("comment_ids", "message", "entry_edits", "read_until")
                 ):
                     raise ValueError("a draft is given alone")
                 comments = runtime.store.reply_file(replies_file, edits=edited_files)
             elif entry_edits is not None:
                 # Rewrites of the agent's own entries: {comment, entry, updated, text} each,
                 # the updated stamp being the comment's as the agent read it.
-                if any(key in data for key in ("comment_ids", "message")):
+                if any(key in data for key in ("comment_ids", "message", "read_until")):
                     raise ValueError("entry_edits excludes other updates")
                 if not isinstance(entry_edits, list) or not all(
                     isinstance(item, dict) and isinstance(item.get("comment"), str)
@@ -1601,7 +1607,8 @@ class HtmlReviewServer:
                     [(item["comment"], item["entry"], item["text"]) for item in entry_edits],
                     {item["comment"]: item["updated"] for item in entry_edits})
             else:
-                comments = runtime.store.update_many(comment_ids, "agent", message, edits=edited_files)
+                comments = runtime.store.update_many(comment_ids, "agent", message, edits=edited_files,
+                                                     read_until=read_until)
         except KeyError as error:
             raise web.HTTPNotFound(text=str(error)) from error
         except (TypeError, ValueError) as error:
