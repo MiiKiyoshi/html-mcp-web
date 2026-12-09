@@ -178,6 +178,9 @@ export function createSourceEditor({
     if (editor !== null) return;
     if (window.ace === undefined) throw new Error("The source editor did not load");
     window.ace.config.set("basePath", `/static/${servedStatic()}/ace`);
+    // The editor is made with the reader's keys already here.
+    await vim.ready();
+    if (editor !== null) return;
     const made = window.ace.edit("source-editor");
     made.setTheme(theme());
     // Ace restarts its cursor's blinking animation at every move, and Safari redrew the whole
@@ -370,8 +373,9 @@ export function createSourceEditor({
         localStorage.setItem("htmlMcpSourceWrap", wraps() ? "0" : "1");
         applyWrap();
       });
-      $("#source-vim-btn").addEventListener("click", () => {
+      $("#source-vim-btn").addEventListener("click", async () => {
         vim.toggle();
+        await vim.ready();
         vim.apply(editor);
         editor?.focus();
       });

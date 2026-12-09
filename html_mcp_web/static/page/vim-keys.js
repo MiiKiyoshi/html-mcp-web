@@ -5,8 +5,9 @@
 // with Korean, a key outside Insert mode is read by where it sits on the keyboard.
 //
 // createVimKeys takes save(), comment(), showComment() and showInPreview(), what :w, gc, K and gs
-// do once their text is selected. It gives on(), whether Vim keys are on; apply(editor), the
-// editor and the button set to the choice; toggle(); and attachInputMethod(editor).
+// do once their text is selected. It gives on(), whether Vim keys are on; ready(), settled once
+// the reader's choice can be applied; apply(editor), the editor and the button set to it, called
+// after ready(); toggle(); and attachInputMethod(editor).
 
 import { $, COMPOSED, keyByPosition } from "../shared/dom.js";
 
@@ -14,26 +15,47 @@ const KEPT = "htmlMcpVimKeys";
 
 export function createVimKeys({ save, comment, showComment, showInPreview }) {
   let commandsDefined = false;
+  // Vim's code is fetched the first time the reader wants the keys.
+  let fetched = null;
+  let here = false;
 
-  const on = () => localStorage.getItem(KEPT) === "1";
+  const chosen = () => localStorage.getItem(KEPT) === "1";
+  const on = () => chosen() && here;
+
+  // The editor has the reader's keys before it takes one: a j pressed while Vim's code was still
+  // on its way was written into the file. Ace's own loader never answers when the fetch fails,
+  // so the page fetches the code itself. A fetch that fails leaves the ordinary keys, and the
+  // next time the keys are wanted it is tried again.
+  function ready() {
+    if (!chosen() || here) return Promise.resolve();
+    fetched ??= new Promise((done) => {
+      const script = document.createElement("script");
+      script.src = window.ace.config.moduleUrl("ace/keyboard/vim", "keybinding");
+      script.onload = () => { here = true; done(); };
+      script.onerror = () => { fetched = null; script.remove(); done(); };
+      document.head.append(script);
+    });
+    return fetched;
+  }
 
   function apply(editor) {
     const wanted = on();
     $("#source-vim-btn").classList.toggle("active", wanted);
     $("#source-vim-btn").setAttribute("aria-pressed", String(wanted));
-    editor?.setKeyboardHandler(wanted ? "ace/keyboard/vim" : null, () => {
-      // Leaving Vim keys keeps Vim's block cursor, under which a click takes the character before
-      // the one clicked.
-      if (!wanted) {
-        editor.renderer.$blockCursor = false;
-        editor.textInput.getElement().readOnly = false;
-        return;
-      }
-      defineCommands(window.ace.require("ace/keyboard/vim").Vim, editor);
-      holdKeysOutsideInsert(editor);
-      syncYanksToClipboard(editor);
-      keepInputAtCursor(editor);
-    });
+    if (!editor) return;
+    const vim = wanted ? window.ace.require("ace/keyboard/vim") : null;
+    editor.setKeyboardHandler(wanted ? vim.handler : null);
+    // Leaving Vim keys keeps Vim's block cursor, under which a click takes the character before
+    // the one clicked.
+    if (!wanted) {
+      editor.renderer.$blockCursor = false;
+      editor.textInput.getElement().readOnly = false;
+      return;
+    }
+    defineCommands(vim.Vim, editor);
+    holdKeysOutsideInsert(editor);
+    syncYanksToClipboard(editor);
+    keepInputAtCursor(editor);
   }
 
   // gc comments on what a motion or the visual selection covers, as Vim's operators do: gcc the
@@ -118,6 +140,7 @@ export function createVimKeys({ save, comment, showComment, showInPreview }) {
 
   return {
     on,
+    ready,
     apply,
     toggle() {
       localStorage.setItem(KEPT, on() ? "0" : "1");

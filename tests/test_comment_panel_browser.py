@@ -1015,11 +1015,13 @@ def test_the_slides_and_their_previews_keep_their_keys(tmp_path: Path) -> None:
         page = lambda: script('return document.querySelector("#presentation-page").textContent')
         wait_until(lambda: page() == "1 / 4")
         # The keys on the page itself, as after a press of the show's own buttons. The show gives
-        # the artifact the keys a frame after it starts, which is let pass first.
+        # the artifact the keys again at the artifact's next animation frame, which is let pass
+        # first: a frame asked of the artifact now comes after the one the show asked for.
         wait_until(lambda: script('return document.activeElement.id') == "artifact-frame")
-        script(FITTED)
+        script(f'return new Promise((done) => {frame}.contentWindow.requestAnimationFrame(() => done(true)))')
         script("document.activeElement.blur()")
-        assert script("return document.activeElement === document.body") is True
+        assert script("return document.activeElement === document.body") is True, \
+            script("return document.activeElement.outerHTML.slice(0, 80)")
         for key, then in ((" ", "2 / 4"), (DOWN, "3 / 4"), ("n", "4 / 4"), ("j", "4 / 4"), (HOME, "1 / 4"),
                           (END, "4 / 4"), ("?", "4 / 4")):
             press(browser, key)
@@ -1193,6 +1195,94 @@ def test_the_search_example_in_help_finds_what_help_says(tmp_path: Path) -> None
         wait_until(lambda: "other" in [names[cid] for cid in listed(browser)])
 
 
+# Vim's code as a slow or a broken connection brings it. "late" holds its fetch until the call
+# window.vimCode() lets it go, and "lost" fails the next fetch. window.vimCode is null until then.
+VIM_CODE = '''
+  window.vimCode = null;
+  let lost = arguments[0] === "lost";
+  for (const put of ["append", "appendChild"]) {
+    const really = document.head[put].bind(document.head);
+    document.head[put] = (node) => {
+      if (!String(node.src || "").includes("keybinding-vim")) return really(node);
+      if (lost) {
+        lost = false;
+        node.src = "/static/lost.js";
+        window.vimCode = "lost";
+      } else if (arguments[0] === "late") {
+        window.vimCode = () => really(node);
+        return node;
+      }
+      return really(node);
+    };
+  }
+'''
+
+
+@needs_browser
+def test_the_editor_has_its_vim_keys_before_it_takes_a_key(tmp_path: Path) -> None:
+    """With Vim keys chosen the Source editor opens with them, however late their code comes: a j
+    pressed in it moves the cursor and is not written into the file. The Vim button shows the
+    keys on once the editor has them. When the code does not come, Source opens with the
+    ordinary keys, and the button fetches it again."""
+    deck = ('<!doctype html><html><head><meta charset="utf-8"><title>Slides</title></head><body><main class="pages">\n'
+            + "".join(f'<section class="page"><p>Line {n}</p></section>\n' for n in range(1, 61))
+            + '</main></body></html>\n')
+    with review_page(tmp_path, deck=deck, height=900) as (browser, base):
+        script = lambda code, *given: browser.execute_script(code, script_args=given, sandbox=None)
+        editor = 'const editor = (window.wrappedJSObject || window).ace.edit("source-editor");'
+        made = lambda: script('return document.querySelector("#source-editor").classList.contains("ace_editor")')
+        filled = lambda: made() and script(f'{editor} return editor.getValue().includes("Line 60")')
+        # Whether the button shows the keys on, and whether the editor has them.
+        keys = lambda: script(f'{editor} return [document.querySelector("#source-vim-btn").getAttribute("aria-pressed"),'
+                              ' Boolean(editor.$vimModeHandler)];')
+
+        def reload(chosen: str) -> None:
+            """The page loaded again on its Preview, with Vim keys chosen or not."""
+            script('document.querySelector("[data-view=preview]").click();'
+                   ' localStorage.setItem("htmlMcpVimKeys", arguments[0])', chosen)
+            browser.refresh()
+            wait_until(lambda: script('return document.querySelector("#comment-filter").options.length > 1'
+                                      ' && document.querySelector(".artifact-tab.active") !== null'))
+
+        # The code does not come: Source opens with the ordinary keys, and the button says so.
+        reload("1")
+        script(VIM_CODE, "lost")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(filled)
+        assert script("return window.vimCode") == "lost"
+        assert keys() == ["false", False]
+        # A press of the button fetches it again.
+        script('document.querySelector("#source-vim-btn").click()')
+        wait_until(lambda: keys() == ["true", True])
+
+        # The code comes late: there is no editor to type in until it is here.
+        reload("1")
+        script(VIM_CODE, "late")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(lambda: script("return typeof window.vimCode") == "function")
+        assert made() is False
+        script("window.vimCode()")
+        wait_until(filled)
+        assert keys() == ["true", True]
+        text = script(f"{editor} return editor.getValue();")
+        script(f"{editor} editor.focus();")
+        press(browser, *["j"] * 20)
+        wait_until(lambda: script(f"{editor} return editor.getCursorPosition().row;") == 20)
+        assert script(f"{editor} return editor.getValue();") == text
+
+        # Turned on in an open editor, the button shows the keys on when the editor has them.
+        reload("0")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(filled)
+        script(VIM_CODE, "late")
+        script('document.querySelector("#source-vim-btn").click()')
+        wait_until(lambda: script("return typeof window.vimCode") == "function")
+        assert keys() == ["false", False]
+        script("window.vimCode()")
+        wait_until(lambda: keys() == ["true", True])
+        assert script('return localStorage.getItem("htmlMcpVimKeys")') == "1"
+
+
 @needs_browser
 def test_the_editor_holds_the_cursor_line_where_settings_says(tmp_path: Path) -> None:
     """Settings can hold the source editor's cursor line a third or half of the way down, as the
@@ -1238,8 +1328,10 @@ def test_the_editor_holds_the_cursor_line_where_settings_says(tmp_path: Path) ->
                     'const at = document.activeElement;'
                     ' return [document.body.dataset.sameLoad === "yes" ? "the page is as it was loaded" : "the page loaded again",'
                     ' at ? `${at.tagName.toLowerCase()}${at.id ? "#" + at.id : ""}${at.className ? "." + at.className : ""}` : "nothing"]')
+                begins = script(f"{editor} return editor.session.getLine(0).slice(0, 40);")
                 raise AssertionError(f"{failure}; the cursor's row, its screen line and the line a third down "
-                                     f"are {script(place)}; {load}, and the focus is on {focus}") from None
+                                     f"are {script(place)}; {load}, the focus is on {focus}, and the file "
+                                     f"begins {begins!r}") from None
         script(f"{editor} editor.focus();")
         press(browser, *["j"] * 40)
         hold(40)
