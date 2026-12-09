@@ -2016,11 +2016,11 @@ def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its
 
 @needs_browser
 def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp_path: Path) -> None:
-    """With five artifacts the top bar is one row at every width and every text size, as high as
-    on a wide screen, and on a phone as high as a phone's bar: it fits its width, the page does
-    not scroll sideways, the buttons at its end stay, and the artifacts' tabs keep the room of a
-    tab and scroll sideways to the rest. A bar with too little room even so takes its steps in
-    their order, and a wide screen takes none."""
+    """With five artifacts the top bar is one row at every width and every text size, no part of
+    it under another: it fits its width, the page does not scroll sideways, the buttons at its
+    end stay, and the artifacts' tabs keep the room of a tab and scroll sideways to the rest. A
+    bar with too little room even so takes its steps in their order, and a wide screen takes
+    none."""
     names = ["weekly-progress-slides", "report", "method-overview", "results", "appendix"]
     for name in names:
         (tmp_path / name).mkdir()
@@ -2049,8 +2049,11 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
           const bar = document.querySelector(".topbar");
           const tabs = document.querySelector("#artifact-tabs");
           const shown = (selector) => bar.querySelector(selector).getBoundingClientRect().width > 0;
+          // One row: each part starts above where every other ends. How high the row is depends
+          // on the system, whose scrollbar under the tabs can take room of its own.
+          const parts = [...bar.children].map((part) => part.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
           return {fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth,
-                  height: bar.getBoundingClientRect().height,
+                  row: Math.max(...parts.map((box) => box.top)) < Math.min(...parts.map((box) => box.bottom)),
                   steps: [...bar.classList].filter((name) => name !== "topbar"),
                   kept: ["#files-btn", "#fullscreen-btn", "#more-btn", "#sidebar-toggle-btn"].every(shown),
                   tabs: tabs.clientWidth, reach: tabs.scrollWidth};
@@ -2060,17 +2063,13 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
         assert len(sizes) >= 5
         for size in sizes:
             script(f'document.querySelector(\'[data-text-choice="{size}"]\').click()')
-            # A wide screen's bar, and a phone's, which has a form of its own.
-            for widest, widths in ((1500, (1100, 950, 705, 561)), (560, (480, 360))):
-                browser.set_window_rect(width=widest, height=900)
-                row = script(bar)
-                assert row["fits"] and row["kept"], (widest, size, row)
-                for width in widths:
-                    browser.set_window_rect(width=width, height=900)
-                    now = script(bar)
-                    assert now["fits"] and now["kept"] and abs(now["height"] - row["height"]) < 1, (width, size, now)
-                    assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
-                    assert now["steps"] == order[:len(now["steps"])], (width, size, now)
+            # From a wide screen's bar down to a phone's, which has a form of its own.
+            for width in (1500, 1100, 950, 705, 561, 560, 480, 360):
+                browser.set_window_rect(width=width, height=900)
+                now = script(bar)
+                assert now["fits"] and now["kept"] and now["row"], (width, size, now)
+                assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
+                assert now["steps"] == order[:len(now["steps"])], (width, size, now)
         # The tabs past the row's end are reached by scrolling it sideways.
         assert now["reach"] > now["tabs"]
         steps = now["steps"]
