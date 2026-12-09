@@ -1233,8 +1233,13 @@ def test_the_editor_holds_the_cursor_line_where_settings_says(tmp_path: Path) ->
             try:
                 wait_until(lambda: held(row))
             except AssertionError as failure:
+                # Keys that did not reach the editor went to what had the focus, or to a page loaded again.
+                load, focus = script(
+                    'const at = document.activeElement;'
+                    ' return [document.body.dataset.sameLoad === "yes" ? "the page is as it was loaded" : "the page loaded again",'
+                    ' at ? `${at.tagName.toLowerCase()}${at.id ? "#" + at.id : ""}${at.className ? "." + at.className : ""}` : "nothing"]')
                 raise AssertionError(f"{failure}; the cursor's row, its screen line and the line a third down "
-                                     f"are {script(place)}") from None
+                                     f"are {script(place)}; {load}, and the focus is on {focus}") from None
         script(f"{editor} editor.focus();")
         press(browser, *["j"] * 40)
         hold(40)
