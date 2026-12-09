@@ -40,6 +40,7 @@ import { createPanelRoom } from "./page/panel-room.js";
 import { anchorLabel, commentQuote, composeAnchorText } from "./page/comment-places.js";
 import { attachExport } from "./page/export.js";
 import { attachMenu } from "./page/menu.js";
+import { attachTopBar } from "./page/top-bar.js";
 import { attachFrameTheme, markFrameThemes } from "./page/frame-theme.js";
 
 // What the browser keeps this page's shared choices under, named once, in index.html.
@@ -444,6 +445,7 @@ function attachControls() {
   area.attach();
   attachEscapeKey({ own: "#source-editor" });
   attachMenu({ openSettings: () => settings.open() });
+  attachTopBar();
   attachFrameTheme();
   $("#artifact-comment-btn").addEventListener("click", () => commentOn({ kind: "artifact" }));
   attachExport({ base: project.base });

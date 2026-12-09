@@ -2015,6 +2015,78 @@ def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its
 
 
 @needs_browser
+def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp_path: Path) -> None:
+    """With five artifacts the top bar is one row at every width and every text size, as high as
+    on a wide screen, and on a phone as high as a phone's bar: it fits its width, the page does
+    not scroll sideways, the buttons at its end stay, and the artifacts' tabs keep the room of a
+    tab and scroll sideways to the rest. A bar with too little room even so takes its steps in
+    their order, and a wide screen takes none."""
+    names = ["weekly-progress-slides", "report", "method-overview", "results", "appendix"]
+    for name in names:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.html").write_text(report_html(), encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {name: {"layout": "report", "main": f"{name}/{name}.html"} for name in names},
+        "watch": ["**/*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1500, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        wait_until(lambda: script('return document.querySelectorAll(".artifact-tab").length') == len(names))
+        bar = '''return (async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const bar = document.querySelector(".topbar");
+          const tabs = document.querySelector("#artifact-tabs");
+          const shown = (selector) => bar.querySelector(selector).getBoundingClientRect().width > 0;
+          return {fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+                  height: bar.getBoundingClientRect().height,
+                  steps: [...bar.classList].filter((name) => name !== "topbar"),
+                  kept: ["#files-btn", "#fullscreen-btn", "#more-btn", "#sidebar-toggle-btn"].every(shown),
+                  tabs: tabs.clientWidth, reach: tabs.scrollWidth};
+        })();'''
+        order = ["no-meta", "icons", "tight", "tabs-cut"]
+        sizes = script('return [...document.querySelectorAll("[data-text-choice]")].map((button) => button.dataset.textChoice)')
+        assert len(sizes) >= 5
+        for size in sizes:
+            script(f'document.querySelector(\'[data-text-choice="{size}"]\').click()')
+            # A wide screen's bar, and a phone's, which has a form of its own.
+            for widest, widths in ((1500, (1100, 950, 705, 561)), (560, (480, 360))):
+                browser.set_window_rect(width=widest, height=900)
+                row = script(bar)
+                assert row["fits"] and row["kept"], (widest, size, row)
+                for width in widths:
+                    browser.set_window_rect(width=width, height=900)
+                    now = script(bar)
+                    assert now["fits"] and now["kept"] and abs(now["height"] - row["height"]) < 1, (width, size, now)
+                    assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
+                    assert now["steps"] == order[:len(now["steps"])], (width, size, now)
+        # The tabs past the row's end are reached by scrolling it sideways.
+        assert now["reach"] > now["tabs"]
+        steps = now["steps"]
+        script('document.querySelector(\'[data-text-choice="100"]\').click()')
+        browser.set_window_rect(width=1500, height=900)
+        assert script(bar)["steps"] == []
+        # At the largest size a phone's width in a window with a mouse, whose view tabs are in
+        # the bar, takes steps, as many as the fonts of the system need.
+        assert steps and steps == order[:len(steps)]
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_a_narrow_screen_puts_the_comments_under_the_artifact(tmp_path: Path) -> None:
     """Side by side, a phone left the artifact 150px of a 450px screen and pushed the row of
     controls past the right edge, the control that hides the comments among them. A phone is

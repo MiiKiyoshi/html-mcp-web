@@ -24,14 +24,14 @@ button { padding: 7px 11px; cursor: pointer; }
 button:where(:not(#tab-comments *, #compose-dialog *)):hover { border-color: var(--border); background: var(--accent-soft); }
 button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: default; opacity: .6; }
 
+/* One row at every width. Its words stay on one line each, the artifacts' tabs take the room
+   the rest leaves and scroll sideways, and a bar that would still spill over its edge gives way
+   a step at a time (shared/bar-fit.js, with the steps of page/top-bar.js). */
 .topbar {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  /* The row moves to a second line rather than squeezing: on a screen between a phone's and
-     a desktop's, the labels were pressed until each broke across two lines inside its own
-     button. */
-  flex-wrap: wrap;
+  white-space: nowrap;
   gap: 1rem;
   padding: .2rem .8rem;
   border-bottom: 1px solid var(--border);
@@ -46,8 +46,8 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 /* The view tabs sit on the left, as in the LaTeX review page, and the artifacts' tabs on the
    right beside the actions. A tab has a clear border above as thick as the line under the one
    shown, which keeps its words in the middle, as the sidebar's tabs have. */
-.artifact-tabs { display: flex; align-self: stretch; min-width: 0; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
-.artifact-tab { flex: none; white-space: nowrap; min-width: 72px; padding: .1rem .8rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
+.artifact-tabs { display: flex; align-self: stretch; min-width: 72px; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
+.artifact-tab { flex: none; min-width: 72px; padding: .1rem .8rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .artifact-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 .view-tabs { display: flex; align-self: stretch; }
 .topbar .view-tabs { padding-right: .75rem; border-right: 1px solid var(--border); }
@@ -57,7 +57,22 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .artifact-status { align-self: stretch; display: flex; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); color: var(--fg-dim); font-size: var(--text-body); }
 .artifact-status.error { color: var(--err); }
 .topbar-actions { display: flex; flex: 0 0 auto; align-self: stretch; gap: .5rem; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); }
-.topbar-actions button, .download-btn { white-space: nowrap; }
+.download-btn { white-space: nowrap; }
+/* The steps of a bar that would spill over, in the order they are taken. The file and its
+   status go, as they do under 1100px. Settings is in the ⋯ menu. The bar's parts draw closer
+   together. Last the view tabs' names end in an ellipsis. A phone's bar starts with the first
+   three taken. */
+.topbar.no-meta .artifact-meta { display: none; }
+.topbar.icons #settings-btn { display: none; }
+.topbar.icons .more-menu #settings-menu-btn { display: block; }
+.topbar.tight { gap: .4rem; }
+.topbar.tight .view-tabs { padding-right: .4rem; }
+.topbar.tight .artifact-tabs, .topbar.tight .topbar-actions { padding-left: .4rem; }
+.topbar.tight .topbar-actions { gap: .3rem; }
+.topbar.tight .topbar-actions > button, .topbar.tight .more > button { padding: .1rem .35rem; }
+.topbar.tight .view-tab { min-width: 0; padding: .1rem .4rem; }
+.topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
+.topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; }
 #more-btn, #fullscreen-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
 #more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
 /* The folder button starts the bar, drawn as the buttons at its end are. */
@@ -525,9 +540,9 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
      the right beside Saved. */
   #source-font-smaller-btn { margin-left: auto; }
   .source-file { flex: 0 1 auto; }
-  /* One row on a phone: the artifacts' tabs take what the actions leave and scroll
-     sideways. */
-  .topbar { flex-wrap: nowrap; gap: .4rem; padding: .3rem .5rem; }
+  /* A phone's bar from the start, before the script has measured it: the file and its status
+     are gone, Settings is in the ⋯ menu, and the parts draw closer together. */
+  .topbar { gap: .4rem; padding: .3rem .5rem; }
   .artifact-meta { display: none; }
   .artifact-tabs { flex: 1 1 auto; padding-left: 0; border-left: 0; }
   .topbar-actions { gap: .3rem; padding-left: .4rem; }
