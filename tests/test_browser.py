@@ -2017,10 +2017,13 @@ def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its
 @needs_browser
 def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp_path: Path) -> None:
     """With five artifacts the top bar is one row at every width and every text size, no part of
-    it under another: it fits its width, the page does not scroll sideways, the buttons at its
-    end stay, and the artifacts' tabs keep the room of a tab and scroll sideways to the rest. A
-    bar with too little room even so takes its steps in their order, and a wide screen takes
-    none."""
+    it under another, as high as on a wide screen, and on a phone as high as a phone's bar: it
+    fits its width, the page does not scroll sideways, the buttons at its end stay, and the
+    artifacts' tabs keep the room of a tab and scroll sideways to the rest with no scrollbar
+    under them. A bar with too little room even so takes its steps in their order, and a wide
+    screen takes none. The open tab stays in the row as it narrows, from its start when it is
+    wider than the row, a wheel turns the row, and the row stays where it was turned when the
+    page draws its tabs again."""
     names = ["weekly-progress-slides", "report", "method-overview", "results", "appendix"]
     for name in names:
         (tmp_path / name).mkdir()
@@ -2049,11 +2052,13 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
           const bar = document.querySelector(".topbar");
           const tabs = document.querySelector("#artifact-tabs");
           const shown = (selector) => bar.querySelector(selector).getBoundingClientRect().width > 0;
-          // One row: each part starts above where every other ends. How high the row is depends
-          // on the system, whose scrollbar under the tabs can take room of its own.
+          // One row: each part starts above where every other ends, and the tabs have no
+          // scrollbar's room under them, which a system that draws scrollbars would give them.
           const parts = [...bar.children].map((part) => part.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
           return {fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth,
                   row: Math.max(...parts.map((box) => box.top)) < Math.min(...parts.map((box) => box.bottom)),
+                  bare: tabs.offsetHeight - tabs.clientHeight < 1, height: bar.getBoundingClientRect().height,
+                  opens: tabs.querySelector(".active").getBoundingClientRect().left >= tabs.getBoundingClientRect().left - 1,
                   steps: [...bar.classList].filter((name) => name !== "topbar"),
                   kept: ["#files-btn", "#fullscreen-btn", "#more-btn", "#sidebar-toggle-btn"].every(shown),
                   tabs: tabs.clientWidth, reach: tabs.scrollWidth};
@@ -2063,13 +2068,17 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
         assert len(sizes) >= 5
         for size in sizes:
             script(f'document.querySelector(\'[data-text-choice="{size}"]\').click()')
-            # From a wide screen's bar down to a phone's, which has a form of its own.
-            for width in (1500, 1100, 950, 705, 561, 560, 480, 360):
-                browser.set_window_rect(width=width, height=900)
-                now = script(bar)
-                assert now["fits"] and now["kept"] and now["row"], (width, size, now)
-                assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
-                assert now["steps"] == order[:len(now["steps"])], (width, size, now)
+            # A wide screen's bar, and a phone's, which has a form of its own.
+            for widest, widths in ((1500, (1100, 950, 705, 561)), (560, (480, 360))):
+                browser.set_window_rect(width=widest, height=900)
+                high = script(bar)["height"]
+                for width in (widest, *widths):
+                    browser.set_window_rect(width=width, height=900)
+                    now = script(bar)
+                    assert now["fits"] and now["kept"] and now["row"] and now["bare"] and now["opens"], (width, size, now)
+                    assert abs(now["height"] - high) < 1, (width, size, now, high)
+                    assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
+                    assert now["steps"] == order[:len(now["steps"])], (width, size, now)
         # The tabs past the row's end are reached by scrolling it sideways.
         assert now["reach"] > now["tabs"]
         steps = now["steps"]
@@ -2079,6 +2088,32 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
         # At the largest size a phone's width in a window with a mouse, whose view tabs are in
         # the bar, takes steps, as many as the fonts of the system need.
         assert steps and steps == order[:len(steps)]
+        # The last artifact's tab, open, stays in the row as the window narrows.
+        script('[...document.querySelectorAll(".artifact-tab")].at(-1).click()')
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active")?.textContent') == names[-1])
+        browser.set_window_rect(width=705, height=900)
+        wait_until(lambda: script('''
+          const row = document.querySelector("#artifact-tabs").getBoundingClientRect();
+          const open = document.querySelector(".artifact-tab.active").getBoundingClientRect();
+          return open.left >= row.left - 1 && open.right <= row.right + 1;
+        '''))
+        # A wheel that goes up and down turns the row, which shows no scrollbar to drag.
+        turned = script('''
+          const row = document.querySelector("#artifact-tabs");
+          const before = row.scrollLeft;
+          const wheel = new WheelEvent("wheel", {deltaY: -60, bubbles: true, cancelable: true});
+          row.dispatchEvent(wheel);
+          return [before - row.scrollLeft, wheel.defaultPrevented];
+        ''')
+        assert turned == [60, True], turned
+        # The open artifact's file changes, and the page draws its tabs again before it shows the
+        # new page: the row stays.
+        at = script('return document.querySelector("#artifact-tabs").scrollLeft')
+        (tmp_path / names[-1] / f"{names[-1]}.html").write_text(
+            report_html().replace("</main>", '<section class="page"><h1>More</h1></section></main>'), encoding="utf-8")
+        wait_until(lambda: script(
+            'return document.querySelector("#artifact-frame").contentDocument.querySelectorAll("section.page").length') == 4)
+        assert script('return document.querySelector("#artifact-tabs").scrollLeft') == at
     finally:
         if browser is not None:
             browser.quit()

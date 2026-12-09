@@ -46,7 +46,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 /* The view tabs sit on the left, as in the LaTeX review page, and the artifacts' tabs on the
    right beside the actions. A tab has a clear border above as thick as the line under the one
    shown, which keeps its words in the middle, as the sidebar's tabs have. */
-.artifact-tabs { display: flex; align-self: stretch; min-width: 72px; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
+.artifact-tabs { display: flex; align-self: stretch; min-width: 72px; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+/* The row shows no scrollbar, which would make the bar higher where the tabs outnumber it (page/artifact-tabs.js). */
+.artifact-tabs::-webkit-scrollbar { display: none; }
 .artifact-tab { flex: none; min-width: 72px; padding: .1rem .8rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .artifact-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 .view-tabs { display: flex; align-self: stretch; }
