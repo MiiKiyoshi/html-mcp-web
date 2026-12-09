@@ -2106,6 +2106,16 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
           return [before - row.scrollLeft, wheel.defaultPrevented];
         ''')
         assert turned == [60, True], turned
+        # With Ctrl held a wheel is the artifact's zoom, as a trackpad's pinch is: the row leaves
+        # it to the page.
+        zoom = script('''
+          const row = document.querySelector("#artifact-tabs");
+          const before = row.scrollLeft;
+          const wheel = new WheelEvent("wheel", {deltaY: -60, ctrlKey: true, cancelable: true});
+          row.dispatchEvent(wheel);
+          return [before - row.scrollLeft, wheel.defaultPrevented];
+        ''')
+        assert zoom == [0, False], zoom
         # The open artifact's file changes, and the page draws its tabs again before it shows the
         # new page: the row stays.
         at = script('return document.querySelector("#artifact-tabs").scrollLeft')

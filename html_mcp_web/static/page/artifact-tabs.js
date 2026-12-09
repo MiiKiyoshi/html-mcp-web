@@ -32,9 +32,11 @@ export function createArtifactTabs({ project, select }) {
   // The row narrows and widens with the window.
   new ResizeObserver(showOpen).observe(tabs);
   // A wheel that goes up and down turns the row sideways. One that goes sideways, as two fingers
-  // on a trackpad or a wheel with Shift held, turns it already.
+  // on a trackpad or a wheel with Shift held, turns it already, and one with Ctrl or Cmd held, as
+  // a trackpad's pinch is, zooms the artifact (zoom.js).
   tabs.addEventListener("wheel", (event) => {
-    if (event.deltaX !== 0 || event.shiftKey || tabs.scrollWidth <= tabs.clientWidth) return;
+    if (event.deltaX !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    if (tabs.scrollWidth <= tabs.clientWidth) return;
     tabs.scrollLeft += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 16 : event.deltaY;
     event.preventDefault();
   }, { passive: false });
