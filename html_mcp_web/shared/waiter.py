@@ -6,8 +6,9 @@ which waits in a lane of its own, names no listener, and ends after the first pr
 The server keeps the press count and what was taken up, so the waiter carries no state: a
 press made before it started answers it at once, and a line
 is acknowledged only after it is printed, so a press is offered until a waiter says it
-landed. A server that goes away is waited for: one [gone] line, then [back] when it answers
-again. Presses go to one waiter: when a newer one takes over, one [moved] line ends this one.
+landed. A server that goes away is waited for: one [gone] line once it has not answered for
+GONE_AFTER seconds, then [back] when it answers again. A server that starts again, as after an
+update, is back within that time, and its waiter says nothing. Presses go to one waiter: when a newer one takes over, one [moved] line ends this one.
 The waiter ends with whoever started it, and when no one reads what it prints.
 
 An agent that reads nothing a background command prints until it looks hands the waiter
@@ -31,6 +32,10 @@ from pathlib import Path
 import psutil
 
 from .tool import Tool
+
+
+# How long a server may not answer before the waiter says it is gone, in seconds.
+GONE_AFTER = 20.0
 
 
 def command(tool: Tool, port: int, listener: str) -> str:
@@ -92,7 +97,7 @@ def wait(tool: Tool, port: int, listener: str, thread: str | None = None, agent:
     base = f"http://127.0.0.1:{port}{tool.base}"
     lane = f"&agent={agent}" if agent else ""
     parent = psutil.Process().parent()
-    gone, delay = False, 2
+    gone, missing_since, delay = False, None, 2
     # A page that asks for the reviewer's token answers only with it. It is read from its
     # file at each call, and never put on a command line others on the machine can read.
     while parent is None or parent.is_running():
@@ -104,7 +109,9 @@ def wait(tool: Tool, port: int, listener: str, thread: str | None = None, agent:
         except TimeoutError:
             said, moved, press = "", None, None
         except (urllib.error.URLError, OSError) as error:
-            if not gone:
+            if missing_since is None:
+                missing_since = time.monotonic()
+            if not gone and time.monotonic() - missing_since >= GONE_AFTER:
                 _deliver(tool, f"[gone] {tool.server} unreachable ({getattr(error, 'reason', error)}); waiting for it", thread, conversation)
                 gone = True
             time.sleep(delay)
@@ -112,7 +119,7 @@ def wait(tool: Tool, port: int, listener: str, thread: str | None = None, agent:
             continue
         if gone:
             _deliver(tool, f"[back] {tool.server} reachable again", thread, conversation)
-            gone, delay = False, 2
+        gone, missing_since, delay = False, None, 2
         if not said:
             continue
         _deliver(tool, said, thread, conversation)

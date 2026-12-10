@@ -61,8 +61,8 @@ class Lane:
 
 class Calls:
     """The presses on one page: how many were made and how many a waiter confirmed it
-    delivered, kept in *records* so that a press outlives a server restart, the waiter they go
-    to, and the lanes of the agents the configuration names.
+    delivered, and the waiter they go to, kept in *records* so that a press and a waiter still
+    running outlive a server restart, and the lanes of the agents the configuration names.
 
     The server gives it *config_name*, its configuration's file name, and four calls it makes
     when it needs them: *agents()*, the agents that configuration names at that moment
@@ -83,7 +83,7 @@ class Calls:
         self.records, self.config_name = records, config_name
         self.agents, self.review_line, self.broadcast, self.on_press = agents, review_line, broadcast, on_press
         self.state_path = records / "review-state.json"
-        self.calls, self.consumed = self._load()
+        self.calls, self.consumed, kept = self._load()
         # The last press a waiter was handed. A press is offered again until its waiter
         # acknowledges it, and a page that did not hear the waiter come learns from this that
         # an agent took it. A restarted server has handed none.
@@ -98,10 +98,13 @@ class Calls:
         # one press would edit the same threads. Its pid, which its polls report, says
         # whether it still runs, and the Claude Code session that named it, when known,
         # whose own earlier waiter hears that it is that session listening on.
-        self.listener: str | None = None
-        self.listener_pid: int | None = None
-        self.listener_started: float | None = None
-        self.listener_session: int | None = None
+        # A server that starts again, as when the session that ran it ends or an update
+        # replaces it (relay.py), knows the waiter it had while that waiter still runs, as it
+        # does across the restart, and comes back to it.
+        self.listener: str | None = kept.get("listener")
+        self.listener_pid: int | None = kept.get("pid")
+        self.listener_started: float | None = kept.get("started")
+        self.listener_session: int | None = kept.get("session")
         self.listener_claimed = 0.0
         self.closing = False
 
@@ -123,20 +126,30 @@ class Calls:
         self.closing = True
         self.called.set()
 
-    def _load(self) -> tuple[int, int]:
+    def _load(self) -> tuple[int, int, dict[str, Any]]:
+        """The counters, and the waiter presses went to when it still runs."""
         try:
             data = json.loads(shared_file.read_text(self.state_path))
             calls, consumed = int(data["calls"]), int(data["consumed"])
         except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError, ValueError):
-            return 0, 0
+            return 0, 0, {}
         if calls < 0 or not 0 <= consumed <= calls:
-            return 0, 0
-        return calls, consumed
+            return 0, 0, {}
+        kept = data.get("waiter")
+        try:
+            running = isinstance(kept["listener"], str) and _started(int(kept["pid"])) == kept["started"]
+        except (KeyError, TypeError, ValueError):
+            running = False
+        return calls, consumed, kept if running else {}
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         staging = self.state_path.with_name(self.state_path.name + ".new")
-        staging.write_text(json.dumps({"calls": self.calls, "consumed": self.consumed}), encoding="utf-8")
+        waiter = None if self.listener_pid is None else {
+            "listener": self.listener, "pid": self.listener_pid, "started": self.listener_started,
+            "session": self.listener_session}
+        staging.write_text(json.dumps({"calls": self.calls, "consumed": self.consumed, "waiter": waiter}),
+                           encoding="utf-8")
         shared_file.replace(staging, self.state_path)
 
     def lane(self, name: str) -> Lane:
@@ -214,7 +227,9 @@ class Calls:
                 return False
             # The earlier waiter, parked, hears at once that its place is taken.
             self._wake()
-        self.listener_pid, self.listener_started = pid, started
+        if (pid, started) != (self.listener_pid, self.listener_started):
+            self.listener_pid, self.listener_started = pid, started
+            self._save()
         return True
 
     def _listener_alive(self) -> bool:
@@ -256,6 +271,7 @@ class Calls:
         self.listener, self.listener_pid, self.listener_started = listener, None, None
         self.listener_session = session
         self.listener_claimed = asyncio.get_running_loop().time()
+        self._save()
         # A waiter parked for the listener before is released to hear that it is not one.
         self._wake()
         return web.json_response({"listening": True})
@@ -272,7 +288,7 @@ class Calls:
             listener, pid = request.query["listener"], int(request.query["pid"])
         except (KeyError, ValueError) as error:
             raise web.HTTPBadRequest(text="listener and pid are required") from error
-        # A restarted server knows no listener, and the first waiter back is the one.
+        # With no listener known, the first waiter is the one.
         if self.listener is None:
             self.listener = listener
         loop = asyncio.get_running_loop()

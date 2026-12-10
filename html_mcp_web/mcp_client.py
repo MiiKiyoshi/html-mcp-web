@@ -2,6 +2,7 @@
 
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -73,6 +74,9 @@ class ProjectBinding:
     since, as init writes it, and whenever it starts the server again because the process
     that served the project went away."""
 
+    # How often keep() looks whether the server of a bound project still runs, in seconds.
+    KEEP_EVERY = 5.0
+
     def __init__(self, start_dir: Path, on_serve: Callable[["ProjectClient"], None] | None = None):
         self.start_dir = start_dir.resolve()
         self.on_serve = on_serve
@@ -106,6 +110,25 @@ class ProjectBinding:
         if afresh and self.on_serve is not None:
             self.on_serve(client)
         return client
+
+    def keep(self) -> None:
+        """Look every KEEP_EVERY seconds, once this process is bound to a project, whether
+        the project's server still runs, and serve it here when the process that served it has
+        gone: its session ended, or an update replaced it (shared/relay.py). Runs in a thread
+        of its own and never returns; a failure is said once on stderr until it changes."""
+        said = None
+        while True:
+            time.sleep(self.KEEP_EVERY)
+            shared = self._shared
+            if shared is None or not shared.vacant():
+                continue
+            try:
+                self.connect()
+                said = None
+            except (OSError, RuntimeError) as error:
+                if str(error) != said:
+                    print(f"html-mcp-web could not serve the project again: {error}", file=sys.stderr)
+                    said = str(error)
 
     def require_client(self) -> ProjectClient:
         client = self.connect()

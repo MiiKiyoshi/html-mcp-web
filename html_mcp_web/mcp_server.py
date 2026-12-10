@@ -632,6 +632,7 @@ def main(start_dir: Path) -> None:
         binding.connect()
     except ProjectSetupError as error:
         print(f"html-mcp project is not ready: {error}", file=sys.stderr)
+    threading.Thread(target=binding.keep, daemon=True).start()
     server = create_server(binding)
     try:
         server.run(transport="stdio")

@@ -1,9 +1,10 @@
 // The ⋯ menu's Update, the version line under it, and the band across the top that says what
-// is left once an update is installed. The page's server runs inside the agent's MCP process,
+// is left once an update is installed. The page's server runs inside the agent's MCP server,
 // or apart from it as the tool's own server command, and an update changes the files on disk
-// while the server keeps the code it runs until it starts again: the band says which step is
-// left, the agent's connecting again or the server's restart, while what is on disk is not
-// what runs, and then the page's own, to load what the new server serves. The server says
+// while the server keeps the code it runs until it starts again: the band says how that
+// happens while what is on disk is not what runs, by itself between the agent's calls for an
+// MCP server that restarts itself, else the agent's connecting again or the server's restart,
+// and then the page's own step, to load what the new server serves. The server says
 // what is newer (GET /update): a release with a higher version, for a tool on PyPI, or the
 // commits the upstream of the tool's git clone has that the clone lacks, for one that is not.
 // Its look is update.css.
@@ -75,6 +76,8 @@ export function createUpdate({ name, server, how, menu, before, restart = null }
     button.dataset.selfUpdate = String(told.self_update);
     if (told.version !== pageVersion) {
       say(`${name} v${told.version} is now running. Reload this page to use it.`, { showReload: true });
+    } else if (told.on_disk !== told.version && told.restarts) {
+      say(`Updated to v${told.on_disk}. ${server} starts it by itself between your agent's calls.`);
     } else if (told.on_disk !== told.version) {
       say(`Updated to v${told.on_disk}. ${restart ?? `Reconnect ${server} in your agent`} to start using it.`, { showHow: true });
     }

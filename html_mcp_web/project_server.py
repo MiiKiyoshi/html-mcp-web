@@ -97,6 +97,23 @@ class SharedProjectServer:
             # frees it when its cleanup is done, and nobody has to wait for that.
             self._release_lock()
 
+    def vacant(self) -> bool:
+        """Whether no process serves the project: this one does not, and no other holds the
+        server's lock, which the process serving it holds for as long as it does. Asks the
+        lock alone, so that a look leaves nothing in the server's log."""
+        if self.thread is not None and self.thread.is_alive():
+            return False
+        try:
+            with (self.config_path.parent / ".html-mcp-web" / "server.lock").open("a", encoding="utf-8") as handle:
+                filelock.lock(handle, wait=False)
+                filelock.unlock(handle)
+        except BlockingIOError:
+            return False
+        except OSError:
+            # No lock to ask: a start here says what is wrong.
+            return True
+        return True
+
     def ensure(self) -> bool:
         """Serve the project here unless a process serves it already. True when this call
         started it here."""
@@ -129,7 +146,10 @@ class SharedProjectServer:
             filelock.lock(handle, wait=False)
         except BlockingIOError:
             claimed = False
-            for _ in range(50):
+            # The holder may be starting the server, which may take as long as a start here
+            # may, or stopping, after which the lock is free to take.
+            deadline = time.monotonic() + self.START_TIMEOUT
+            while time.monotonic() < deadline:
                 time.sleep(0.1)
                 identity = self._remote_identity()
                 if identity is not None:

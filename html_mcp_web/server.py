@@ -27,7 +27,7 @@ from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlencode
 
 import yaml
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .comments import (
     Comment,
@@ -1959,6 +1959,7 @@ class HtmlReviewServer:
         app.on_startup.append(self.start_watcher)
         app.on_startup.append(self.sweep_check_profiles)
         app.on_shutdown.append(self.release_waiters)
+        app.on_shutdown.append(self.close_pages)
         app.on_shutdown.append(self.stop_checks)
         app.on_cleanup.append(self.stop_watcher)
         return app
@@ -1966,4 +1967,9 @@ class HtmlReviewServer:
     async def release_waiters(self, app: web.Application) -> None:
         self.closing = True
         self.review.close()
+
+    async def close_pages(self, app: web.Application) -> None:
+        """A page's socket stays open until one side closes it, and the runner's cleanup waits
+        for it; the page connects again, to the server that starts next."""
+        await asyncio.gather(*(socket.close(code=WSCloseCode.GOING_AWAY) for socket in list(self.websockets)))
 

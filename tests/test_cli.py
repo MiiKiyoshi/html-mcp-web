@@ -81,7 +81,7 @@ def test_mcp_command_starts_without_project_config(tmp_path: Path, monkeypatch) 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(mcp_server, "main", lambda start_dir: starts.append(start_dir))
 
-    assert main(["mcp"]) == 0
+    assert main(["mcp", "--child"]) == 0
     assert starts == [tmp_path]
 
 

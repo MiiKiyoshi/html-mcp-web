@@ -425,10 +425,17 @@ async def test_comment_and_agent_reply_round_trip(client) -> None:
     await socket.close()
 
 
+class StandInViewer:
+    """A page's socket that the server only counts, and closes as it stops."""
+
+    async def close(self, code: int | None = None) -> bool:
+        return True
+
+
 async def test_headless_check_runs_while_a_different_artifact_is_reviewed(client, monkeypatch) -> None:
     """A viewer on one tab cannot leave every other artifact unchecked forever."""
     test_client, review = client
-    other_viewer = object()
+    other_viewer = StandInViewer()
     review.websockets.add(other_viewer)
     review.websocket_artifacts[other_viewer] = "other"
     scheduled: list[str] = []
@@ -448,7 +455,7 @@ async def test_the_servers_own_check_answers_while_a_review_page_is_open(client,
     from html_mcp_web import chrome
 
     test_client, review = client
-    idle_viewer = object()
+    idle_viewer = StandInViewer()
     review.websockets.add(idle_viewer)
     review.websocket_artifacts[idle_viewer] = "slides"
     runtime = review.artifacts["slides"]
@@ -1856,7 +1863,7 @@ async def test_the_page_is_told_what_is_newer_and_updates_the_install(client, mo
     monkeypatch.setattr(update, "way", lambda: "checkout")
     told = await (await test_client.get("/update")).json()
     assert told == {"version": update.version, "on_disk": update.on_disk(), "latest": None, "ahead": 3,
-                    "self_update": True}
+                    "self_update": True, "restarts": False}
     assert told["version"].startswith(f"{__import__('html_mcp_web').__version__}+")
     server.config.update_check = False
     monkeypatch.setattr(update, "way", lambda: None)

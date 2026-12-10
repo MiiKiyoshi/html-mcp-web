@@ -6,18 +6,20 @@ page's side of a claim is calls.py."""
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sys
 import threading
 import time
 import urllib.request
 
-from . import agents, plugin_monitor, waiter
+from . import agents, plugin_monitor, relay, waiter
 from .tool import Tool
 
-# The id this process's session listens by. One per process, so a session asked to listen
-# again restarts its waiter without that waiter hearing that another session took over.
-LISTENER = secrets.token_hex(8)
+# The id this process's session listens by: one per session, so a session asked to listen
+# again restarts its waiter without that waiter hearing that another session took over. Under
+# the relay it is the relay's, which each server it starts for the session listens by.
+LISTENER = os.environ.get(relay.SESSION_ENV) or secrets.token_hex(8)
 
 # How long a session's server waits for the plugin's monitor, which Claude Code starts beside it.
 MONITOR_START = 30.0
@@ -132,9 +134,9 @@ def listen_in_background(tool: Tool, port: int) -> None:
     """Listen from the start beside whatever brought this process to the page's server, which
     waiting for the monitor must not hold up. A tool's binding calls it each time the process
     comes to the server afresh: at the session's start when a config is there, at the first
-    tool call that finds one written since, as init writes it, and at a tool call that starts
-    the server again once the session serving it has gone, taking that session's waiter with
-    it."""
+    tool call that finds one written since, as init writes it, and when it starts the server
+    again once the process serving it has gone, taking that process's waiter with it, unless
+    that waiter still runs (calls.py)."""
     def listen() -> None:
         try:
             listen_from_start(tool, port)

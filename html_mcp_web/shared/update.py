@@ -1,10 +1,12 @@
 """The page's Update: whether something newer than this install is out, and bringing the
 install to it.
 
-A tool's page server runs inside the agent's MCP process, or apart from it as the tool's own
+A tool's page server runs inside the agent's MCP server, or apart from it as the tool's own
 server command, and an update changes the files on disk while the running process keeps the
-code it loaded. The page says so until the server starts again, when the agent connects again
-or the server command is restarted, by comparing what is on disk with what runs.
+code it loaded. The page says so until the server starts again, by comparing what is on disk
+with what runs: an MCP server under the relay (relay.py) starts again by itself between the
+agent's calls, and otherwise the agent connects again or the server command is restarted.
+While an update runs it holds the lock relay.update_lock() names, so the relay waits for it.
 
 What is newer depends on whether the tool makes releases. A tool with a project on PyPI
 (Tool.pypi) offers only its releases, never the commits between them: it is behind when PyPI's
@@ -41,6 +43,7 @@ import aiohttp
 import psutil
 from aiohttp import web
 
+from . import filelock, relay
 from .tool import Tool
 
 
@@ -192,7 +195,26 @@ class Update:
         return sorted(found)
 
     async def run(self) -> str:
-        """Bring this install to what is newer, and give what is then on disk."""
+        """Bring this install to what is newer, and give what is then on disk, holding the
+        update's lock meanwhile."""
+        try:
+            handle = relay.update_lock().open("a")
+        except OSError:
+            handle = None
+        if handle is not None:
+            try:
+                filelock.lock(handle, wait=False)
+            except BlockingIOError:
+                handle.close()
+                raise UpdateError("Another update of this install is running.") from None
+        try:
+            return await self._run_update()
+        finally:
+            if handle is not None:
+                filelock.unlock(handle)
+                handle.close()
+
+    async def _run_update(self) -> str:
         how = self.way()
         name = self.tool.name
         if how is None:
@@ -218,14 +240,16 @@ class Update:
     async def _handle_state(self, request: web.Request) -> web.Response:
         """What the page's menu offers: what runs, what is on disk, which differs once an
         update is installed and until the agent connects again, what is newer, unless the
-        configuration says not to ask, and whether this install updates itself."""
+        configuration says not to ask, whether this install updates itself, and whether the
+        server starts the update by itself, as under the relay."""
         latest, ahead = await self.news() if self.check() else (None, None)
         return web.json_response({"version": self.version, "on_disk": self.on_disk(), "latest": latest,
-                                  "ahead": ahead, "self_update": self.way() is not None})
+                                  "ahead": ahead, "self_update": self.way() is not None,
+                                  "restarts": relay.relayed})
 
     async def _handle_update(self, request: web.Request) -> web.Response:
         """Bring this install up to date. The running server keeps its code, so the page then
-        asks the reviewer to have the agent connect again. A POST without a body needs no leave
+        says how the new one starts. A POST without a body needs no leave
         from the browser, so another site's page could send one: the browser marks it with that
         page's origin, and it is refused. A program on this machine sends no origin."""
         origin = request.headers.get("Origin")

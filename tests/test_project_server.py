@@ -217,3 +217,50 @@ def test_a_failed_start_names_its_cause_and_frees_the_lock(tmp_path: Path, monke
     assert _server_threads() == before
     assert _lock_is_free(config)
     assert shared._remote_identity() is None
+
+
+def test_a_server_stops_at_once_while_a_page_is_open(tmp_path: Path) -> None:
+    """An open page holds its socket until one side closes it. The server closes it as it
+    stops, so that the next server, as an update starts it, serves the page at once."""
+    import aiohttp
+
+    config = _config(tmp_path)
+    shared = SharedProjectServer(config)
+    opened, closed = threading.Event(), threading.Event()
+
+    async def page():
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(f"http://127.0.0.1:{config.port}/ws") as socket:
+                opened.set()
+                async for _ in socket:
+                    pass
+        closed.set()
+
+    try:
+        shared.ensure()
+        threading.Thread(target=lambda: asyncio.run(page()), daemon=True).start()
+        assert opened.wait(10)
+        started = time.monotonic()
+        shared.stop()
+        assert time.monotonic() - started < 3
+        assert closed.wait(3)
+    finally:
+        shared.stop()
+
+
+def test_a_start_waits_for_the_lock_as_long_as_a_start_may_take(tmp_path: Path, monkeypatch) -> None:
+    """The process that holds the server's lock may be starting the server, which may take
+    START_TIMEOUT, or stopping, as one an update replaces: a start here waits that long and
+    takes the lock once it is free."""
+    config = _config(tmp_path)
+    shared = SharedProjectServer(config)
+    monkeypatch.setattr(SharedProjectServer, "START_TIMEOUT", 10)
+    lock = config.config_path.parent / ".html-mcp-web" / "server.lock"
+    lock.parent.mkdir(exist_ok=True)
+    held = lock.open("a+", encoding="utf-8")
+    filelock.lock(held)
+    threading.Timer(6.0, lambda: (filelock.unlock(held), held.close())).start()
+    try:
+        assert shared.ensure() is True
+    finally:
+        shared.stop()

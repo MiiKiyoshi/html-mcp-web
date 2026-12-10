@@ -1019,10 +1019,13 @@ def test_listen(tmp_path: Path, monkeypatch, codex) -> None:
 
             # The server going away is not the end of the waiter: a reconnect of the MCP
             # client restarted it and the monitor died with "[gone]", to be started again
-            # by hand. It says so once, keeps trying, says when the server answers again,
-            # and the next press still comes out of the same process.
+            # by hand. Once the server stays away GONE_AFTER, it says so once, keeps trying,
+            # says when the server answers again, and the next press still comes out of the
+            # same process.
+            from html_mcp_web.shared.waiter import GONE_AFTER
+
             binding._shared.stop()
-            assert line(15).startswith("[gone]")
+            assert line(GONE_AFTER + 15).startswith("[gone]")
             assert line(3) == ""                    # said once, not on every try
             binding._shared.ensure()
             press()
@@ -1801,3 +1804,55 @@ def test_new_never_hands_the_agent_a_thread_it_opened_until_the_reviewer_writes(
                                      {"author": "human", "at": "2026-11-03T10:05:00+00:00", "text": "why?"}]}
     fresh, _ = new_requests([answered], None)
     assert [entry["text"] for entry in fresh[0]["entries"]] == ["why?"]
+
+
+def test_a_bound_session_serves_the_project_again_once_the_one_serving_it_has_gone(tmp_path: Path, monkeypatch) -> None:
+    """Two sessions on one project share the server one of them runs. When that one goes, as
+    its session ends or an update replaces it, the other serves the project by itself, with no
+    tool call to bring it back. While it runs, the other only looks at its lock, and asks the
+    server nothing."""
+    config = project(tmp_path)
+    monkeypatch.setattr(ProjectBinding, "KEEP_EVERY", 0.2)
+    first, second = ProjectBinding(tmp_path), ProjectBinding(tmp_path)
+    try:
+        first.require_client()
+        second.require_client()
+        assert first._shared.thread is not None and second._shared.thread is None
+        asked = []
+        identity = second._shared._remote_identity
+        monkeypatch.setattr(second._shared, "_remote_identity", lambda: asked.append(1) or identity())
+        threading.Thread(target=second.keep, daemon=True).start()
+        time.sleep(1)
+        assert asked == []
+        first.stop()
+        deadline = time.monotonic() + 30
+        while not (second._shared.thread is not None and second._shared.ready.is_set()):
+            assert time.monotonic() < deadline, "the project was not served again"
+            time.sleep(0.1)
+        with urllib.request.urlopen(f"http://127.0.0.1:{config.port}/state", timeout=3) as response:
+            assert response.status == 200
+    finally:
+        first.stop()
+        second.stop()
+
+
+def test_html_mcp_relays_by_itself_and_keeps_its_process_name(tmp_path: Path) -> None:
+    """The program the agent starts runs the server as its child, the same program, which tools
+    that list running servers know by its name."""
+    program = Path(sys.executable).parent / "html-mcp"
+    if not program.exists():
+        pytest.skip("html-mcp is not installed beside this Python")
+    process = subprocess.Popen([str(program)], cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               env={**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")})
+    try:
+        process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",'
+                            b'"capabilities":{},"clientInfo":{"name":"agent","version":"1"}}}\n')
+        process.stdin.flush()
+        answer = json.loads(process.stdout.readline())
+        assert answer["result"]["capabilities"]["tools"]["listChanged"] is True
+        children = psutil.Process(process.pid).children()
+        assert [child.cmdline()[-1] for child in children] == ["--child"]
+        assert children[0].cmdline()[:-1] == psutil.Process(process.pid).cmdline()
+    finally:
+        process.stdin.close()
+        assert process.wait(timeout=30) == 0

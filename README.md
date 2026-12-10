@@ -236,9 +236,12 @@ port: 8765
 
 When GitHub has commits your install lacks, the ⋯ menu at the top of the page shows
 **Update (N new commits)** above the running version. Click it to pull them and install them.
-The page's server runs inside your agent, which keeps running the code it started with, so a
-band across the page then asks you to reconnect html-mcp in your agent: in Claude Code with
-`/mcp`, and in any agent by starting it again. The page then asks you to reload it.
+html-mcp then starts the new code by itself between your agent's calls, without losing its
+connection to the agent, and a band across the page asks you to reload it. Claude Code sees
+the new code's tools at once; the instructions html-mcp gave the agent when it connected
+change only when it connects again. An html-mcp started by older code keeps running the code
+it started with, so the band then asks you first to reconnect it in your agent: in Claude Code
+with `/mcp`, and in any agent by starting it again.
 
 An install that was not made with the steps in [INSTALL.md](INSTALL.md) cannot update itself,
 and the page tells you to ask your agent to update html-mcp-web.

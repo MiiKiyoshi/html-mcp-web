@@ -154,6 +154,11 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         tools = check(Path.cwd())
         print(f"html-mcp: {len(tools)} tools ({', '.join(tools)})")
         return 0
+    from .shared import relay
+
+    if not args.child:
+        return relay.run(Path(__file__).resolve().parent)
+    relay.relayed = True
     from .mcp_server import main as run_mcp
 
     run_mcp(Path.cwd())
@@ -196,6 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--check", action="store_true",
                      help="build the server and list its tools instead of serving, so a "
                           "broken install is found before it is registered")
+    mcp.add_argument("--child", action="store_true",
+                     help="serve here; without it the server runs as a child that an update replaces")
     mcp.set_defaults(handler=cmd_mcp)
     return parser
 
