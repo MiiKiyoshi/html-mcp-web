@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
 from .config import alias_file_name, artifact_address, load_config
-from .shared import listening, shared_file
+from .shared import listening, relay, shared_file
 from .tool import TOOL
 from .mcp_contract import (
     LIST_LIMIT,
@@ -633,6 +633,7 @@ def main(start_dir: Path) -> None:
     except ProjectSetupError as error:
         print(f"html-mcp project is not ready: {error}", file=sys.stderr)
     threading.Thread(target=binding.keep, daemon=True).start()
+    relay.hold_while(binding.busy)
     server = create_server(binding)
     try:
         server.run(transport="stdio")

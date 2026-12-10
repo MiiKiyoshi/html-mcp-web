@@ -9,8 +9,10 @@ that list running servers go by, and passes every line between the agent and the
 The relay looks at the package's Python files and at the folder the environment installs
 packages in. Once they have changed, have stayed as they are between two looks, no update of
 the install holds UPDATE_LOCK, and the program with --check builds the server from them, the
-relay waits until neither side has a request open. It then ends the child, starts a new one,
-and gives it the agent's own initialize and initialized again, keeping the answer to itself.
+relay waits until neither side has a request open and the child has no work under way that a
+new child would cut, which the child says by holding the lock of the file BUSY_ENV names
+(hold_while). It then ends the child, starts a new one, and gives it the agent's own
+initialize and initialized again, keeping the answer to itself.
 The lines the agent sent meanwhile follow, and the agent is told that the tools may have
 changed, which the relay's answer to the first initialize says it may be told. The server's
 instructions and name stay those of the first start until the agent connects again, and the
@@ -33,10 +35,11 @@ import signal
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import NoReturn
+from typing import Callable, NoReturn
 
 from . import filelock, tied
 
@@ -52,6 +55,10 @@ OWN_ID = "relay-initialize"
 TOOLS_CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
 # The variable that names the session to each child, the same for all children of one relay.
 SESSION_ENV = "MCP_RELAY_SESSION"
+# The variable that names the file whose lock a child holds while it has work under way, and
+# how often the child looks whether it has, in seconds.
+BUSY_ENV = "MCP_RELAY_BUSY"
+BUSY_EVERY = 0.5
 
 # True in a server the relay started, as the tool's CLI sets it from --child.
 relayed = False
@@ -72,17 +79,52 @@ def update_lock() -> Path:
     return Path(sys.prefix) / ".update.lock"
 
 
-def _updating() -> bool:
+def _held(path: Path) -> bool:
+    """Whether another process holds the lock of *path*. A file that cannot be made there
+    is held by no one."""
     try:
-        with update_lock().open("a") as handle:
+        with path.open("a") as handle:
             filelock.lock(handle, wait=False)
             filelock.unlock(handle)
     except BlockingIOError:
         return True
     except OSError:
-        # No file can be made there, so no update of this install runs from the page.
         return False
     return False
+
+
+def _updating() -> bool:
+    return _held(update_lock())
+
+
+def hold_while(busy: Callable[[], bool]) -> None:
+    """In a server the relay started, hold the lock of the file BUSY_ENV names while *busy()*
+    says the server has work under way that a new server would cut, such as a build or a
+    translation, so that the relay starts new code only once it is done. *busy()* is asked
+    every BUSY_EVERY seconds on a thread of its own. Elsewhere this does nothing.
+
+    Work begun within BUSY_EVERY before the relay looks is not yet seen. A request the page
+    is waiting on still ends, as the server's stop lets the requests it answers finish for some
+    seconds; work the server runs by itself, such as a build, a translation or the live sync
+    with Overleaf, starts again in the new server."""
+    path = os.environ.get(BUSY_ENV)
+    if not path:
+        return
+
+    def hold() -> None:
+        held = None
+        while True:
+            working = busy()
+            if working and held is None:
+                held = open(path, "a")
+                filelock.lock(held)
+            elif not working and held is not None:
+                filelock.unlock(held)
+                held.close()
+                held = None
+            time.sleep(BUSY_EVERY)
+
+    threading.Thread(target=hold, name="relay-busy", daemon=True).start()
 
 
 def files_of(package: Path) -> tuple:
@@ -168,6 +210,7 @@ class Relay:
     def __init__(self, command: list[str], package: Path):
         self.command, self.package = command, package
         self.session = secrets.token_hex(8)
+        self.busy_path = Path(tempfile.gettempdir()) / f"mcp-relay-{self.session}.busy"
         self.events: queue.Queue = queue.Queue()
         self.child: subprocess.Popen | None = None
         self.generation = 0
@@ -188,11 +231,17 @@ class Relay:
         threading.Thread(target=_watch, args=(self.package, self.command, self.events), daemon=True).start()
         try:
             while True:
-                self._handle(self.events.get())
-                if (self.new_code and self.initialize is not None and not self.open_from_agent
-                        and not self.open_from_server):
+                due = (self.new_code and self.initialize is not None and not self.open_from_agent
+                       and not self.open_from_server)
+                if due and not _held(self.busy_path):
                     self.new_code = False
                     self._replace()
+                    continue
+                try:
+                    # New code waits for the child's work: look again in a while.
+                    self._handle(self.events.get(timeout=BUSY_EVERY if due else None))
+                except queue.Empty:
+                    pass
         except _End as end:
             return end.code
         except (_Stopped, KeyboardInterrupt):
@@ -202,7 +251,7 @@ class Relay:
         self.generation += 1
         # Started from this thread, the main one, so that it ends with this process (tied.py).
         self.child = tied.popen([*self.command, "--child"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                env={**os.environ, SESSION_ENV: self.session})
+                                env={**os.environ, SESSION_ENV: self.session, BUSY_ENV: str(self.busy_path)})
         threading.Thread(target=_read, args=(self.child.stdout, self.events, "server", self.generation),
                          daemon=True).start()
 
@@ -325,7 +374,13 @@ def run(package: Path, command: list[str] | None = None) -> NoReturn:
     *package*, and end this process with the relay's exit code. It ends at once: the thread
     that reads the agent's input may still wait in it, holding the lock that the interpreter's
     own ending would wait for."""
-    code = Relay(program() if command is None else command, package).run()
+    relay = Relay(program() if command is None else command, package)
+    code = relay.run()
+    try:
+        relay.busy_path.unlink(missing_ok=True)
+    except OSError:
+        # Windows keeps a file a running process holds open.
+        pass
     sys.stdout.flush()
     sys.stderr.flush()
     # A child ended by a signal has the signal's negative number, which a shell shows as 128 more.

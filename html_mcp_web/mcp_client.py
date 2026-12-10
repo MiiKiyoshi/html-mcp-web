@@ -111,6 +111,11 @@ class ProjectBinding:
             self.on_serve(client)
         return client
 
+    def busy(self) -> bool:
+        """Whether the server this process runs has work under way that a restart would cut."""
+        shared = self._shared
+        return shared is not None and shared.busy()
+
     def keep(self) -> None:
         """Look every KEEP_EVERY seconds, once this process is bound to a project, whether
         the project's server still runs, and serve it here when the process that served it has

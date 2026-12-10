@@ -264,3 +264,26 @@ def test_a_start_waits_for_the_lock_as_long_as_a_start_may_take(tmp_path: Path, 
         assert shared.ensure() is True
     finally:
         shared.stop()
+
+
+def test_the_server_says_when_a_check_would_be_cut(tmp_path: Path) -> None:
+    """A layout check under way is work an update must not cut; the process serving the
+    project is asked it from its own thread, as the relay's lock is kept (relay.hold_while)."""
+    config = _config(tmp_path)
+    shared = SharedProjectServer(config)
+    try:
+        assert shared.busy() is False
+        shared.ensure()
+        _wait(lambda: shared.busy() is False, timeout=30)
+        running = asyncio.run_coroutine_threadsafe(_parked(), shared.loop).result(5)
+        shared.review.check_tasks.add(running)
+        assert shared.busy() is True
+        shared.loop.call_soon_threadsafe(running.cancel)
+        _wait(lambda: shared.busy() is False)
+    finally:
+        shared.stop()
+
+
+async def _parked() -> asyncio.Task:
+    """A task that waits until it is cancelled, made on the loop that runs it."""
+    return asyncio.ensure_future(asyncio.Event().wait())

@@ -1964,6 +1964,11 @@ class HtmlReviewServer:
         app.on_cleanup.append(self.stop_watcher)
         return app
 
+    def busy(self) -> bool:
+        """Whether a layout check is under way, which a restart would cut. Asked on the
+        server's loop."""
+        return any(not task.done() for task in self.check_tasks)
+
     async def release_waiters(self, app: web.Application) -> None:
         self.closing = True
         self.review.close()

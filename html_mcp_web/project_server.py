@@ -1,6 +1,7 @@
 """Shared ownership of the project review HTTP server."""
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -9,11 +10,15 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
 from .config import Config, load_config
 from .shared import filelock, shared_file
+
+if TYPE_CHECKING:
+    from .server import HtmlReviewServer
 
 
 class SharedProjectServer:
@@ -36,6 +41,7 @@ class SharedProjectServer:
         self.start_task: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.runner: web.AppRunner | None = None
+        self.review: HtmlReviewServer | None = None
 
     def _remote_identity(self) -> str | None:
         try:
@@ -59,7 +65,7 @@ class SharedProjectServer:
             nonlocal review
             try:
                 config = load_config(self.config_path)
-                review = HtmlReviewServer(config)
+                review = self.review = HtmlReviewServer(config)
                 self.runner = web.AppRunner(review.create_app())
                 await self.runner.setup()
                 await web.TCPSite(self.runner, "127.0.0.1", self.port).start()
@@ -96,6 +102,25 @@ class SharedProjectServer:
             # The lock is tied to this thread's life: a start that was given up on still
             # frees it when its cleanup is done, and nobody has to wait for that.
             self._release_lock()
+
+    def busy(self) -> bool:
+        """Whether the server this process runs has work under way that a restart would cut
+        (HtmlReviewServer.busy). A loop that does not answer within a few seconds is taken to
+        be at work."""
+        review, loop = self.review, self.loop
+        if review is None or loop is None or not loop.is_running():
+            return False
+
+        async def ask() -> bool:
+            return review.busy()
+
+        try:
+            return asyncio.run_coroutine_threadsafe(ask(), loop).result(timeout=5)
+        except concurrent.futures.TimeoutError:
+            return True
+        except RuntimeError:
+            # The loop closed meanwhile.
+            return False
 
     def vacant(self) -> bool:
         """Whether no process serves the project: this one does not, and no other holds the
