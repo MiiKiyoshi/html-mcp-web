@@ -14,6 +14,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import page_token
 from .config import Config, alias_file_name, artifact_address, find_alias, get_content_file, get_main_file, get_project_dir
 from .pdf_export import print_artifact_pdf
 from .server import artifact_html, page_pngs, project_file, static_file
@@ -23,7 +24,11 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 def print_app(config: Config) -> web.Application:
     project_dir = get_project_dir(config).resolve()
-    app = web.Application()
+    # With page_token on, this server too answers only a request that carries the token, as the
+    # browser that prints does (chrome.py).
+    if config.page_token:
+        page_token.ensure_token()
+    app = web.Application(middlewares=[page_token.only_with_its_token(lambda: config.page_token)])
 
     async def artifact(request: web.Request) -> web.Response:
         try:

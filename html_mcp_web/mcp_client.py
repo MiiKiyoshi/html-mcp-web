@@ -9,6 +9,7 @@ from typing import Any, Callable
 import httpx
 import yaml
 
+from . import page_token
 from .config import DEFAULT_CONFIG_NAME, find_config, load_config
 from .project_server import SharedProjectServer
 
@@ -49,7 +50,7 @@ class ProjectClient:
     ) -> httpx.Response:
         try:
             self.shared.ensure()
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, headers=page_token.headers()) as client:
                 response = await client.request(
                     method,
                     f"http://127.0.0.1:{self.shared.port}{path}",

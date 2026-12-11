@@ -76,11 +76,15 @@ class Config:
     agents: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # Whether the page asks once a day whether this install is behind (shared/update.py).
     update_check: bool = True
+    # Whether the page answers only a browser that opened its link with the reviewer's token,
+    # for a machine other people log in to (page_token.py).
+    page_token: bool = False
     config_path: Path | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
-        unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check"}
+        unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
+                                "page_token"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -132,9 +136,12 @@ class Config:
         update_check = data.get("update_check", True)
         if not isinstance(update_check, bool):
             raise ValueError("update_check must be true or false")
+        page_token = data.get("page_token", False)
+        if not isinstance(page_token, bool):
+            raise ValueError("page_token must be true or false")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
-                   config_path=config_path)
+                   page_token=page_token, config_path=config_path)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -149,6 +156,8 @@ class Config:
             data["agents"] = self.agents
         if not self.update_check:
             data["update_check"] = False
+        if self.page_token:
+            data["page_token"] = True
         return data
 
 

@@ -45,17 +45,23 @@ separately.
 
 ## 2. Confirm
 
-Six choices are the user's to make: the artifact's name, the folder the project's artifacts
-are gathered in, the layout, the template, the guideline and the page's port. Write nothing
-until the user has answered every one of them. A request to set up, such as "do html init" or
-"do it yourself", answers none of them. A choice the user has named, in this request or
-earlier, or "use the defaults", settles what it covers, and a settled choice is not asked
-again.
+Seven choices are the user's to make: the artifact's name, the folder the project's artifacts
+are gathered in, the layout, the template, the guideline, the page's port and the page token.
+Write nothing until the user has answered every one of them. A request to set up, such as "do
+html init" or "do it yourself", answers none of them. A choice the user has named, in this
+request or earlier, or "use the defaults", settles what it covers, and a settled choice is not
+asked again.
 
 Recommend a value for each: a short name for the artifact taken from the user's request,
 `artifacts/` for the folder, the layout the request implies, that layout's default template
-and guideline, and the free port found in section 1. The artifact's own folder is then
-`<folder>/<name>/`.
+and guideline, the free port found in section 1, and the page token off. The artifact's own
+folder is then `<folder>/<name>/`.
+
+Every account on a machine can reach the page's port. Under page token, ask whether other
+people log in to this machine, as on a lab server. With the token on, the page opens only from
+a link carrying a token that only this account can read; the link is needed once per browser,
+after which the plain address works there as a bookmark. With it off, the plain address opens
+the page for anyone on the machine, as it does on a personal computer.
 
 When your client has a tool that lets the user pick among options, ask every choice with it,
 the recommended value first, in as few calls as the tool allows. Where there are more entries
@@ -73,6 +79,7 @@ the answer:
     Guideline : neutral-slides, writing rules the agent follows for slides (slide default)
                 neutral-report, writing rules the agent follows for a paper (report default)
     Port      : 8765  (the page opens at http://localhost:8765)
+    Page token: off  (on: the page opens only from its link, for a machine others log in to)
     File      : artifacts/talk/slides.html (to be created)
 
 Show whether the document file will be created or reused. Include available user templates
@@ -98,6 +105,9 @@ MCP process's startup directory.
       [--template <name> --content <file>] [--guideline <name>]
 
 For example, `--name talk --main artifacts/talk/slides.html --content artifacts/talk/content.html`.
+When the user turned the page token on, run this next, in the same directory:
+
+    html-mcp-web config page_token true
 
 ## 4. Verify
 
@@ -117,7 +127,8 @@ or failed before binding does not by itself require a restart.
 
 Report setup as ready only after the current MCP connection passes the guide check. Then
 call `listen()` and follow its `how`, so that the user's first Call agent press reaches you
-without anything more being said, and give the user the review page's address. If
-restarting the MCP process remains necessary, say that the files are prepared but this session
-is not ready yet, and state the remaining action. With the plugin, a Claude Code session
-started in the folder later listens on its own.
+without anything more being said, and give the user the review page's address, or with the
+page token on, the link that `html-mcp-web link` prints in the setup directory, to open once
+in each browser. If restarting the MCP process remains necessary, say that the files are
+prepared but this session is not ready yet, and state the remaining action. With the plugin, a
+Claude Code session started in the folder later listens on its own.

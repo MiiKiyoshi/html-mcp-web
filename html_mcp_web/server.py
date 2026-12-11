@@ -56,6 +56,7 @@ from .config import (
     load_config,
 )
 from . import chrome
+from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
 from . import __version__
 from .pptx_export import export_pptx
@@ -526,6 +527,9 @@ class HtmlReviewServer:
 
     def __init__(self, config: Config):
         self.config = config
+        # The token exists before the first request, so the programs on this machine send it then.
+        if config.page_token:
+            page_token.ensure_token()
         self.project_dir = get_project_dir(config).resolve()
         self.static_dir = Path(__file__).parent / "static"
         self.websockets: set[web.WebSocketResponse] = set()
@@ -1204,6 +1208,8 @@ class HtmlReviewServer:
                 replacements[alias] = current
             elif current is not None:
                 replacement.revision = current.revision + 1
+        if config.page_token:
+            page_token.ensure_token()
         self.config = config
         self.artifacts = replacements
         self.watcher.update_patterns(config.watch, config.ignore)
@@ -1283,10 +1289,20 @@ class HtmlReviewServer:
                 return
             runtime.check_token = secrets.token_urlsafe(16)
             profile = chrome.profile("html_mcp_check_")
-            process = chrome.start(profile, f"http://{host}/?{urlencode({'artifact': runtime.alias, 'check': runtime.check_token})}")
+            address = f"http://{host}/?{urlencode({'artifact': runtime.alias, 'check': runtime.check_token})}"
+            # A page that asks for its token gets it as a cookie, which the browser takes once
+            # it has started on a blank page: on its command line the token would be anyone's
+            # on this machine to read.
+            process = chrome.start(profile, "about:blank" if self.config.page_token else address)
             run = (process, profile)
             self.check_runs.add(run)
             try:
+                if self.config.page_token:
+                    try:
+                        await asyncio.get_running_loop().run_in_executor(None, chrome.open_page, process, profile, address)
+                    except Exception as error:
+                        logger.warning("the layout check's browser did not open the review page: %s", error)
+                        return
                 for _ in range(int(self.LAYOUT_CHECK_SECONDS / 0.5)):
                     if runtime.space_revision == runtime.revision:
                         return
@@ -1913,7 +1929,8 @@ class HtmlReviewServer:
         # turned the check off with nothing on screen to say why. The body comes from the
         # page this server itself serves, over the loopback, so the ceiling only has to be
         # out of the way.
-        app = web.Application(client_max_size=64 * 1024 * 1024, middlewares=[only_its_own_pages("html-mcp-web")])
+        app = web.Application(client_max_size=64 * 1024 * 1024, middlewares=[
+            only_its_own_pages("html-mcp-web"), page_token.only_with_its_token(lambda: self.config.page_token)])
         app["review_server"] = self
         app.router.add_get("/", self.index)
         app.router.add_get("/static/{name:.*}", self.static)

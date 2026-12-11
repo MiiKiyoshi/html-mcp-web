@@ -529,14 +529,20 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             ) from error
         port = client.shared.port
         name = ctx.session.client_params.clientInfo.name
-        configured = load_config(client.shared.config_path).agents
-        command, lane = await asyncio.to_thread(listening.command, TOOL, port, name, configured)
+        config = load_config(client.shared.config_path)
+        command, lane = await asyncio.to_thread(listening.command, TOOL, port, name, config.agents)
+        # With page_token on, the page opens from a link that holds the reviewer's token. This
+        # answer names the command that prints it and holds no token itself.
+        opening = (f"give the user the link that `html-mcp-web link` prints in {config.config_path.parent}. "
+                   f"They open it once in each browser, and http://localhost:{port} opens the page there from then on."
+                   if config.page_token else
+                   f"give the user the full review page address, http://localhost:{port}, "
+                   "and ask them to open it in their browser.")
         return {
             "command": command,
             "how": listening.how(TOOL, name, command, lane)
             + " On [review], call read_comments(new=True) for the reported artifact and handle the review. "
-            f"Once listening is active, give the user the full review page address, http://localhost:{port}, "
-            "and ask them to open it in their browser.",
+            f"Once listening is active, {opening}",
         }
 
     @mcp.tool(structured_output=False)
