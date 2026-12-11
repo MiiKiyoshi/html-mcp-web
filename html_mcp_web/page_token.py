@@ -19,6 +19,8 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import config
+
 HEADER = "X-Html-Mcp-Web-Token"
 # A browser keeps cookies by host and not by port, so the name is this tool's own: a tex-mcp-web
 # page on the same machine keeps its token under another name.
@@ -28,9 +30,7 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
 def token_path() -> Path:
-    # The folder config.USER_CONFIG_DIR names, found at each call, so a program started with
-    # another home reads that home's token.
-    return Path.home() / ".config" / "html-mcp-web" / "page-token"
+    return config.USER_CONFIG_DIR / "page-token"
 
 
 def read_token() -> str | None:

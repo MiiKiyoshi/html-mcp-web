@@ -18,6 +18,7 @@ import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
 from html_mcp_web import chrome, page_token
+from html_mcp_web import config as config_module
 from html_mcp_web.config import ArtifactConfig, Config, load_config
 from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.server import HtmlReviewServer
@@ -53,6 +54,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     folder.mkdir()
     monkeypatch.setenv("HOME", str(folder))
     monkeypatch.setenv("USERPROFILE", str(folder))
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", folder / ".config" / "html-mcp-web")
     return folder
 
 
@@ -106,6 +108,11 @@ def test_the_token_is_the_reviewers_own_and_readable_by_them_alone(home: Path) -
     assert page_token.link(8765, True) == f"http://localhost:8765/?token={token}"
     assert page_token.link(8765, False) == "http://localhost:8765/"
 
+
+def test_the_token_is_kept_in_the_folder_of_the_users_guidelines(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", tmp_path / "user")
+    token = page_token.ensure_token()
+    assert (tmp_path / "user" / "page-token").read_text(encoding="utf-8").strip() == token
 
 def test_the_token_is_kept_where_os_has_no_fchmod(home: Path, monkeypatch) -> None:
     """Windows has os.fchmod only from Python 3.13 on. Without it the page token is still made."""
