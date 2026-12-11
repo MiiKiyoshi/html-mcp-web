@@ -75,14 +75,18 @@ def test_init_requires_a_name(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_mcp_command_starts_without_project_config(tmp_path: Path, monkeypatch) -> None:
+    """The relay's child starts the MCP server and knows a relay runs it. The flag is this
+    test's own, so the tests after it see a server no relay runs."""
     from html_mcp_web import mcp_server
+    from html_mcp_web.shared import relay
 
     starts = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(mcp_server, "main", lambda start_dir: starts.append(start_dir))
+    monkeypatch.setattr(relay, "relayed", False)
 
     assert main(["mcp", "--child"]) == 0
-    assert starts == [tmp_path]
+    assert starts == [tmp_path] and relay.relayed
 
 
 def test_neutral_slides_build_guarded_pages_and_speaker_scripts(tmp_path: Path) -> None:
