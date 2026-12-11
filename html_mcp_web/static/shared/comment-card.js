@@ -15,6 +15,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
+import { mayChangeEntry } from "./share.js";
 import { $, h } from "./dom.js";
 import { renderMarkdown, markdownToText } from "./markdown.js";
 
@@ -27,9 +28,10 @@ export function shortTime(at) {
   return `${two(moment.getMonth() + 1)}-${two(moment.getDate())} ${two(moment.getHours())}:${two(moment.getMinutes())}`;
 }
 
-// An entry that carries its writer's name goes by it, as where it was written.
+// An entry that carries its writer's name goes by it, as where it was written, and one written
+// on a page shared with other accounts by its writer's account.
 function writer(entry) {
-  return entry.name ?? entry.author;
+  return entry.name ?? entry.account ?? entry.author;
 }
 
 // What an entry says, drawn as its markdown, and as the words alone for a closed card. The
@@ -91,11 +93,12 @@ export function createCommentCard({
 
     const children = [head, expanded ? renderQuote(comment) : null, host.card.note(comment, expanded)];
     if (!expanded && comment.thread.length > 0) {
-      // A thread whose first entry carries its writer's name names who opened it, since it may
-      // be anyone.
+      // A thread whose first entry carries its writer's name or account names who opened it,
+      // since it may be anyone.
       const first = comment.thread[0];
+      const opener = first.name ?? first.account;
       children.push(h("div", { class: "cmt-preview",
-                               text: first.name !== undefined ? `${first.name}  ${plainWords(first)}` : plainWords(first) }));
+                               text: opener !== undefined ? `${opener}  ${plainWords(first)}` : plainWords(first) }));
       // The request, then whatever was last said about it: a thread someone has answered
       // must not read like one nobody has touched, and who answered has to be visible.
       // A long answer is cut to three lines here and opens in full on a click, so nothing
@@ -177,7 +180,7 @@ export function createCommentCard({
   // What the reviewer wrote and may change: not the records of applying and rejecting, and of
   // the rest what the page says they may.
   function ownEntry(entry, comment) {
-    if (entry.author !== "human" || entry.applied || entry.rejected) return false;
+    if (entry.author !== "human" || entry.applied || entry.rejected || !mayChangeEntry(entry)) return false;
     return host.card.mayChange(entry, comment);
   }
 
