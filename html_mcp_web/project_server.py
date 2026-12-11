@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from . import page_token
 from .config import Config, load_config
 from .shared import filelock, shared_file
 
@@ -45,7 +46,8 @@ class SharedProjectServer:
 
     def _remote_identity(self) -> str | None:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/state", timeout=0.5) as response:
+            request = urllib.request.Request(f"http://127.0.0.1:{self.port}/state", headers=page_token.headers())
+            with urllib.request.urlopen(request, timeout=0.5) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
             return None

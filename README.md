@@ -46,7 +46,8 @@ do html init
 The agent asks what is yours to choose and writes nothing until you answer: the artifact's
 name, which the page's tab shows; the folder your artifacts are gathered in, `artifacts/` by
 default, where each gets a folder named after it; slides (16:9) or a report (A4); the template;
-the guideline; and the page's port, the first free one from 8765 by default. Slides default to
+the guideline; the page's port, the first free one from 8765 by default; and whether other
+people log in to this machine, which turns the page token on. Slides default to
 the `neutral-slides` template, plain slides without organization marks, and the
 `neutral-slides` guideline, writing rules the agent follows for slides. Reports default to the
 `neutral-report` template, a two-column paper, and the `neutral-report` guideline, writing
@@ -57,7 +58,9 @@ rules for a paper. Accept the defaults or name what to change.
 With the plugin installed, a recent Claude Code, one that runs plugin monitors, needs no
 command: a session started in the folder listens for **Call agent** for as long as it runs,
 however long the page sits idle. Open `http://localhost:<port>` in your browser, with the
-`port` in `.html-mcp-web.yaml`. In Codex, or in a Claude Code without plugin monitors, say:
+`port` in `.html-mcp-web.yaml`. With the page token on, open the link `html-mcp-web link` prints
+in the project folder instead, once in each browser; the plain address works there after that.
+In Codex, or in a Claude Code without plugin monitors, say:
 
 ```
 do html listen
@@ -195,6 +198,8 @@ phone's browser.
 ssh -L <port>:localhost:<port> <server>
 ```
 
+With the page token on, open the link `html-mcp-web link` prints on the server instead, once.
+
 ## Configuration
 
 Edit `.html-mcp-web.yaml` in the project folder. A saved change applies at once, except
@@ -231,6 +236,7 @@ port: 8765
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
 | `agents` | Agents the bell can call beside the session that is listening. See [Calling a second agent](#calling-a-second-agent). |
 | `update_check` | `true` unless set to `false`: the page asks once a day whether GitHub has commits this install lacks, which the ⋯ menu then offers as **Update**. |
+| `page_token` | `true` makes the page answer only a browser that opened its link, which `html-mcp-web link` prints with a token kept in `~/.config/html-mcp-web/page-token` for your account alone, and the agent's tools, which read the token there. It is for a machine other people log in to, where any account can reach the page's port. A browser keeps the token after the first visit, so the plain address goes on opening the page there and serves as a bookmark. Unset means anyone on this machine can open the page. |
 
 ## Updating
 

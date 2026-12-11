@@ -25,6 +25,7 @@ from pathlib import Path
 import aiohttp
 import psutil
 
+from . import page_token
 from .shared import tied
 
 # Each browser in the order it is looked for: its names on the PATH, and where its installer
@@ -285,8 +286,19 @@ class Page:
         too when it is named."""
         return self.loop.run_until_complete(self._call(method, params, until))
 
+    def give_token(self, url: str) -> None:
+        """Give the browser the reviewer's page token as a cookie of *url*'s host, which a
+        review page that asks for its token takes, once a token was made (page_token.py). A
+        cookie goes to that host alone, where a header would go to every host the document
+        loads from, and on the browser's command line the token would be anyone's to read."""
+        token = page_token.read_token()
+        if token is not None and url.startswith("http://"):
+            self.call("Network.setCookie", name=page_token.COOKIE, value=token, url=url, path="/",
+                      httpOnly=True, sameSite="Strict")
+
     def navigate(self, url: str) -> None:
         """Open *url* and wait until its document and what it loads have loaded."""
+        self.give_token(url)
         answer = self.call("Page.navigate", until="Page.loadEventFired", url=url)
         if answer.get("errorText"):
             raise RuntimeError(f"{url} did not open: {answer['errorText']}")
@@ -325,6 +337,19 @@ class Page:
             self.loop.run_until_complete(closed())
         finally:
             self.loop.close()
+
+
+def open_page(process: subprocess.Popen, folder: str, url: str) -> None:
+    """Open *url*, with the page token, in the browser started on about:blank on the profile
+    in *folder*, and leave it loading, for the layout check, whose page posts what it measured."""
+    page = Page(listening(process, folder))
+    try:
+        page.give_token(url)
+        answer = page.call("Page.navigate", url=url)
+        if answer.get("errorText"):
+            raise RuntimeError(f"{url} did not open: {answer['errorText']}")
+    finally:
+        page.close()
 
 
 @contextmanager

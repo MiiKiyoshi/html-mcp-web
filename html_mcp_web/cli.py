@@ -101,6 +101,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(json.dumps(config.to_dict(), ensure_ascii=False, indent=2))
         return 0
     data = config.to_dict()
+    # Written only when on, and read and set like the keys always written.
+    data.setdefault("page_token", False)
     parts = args.key.split(".")
     target = data
     for part in parts[:-1]:
@@ -120,6 +122,11 @@ def cmd_config(args: argparse.Namespace) -> int:
         target[leaf] = _parse_list(args.value)
     elif args.key == "port":
         target[leaf] = int(args.value)
+    elif args.key == "page_token":
+        if args.value not in ("true", "false"):
+            print("page_token is true or false", file=sys.stderr)
+            return 1
+        target[leaf] = args.value == "true"
     else:
         target[leaf] = args.value
     validated = Config.from_dict(data, config.config_path)
@@ -129,6 +136,16 @@ def cmd_config(args: argparse.Namespace) -> int:
         return 1
     config.config_path.write_text(yaml.safe_dump(validated.to_dict(), sort_keys=False), encoding="utf-8")
     print(config.config_path)
+    return 0
+
+
+def cmd_link(args: argparse.Namespace) -> int:
+    """The page's address, to open or bookmark: with page_token on, the link with the token,
+    which a browser opens once and then keeps."""
+    from .page_token import link
+
+    config = load_config()
+    print(link(config.port, config.page_token))
     return 0
 
 
@@ -183,6 +200,9 @@ def build_parser() -> argparse.ArgumentParser:
     config.add_argument("key", nargs="?")
     config.add_argument("value", nargs="?")
     config.set_defaults(handler=cmd_config)
+
+    link = subcommands.add_parser("link", help="print the page's address, with its token when page_token is on")
+    link.set_defaults(handler=cmd_link)
 
     render = subcommands.add_parser(
         "render", help="print a project's artifacts into folders of png pages, the project left as it was")
