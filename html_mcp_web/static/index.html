@@ -182,8 +182,6 @@
   <dialog id="settings-dialog">
     <form method="dialog" id="settings-form">
       <h3>Settings</h3>
-      <!-- Whom the page is shared with on this machine, or whose page it is (shared/share.js). -->
-      <div id="share-place" hidden></div>
       <!-- Where the panes stand, set by moving their boxes in a small picture of them, as
            displays are arranged (page/arrangement.js). Shown on a wide screen in landscape. -->
       <div id="layout-place" hidden>
@@ -194,6 +192,9 @@
       </div>
       <!-- Theme, text size and the key that sends a comment, filled in by shared/settings.js. -->
       <div id="settings-look"></div>
+      <!-- Whom the page is shared with on this machine, or whose page it is (shared/share.js).
+           Last, so that the list of accounts, which comes later, moves nothing above it. -->
+      <div id="share-place" hidden></div>
       <div class="dialog-actions">
         <button value="close" autofocus>Close</button>
       </div>
