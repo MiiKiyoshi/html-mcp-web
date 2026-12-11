@@ -263,6 +263,9 @@ extends: neutral-slides
 ---
 ```
 
+Other keys in the front matter are left alone, so `GUIDELINE.md` can be a link to a Claude
+skill's `SKILL.md`, which opens with the skill's `name` and `description`.
+
 A name you use replaces the built-in one of the same name. `do html init` offers both.
 
 ## See also

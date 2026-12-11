@@ -211,9 +211,26 @@ def test_a_guideline_extends_another_and_is_read_after_it(tmp_path: Path, monkey
     own.write_text("---\nextends: team-meeting\n---\n", encoding="utf-8")
     with pytest.raises(ValueError, match="extends itself"):
         get_guideline_files(config)
-    own.write_text("---\nextend: neutral-slides\n---\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="takes only extends"):
+    own.write_text("---\n- a list\n---\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="keys and values"):
         get_guideline_files(config)
+
+
+def test_a_guideline_may_be_a_claude_skill(tmp_path: Path, monkeypatch) -> None:
+    """A skill's SKILL.md, linked in as a guideline, opens with its name and description;
+    those keys are left alone, and extends still names the one it adds to."""
+    user_config = tmp_path / ".config" / "html-mcp-web"
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", user_config)
+    skill = tmp_path / "skills" / "team-meeting"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: team-meeting\ndescription: Write meeting slides.\n"
+                                    "extends: neutral-slides\n---\n# Team meeting\n", encoding="utf-8")
+    own = user_config / "guidelines" / "team-meeting"
+    own.mkdir(parents=True)
+    (own / "GUIDELINE.md").symlink_to(skill / "SKILL.md")
+    config = Config.from_dict({"artifacts": {"slides": artifact()}, "guideline": "team-meeting"})
+    built_in = Path(config_module.__file__).resolve().parent.parent / "guidelines" / "neutral-slides" / "GUIDELINE.md"
+    assert get_guideline_files(config) == [built_in, (skill / "SKILL.md").resolve()]
 
 
 def test_load_config_rejects_a_missing_guideline(tmp_path: Path, monkeypatch) -> None:
