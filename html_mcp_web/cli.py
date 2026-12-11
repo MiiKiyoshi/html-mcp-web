@@ -103,6 +103,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     data = config.to_dict()
     # Written only when on, and read and set like the keys always written.
     data.setdefault("page_token", False)
+    data.setdefault("share", None)
     parts = args.key.split(".")
     target = data
     for part in parts[:-1]:
@@ -118,7 +119,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         value = target[leaf]
         print(json.dumps(value, ensure_ascii=False) if isinstance(value, list) else value)
         return 0
-    if args.key in {"watch", "ignore"}:
+    if args.key in {"watch", "ignore", "share"}:
         target[leaf] = _parse_list(args.value)
     elif args.key == "port":
         target[leaf] = int(args.value)
