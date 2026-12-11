@@ -5,7 +5,8 @@
 // the artifact, on a phone, the comments get a slice of the screen, and a thread opened there is
 // usually taller than the slice: scrolling cannot show what does not fit, so the panel takes the
 // room the card needs instead, up to what its bar allows, and the artifact keeps the rest. Beside
-// the artifact it is already full height, so there is nothing to take.
+// the artifact it is already full height, so there is nothing to take, and in panes arranged in
+// Settings (arrangement.js) its height is the arrangement's.
 //
 // createPanelRoom takes isOpen(id), whether a card is open, and setHeight(pixels), which sets the
 // panel's height under the artifact (panel-grips.js). It gives reveal(id).
@@ -17,7 +18,7 @@ export function createPanelRoom({ isOpen, setHeight }) {
     const layout = $(".layout");
     const sidebar = $("#sidebar");
     const list = $("#comments-list");
-    const stacked = Math.abs(sidebar.getBoundingClientRect().width
+    const stacked = !layout.classList.contains("arranged") && Math.abs(sidebar.getBoundingClientRect().width
       - layout.getBoundingClientRect().width) < 2;
     if (!stacked) return;
     const shortfall = wanted - list.getBoundingClientRect().height;

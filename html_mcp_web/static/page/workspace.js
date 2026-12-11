@@ -12,9 +12,18 @@
 // the panel's grips hold the split stacked above the panel (panel-grips.js); resized(listener),
 // which hands in a function called once the Preview's room has changed: a view that shows it
 // shown, or the split or the panel's size set; and attach().
+//
+// On a wide screen in landscape, where the Files panel is a column of its own, the reader can
+// arrange the panes in Settings instead (arrangement.js). Until a box there is moved, and after
+// Reset, the page keeps the layout above. Once one is moved, a wide screen in landscape lays the
+// panes out as arranged, Files and Comments among them, in every view, and any other screen
+// keeps the layout above. The view tabs then stay in the top bar on a touch screen too, since
+// the artifact's bar goes with the Preview wherever it is arranged, and away in the Source.
+// Settings shows the picture on a wide screen in landscape.
 
 import { $ } from "../shared/dom.js";
 import { createListeners } from "../shared/listeners.js";
+import { createArrangement } from "./arrangement.js";
 
 const VIEWS = ["preview", "source", "split"];
 // What the browser keeps the view under.
@@ -27,7 +36,63 @@ export function createWorkspace({ source }) {
   const grip = $("#split-grip");
   const workspace = $("#workspace");
   const stacked = matchMedia("(max-width: 950px)");
+  // The screens the Files panel is a column on, as style.css has them.
+  const wide = matchMedia("(width > 950px) and (orientation: landscape)");
+  const touch = matchMedia("(pointer: coarse)");
   let ratio = Number(localStorage.getItem("htmlMcpSplitRatio")) || 0.5;
+  // A grip's drag between arranged panes is a drag as the split's is: the artifact is fitted once
+  // it ends.
+  const arrangement = createArrangement({
+    changed: (done) => {
+      dragging = !done;
+      arrange();
+      source.resize();
+      if (!done) return;
+      renderPicture();
+      requestAnimationFrame(() => {
+        source.resize();
+        resized.tell();
+      });
+    },
+  });
+
+  function arranged() {
+    return wide.matches && arrangement.kept();
+  }
+
+  // The panes the arrangement lays out: those the view shows, and Files and Comments while they
+  // are open.
+  function shownPanes() {
+    const layout = $(".layout");
+    const shown = new Set();
+    if (view !== "source") shown.add("preview");
+    if (view !== "preview") shown.add("source");
+    if (layout.classList.contains("files-open")) shown.add("files");
+    if (!layout.classList.contains("sidebar-collapsed")) shown.add("comments");
+    return shown;
+  }
+
+  // On a touch screen the view tabs sit in the artifact's bar, by the previews button, where a
+  // thumb reaches them. With a mouse, or while the panes are arranged, they sit on the left of the
+  // top bar. They are moved only to go elsewhere, so a tab pressed keeps the focus.
+  function placeViewTabs() {
+    const tabs = $(".view-tabs");
+    const before = touch.matches && !arranged() ? $("#thumbs-btn").nextElementSibling : $("#artifact-tabs");
+    if (tabs !== before && tabs.nextElementSibling !== before) before.before(tabs);
+  }
+
+  // The panes as arranged where the arrangement applies, else as style.css lays them out.
+  function arrange() {
+    if (arranged()) arrangement.apply(shownPanes());
+    else arrangement.clear();
+    $("#layout-place").hidden = !wide.matches;
+    placeViewTabs();
+  }
+
+  function renderPicture() {
+    arrangement.render($("#layout-arrange"));
+    $("#arrange-reset-btn").disabled = !arrangement.kept();
+  }
 
   async function show(wanted) {
     if (!VIEWS.includes(wanted)) return;
@@ -36,6 +101,7 @@ export function createWorkspace({ source }) {
     const layout = $(".layout");
     layout.classList.remove("view-preview", "view-source", "view-split");
     layout.classList.add(`view-${wanted}`);
+    arrange();
     for (const button of document.querySelectorAll(".view-tab")) {
       button.classList.toggle("active", button.dataset.view === wanted);
     }
@@ -102,13 +168,22 @@ export function createWorkspace({ source }) {
         show(button.dataset.view).catch((error) => alert(error.message));
       });
     }
-    const touch = window.matchMedia("(pointer: coarse)");
-    const placeViewTabs = () => {
-      if (touch.matches) $("#thumbs-btn").after($(".view-tabs"));
-      else $("#artifact-tabs").before($(".view-tabs"));
-    };
     touch.addEventListener("change", placeViewTabs);
-    placeViewTabs();
+    // Crossing into or out of a wide screen in landscape lays the panes out anew, and the Files
+    // panel and the comment panel open and close by the layout's classes, which the arrangement
+    // follows.
+    wide.addEventListener("change", arrange);
+    const layout = $(".layout");
+    const opened = () => `${layout.classList.contains("files-open")} ${layout.classList.contains("sidebar-collapsed")}`;
+    let wasOpened = opened();
+    new MutationObserver(() => {
+      if (opened() === wasOpened) return;
+      wasOpened = opened();
+      if (arranged()) arrange();
+    }).observe(layout, { attributes: true, attributeFilter: ["class"] });
+    $("#arrange-reset-btn").addEventListener("click", () => arrangement.reset());
+    arrange();
+    renderPicture();
   }
 
   return {
