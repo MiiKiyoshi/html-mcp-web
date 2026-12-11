@@ -675,6 +675,11 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         separated = wait_until(lambda: next(
             (comment for comment in get_json(f"{base}/artifacts/slides/comments")["comments"]
              if comment["thread"][0]["text"] == "Separator check"), None))
+        # The server keeps a comment before the page has its answer, and with the answer the
+        # page closes the compose box and lets the selection go. Once the box is closed
+        # nothing of the post is left to land on the words the next step selects.
+        compose_closed = 'return document.querySelector("#compose-dialog").open === false'
+        wait_until(lambda: browser.execute_script(compose_closed))
         stored = get_json(f"{base}/artifacts/slides/comments/{separated['id']}")
         assert stored["anchor"]["quote"] == "Used"
         assert "\n" in stored["anchor"]["prefix"]
@@ -736,6 +741,7 @@ def test_browser_review_contract(tmp_path: Path) -> None:
             created = wait_until(lambda: next(
                 (item for item in get_json(f"{base}/artifacts/slides/comments")["comments"]
                  if item["thread"][0]["text"] == comment_text), None))
+            wait_until(lambda: browser.execute_script(compose_closed))
             assert created["anchor"]["quote"] == expected_quote
             assert created["anchor"]["suffix"] == expected_suffix
             json.dumps(created["anchor"], ensure_ascii=False).encode("utf-8")

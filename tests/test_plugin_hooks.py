@@ -123,15 +123,30 @@ def test_html_mcp_tools_wait_for_the_listed_files_and_wait_again_after_a_compact
     run("file-read", read("s1", guideline))
     for tool in ("listen", "read_comments", "write_comments", "layout", "image"):
         assert run("before-tool", call("s1", project, tool)) is None
-    # guide() called again in the same context lists the files again. Reading them again finds
-    # them unchanged, which counts for a whole Read and not for a part.
+    # guide() called again in the same context lists the files again, and the files this
+    # context read whole stay read while they are as they were.
     run("guide-read", guided("s1", content, rules))
-    assert reason(run("before-tool", call("s1", project))) is not None
-    run("file-read", unchanged("s1", production))
-    run("file-read", unchanged("s1", guideline, offset=2, limit=2))
+    assert run("before-tool", call("s1", project)) is None
+    # So does guide() for another artifact that lists the same files.
+    run("guide-read", guided("s1", project / "docs" / "other.html", rules))
+    assert run("before-tool", call("s1", project)) is None
+    # A file changed since it was read waits to be read again.
+    guideline.write_text("# Guideline\n\nTwo rules.\nThree.\nFour.\n", encoding="utf-8")
+    run("guide-read", guided("s1", content, rules))
     waiting = reason(run("before-tool", call("s1", project)))
-    assert str(production) not in waiting and str(guideline) in waiting
-    run("file-read", unchanged("s1", guideline))
+    assert str(guideline) in waiting and str(production) not in waiting
+    run("file-read", read("s1", guideline))
+    assert run("before-tool", call("s1", project)) is None
+    # A file read before guide() listed it is read again, and Claude Code answers that Read
+    # without the contents, as the file is unchanged since it returned them. That counts for a
+    # whole Read and not for a part.
+    listed = {"edit_file": str(content), "read": [str(path) for path in rules], "consult": []}
+    run("guide-read", guided("s1", content, rules, answer=listed))
+    waiting = reason(run("before-tool", call("s1", project)))
+    assert str(components) in waiting and str(guideline) not in waiting
+    run("file-read", unchanged("s1", components, offset=2, limit=2))
+    assert str(components) in reason(run("before-tool", call("s1", project)))
+    run("file-read", unchanged("s1", components))
     assert run("before-tool", call("s1", project)) is None
     # A compaction leaves a summary in place of what was read: refused again until guide()
     # answers and its files are read again.
