@@ -181,6 +181,14 @@
   <dialog id="settings-dialog">
     <form method="dialog" id="settings-form">
       <h3>Settings</h3>
+      <!-- Where the panes stand, set by moving their boxes in a small picture of them, as
+           displays are arranged (page/arrangement.js). Shown on a wide screen in landscape. -->
+      <div id="layout-place" hidden>
+        <h4>Layout</h4>
+        <div id="layout-arrange" class="arrange" role="group" aria-label="Where the panes stand" aria-describedby="layout-hint"></div>
+        <p id="layout-hint" class="arrange-hint">Drag a box to a column's edge to give it a column of its own, or onto the upper or lower half of another box to stack it there. The arrow keys move a focused box between columns and up or down its stack.</p>
+        <button id="arrange-reset-btn" type="button">Reset</button>
+      </div>
       <!-- Theme, text size and the key that sends a comment, filled in by shared/settings.js. -->
       <div id="settings-look"></div>
       <div class="dialog-actions">

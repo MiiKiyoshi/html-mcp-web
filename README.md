@@ -167,7 +167,16 @@ upload them there, and drag a row onto a folder to move it. A deleted file goes 
 
 In the tree, the up and down arrows move from row to row, the right arrow opens a folder and the
 left arrow closes it. Enter opens a file, F2 renames it, Delete deletes it, and Shift+F10 opens
-its menu. On a wide screen, drag the panel's right edge to widen it.
+its menu. On a wide screen, drag the panel's right edge to widen it, or the divider beside it
+once the panes are arranged in [Layout](#layout).
+
+## Layout
+
+On a wide screen in landscape, **Layout** in Settings, the gear button in the top bar, draws the
+page's panes as boxes: Files, Preview, Source and Comments. Drag a box to a column's edge to give
+it a column of its own, or onto another box to stack the two, and the page lays its panes out the
+same way. Drag the dividers between the panes to resize them. **Reset** brings back the usual
+layout, and the browser keeps the arrangement.
 
 ## Export to PowerPoint, PDF and PNG
 

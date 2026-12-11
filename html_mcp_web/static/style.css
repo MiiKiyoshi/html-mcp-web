@@ -82,6 +82,21 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 #files-btn svg { display: block; }
 /* The ⋯ menu offers Settings only on a phone, where the top bar has no room for its button. */
 .more-menu #settings-menu-btn { display: none; }
+/* The picture of the panes in Settings lays out as the other settings do, its heading and what it
+   sets in the form's column. */
+#layout-place { display: contents; }
+#layout-place[hidden] { display: none; }
+/* The picture of the panes in Settings (page/arrangement.js), as wide as the form: a box for each
+   pane, moved by a drag or by the arrow keys, its name ending in an ellipsis where the box is too
+   narrow for it, and a dashed box where a dragged one would go. */
+.arrange { position: relative; height: 150px; margin: .3rem 0 .4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); touch-action: none; }
+.arrange-box { position: absolute; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); color: var(--fg); font-size: var(--text-fine); text-align: center; cursor: grab; user-select: none; }
+.arrange-box span { overflow: hidden; padding: 0 .2rem; text-overflow: ellipsis; white-space: nowrap; }
+.arrange-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
+.arrange-box.dragging { z-index: 3; cursor: grabbing; opacity: .85; box-shadow: 0 4px 12px rgba(0, 0, 0, .25); }
+.arrange-box.target { z-index: 1; border: 2px dashed var(--accent); background: transparent; }
+.arrange-hint { margin: 0 0 .4rem; color: var(--fg-dim); font-size: var(--text-fine); }
+#arrange-reset-btn { align-self: flex-start; font-size: var(--text-fine); }
 .more { position: relative; display: inline-flex; }
 .more-menu {
   position: absolute;
@@ -131,7 +146,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
   .layout.files-open { grid-template-columns: min(var(--files-width, 240px), 50vw) minmax(0, 1fr)
     min(var(--html-mcp-sidebar-width, 360px), 70vw); }
   .layout.files-open.sidebar-collapsed { grid-template-columns: min(var(--files-width, 240px), 50vw) minmax(0, 1fr) 0; }
-  .layout.files-open .files-width-grip {
+  .layout.files-open:not(.arranged) .files-width-grip {
     display: block; position: absolute; top: 0; bottom: 0; right: -4px; width: 7px; z-index: 5;
     cursor: col-resize; touch-action: none;
   }
@@ -195,6 +210,25 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 }
 #split-grip::after { content: ""; width: 3px; height: 32px; border-radius: 2px; background: var(--border); }
 #split-grip:hover::after, #split-grip:focus-visible::after { background: var(--accent); }
+/* The panes as the reader arranged them (page/arrangement.js), on a wide screen in landscape.
+   Each pane is a cell of the layout's own grid, which the script writes, and the workspace only
+   holds them. The artifact's bar lies at the top of the Preview's cell, over the artifact, and
+   the Source and the slide show keep their own. Grips drawn as the split's part the columns and
+   the stacked panes, and those between columns do the work of the panels' own edges. */
+.layout.arranged #workspace { display: contents; }
+.layout.arranged #files-panel { grid-area: files; border-right: 0; }
+.layout.arranged #sidebar { grid-area: comments; border-left: 0; }
+.layout.arranged .workspace-toolbar { grid-area: preview; align-self: start; }
+.layout.arranged.view-source .workspace-toolbar { display: none; }
+.layout.arranged #artifact-pane { grid-area: preview; }
+.layout.arranged #artifact-pane:not(:fullscreen, .fills-page) { margin-top: var(--panel-bar); }
+.layout.arranged #source-pane { grid-area: source; border-left: 0; }
+.layout.arranged #split-grip, .layout.arranged #sidebar-width-grip { display: none; }
+.arranged-grip { display: flex; align-items: center; justify-content: center; cursor: col-resize; touch-action: none; background: var(--bg); }
+.arranged-grip::after { content: ""; width: 3px; height: 32px; border-radius: 2px; background: var(--border); }
+.arranged-grip[aria-orientation="horizontal"] { cursor: row-resize; }
+.arranged-grip[aria-orientation="horizontal"]::after { width: 32px; height: 3px; }
+.arranged-grip:hover::after, .arranged-grip:focus-visible::after, .arranged-grip.dragging::after { background: var(--accent); }
 #source-pane {
   display: flex;
   flex-direction: column;
