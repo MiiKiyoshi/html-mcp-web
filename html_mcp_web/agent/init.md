@@ -63,6 +63,12 @@ a link carrying a token that only this account can read; the link is needed once
 after which the plain address works there as a bookmark. With it off, the plain address opens
 the page for anyone on the machine, as it does on a personal computer.
 
+On Linux, ask after the page token which accounts of this machine, if any, will work on the
+artifacts with the user, typed in plain chat. Sharing lets those accounts open the page,
+comment and call the user's agent; the page then answers only the user and them, and the page
+token is not used. A teammate who saves the source works in the user's files as the user, so
+tell the user to share only with people they would let work in their account.
+
 When your client has a tool that lets the user pick among options, ask every choice with it,
 the recommended value first, in as few calls as the tool allows. Where there are more entries
 than the tool takes, offer the recommended one and the user's own first, and name the rest in
@@ -80,6 +86,7 @@ the answer:
                 neutral-report, writing rules the agent follows for a paper (report default)
     Port      : 8765  (the page opens at http://localhost:8765)
     Page token: off  (on: the page opens only from its link, for a machine others log in to)
+    Share     : none (accounts on this machine that may open the page and call your agent)
     File      : artifacts/talk/slides.html (to be created)
 
 Show whether the document file will be created or reused. Include available user templates
@@ -108,6 +115,10 @@ For example, `--name talk --main artifacts/talk/slides.html --content artifacts/
 When the user turned the page token on, run this next, in the same directory:
 
     html-mcp-web config page_token true
+
+When the user named accounts to share with, run this, with the names separated by commas:
+
+    html-mcp-web config share <name>,<name>
 
 ## 4. Verify
 

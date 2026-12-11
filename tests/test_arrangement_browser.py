@@ -6,6 +6,7 @@ fitted to the Preview wherever it stands, and the slide show still covers the wi
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -297,7 +298,7 @@ def test_the_layout_picture_is_in_settings_on_a_wide_screen(tmp_path: Path) -> N
         assert picture["columns"] == START and picture["picture"] is True
         assert browser.execute_script('return [...document.querySelectorAll("#settings-form h4")]'
                                       '.filter((h) => h.getClientRects().length).map((h) => h.textContent)') \
-            == ["Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
+            == ["Share"] * sys.platform.startswith("linux") + ["Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
                 "Shortcut letters on a comment's buttons", "Editor cursor position"]
         assert "The arrow keys move a focused box between columns and up or down its stack." in \
             browser.execute_script('return document.querySelector("#layout-hint").textContent')

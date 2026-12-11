@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/static/shared/update.css">
   <link rel="stylesheet" href="/static/shared/panel-grips.css">
   <link rel="stylesheet" href="/static/shared/files.css">
+  <link rel="stylesheet" href="/static/shared/share.css">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/shared/look-early.js" data-prefix="htmlMcp"></script>
 </head>
@@ -181,6 +182,8 @@
   <dialog id="settings-dialog">
     <form method="dialog" id="settings-form">
       <h3>Settings</h3>
+      <!-- Whom the page is shared with on this machine, or whose page it is (shared/share.js). -->
+      <div id="share-place" hidden></div>
       <!-- Where the panes stand, set by moving their boxes in a small picture of them, as
            displays are arranged (page/arrangement.js). Shown on a wide screen in landscape. -->
       <div id="layout-place" hidden>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import tempfile
 import uuid
@@ -379,6 +380,12 @@ def _carry_text_anchor(anchor: TextAnchor, changes: list[tuple[str, str]]) -> No
             anchor.quote = new
 
 
+# The account of the person a request to a shared page comes from, set by the server for the
+# request (shared/accounts.py), and None on a page that is not shared and outside a request.
+WRITER: contextvars.ContextVar[str | None] = contextvars.ContextVar("writer", default=None)
+_UNSET: Any = object()
+
+
 @dataclass
 class ThreadEntry:
     author: Author
@@ -397,6 +404,13 @@ class ThreadEntry:
     # On a reply of the agent's: the stamp of the last entry it had been handed when it
     # wrote. The reply answers the thread up to there.
     read_until: str | None = None
+    # On a page shared with other accounts of this machine: the account of the person who
+    # wrote it. Set from WRITER when the entry is made, on the reviewer's words only.
+    account: str | None = _UNSET
+
+    def __post_init__(self) -> None:
+        if self.account is _UNSET:
+            self.account = WRITER.get() if self.author == "human" else None
 
     @property
     def asks_agent(self) -> bool:
@@ -416,6 +430,8 @@ class ThreadEntry:
             data["rejected"] = True
         if self.read_until is not None:
             data["read_until"] = self.read_until
+        if self.account is not None:
+            data["account"] = self.account
         return data
 
     @classmethod
@@ -425,7 +441,8 @@ class ThreadEntry:
                    id=str(data["id"]) if "id" in data else _new_entry_id(),
                    updated_at=str(data["updated_at"]) if "updated_at" in data else None,
                    applied="applied" in data, rejected="rejected" in data,
-                   read_until=str(data["read_until"]) if "read_until" in data else None)
+                   read_until=str(data["read_until"]) if "read_until" in data else None,
+                   account=str(data["account"]) if "account" in data else None)
 
 
 def waiting(thread: list[ThreadEntry], after: datetime | None = None) -> list[ThreadEntry]:
