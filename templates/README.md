@@ -22,6 +22,7 @@ Consult references in `consult`, including [KITS.md](KITS.md), only by the artic
   <!-- Optional lead. Follow the configured guideline for its use and wording. -->
   <p class="lead">Page introduction.</p>
   <!-- Figure, table, or other content. -->
+  <!-- Optional takeaway. Follow the configured guideline for its use and wording. -->
   <p class="takeaway">The answer supported by the content.</p>
   <aside class="script"><p>Script for this page.</p></aside>
 </section>
