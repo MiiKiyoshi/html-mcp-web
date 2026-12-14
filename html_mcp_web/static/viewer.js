@@ -10,6 +10,7 @@ import { createCommentPanel } from "./shared/comment-panel.js";
 import { createTabStrip } from "./shared/tab-strip.js";
 import { createHelp } from "./shared/help.js";
 import { createUpdate } from "./shared/update.js";
+import { loadViewer, drawShare } from "./shared/share.js";
 import { holdZoomOnFields, holdPinchOutside } from "./shared/page-zoom.js";
 import { attachPanelGrips } from "./shared/panel-grips.js";
 import { attachEscapeKey } from "./shared/page-keys.js";
@@ -129,6 +130,10 @@ const tabs = createArtifactTabs({ project, select: selectArtifact });
 // The theme, the text size, the key that sends a comment, the key letters and the editor's cursor,
 // as Settings keeps them. The review page's own parts follow the theme; the artifact is drawn as
 // written, on a ground that follows it.
+// Who is looking, and the Share part of Settings: the owner chooses there whom the page is shared
+// with, and a teammate reads whose page it is.
+loadViewer().then(() => drawShare($("#share-place")));
+
 const settings = createSettings({
   prefix: PREFIX,
   onTheme: () => {

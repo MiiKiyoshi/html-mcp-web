@@ -30,6 +30,7 @@ import yaml
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .comments import (
+    WRITER,
     Comment,
     CommentStore,
     SourceAnchor,
@@ -60,7 +61,7 @@ from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
 from . import __version__
 from .pptx_export import export_pptx
-from .shared import shared_file
+from .shared import accounts, shared_file
 from .shared.calls import Calls
 from .shared.files_panel import FilesPanel
 from .shared.own_pages import only_its_own_pages
@@ -102,6 +103,25 @@ def comment_json(comment: Comment) -> dict[str, Any]:
     if waiting(comment.thread):
         data["awaits_agent"] = True
     return data
+
+
+def _set_config_key(path: Path, key: str, value: Any) -> None:
+    """Set the top-level ``key: value`` line of a config, leaving every other line, comment and
+    order as it was. The file is read and written as bytes, so its line endings stay."""
+    lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
+    ending = (lines[0][len(lines[0].rstrip("\r\n")):] if lines else "") or "\n"
+    pattern = re.compile(rf"^{re.escape(key)}\s*:")
+    found = [i for i, line in enumerate(lines) if pattern.match(line)]
+    text = f"{key}: {json.dumps(value, ensure_ascii=False)}{ending}"
+    for i in reversed(found[1:]):
+        del lines[i]
+    if found:
+        lines[found[0]] = text
+    else:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += ending
+        lines.append(text)
+    path.write_bytes("".join(lines).encode("utf-8"))
 
 
 def refusal(status: int, error: str) -> web.Response:
@@ -544,7 +564,14 @@ class HtmlReviewServer:
         # The reviewer's Call agent presses, kept beside the comments so that a press
         # outlives a server restart.
         self.review = Calls(self.project_dir / ".html-mcp-web", DEFAULT_CONFIG_NAME, lambda: self.config.agents,
-                            lambda press: self._review_line(press), lambda message: self.broadcast(message))
+                            lambda press: self._review_line(press), lambda message: self.broadcast(message),
+                            self._pressed)
+        # The accounts of this machine the page is shared with (share), as uids, or None while it
+        # is not shared; the account each open page came from; and on a shared page the teammate
+        # who made each of the last presses, by press number.
+        self.shared = config.shared_uids()
+        self.websocket_accounts: dict[web.WebSocketResponse, str | None] = {}
+        self.pressers: dict[int, str] = {}
         # The ⋯ menu's Update of this install.
         self.update = Update(TOOL, __version__, lambda: self.config.update_check)
         self.closing = False
@@ -655,6 +682,7 @@ class HtmlReviewServer:
                 dead.append(socket)
         for socket in dead:
             self.websockets.discard(socket)
+            self.websocket_accounts.pop(socket, None)
             self.websocket_artifacts.pop(socket, None)
             self.websocket_hosts.pop(socket, None)
 
@@ -1211,9 +1239,11 @@ class HtmlReviewServer:
         if config.page_token:
             page_token.ensure_token()
         self.config = config
+        self.shared = config.shared_uids()
         self.artifacts = replacements
         self.watcher.update_patterns(config.watch, config.ignore)
         self.watcher.set_roots(self._artifact_roots())
+        await self._close_unshared()
         state = self.project_state()
         await self.broadcast({"type": "config_reloaded", **state})
 
@@ -1695,6 +1725,13 @@ class HtmlReviewServer:
         if author not in {"human", "agent"}:
             raise web.HTTPBadRequest(text="invalid author")
         try:
+            thread = runtime.store.get(comment_id).thread
+            index = int(data["index"])
+        except (KeyError, TypeError, ValueError):
+            thread, index = [], -1
+        if 0 <= index < len(thread) and (refused := self._not_theirs(request, thread[index])) is not None:
+            return refused
+        try:
             comment = runtime.store.edit_entry(comment_id, int(data["index"]), str(data["text"]), author)
         except KeyError as error:
             raise web.HTTPNotFound(text=str(error)) from error
@@ -1723,6 +1760,8 @@ class HtmlReviewServer:
         if not 0 <= index < len(thread):
             return refusal(404, f"no such entry in {comment_id}")
         entry = thread[index]
+        if (refused := self._not_theirs(request, entry)) is not None:
+            return refused
         if entry.author != "human" or entry.applied or entry.rejected:
             return refusal(409, "you can only delete your own messages")
         if index == 0:
@@ -1820,12 +1859,107 @@ class HtmlReviewServer:
     async def delete_comment(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
         comment_id = request.match_info["comment_id"]
+        # On a shared page a thread goes only with every message a person wrote in it theirs.
+        try:
+            thread = runtime.store.get(comment_id).thread
+        except KeyError:
+            thread = []
+        for entry in thread:
+            if entry.author == "human" and (refused := self._not_theirs(request, entry)) is not None:
+                return refused
         try:
             runtime.store.delete(comment_id)
         except KeyError as error:
             raise web.HTTPNotFound(text=str(error)) from error
         await self.broadcast({"type": "comment_deleted", "artifact": runtime.alias, "comment_id": comment_id})
         return web.Response(status=204)
+
+    # What acts as the owner beyond this page, by method and path: a teammate on a shared page is
+    # refused it. Everything else, Call agent and the source included, is theirs as well.
+    OWNER_ONLY = (
+        (("POST",), "/update"),
+        (("GET", "POST"), "/share"),
+    )
+
+    @web.middleware
+    async def _owners_own(self, request: web.Request,
+                          handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+        """Refuse a teammate what acts as the owner (OWNER_ONLY), and write what the request
+        writes in the comments under its writer's account."""
+        method = "GET" if request.method == "HEAD" else request.method
+        if not accounts.is_owner(request) and any(
+                method in methods and (request.path == prefix or request.path.startswith(prefix + "/"))
+                for methods, prefix in self.OWNER_ONLY):
+            raise web.HTTPForbidden(text=f"Only {accounts.name_of(accounts.owner())}, whose page this is, can do this.")
+        token = WRITER.set(request.get("account"))
+        try:
+            return await handler(request)
+        finally:
+            WRITER.reset(token)
+
+    async def account(self, request: web.Request) -> web.Response:
+        """Who is looking: the account, or null on a page that is not shared, the owner's name,
+        whether the one looking is the owner, whether the page is shared, and whether it can be:
+        on Linux, from a project with a configuration to write share into."""
+        return web.json_response({"account": request.get("account"), "owner": accounts.name_of(accounts.owner()),
+                                  "owner_view": accounts.is_owner(request), "sharing": self.shared is not None,
+                                  "can_share": sys.platform.startswith("linux") and self.config.config_path is not None})
+
+    async def share_accounts(self, request: web.Request) -> web.Response:
+        """The people the owner can share the page with (accounts.people)."""
+        return web.json_response(await asyncio.to_thread(accounts.people, accounts.owner(), self.shared))
+
+    async def share(self, request: web.Request) -> web.Response:
+        """Share the page with the accounts named, written into the configuration as share,
+        which applies at once. The rest of the file stays as it was."""
+        data = await json_object(request)
+        names = data.get("accounts") if data is not None else None
+        if not isinstance(names, list):
+            return refusal(400, "accounts must be a list of account names")
+        path = self.config.config_path
+        if path is None:
+            return refusal(409, f"this project has no {DEFAULT_CONFIG_NAME}")
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw["share"] = names
+        try:
+            Config.from_dict(raw, path)
+        except ValueError as error:
+            return refusal(400, str(error))
+        _set_config_key(path, "share", names)
+        await self.apply_config()
+        return web.json_response({"share": self.config.share})
+
+    def _not_theirs(self, request: web.Request, entry: Any) -> web.Response | None:
+        """On a shared page, a 403 for changing a message another person wrote. The owner keeps
+        the messages written before the page was shared, which name no one."""
+        if self.shared is None:
+            return None
+        owner = accounts.is_owner(request)
+        if entry.account != request.get("account") and not (owner and entry.account is None):
+            return refusal(403, "you can only change your own messages")
+        return None
+
+    def _pressed(self, body: dict[str, Any]) -> None:
+        """On a shared page, note who pressed when it was not the owner, for the line the agent
+        wakes to."""
+        writer = WRITER.get()
+        if writer is not None and writer != accounts.name_of(accounts.owner()):
+            self.pressers[self.review.calls + 1] = writer
+            for old in sorted(self.pressers)[:-50]:
+                del self.pressers[old]
+
+    async def _close_unshared(self) -> None:
+        """Close the pages the page would no longer answer: with share set, each but the owner's
+        and those of the accounts listed, including pages opened before it was set, whose
+        account is not known; with share gone under a page token, each teammate's."""
+        owner = accounts.name_of(accounts.owner())
+        allowed = {*(self.config.share or []), owner}
+        for socket, account in list(self.websocket_accounts.items()):
+            if (account not in allowed if self.shared is not None
+                    else self.config.page_token and account is not None and account != owner):
+                self.websockets.discard(socket)
+                self.websocket_accounts.pop(socket, None)
+                await socket.close(code=WSCloseCode.POLICY_VIOLATION, message=b"no longer shared")
 
     def _review_line(self, press: int | None = None) -> str:
         # The line counts what a wake-up is for: the open threads read_comments(new=True)
@@ -1839,14 +1973,17 @@ class HtmlReviewServer:
             edge = datetime.fromisoformat(cursor) if cursor is not None else None
             counts[alias] = sum(bool(waiting(comment.thread, edge)) for comment in runtime.store.list(status="open"))
         listed = ", ".join(f"{count} on '{alias}'" for alias, count in counts.items() if count)
-        return (f"[review] reviewer called (press #{self.review.calls if press is None else press}): "
+        number = self.review.calls if press is None else press
+        return (f"[review] reviewer called (press #{number}): "
                 + (f"new comments: {listed}" if listed else "no new comments")
-                + " -- read them with read_comments(new=True)")
+                + " -- read them with read_comments(new=True)"
+                + (f" -- pressed by {self.pressers[number]}" if number in self.pressers else ""))
 
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
         socket = web.WebSocketResponse(heartbeat=30)
         await socket.prepare(request)
         self.websockets.add(socket)
+        self.websocket_accounts[socket] = request.get("account")
         self.websocket_artifacts[socket] = None
         self.websocket_hosts[socket] = request.host
         await socket.send_json({"type": "state", **self.project_state()})
@@ -1867,6 +2004,7 @@ class HtmlReviewServer:
                         asyncio.ensure_future(self._ensure_layout_checked(self.artifacts[alias], request.host))
         finally:
             self.websockets.discard(socket)
+            self.websocket_accounts.pop(socket, None)
             self.websocket_artifacts.pop(socket, None)
             self.websocket_hosts.pop(socket, None)
         return socket
@@ -1930,7 +2068,10 @@ class HtmlReviewServer:
         # page this server itself serves, over the loopback, so the ceiling only has to be
         # out of the way.
         app = web.Application(client_max_size=64 * 1024 * 1024, middlewares=[
-            only_its_own_pages("html-mcp-web"), page_token.only_with_its_token(lambda: self.config.page_token)])
+            only_its_own_pages("html-mcp-web"), accounts.only_shared(accounts.owner(), lambda: self.shared),
+            # A shared page knows each account by its connection, and asks for no token.
+            page_token.only_with_its_token(lambda: self.config.page_token and self.shared is None),
+            self._owners_own])
         app["review_server"] = self
         app.router.add_get("/", self.index)
         app.router.add_get("/static/{name:.*}", self.static)
@@ -1973,6 +2114,9 @@ class HtmlReviewServer:
                    listed=self.panel_lists, source=lambda path: path in self.named_files(),
                    named=self.named_files, rename_off=lambda: None, named_moving=self.named_stay).add_routes(app)
         app.router.add_get("/ws", self.websocket)
+        app.router.add_get("/account", self.account)
+        app.router.add_get("/share/accounts", self.share_accounts)
+        app.router.add_post("/share", self.share)
         app.on_startup.append(self.start_watcher)
         app.on_startup.append(self.sweep_check_profiles)
         app.on_shutdown.append(self.release_waiters)

@@ -209,6 +209,25 @@ ssh -L <port>:localhost:<port> <server>
 
 With the page token on, open the link `html-mcp-web link` prints on the server instead, once.
 
+## Working with others on this machine
+
+On a Linux server that several people log in to, you can let chosen accounts open your review
+page. In Settings, **Share** lists the accounts on the machine that have a home folder, marks
+those logged in now and those that run labdeck or a review tool, and shares the page with each
+account you tick. The choice is saved as `share` in `.html-mcp-web.yaml` and applies at once.
+Once `share` is set, the page answers only you and those accounts, and refuses any other
+account even when it knows the port. Untick an account and its open page is closed.
+
+The page knows each person by their account on the machine, so nobody signs in. Each comment
+and reply names the account that wrote it, `from:me` finds your own, and only the writer of a
+message can edit or delete it. A teammate can comment, reply, edit the source, apply or reject
+a suggestion, use the files panel, and press **Call agent**. The press wakes your agent, whose
+line says which teammate pressed, so one agent keeps the context of the whole review. **Update**
+and **Share** stay yours, and a teammate's Settings says whose page it is instead.
+
+Share only with people you would let work in your account: a teammate who saves the source
+works in your files as you. Your agent follows their requests, limited to the project.
+
 ## Configuration
 
 Edit `.html-mcp-web.yaml` in the project folder. A saved change applies at once, except
@@ -245,6 +264,7 @@ port: 8765
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
 | `agents` | Agents the bell can call beside the session that is listening. See [Calling a second agent](#calling-a-second-agent). |
 | `update_check` | `true` unless set to `false`: the page asks once a day whether GitHub has commits this install lacks, which the ⋯ menu then offers as **Update**. |
+| `share` | Account names on this machine, such as `[kim, lee]`, that may open the page beside you. Once set, even as `[]`, the page answers only you and those accounts, and the page token is not used. Linux only. **Share** in Settings writes it. See [Working with others on this machine](#working-with-others-on-this-machine). |
 | `page_token` | `true` makes the page answer only a browser that opened its link, which `html-mcp-web link` prints with a token kept in `~/.config/html-mcp-web/page-token` for your account alone, and the agent's tools, which read the token there. It is for a machine other people log in to, where any account can reach the page's port. A browser keeps the token after the first visit, so the plain address goes on opening the page there and serves as a bookmark. Unset means anyone on this machine can open the page. |
 
 ## Updating

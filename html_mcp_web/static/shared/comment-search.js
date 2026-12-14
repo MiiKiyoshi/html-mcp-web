@@ -5,6 +5,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
+import { viewer } from "./share.js";
 import { $, h } from "./dom.js";
 
 // The fields a search knows.
@@ -63,13 +64,13 @@ export function meetsSearch(comment, query, page) {
   let held = null;
   const said = page.said(comment);
   const meets = ({ field, value }) => field === "from"
-    ? said.some((entry) => writerNames(entry, page.me()).some((name) => name.toLowerCase().includes(value)))
+    ? said.some((entry) => writerNames(entry, page.me(), viewer.account).some((name) => name.toLowerCase().includes(value)))
     : field === "file" ? page.files(comment).some((file) => file?.toLowerCase().includes(value))
     : field === "after" ? said.some((entry) => Date.parse(entry.at) >= value)
     : field === "before" ? said.some((entry) => Date.parse(entry.at) < value)
     : (held ??= [
       comment.id, comment.anchor?.quote, comment.anchor?.file, comment.anchor?.title, ...page.words(comment),
-      ...comment.thread.flatMap((entry) => [entry.text, entry.name]),
+      ...comment.thread.flatMap((entry) => [entry.text, entry.name, entry.account]),
       ...(comment.suggestion?.changes ?? []).flatMap((change) => [change.old, change.new]),
     ].filter(Boolean).map((words) => words.replace(/\s+/g, " ")).join("\n").toLowerCase()).includes(value);
   return query.some((group) => group.every((term) => meets(term) !== term.not));
@@ -78,8 +79,10 @@ export function meetsSearch(comment, query, page) {
 // The names from: knows an entry's writer by: the name the entry carries, "agent" for the
 // agent, and "me" for the reviewer, whose entries here carry no name and who goes by `me` on
 // the entries that do.
-function writerNames(entry, me) {
+function writerNames(entry, me, account) {
   if (entry.name !== undefined) return entry.name === me ? [entry.name, "me"] : [entry.name];
+  // On a page shared with other accounts, what a person wrote here carries their account.
+  if (entry.account !== undefined) return entry.account === account ? [entry.account, "me"] : [entry.account];
   return [entry.author === "agent" ? "agent" : "me"];
 }
 

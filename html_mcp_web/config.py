@@ -1,6 +1,7 @@
 """Project configuration for html-mcp-web."""
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -8,7 +9,7 @@ from urllib.parse import quote
 
 import yaml
 
-from .shared import agents
+from .shared import accounts, agents
 
 DEFAULT_CONFIG_NAME = ".html-mcp-web.yaml"
 DEFAULT_PORT = 8765
@@ -79,12 +80,15 @@ class Config:
     # Whether the page answers only a browser that opened its link with the reviewer's token,
     # for a machine other people log in to (page_token.py).
     page_token: bool = False
+    # The accounts of this machine the page is shared with (shared/accounts.py): once set, even
+    # empty, the page answers only its owner and them, and the page token is not used.
+    share: list[str] | None = None
     config_path: Path | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
         unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
-                                "page_token"}
+                                "page_token", "share"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -141,7 +145,11 @@ class Config:
             raise ValueError("page_token must be true or false")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
-                   page_token=page_token, config_path=config_path)
+                   page_token=page_token, share=_share(data), config_path=config_path)
+
+    def shared_uids(self) -> frozenset[int] | None:
+        """The uids of the accounts in share, or None while the page is not shared."""
+        return None if self.share is None else frozenset(accounts.uid_of(name) for name in self.share)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -158,7 +166,23 @@ class Config:
             data["update_check"] = False
         if self.page_token:
             data["page_token"] = True
+        if self.share is not None:
+            data["share"] = list(self.share)
         return data
+
+
+def _share(data: dict[str, Any]) -> list[str] | None:
+    """The accounts share names, each one this machine has, or None when it is unset."""
+    raw = data.get("share")
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
+        raise ValueError("share must be a list of account names on this machine")
+    if not sys.platform.startswith("linux"):
+        raise ValueError("share: sharing needs Linux, where the page can tell the accounts apart")
+    for name in raw:
+        accounts.uid_of(name)
+    return list(raw)
 
 
 def find_config(start_dir: Path | None = None) -> Path | None:
