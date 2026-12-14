@@ -1,5 +1,5 @@
 {
-  "source": "tex-mcp-web c88fed6",
+  "source": "tex-mcp-web 72cd9cd",
   "files": {
     "agent-bell.css": "4c4474b0b75c4f41697df70dc22988067b3ae76da2bad550ef551338db713428",
     "agent-bell.js": "fc8dc5a734ab0d74a87b910d99ebb5fe76883fc4e7f4981b03c8bb928e0ca582",
@@ -35,7 +35,7 @@
     "pdf-touch.js": "6e4f1fb8922997cc2a729a5341741647deacf4669666d699e6d216280355f8b0",
     "pdf-view.js": "04091b2f81b8eab4910eade83ebaed9e781afba0cf105b4c222f1c13ef511256",
     "settings.js": "181732b88cf84c10c5fa29fd4b0394e4660ec97f5460be0ea0bb3c4e8b932e7e",
-    "share.css": "dd392a860da7f08f5644ac2cf5323e53c5251df41f4d81057f38b14960e7a96c",
+    "share.css": "aa985bf46c52c5e7da3c8e36888a4635457d8871e80ac35767d849e4b73f4f2b",
     "share.js": "536adbb140004cc781dbc5ade1725943081cb3014743b51b877580e5bed62842",
     "sidebar.js": "91a48be724c6364856f5b5583efb8c4ab7c45f7e73da6b484e4f1f9e8fa07253",
     "socket.js": "936a488f1dd6096060b5ef789795e54a6481e80a19274ae01f78c793a15aef50",

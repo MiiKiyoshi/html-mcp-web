@@ -3,7 +3,7 @@
 .share-people { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
 .share-person { display: flex; align-items: baseline; gap: 8px; }
 .share-name { font-family: var(--mono, monospace); }
-.share-note, .share-hint, .share-status { color: var(--muted, #777); font-size: 0.9em; }
+.share-note, .share-hint, .share-status { color: var(--fg-dim); font-size: 0.9em; }
 /* A page shared with other accounts has no Overleaf (the page's .overleaf-part), for anyone. */
 body.shared-page .overleaf-part { display: none !important; }
 body.shared-teammate :is(.owner-only, #update-btn, .overleaf-send, .cmt-overleaf .cmt-form-actions) { display: none !important; }
