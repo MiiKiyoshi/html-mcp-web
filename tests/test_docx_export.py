@@ -702,6 +702,13 @@ def test_export_route_writes_inside_the_project(tmp_path):
         shared.stop()
 
 
+def test_a_quote_or_backslash_in_an_ascii_name_keeps_the_header_whole():
+    from html_mcp_web.server import _attachment
+
+    assert _attachment('memo "draft" a\\b.docx') == (
+        "attachment; filename=\"memo _draft_ a_b.docx\"; filename*=UTF-8''memo%20%22draft%22%20a%5Cb.docx")
+
+
 @needs_browser
 def test_a_document_without_pages_fails_to_export_and_writes_nothing(tmp_path):
     import urllib.error

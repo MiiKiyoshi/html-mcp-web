@@ -95,9 +95,10 @@ STATUSES = ("open", "resolved", "archived")
 
 
 def _attachment(name: str) -> str:
-    """A Content-Disposition for *name*: the plain filename when it is ASCII, else
-    document.docx, and the UTF-8 name in filename* for a browser that reads it."""
-    plain = name if name.isascii() else "document.docx"
+    """A Content-Disposition for *name*: the plain filename when it is ASCII, its quotes and
+    backslashes as underscores, else document.docx, and the UTF-8 name in filename* for a
+    browser that reads it."""
+    plain = re.sub(r'["\\]', "_", name) if name.isascii() else "document.docx"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
