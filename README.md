@@ -2,7 +2,7 @@
 
 # html-mcp-web
 
-Review an AI agent's HTML slides, report or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word file.
+Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word file.
 
 > ⭐ **If this helps your reviews, please give it a star.** It helps others find the project.
 
@@ -47,13 +47,15 @@ do html init
 
 The agent asks what is yours to choose and writes nothing until you answer: the artifact's
 name, which the page's tab shows; the folder your artifacts are gathered in, `artifacts/` by
-default, where each gets a folder named after it; slides (16:9), a report (A4, two columns) or a document (A4, one column); the template;
-the guideline; the page's port, the first free one from 8765 by default; and whether other
+default, where each gets a folder named after it; slides (16:9), a report (A4, two columns) or a
+document (A4, one column); the template; the guideline; the page's port, the first free one from 8765 by default; and whether other
 people log in to this machine, which turns the page token on. Slides default to
 the `neutral-slides` template, plain slides without organization marks, and the
 `neutral-slides` guideline, writing rules the agent follows for slides. Reports default to the
 `neutral-report` template, a two-column paper, and the `neutral-report` guideline, writing
-rules for a paper. Documents default to the `neutral-document` template, a Word-style document in one column, and the `neutral-document` guideline, writing rules for a document. Accept the defaults or name what to change.
+rules for a paper. Documents default to the `neutral-document` template, a Word-style document in
+one column, and the `neutral-document` guideline, writing rules for a document. Accept the
+defaults or name what to change.
 
 ## Listen
 
@@ -261,7 +263,7 @@ port: 8765
 | `artifacts.<alias>.layout` | `slides` (16:9), `report` (A4, two columns) or `document` (A4, one column). |
 | `artifacts.<alias>.main` | The HTML file the page shows. Each artifact keeps its `main` and `content` in a folder of its own, and two artifacts with either file in one folder stop the configuration with an error naming both. |
 | `artifacts.<alias>.template`, `.content` | A template name and the content file it builds `main` from. |
-| `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides`, `neutral-report` or `neutral-document`, which extends `neutral-report`. A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of the other layout follows its own neutral guideline. |
+| `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides`, `neutral-report`, or `neutral-document` (which extends `neutral-report`). A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of any other layout follows that layout's own neutral guideline. |
 | `watch` | Files whose saves refresh the page. The file panel lists them, and pictures and PDFs. |
 | `ignore` | Patterns excluded even when they match `watch`. |
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
@@ -290,8 +292,9 @@ and the page tells you to ask your agent to update html-mcp-web.
 Put a template in `~/.config/html-mcp-web/templates/<name>/`. Start from a copy of
 `templates/neutral-slides`, as [`templates/SKINS.md`](templates/SKINS.md) explains. Put a
 writing guideline for the agent in `~/.config/html-mcp-web/guidelines/<name>/GUIDELINE.md`.
-To build on a built-in guideline, [`neutral-slides`](guidelines/neutral-slides/GUIDELINE.md)
-or [`neutral-report`](guidelines/neutral-report/GUIDELINE.md), instead of copying it, open your
+To build on a built-in guideline, [`neutral-slides`](guidelines/neutral-slides/GUIDELINE.md),
+[`neutral-report`](guidelines/neutral-report/GUIDELINE.md), or
+[`neutral-document`](guidelines/neutral-document/GUIDELINE.md), instead of copying it, open your
 file with this front matter, write only the rules you add or change, and say that yours win
 where the two differ:
 

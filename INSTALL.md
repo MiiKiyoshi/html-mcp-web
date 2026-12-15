@@ -38,9 +38,10 @@ Registration is user-level, available in every folder. Do not ask about scope. A
 When Chrome is offered, give both outcomes so the user can choose:
 
 - Install: `layout()` and `image()`, with which the agent checks the pages it edits, PDF,
-  PPTX and DOCX export, and building a report or a document, whose pages are set in Chrome,
-  work. On Debian or Ubuntu, Chrome is installed for the whole system from Google's package, which needs
-  administrator rights and adds Google's package repository to the system's sources.
+  PPTX and DOCX export, and building a report or a document, whose pages are set in
+  Chrome, work. On Debian or Ubuntu, Chrome is installed for the whole system from Google's
+  package, which needs administrator rights and adds Google's package repository to the
+  system's sources.
 - Decline: the review page, comments, editing and building a deck work. `layout()`,
   `image()`, PDF, PPTX and DOCX export and building a report or a document do not, since all
   of them render the pages in a headless Chrome, until it is installed.
@@ -121,7 +122,7 @@ setup.
 
 Ask them to restart the agent in the folder where they want to work, then say "do html init"
 once per folder. At setup, they just choose from the available templates and guidelines. They
-can accept the slide defaults or name a change, such as a report or a document. After setup, say "do html
-listen" to start reviewing. The agent gives them the review page address and gets ready to
-handle their comments when they press **Call agent**. They open that address in their browser.
+can accept the slide defaults or name a change, such as a report or a document. After setup,
+say "do html listen" to start reviewing. The agent gives them the review page address and gets
+ready to handle their comments when they press **Call agent**. They open that address in their browser.
 With the plugin, Claude Code started in a folder already set up listens on its own.
