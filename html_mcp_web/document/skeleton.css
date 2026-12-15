@@ -1,0 +1,96 @@
+/* A document on an A4 page, set the way a word processor sets one by default: one column
+   inside 25.4mm margins on every side, 11pt serif text on a 16.5pt line, sans heads, and a
+   header and a footer 12.7mm from the page's edges.
+
+   Every document skin sets its text on this frame: a skin names its faces in its own
+   skin.css, which is read after this sheet. */
+
+:root {
+  --ink: #000;
+  --ink-soft: #000;
+  --muted: #000;
+  --paper: #fff;
+  --line: #000;
+  /* A skin names its Latin faces in --serif-face and --sans-face. The CJK faces the builder
+     embeds for a CJK document follow them, so its own script is set in the same face on
+     every machine, and the check breaks the lines the reader sees. */
+  --serif: var(--serif-face, "Kit Serif CJK"), "Kit Serif CJK", serif;
+  --sans: var(--sans-face, "Kit Sans CJK"), "Kit Sans CJK", sans-serif;
+  --size: 11pt;
+  /* Math at the size of the text, as TeX sets it beside this face. */
+  --math-scale: 1em;
+  --pitch: 16.5pt;
+  /* The most a justified Korean line opens between two of its letters. */
+  --letter-cap: 0.05em;
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: var(--size);
+  line-height: var(--pitch);
+}
+
+/* Hangul fills its em more than Latin letters do, and a Korean text takes a wider pitch. */
+html:lang(ko) { --pitch: 17.6pt; }
+
+body { margin: 0; background: #fff; }
+main.pages section.page { width: 210mm; height: 297mm; overflow: hidden; }
+#report-flow { position: absolute; left: -10000px; top: 0; width: 159.2mm; }
+
+/* ---- Page frame ---- */
+.page-header, .page-footer { position: absolute; left: 25.4mm; width: 159.2mm; font-family: var(--sans); font-size: 9pt; }
+.page-header { top: 12.7mm; }
+.page-footer { bottom: 12.7mm; }
+.page-body { position: absolute; left: 25.4mm; top: 25.4mm; width: 159.2mm; height: 246.2mm; display: flex; flex-direction: column; }
+.page-top { flex: none; }
+.columns { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.column { position: relative; min-height: 0; }
+.column > :first-child { margin-top: 0 !important; }
+
+/* ---- Text ---- */
+/* A line the builder set stands as a block of its own and does not wrap again. One that
+   was justified is stretched to the column on its own. */
+.ln { display: block; white-space: nowrap; text-indent: 0; }
+.ln.j { text-align: justify; text-align-last: justify; }
+/* A justified line once set keeps the spacing written on it and the browser spreads it no
+   further: --ls between the Hangul letters marked .ls, word-spacing between words, none
+   inside math or code. */
+.ln.set { text-align: left; text-align-last: auto; }
+.ln .ls { letter-spacing: var(--ls); }
+.ln :is(.katex, code) { word-spacing: normal; }
+.ln.h::after { content: "\2010"; }
+p { margin: 0; text-align: justify; text-indent: 0; hyphens: manual; }
+/* A paragraph cut at the foot of a page keeps its last line full. */
+p.split { text-align-last: justify; }
+:is(p, ul, ol, div, pre) + :is(p, ul, ol, div, pre) { margin-top: 6pt; }
+b, strong { font-weight: 700; }
+pre { margin: 0; font-family: var(--mono); white-space: pre-wrap; }
+
+/* ---- Heads ---- */
+h1, h2, h3, h4, h5, h6 { margin: 12pt 0 6pt; font-family: var(--sans); font-weight: 700; text-align: left; }
+h1 { font-size: 16pt; }
+h2 { font-size: 14pt; }
+h3 { font-size: 12pt; }
+h4, h5, h6 { font-size: 11pt; }
+
+/* ---- Lists ---- */
+ul, ol { margin: 0; padding-left: 18pt; }
+li { margin: 0; text-align: justify; hyphens: manual; }
+ol { list-style-type: decimal; }
+ol ol { list-style-type: lower-alpha; }
+ol ol:lang(ko) { list-style-type: hangul; }
+ol ol ol, ol ol ol:lang(ko) { list-style-type: lower-roman; }
+ul { list-style-type: disc; }
+ul ul { list-style-type: circle; }
+ul ul ul { list-style-type: square; }
+
+/* ---- Tables and figures, in the flow where the content puts them ---- */
+table { border-collapse: collapse; font-size: 10pt; }
+th, td { padding: 2pt 5pt; border: 0.5pt solid var(--line); }
+figure { margin: 6pt 0; text-align: center; }
+figure img, figure svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+figure table { margin: 0 auto; }
+figcaption { font-size: 10pt; text-align: center; }
+
+hr.page-break { border: 0; height: 0; margin: 0; }
+
+@media screen { main.pages section.page { box-shadow: 0 1px 8px rgba(0, 0, 0, .12); } }
+@media print { main.pages section.page { box-shadow: none; } }

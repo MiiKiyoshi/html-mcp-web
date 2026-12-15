@@ -1,0 +1,15 @@
+/* The neutral document: Libertinus Serif and Sans, embedded from fonts/ so every reader and
+   the layout check set the same lines. Hangul is not in them and is set in the CJK faces
+   the builder embeds for a Korean document. */
+
+@font-face { font-family: "Document Serif"; font-weight: 400; font-style: normal; src: url(fonts/LibertinusSerif-Regular.woff2) format("woff2"); }
+@font-face { font-family: "Document Serif"; font-weight: 700; font-style: normal; src: url(fonts/LibertinusSerif-Bold.woff2) format("woff2"); }
+@font-face { font-family: "Document Serif"; font-weight: 400; font-style: italic; src: url(fonts/LibertinusSerif-Italic.woff2) format("woff2"); }
+@font-face { font-family: "Document Serif"; font-weight: 700; font-style: italic; src: url(fonts/LibertinusSerif-BoldItalic.woff2) format("woff2"); }
+@font-face { font-family: "Document Sans"; font-weight: 400; font-style: normal; src: url(fonts/LibertinusSans-Regular.woff2) format("woff2"); }
+@font-face { font-family: "Document Sans"; font-weight: 700; font-style: normal; src: url(fonts/LibertinusSans-Bold.woff2) format("woff2"); }
+
+:root {
+  --serif-face: "Document Serif";
+  --sans-face: "Document Sans";
+}
