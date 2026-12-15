@@ -410,7 +410,9 @@ export function createLayoutChecks(dependencies) {
       // and that part is judged with the lines of the parts before it. A reference in the
       // list is cited as published and has no sentence to rewrite.
       const report = state.artifact.layout === "report";
-      const tails = page.querySelectorAll(report ? ".column > p:not(.split), .column li:not(ol.bib > li)" : "[data-layout-guard] *");
+      // A document's one column is judged as a report's columns are.
+      const flowed = report || state.artifact.layout === "document";
+      const tails = page.querySelectorAll(flowed ? ".column > p:not(.split), .column li:not(ol.bib > li)" : "[data-layout-guard] *");
       for (const block of tails) {
         if (block.closest("pre") !== null) continue;
         const style = doc.defaultView.getComputedStyle(block);
@@ -424,9 +426,9 @@ export function createLayoutChecks(dependencies) {
         // one of KaTeX's own boxes does, and that reported one-line bullets as wasteful.
         const lineHeight = parseFloat(style.lineHeight) || fontSize * 1.2;
         const parts = [block];
-        if (report) {
-          const flowed = Array.from(doc.querySelectorAll(".column > p"));
-          for (let at = flowed.indexOf(parts[0]); at > 0 && parts[0].classList.contains("cont"); at -= 1) parts.unshift(flowed[at - 1]);
+        if (flowed) {
+          const paragraphs = Array.from(doc.querySelectorAll(".column > p"));
+          for (let at = paragraphs.indexOf(parts[0]); at > 0 && parts[0].classList.contains("cont"); at -= 1) parts.unshift(paragraphs[at - 1]);
         }
         if (parts.reduce((sum, part) => sum + Math.round(part.getBoundingClientRect().height / lineHeight), 0) < 2) continue;
         const lineSets = parts.map((part) => {
@@ -464,13 +466,15 @@ export function createLayoutChecks(dependencies) {
           if (short > 1) addWarning(`page ${index + 1} column ${at + 1} ends ${short.toFixed(1)}pt above the foot of the text area`, column);
         }
       }
-      if (report) {
+      if (flowed) {
         // A section or subsection head stands with at least two lines of its text in the
         // same column (KITS 10.11): one left at a column's foot reads as the end of a part.
+        // A document has one column per page and its figures stay where the content puts
+        // them, so only a head after a head is skipped there, and the foot is the page's.
         for (const [at, column] of Array.from(page.querySelectorAll(".column")).entries()) {
-          for (const head of column.querySelectorAll(":scope > :is(h2, h3)")) {
+          for (const head of column.querySelectorAll(report ? ":scope > :is(h2, h3)" : ":scope > :is(h1, h2, h3, h4, h5, h6)")) {
             let next = head.nextElementSibling;
-            while (next !== null && (/^H[23]$/.test(next.tagName) || next.tagName === "FIGURE")) next = next.nextElementSibling;
+            while (next !== null && (report ? /^H[23]$/.test(next.tagName) || next.tagName === "FIGURE" : /^H[1-6]$/.test(next.tagName))) next = next.nextElementSibling;
             const fontSize = parseFloat(doc.defaultView.getComputedStyle(head).fontSize) || 16;
             let lines = 0;
             if (next !== null) {
@@ -479,7 +483,7 @@ export function createLayoutChecks(dependencies) {
               lines = groupLines(Array.from(range.getClientRects()), fontSize).length;
             }
             if (next === null || (lines < 2 && next.classList.contains("split"))) {
-              addError(`page ${index + 1} head "${readableText(head).slice(0, 32)}" stands at the foot of column ${at + 1} `
+              addError(`page ${index + 1} head "${readableText(head).slice(0, 32)}" stands at the foot of ${report ? `column ${at + 1}` : "the page"} `
                 + "without two lines of its text", head);
             }
           }
