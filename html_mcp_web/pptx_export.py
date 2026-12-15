@@ -52,7 +52,10 @@ PT_PER_PX = 0.75
 TEXT_SLACK = (1.08, 2.0)
 DEFAULT_FONT = "Arial"
 MONO_FONT = "Consolas"
-BULLETS = ["•", "◦", "▪"]
+# A list item's marker as the page draws it, by its list-style-type.
+BULLETS = {"disc": "•", "circle": "◦", "square": "▪"}
+NUMBERS = {"decimal": "arabicPeriod", "lower-alpha": "alphaLcPeriod", "upper-alpha": "alphaUcPeriod",
+           "lower-roman": "romanLcPeriod", "upper-roman": "romanUcPeriod"}
 
 JS_SETUP = """
 const st = document.createElement('style');
@@ -311,7 +314,8 @@ const paraOf = (el, level, marginTop) => {
 const listParas = (list, level, out) => {
   for (const li of list.children) {
     if (li.tagName.toLowerCase() !== 'li') continue;
-    out.push(paraOf(li, level, parseFloat(cs(li).marginTop) || 0));
+    // The marker the page draws: a skin or a component may set square or none.
+    out.push(Object.assign(paraOf(li, level, parseFloat(cs(li).marginTop) || 0), {marker: cs(li).listStyleType}));
     for (const sub of li.children) {
       const t = sub.tagName.toLowerCase();
       if (t === 'ul' || t === 'ol') listParas(sub, level + 1, out);
@@ -605,18 +609,25 @@ def _clear_bullet(pPr) -> None:
             pPr.remove(element)
 
 
-def _set_list_marker(p_xml, level: int, pad_left: float, ordered: bool, font: str) -> None:
+def _set_list_marker(p_xml, level: int, pad_left: float, marker: str, font: str) -> None:
     from pptx.oxml.ns import qn
     pPr = p_xml.get_or_add_pPr()
     indent_px = pad_left + 18 * level
     pPr.set("marL", str(int(indent_px * EMU_PER_PX)))
-    pPr.set("indent", str(int(-14 * EMU_PER_PX)))
     _clear_bullet(pPr)
+    if marker == "none":
+        pPr.set("indent", "0")
+        pPr.append(pPr.makeelement(qn("a:buNone"), {}))
+        return
+    if marker not in BULLETS and marker not in NUMBERS:
+        raise ValueError(f'a list item marked "{marker}" has no PowerPoint marker; the export knows '
+                         + ", ".join([*BULLETS, *NUMBERS, "none"]))
+    pPr.set("indent", str(int(-14 * EMU_PER_PX)))
     pPr.append(pPr.makeelement(qn("a:buFont"), {"typeface": font}))
-    if ordered:
-        pPr.append(pPr.makeelement(qn("a:buAutoNum"), {"type": "arabicPeriod"}))
+    if marker in NUMBERS:
+        pPr.append(pPr.makeelement(qn("a:buAutoNum"), {"type": NUMBERS[marker]}))
     else:
-        pPr.append(pPr.makeelement(qn("a:buChar"), {"char": BULLETS[min(level, 2)]}))
+        pPr.append(pPr.makeelement(qn("a:buChar"), {"char": BULLETS[marker]}))
 
 
 def _no_marker(p_xml) -> None:
@@ -718,7 +729,7 @@ def _add_text(slide, item: dict[str, Any], font: str) -> None:
     for index, para in enumerate(item["paras"]):
         p = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
         if item["list"]:
-            _set_list_marker(p._p, para["level"], item["padLeft"], item["list"] == "ol", font)
+            _set_list_marker(p._p, para["level"], item["padLeft"], para["marker"], font)
         else:
             _no_marker(p._p)
         # Neighbouring margins collapse on the page, where the gap is the larger of the two;

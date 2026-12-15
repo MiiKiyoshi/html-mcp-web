@@ -417,6 +417,98 @@ def test_an_appendix_is_counted_apart_from_the_deck(tmp_path: Path) -> None:
     assert plain == ["1 / 5", "2 / 5", "3 / 5", "4 / 5", "5 / 5"], plain
 
 
+def test_a_section_names_a_page_kind_the_deck_draws(tmp_path: Path) -> None:
+    """A misspelt data-layout drew a body page without a word, so the page kind the author
+    meant was lost unseen. Only the kinds a deck draws are taken, and an outline page, which
+    carries a title bar, needs its title as a body page does."""
+    content_file = tmp_path / "content.html"
+    page = '<title>T</title><body data-author="A" data-meta="B"><section {}></section></body>'
+    content_file.write_text(page.format('data-layout="outlines" data-title="Outline"'), encoding="utf-8")
+    with pytest.raises(ValueError, match='data-layout is one of body, closing, contents, divider, outline, not "outlines"'):
+        parse_template_content(content_file)
+    content_file.write_text(page.format('data-layout="outline"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="data-title"):
+        parse_template_content(content_file)
+
+
+def outline_deck(tmp_path: Path, sections: str) -> str:
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(f'''<!doctype html>
+<title>Talk</title>
+<body data-author="Presenter" data-meta="Lab|Day">
+{sections}
+</body>
+''', encoding="utf-8")
+    output = tmp_path / "slides.html"
+    build(content, output, REPO / "templates" / "neutral-slides")
+    return output.read_text(encoding="utf-8")
+
+
+PARTS = ('<ul><li>Background</li><li>Method <b>A</b>\n<ul><li>Model</li><li>Training</li></ul></li>'
+         '<li>Results</li></ul>')
+
+
+def test_an_outline_page_repeats_the_parts_and_marks_the_one_about_to_begin(tmp_path: Path) -> None:
+    """A talk that repeats one outline page before each part copied the list onto every one
+    of them and marked the current part with a style of its own. The first outline page holds
+    the list, a later one holds nothing and names the part about to begin, and the builder
+    draws each with the list and that part marked. The name is the part's own text, without
+    its sub-items, and one that matches no part stops the build with the parts it could be."""
+    import re
+
+    built = outline_deck(tmp_path, f'''<section data-layout="outline" data-title="Outline">{PARTS}</section>
+<section data-title="Background"><p>Why.</p></section>
+<section data-layout="outline" data-title="Outline" data-current=" Method   A "></section>
+<section data-title="Method"><p>How.</p></section>
+<section data-layout="outline" data-title="Outline" data-current="Results"></section>''')
+    lists = re.findall(r'<ul class="outline">.*?</ul>\s*</div>', built, re.S)
+    assert len(lists) == 3, built
+    assert "current" not in lists[0]
+    assert re.search(r'<li class="current">Method <b>A</b>\s*<ul><li>Model</li>', lists[1]), lists[1]
+    assert lists[1].count("current") == 1
+    assert '<li class="current">Results</li>' in lists[2] and lists[2].count("current") == 1
+    assert built.count("<h2>Outline</h2>") == 3
+
+    with pytest.raises(ValueError, match='"Methods" names none of the parts: "Background", "Method A", "Results"'):
+        outline_deck(tmp_path, f'<section data-layout="outline" data-title="Outline" data-current="Methods">{PARTS}</section>')
+    with pytest.raises(ValueError, match="the first outline page holds the ul of the parts"):
+        outline_deck(tmp_path, '<section data-layout="outline" data-title="Outline" data-current="Method"></section>')
+    with pytest.raises(ValueError, match="one ul of the parts"):
+        outline_deck(tmp_path, f'<section data-layout="outline" data-title="Outline"><p>Parts</p>{PARTS}</section>')
+
+
+def test_a_closing_page_is_drawn_as_the_cover_and_ends_the_talk(tmp_path: Path) -> None:
+    """A talk ended on a divider holding "Thank you", which opens a numbered part and looks
+    nothing like the cover the audience saw first. A closing page is the cover's layout with
+    its line in the band and the body's author and meta lines under it, counted as the last
+    page of the talk, before any appendix. A closing page that does not end the talk stops
+    the build."""
+    import re
+
+    built = outline_deck(tmp_path, '''<section data-title="Results"><p>Done.</p></section>
+<section data-layout="closing"></section>
+<section data-layout="divider" data-appendix><p class="label">Appendix</p></section>
+<section data-title="Held back"><p>Only if asked.</p></section>''')
+    covers = re.findall(r'<section class="page cover( closing)?">(.*?)</section>', built, re.S)
+    assert [kind for kind, _ in covers] == ["", " closing"], covers
+    closing = covers[1][1]
+    assert "<h1>Thank you!</h1>" in closing
+    assert '<div class="who">Presenter</div>' in closing and "Lab<br>" in closing
+    assert re.findall(r'<span class="pageno">([^<]*)</span>', built) == ["1 / 3", "2 / 3", "3 / 3", "A1 / A2", "A2 / A2"]
+
+    said = outline_deck(tmp_path, '<section data-title="Results"><p>Done.</p></section>'
+                                  '<section data-layout="closing"><p class="label">Questions?</p></section>')
+    assert "<h1>Questions?</h1>" in said
+    for sections in ('<section data-layout="closing"></section><section data-title="After"><p>More.</p></section>',
+                     '<section data-layout="closing"></section><section data-layout="closing"></section>'):
+        with pytest.raises(ValueError, match="one closing page, as the last page before any appendix"):
+            outline_deck(tmp_path, sections)
+    with pytest.raises(ValueError, match="nothing or one p.label"):
+        outline_deck(tmp_path, '<section data-layout="closing"><p>Thanks</p></section>')
+
+
 def test_contents_item_with_a_sub_list_wraps_its_own_text() -> None:
     from html_mcp_web.slides.build import contents_list
 

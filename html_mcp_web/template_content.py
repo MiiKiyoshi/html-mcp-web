@@ -188,6 +188,12 @@ def _mark_shifted_rows(section: Element) -> None:
                 covered = {spanned: left - 1 for spanned, left in covered.items() if left > 1}
 
 
+# The kinds of page a section may be: a body page, the two that fill the page (contents,
+# divider), a body page listing the parts (outline) and the last page, drawn as the cover
+# is (closing). A report takes none but body.
+PAGE_KINDS = {"body", "contents", "divider", "outline", "closing"}
+
+
 def parse_template_content(path: Path) -> TemplateContent:
     parser = ContentParser()
     parser.feed(path.read_text(encoding="utf-8"))
@@ -210,7 +216,9 @@ def parse_template_content(path: Path) -> TemplateContent:
         # A page carrying its own title bar needs the title; a template's other page
         # kinds name themselves through their own markup.
         layout = section.attributes.get("data-layout", "body").strip() or "body"
-        if layout == "body" and "data-title" not in section.attributes:
+        if layout not in PAGE_KINDS:
+            raise ValueError(f'a section\'s data-layout is one of {", ".join(sorted(PAGE_KINDS))}, not "{layout}"')
+        if layout in ("body", "outline") and "data-title" not in section.attributes:
             raise ValueError("each direct body section requires data-title")
         script = _script_child(section)
         _group_head_rows(section)

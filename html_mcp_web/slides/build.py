@@ -31,6 +31,7 @@ Images are embedded as data URIs so the output opens anywhere.
 
 import argparse
 import base64
+import html
 import io
 import json
 import os
@@ -328,6 +329,85 @@ def contents_list(body_html: str, count: str | None) -> tuple[str, int | None]:
     return body.root.inner_html(), columns
 
 
+def outline_list(body_html: str, current: str | None, earlier: str | None) -> tuple[str, str]:
+    # An outline page lists the talk's parts with the one about to begin marked. The first
+    # outline page holds the ul of the parts, and a later one may hold nothing and repeat the
+    # list of the outline page before it, so the parts are written once. current, from
+    # data-current, names a part by its own text, its sub-items left out. Returns the page's
+    # list, marked, and the list a later page repeats.
+    body = ContentParser()
+    body.feed(body_html)
+    body.close()
+    blocks = [child for child in body.root.children if isinstance(child, Element)]
+    loose = [child for child in body.root.children if isinstance(child, str) and child.strip()]
+    if blocks or loose:
+        if len(blocks) != 1 or blocks[0].tag != "ul" or loose:
+            raise ValueError("an outline page holds one ul of the parts, or nothing to repeat the list "
+                             "of the outline page before it")
+        source = blocks[0].to_html()
+    elif earlier is None:
+        raise ValueError("the first outline page holds the ul of the parts")
+    else:
+        source = earlier
+    listing = ContentParser()
+    listing.feed(source)
+    listing.close()
+    ul = next(child for child in listing.root.children if isinstance(child, Element))
+    parts = {}
+    for item in ul.children:
+        if not isinstance(item, Element):
+            continue
+        lists = [index for index, child in enumerate(item.children) if isinstance(child, Element) and child.tag in ("ul", "ol")]
+        if lists and (item.children[lists[0]].tag != "ul"
+                      or any(not isinstance(child, str) or child.strip() for child in item.children[lists[0] + 1:])):
+            raise ValueError("an outline part takes one ul of sub-items after its own text")
+        own = Element("span", {}, item.children[:lists[0]] if lists else item.children)
+        parts[" ".join(html.unescape(own.text()).split())] = item
+    classes = ul.attributes["class"].split() if "class" in ul.attributes else []
+    ul.attributes["class"] = " ".join(["outline", *classes])
+    if current is not None:
+        name = " ".join(current.split())
+        if name not in parts:
+            raise ValueError(f'outline data-current "{name}" names none of the parts: '
+                             + ", ".join(f'"{part}"' for part in parts))
+        item = parts[name]
+        marked = item.attributes["class"].split() if "class" in item.attributes else []
+        item.attributes["class"] = " ".join(["current", *marked])
+    return ul.to_html(), source
+
+
+def closing_line(body_html: str) -> str:
+    # A closing page says its line where the cover has the title: the text of one p.label, or
+    # "Thank you!" when the page holds nothing.
+    body = ContentParser()
+    body.feed(body_html)
+    body.close()
+    blocks = [child for child in body.root.children if isinstance(child, Element)]
+    loose = [child for child in body.root.children if isinstance(child, str) and child.strip()]
+    if not blocks and not loose:
+        return "Thank you!"
+    if (len(blocks) != 1 or loose or blocks[0].tag != "p"
+            or blocks[0].attributes.get("class", "").split() != ["label"]):
+        raise ValueError("a closing page holds nothing or one p.label with its line")
+    return blocks[0].inner_html().strip()
+
+
+def cover_page(skin: "Skin", classes: str, heading: str, subtitle_html: str, author: str,
+               metadata_html: str, pageno: str, script: str) -> str:
+    # The cover and the closing page are one layout: the band with the heading, then the
+    # author and meta lines and the cover's chrome.
+    return f'''    <section class="{classes}">
+      <div class="band">{images(skin.slot("cover_band_ornament"), "band-ornament")}{images(skin.slot("cover_band_left"), "band-left")}
+        <h1>{heading}</h1>
+        {subtitle_html}{images(skin.slot("cover_band_right"), "band-right")}
+      </div>
+      <div class="who">{author}</div>
+      <div class="aff">{metadata_html}</div>
+      {stack(skin.slot("cover_bottom_left"), "cover-bottom-left")}
+      <footer class="bbar"><span class="pageno">{pageno}</span>{label_html(skin.label("cover_footer_label"))}</footer>
+    </section>{script}'''
+
+
 def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     content = parse_template_content(content_path)
     skin = Skin(skin_dir)
@@ -344,17 +424,14 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 
     subtitle_html = f'<div class="sub">{content.subtitle}</div>' if content.subtitle else ""
     cover_class = "page cover has-sub" if content.subtitle else "page cover"
-    cover_footer_label = skin.label("cover_footer_label")
-    pages = [f'''    <section class="{cover_class}">
-      <div class="band">{images(skin.slot("cover_band_ornament"), "band-ornament")}{images(skin.slot("cover_band_left"), "band-left")}
-        <h1>{content.title}</h1>
-        {subtitle_html}{images(skin.slot("cover_band_right"), "band-right")}
-      </div>
-      <div class="who">{content.author}</div>
-      <div class="aff">{metadata_html}</div>
-      {stack(skin.slot("cover_bottom_left"), "cover-bottom-left")}
-      <footer class="bbar"><span class="pageno">1 / {page_count}</span>{label_html(cover_footer_label)}</footer>
-    </section>{script_block(content.cover_script_html)}''']
+    pages = [cover_page(skin, cover_class, content.title, subtitle_html, content.author, metadata_html,
+                        f"1 / {page_count}", script_block(content.cover_script_html))]
+    # The closing page ends the talk, so it is the last page the audience is told to expect.
+    closings = [index for index, section in enumerate(content.sections) if section.layout == "closing"]
+    talk_end = len(content.sections) if appendix_at is None else appendix_at
+    if len(closings) > 1 or (closings and closings[0] != talk_end - 1):
+        raise ValueError("a deck takes one closing page, as the last page before any appendix")
+    outline_source = None
 
     footer_label = skin.label("footer_label")
     # A citation is numbered on the page that shows it and listed in that page's line.
@@ -371,6 +448,14 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
         counted = (f"A{page_number - 2 - appendix_at + 1} / A{appendix_count}" if in_appendix
                    else f"{page_number} / {page_count}")
         pageno = f'<span class="pageno">{counted}</span>'
+        if section.layout == "closing":
+            pages.append(cover_page(skin, "page cover closing", closing_line(section.body_html), "",
+                                    content.author, metadata_html, counted, script))
+            continue
+        source_html = section.body_html
+        if section.layout == "outline":
+            source_html, outline_source = outline_list(section.body_html, section.attributes.get("data-current"),
+                                                       outline_source)
         if section.layout in ("contents", "divider"):
             footer = f'<footer class="bbar">{pageno}</footer>'
             art = images(skin.slot("full_art"), "full-art")
@@ -426,7 +511,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 
         # Opening and closing summaries bound the body; only the content between them
         # shares the remaining height. The closing summary uses the skin's lead styling.
-        content_html, cited = prepare_body(section.body_html, content.references, numbers, content.lang, FAMILIES)
+        content_html, cited = prepare_body(source_html, content.references, numbers, content.lang, FAMILIES)
         # Comments before the lead, such as the skeleton's note on it, do not hide it.
         lead = re.match(r'\s*(?:<!--.*?-->\s*)*<p class="lead">.*?</p>', content_html, re.S)
         opening = lead.group(0).strip() if lead is not None else ""

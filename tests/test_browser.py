@@ -1549,6 +1549,59 @@ def test_a_document_with_plain_tables_draws_them_as_a_paper_does_over_its_skin(t
 
 
 @needs_browser
+def test_an_outline_page_draws_its_parts_and_a_closing_page_draws_the_cover(tmp_path: Path) -> None:
+    """An outline page sets each part large and bold after a square marker, its sub-items
+    smaller, unmarked and in the text's colour, and the part about to begin in the colour the
+    skin gives --outline-current. A closing page is laid out as the cover: its band, author
+    and meta lines stand where the cover's do."""
+    from html_mcp_web.slides import build
+
+    skin = tmp_path / "skin"
+    skin.mkdir()
+    (skin / "skin.css").write_text(":root { --outline-current: #1f6fb2; }\n", encoding="utf-8")
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Talk</title>\n<body data-author="Presenter" data-meta="Lab|Day">\n'
+        '<section data-layout="outline" data-title="Outline" data-current="Method"><ul><li>Background</li>'
+        '<li>Method<ul><li>Model</li></ul></li><li>Results</li></ul></section>\n'
+        '<section data-layout="closing"></section>\n</body>\n', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, skin)
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return !!document.querySelector('.closing')"))
+        seen = browser.execute_script("""
+          const style = (el) => getComputedStyle(el);
+          const items = [...document.querySelectorAll(".outline > li")];
+          const sub = document.querySelector(".outline ul li");
+          const box = (page, selector) => {
+            const origin = page.getBoundingClientRect(), r = page.querySelector(selector).getBoundingClientRect();
+            return [r.left - origin.left, r.top - origin.top, r.width, r.height].map(Math.round);
+          };
+          const [cover, closing] = document.querySelectorAll(".cover");
+          return {ink: style(document.body).color,
+                  items: items.map((li) => [style(li).color, style(li).fontWeight, style(li).fontSize, style(li).listStyleType]),
+                  sub: [style(sub).color, style(sub).fontSize, style(sub).listStyleType],
+                  cover: [".band", ".band h1", ".who", ".aff"].map((s) => box(cover, s)),
+                  closing: [".band", ".band h1", ".who", ".aff"].map((s) => box(closing, s)),
+                  heading: closing.querySelector("h1").textContent};
+        """)
+    finally:
+        if browser is not None:
+            browser.quit()
+    ink, blue = seen["ink"], "rgb(31, 111, 178)"
+    assert [item[0] for item in seen["items"]] == [ink, blue, ink], seen
+    assert all(item[1:] == ["700", "30px", "square"] for item in seen["items"]), seen
+    assert seen["sub"] == [ink, "21px", "none"], seen
+    assert seen["heading"] == "Thank you!"
+    # The heading stands where the cover's title does, its width its own words'.
+    assert seen["closing"][0] == seen["cover"][0] and seen["closing"][2:] == seen["cover"][2:], seen
+    assert seen["closing"][1][:2] == seen["cover"][1][:2], seen
+
+
+@needs_browser
 def test_a_highlight_fits_its_letters_in_text_and_in_a_figure(tmp_path: Path) -> None:
     """Spans of a file's lines were coloured in a figure by rectangles drawn under svg text,
     each sized from a letter count and a guessed letter width, and the guess missed the face

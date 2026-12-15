@@ -764,3 +764,47 @@ def test_plain_tables_keep_their_regular_head_in_the_export(tmp_path: Path) -> N
     body = table.cell(2, 0).text_frame.paragraphs[0].runs
     assert head and not any(run.font.bold for run in head)
     assert {str(run.font.color.rgb) for run in head} == {str(run.font.color.rgb) for run in body}
+
+
+@needs_browser
+def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> None:
+    """Every bullet list took PowerPoint's dot, circle and square by its depth, whatever the
+    page drew, so an outline's square markers and its unmarked sub-items came out as dots and
+    circles. A marker follows the item's list-style: square stays square and none stays none.
+    A closing page, drawn as the cover, is exported as the cover is."""
+    from html_mcp_web.slides import build
+    from pptx.oxml.ns import qn
+
+    content = tmp_path / "content.html"
+    content.write_text('''<!doctype html>
+<meta charset="utf-8">
+<title>Talk</title>
+<body data-author="Presenter" data-meta="Lab|Day">
+<section data-layout="outline" data-title="Outline" data-current="Method">
+  <ul><li>Background</li><li>Method<ul><li>Model</li></ul></li></ul></section>
+<section data-title="Points"><ul><li>One<ul><li>Under one</li></ul></li></ul><ol><li>First</li></ol></section>
+<section data-layout="closing"><p class="label">Questions?</p></section>
+</body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "out" / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    slides = list(pptx.Presentation(str(out)).slides)
+
+    def markers(slide, first):
+        frame = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text.startswith(first)).text_frame
+        found = []
+        for paragraph in frame.paragraphs:
+            properties = paragraph._p.find(qn("a:pPr"))
+            char = properties.find(qn("a:buChar"))
+            found.append(char.get("char") if char is not None
+                         else "none" if properties.find(qn("a:buNone")) is not None
+                         else properties.find(qn("a:buAutoNum")).get("type"))
+        return found
+
+    assert markers(slides[1], "Background") == ["▪", "▪", "none"]
+    assert markers(slides[2], "One") == ["•", "◦"]
+    assert markers(slides[2], "First") == ["arabicPeriod"]
+    closing = [shape.text_frame.text for shape in slides[3].shapes if shape.has_text_frame]
+    assert "Questions?" in closing and "Presenter" in closing, closing

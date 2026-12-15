@@ -30,6 +30,8 @@
   --cover-padding: 0 92px;
   --cover-right: 120px;
   --lead-gap: 8px;
+  /* The colour an outline page draws the part about to begin in. */
+  --outline-current: var(--accent);
 }
 
 
@@ -327,6 +329,14 @@ ul.notes li:has(.katex) { line-height: 1.8; }
 .table-head { margin: 0 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; text-align: left; }
 .feedback { margin-top: 16px; padding: 10px 0 10px 16px; border-left: 3px solid var(--accent); color: var(--ink-soft); font-size: 17px; }
 .feedback b { margin-right: 8px; }
+/* An outline page: the talk's parts as large items with a square marker, each part's
+   sub-items smaller and unmarked under it, and the part about to begin in its own colour. */
+.outline { margin: 0; padding-left: 34px; list-style: square; color: var(--ink); }
+.outline > li { margin: 0 0 30px; font-size: 30px; font-weight: 700; }
+.outline > li:last-child { margin-bottom: 0; }
+.outline > li.current { color: var(--outline-current); }
+.outline ul { margin: 6px 0 0; padding-left: 2px; list-style: none; }
+.outline ul li { color: var(--ink); font-size: 21px; }
 /* A labelled block of points raised about the work: the label on its own line, then the
    points as a list or a paragraph. */
 .concerns { margin-top: 16px; padding: 10px 0 10px 16px; border-left: 3px solid var(--accent); color: var(--ink-soft); }

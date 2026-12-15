@@ -107,7 +107,7 @@ Short definitions may share an item, with the middle dot outside the math delimi
 
 ## Article 9. Decks
 
-9.1 **Only body pages get a title bar.** A section is a body page with a title bar unless `data-layout` is `contents` or `divider`, which omit the bar and fill the page.
+9.1 **Only body pages get a title bar.** A section is a body page with a title bar unless `data-layout` is `contents` or `divider`, which omit the bar and fill the page, or `closing`, which is drawn as the cover (9.14). An `outline` page is a body page that lists the parts (9.13). Any other `data-layout` stops the build.
 
 9.2 **Contents page lists parts as numbered items.** A contents page lists the parts:
 
@@ -157,6 +157,28 @@ A list with subitems and at least two outer items stays in one column while it f
 9.11 **aside.script becomes the page's speaker notes.** One `aside.script` in a section is that page's speaker script. It becomes the PowerPoint notes and is left out of the PDF and the presentation view.
 
 9.12 **Deck code is a chip, pre overflows.** `code` is drawn as a chip. `pre` is one box whose long lines overflow rather than wrap, and a `code` inside it drops the chip.
+
+9.13 **An outline page marks the part about to begin.** An outline page is a body page, with its title bar, that lists the talk's parts. It is repeated before each part in place of a divider:
+
+```html
+<section data-layout="outline" data-title="Outline">
+  <ul>
+    <li>Background</li>
+    <li>Method
+      <ul>
+        <li>Model</li>
+        <li>Training</li>
+      </ul>
+    </li>
+    <li>Results</li>
+  </ul>
+</section>
+<section data-layout="outline" data-title="Outline" data-current="Method"></section>
+```
+
+Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>` at the end of a part, after its own text, holds smaller unmarked subitems. `data-current` names the part about to begin by its own text, without its subitems, and that part is drawn in the skin's `--outline-current`. Without `data-current` no part is marked, as on an outline before the first part. An outline page that holds nothing repeats the list of the outline page before it, so the parts are written once. A name that matches no part, or a first outline page without its list, stops the build.
+
+9.14 **A closing page ends the talk as the cover began it.** `<section data-layout="closing">` is drawn as the cover: its line stands in the band where the cover has the title and subtitle, and the author and meta lines of `<body>` stand under it. The line is "Thank you!", or what one `p.label` holds, as in `<section data-layout="closing"><p class="label">Questions?</p></section>`. It counts in the footer as the cover does. A deck has at most one closing page, as the last page before any appendix (9.4), and one anywhere else stops the build.
 
 ## Article 10. Reports
 
