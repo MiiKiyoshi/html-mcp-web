@@ -1,4 +1,5 @@
 import io
+import re
 import zipfile
 from pathlib import Path
 
@@ -12,8 +13,10 @@ from docx.shared import Pt, RGBColor  # noqa: E402
 
 from html_mcp_web.docx_export import write_docx  # noqa: E402
 from html_mcp_web.document.model import (  # noqa: E402
-    Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Picture, Run, Table,
+    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
 )
+from tests.documents import build_document  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 
 
 def written(tmp_path: Path, model: DocumentModel):
@@ -344,3 +347,119 @@ def test_adjacent_tables_are_kept_apart(tmp_path):
     document = written(tmp_path, DocumentModel(blocks=[table(), table()]))
     kinds = [child.tag.split("}")[1] for child in document.element.body if not child.tag.endswith("sectPr")]
     assert kinds == ["tbl", "p", "tbl"]
+
+
+SENTENCE = ("The runner builds every change the queue holds and keeps the logs of the last few, "
+            "and the team reads them when a build fails, so a broken change is found the same day. ")
+
+
+def _save_png(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_png())
+    return path
+
+
+def read_built(tmp_path: Path, body: str, lang: str = "en"):
+    document = build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                        f"<body data-lang=\"{lang}\">\n{body}\n</body>\n")
+    return document, read_document(document.as_uri(), tmp_path)
+
+
+@needs_browser
+def test_the_built_page_reads_back_as_its_blocks(tmp_path):
+    png = _save_png(tmp_path / "fig" / "box.png")
+    document, model = read_built(tmp_path, """
+<header><p>머리말</p></header>
+<footer><p>쪽 <span class="page-number"></span></p></footer>
+<h1>제목</h1>
+<p>이 문단은 <b>굵게</b> 쓴 말과 <a href="https://example.com/">링크</a>와 수식 $x^2$를 담는다.</p>
+<ol><li>하나</li><li>둘<ol><li>둘의 하나</li><li>둘의 둘</li></ol></li><li>셋</li></ol>
+<figure><img src="fig/box.png" alt="상자"><figcaption>상자 그림.</figcaption></figure>
+<table>
+<thead><tr><th>가</th><th>나</th><th>다</th></tr></thead>
+<tbody><tr><td rowspan="2">1</td><td colspan="2">2</td></tr><tr><td>3</td><td>4</td></tr></tbody>
+</table>
+<hr class="page-break">
+<p>마지막 문단.</p>""", lang="ko")
+
+    blocks = model.blocks
+    assert [type(block).__name__ for block in blocks] == (
+        ["Paragraph", "Paragraph"] + ["ListItem"] * 5 + ["Paragraph", "Paragraph", "Table", "PageBreak", "Paragraph"])
+    assert blocks[0].heading == 1
+    runs = blocks[1].runs
+    bold = [run for run in runs if run.bold]
+    assert [run.text for run in bold] == ["굵게"]
+    assert [run.link for run in runs if run.text == "링크"] == ["https://example.com/"]
+    math = [run for run in runs if run.picture is not None]
+    assert len(math) == 1 and math[0].picture.data.startswith(b"\x89PNG")
+
+    items = blocks[2:7]
+    assert [item.level for item in items] == [0, 0, 1, 1, 0]
+    assert len({item.list_id for item in items}) == 1
+    assert {item.level: item.format for item in items} == {0: "decimal", 1: "hangul"}
+
+    figure, caption = blocks[7], blocks[8]
+    assert figure.align == "center"
+    assert [run.picture.data for run in figure.runs] == [png.read_bytes()]
+    assert caption.caption is True
+
+    table = blocks[9]
+    assert table.header_rows == 1
+    assert {(cell.row, cell.column): (cell.rowspan, cell.colspan) for cell in table.cells} == {
+        (0, 0): (1, 1), (0, 1): (1, 1), (0, 2): (1, 1),
+        (1, 0): (2, 1), (1, 1): (1, 2), (2, 1): (1, 1), (2, 2): (1, 1)}
+    drawn = float(re.search(r'<table[^>]*style="width: ([\d.]+)px', document.read_text(encoding="utf-8")).group(1))
+    assert sum(table.widths) == pytest.approx(drawn * 0.75, abs=1)
+
+    assert isinstance(blocks[-2], PageBreak)
+    assert "".join(run.text for run in blocks[-1].runs) == "마지막 문단."
+    assert any(run.field == "PAGE" for paragraph in model.footer for run in paragraph.runs)
+    for name, value in vars(PageSetup()).items():
+        assert getattr(model.page, name) == pytest.approx(value, abs=0.1), name
+
+
+@needs_browser
+def test_a_paragraph_and_a_list_cut_by_a_page_come_back_whole(tmp_path):
+    items = "".join(f"<li>Item {index} of the list.</li>" for index in range(60))
+    text = SENTENCE * 30
+    # A second paragraph breaks only at its soft hyphens, so its cut falls inside a word.
+    word = "&shy;".join(["build", "run", "ner", "queue", "log"]) + "&shy;"
+    document, model = read_built(tmp_path, f"<ol>{items}</ol>\n<p>{text}</p>\n<p>{word * 260}</p>")
+
+    built = document.read_text(encoding="utf-8")
+    for block in range(3):
+        assert built.count(f'data-block="{block}"') >= 2
+    assert 'class="pour-hyphen"' in built
+    paragraphs = [block for block in model.blocks if isinstance(block, Paragraph)]
+    assert len(paragraphs) == 2
+    joined = ["".join(run.text for run in paragraph.runs) for paragraph in paragraphs]
+    assert joined == [re.sub(r"\s+", " ", text).strip(), (word * 260).replace("&shy;", "")]
+    assert not any("\u2010" in part for part in joined)
+    listed = [block for block in model.blocks if isinstance(block, ListItem)]
+    assert len(listed) == 60 and len({item.list_id for item in listed}) == 1
+
+    out = tmp_path / "out.docx"
+    write_docx(model, out)
+    numbered = [p for p in docx.Document(str(out)).paragraphs if p._p.pPr is not None and p._p.pPr.numPr is not None]
+    assert len(numbered) == 60
+    assert len({_num_id(p) for p in numbered}) == 1
+
+
+@needs_browser
+def test_a_table_taller_than_a_page_keeps_every_row(tmp_path):
+    rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(80))
+    _, model = read_built(tmp_path, f"<table>{rows}</table>")
+    tables = [block for block in model.blocks if isinstance(block, Table)]
+    assert len(tables) == 1 and tables[0].rows == 80
+
+
+@needs_browser
+@pytest.mark.parametrize("where", ["outside", "missing", "missing svg"])
+def test_an_image_outside_the_project_or_missing_stops_the_read(tmp_path, where):
+    if where == "outside":
+        _save_png(tmp_path.parent / f"{tmp_path.name}-outside.png")
+        src = f"../{tmp_path.name}-outside.png"
+    else:
+        src = "fig/missing.svg" if where == "missing svg" else "fig/missing.png"
+    with pytest.raises(FileNotFoundError, match=re.escape(repr(src))):
+        read_built(tmp_path, f'<figure><img src="{src}" alt="A box"></figure>')
