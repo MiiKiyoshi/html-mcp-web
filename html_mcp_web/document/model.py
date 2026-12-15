@@ -87,11 +87,16 @@ class Cell:
 
 @dataclass
 class Table:
+    """``space_before`` is the gap above the table; ``cell_margins`` is the space inside every
+    cell, top, right, bottom and left, or None for Word's own."""
+
     widths: list[float]
     rows: int
     cells: list[Cell]
     header_rows: int = 0
     align: str = "center"
+    space_before: float = 0.0
+    cell_margins: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -265,11 +270,17 @@ const paraOf = (el, place, nodes, extra = {}) => {
           line_height: s.lineHeight === 'normal' ? null : pt(parseFloat(s.lineHeight)),
           heading: extra.heading || null, caption: !!extra.caption};
 };
-const nodesBox = (nodes) => {
+// The line boxes text beside blocks is set on: a range gives the letters' own boxes, shorter
+// than the line, so each line is taken a pitch tall about its middle.
+const nodesBox = (parent, nodes) => {
   const range = document.createRange();
   range.setStartBefore(nodes[0]);
   range.setEndAfter(nodes[nodes.length - 1]);
-  return range.getBoundingClientRect();
+  const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0 && box.height > 0);
+  const pitch = parseFloat(cs(parent).lineHeight);
+  if (lines.length === 0 || !(pitch > 0)) return range.getBoundingClientRect();
+  const middle = (box) => (box.top + box.bottom) / 2;
+  return {top: Math.min(...lines.map(middle)) - pitch / 2, bottom: Math.max(...lines.map(middle)) + pitch / 2};
 };
 
 // A list's items, a nested list one level down. In a cell or a header an item is a
@@ -321,9 +332,19 @@ const listOf = (list, level, out, place, id, inCell) => {
   }
 };
 
-const tableOf = (table, place) => {
+// A table and its caption: the caption is a paragraph of its own, on the side of the table
+// the page draws it, and the table's gap is the one to its first row or to a caption above.
+const tableOf = (table, place, out) => {
   const box = table.getBoundingClientRect();
   const rows = Array.from(table.rows);
+  const caption = table.caption;
+  const below = caption !== null && cs(caption).captionSide === 'bottom';
+  if (caption !== null && !below) {
+    const para = paraOf(caption, place, null, {caption: true});
+    if (para !== null) out.push(para);
+  }
+  const top = caption !== null && !below ? caption.getBoundingClientRect().bottom : box.top;
+  const gap = place.bottom === null ? 0 : Math.max(0, top - place.bottom);
   // The grid's columns start where the cells start.
   const lefts = rows.flatMap((row) => Array.from(row.cells, (cell) => cell.getBoundingClientRect().left));
   lefts.sort((a, b) => a - b);
@@ -367,10 +388,18 @@ const tableOf = (table, place) => {
     }
   });
   const leftGap = box.left - place.left, rightGap = place.right - box.right;
-  // The table's box holds its caption too; what follows stands under its last row.
-  place.bottom = rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : box.bottom;
-  return {kind: 'table', widths, rows: rows.length, cells, header_rows: table.tHead ? table.tHead.rows.length : 0,
-          align: Math.abs(leftGap - rightGap) < 1 ? 'center' : leftGap < rightGap ? 'left' : 'right'};
+  const first = rows.length && rows[0].cells.length ? cs(rows[0].cells[0]) : null;
+  // The table's box holds a caption below it too, which is measured from the last row.
+  place.bottom = below && rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : box.bottom;
+  out.push({kind: 'table', widths, rows: rows.length, cells, header_rows: table.tHead ? table.tHead.rows.length : 0,
+            align: Math.abs(leftGap - rightGap) < 1 ? 'center' : leftGap < rightGap ? 'left' : 'right',
+            space_before: pt(gap),
+            cell_margins: first === null ? null
+              : ['Top', 'Right', 'Bottom', 'Left'].map((side) => pt(parseFloat(first['padding' + side]) || 0))});
+  if (below) {
+    const para = paraOf(caption, place, null, {caption: true});
+    if (para !== null) out.push(para);
+  }
 };
 
 const blockOf = (el, out, place, inCell, id) => {
@@ -379,15 +408,7 @@ const blockOf = (el, out, place, inCell, id) => {
   if (tag === 'hr') { if (el.matches('.page-break') && !inCell) out.push({kind: 'break'}); return; }
   if (tag === 'ul' || tag === 'ol') { listOf(el, 0, out, place, id ?? lists++, inCell); return; }
   if (tag === 'table') {
-    if (!inCell) {
-      // A caption is a paragraph of its own, on the side of the table the page draws it.
-      const caption = el.caption === null ? null : paraOf(el.caption, place, null, {caption: true});
-      const below = caption !== null && cs(el.caption).captionSide === 'bottom';
-      if (caption !== null && !below) out.push(caption);
-      out.push(tableOf(el, place));
-      if (below) out.push(caption);
-      return;
-    }
+    if (!inCell) { tableOf(el, place, out); return; }
     for (const row of el.rows) for (const cell of row.cells) flow(cell, out, place, true);
     return;
   }
@@ -410,7 +431,7 @@ const flow = (parent, out, place, inCell) => {
       // Text alone in its container is drawn in the container's box; beside blocks, in its own.
       const alone = Array.from(parent.childNodes).every((node) => pending.includes(node)
         || (node.nodeType === 3 && node.textContent.trim() === '') || node.nodeType === 8);
-      const para = paraOf(parent, place, pending, {vbox: alone ? undefined : nodesBox(pending)});
+      const para = paraOf(parent, place, pending, {vbox: alone ? undefined : nodesBox(parent, pending)});
       if (para !== null) out.push(para);
     }
     pending = [];
@@ -494,9 +515,10 @@ def _run(data: dict[str, Any], shots: list[bytes], project_dir: Path) -> Run:
     if "img" in data:
         picture = Picture(_image_bytes(data["img"], project_dir), data["width"], data["height"])
     elif "shot" in data:
-        if "file" in data and not data["file"].startswith("data:"):
-            _project_file(data["file"], project_dir)
         picture = Picture(shots[data["shot"]], data["width"], data["height"])
+    # An svg file is shot as drawn, and must be in the project whether it drew anything or not.
+    if "file" in data and not data["file"].startswith("data:"):
+        _project_file(data["file"], project_dir)
     return Run(text=data["text"], field=data["field"], picture=picture, **{name: data[name] for name in _MARKS})
 
 
@@ -535,8 +557,10 @@ def _block(data: dict[str, Any], shots: list[bytes], project_dir: Path):
                       borders={side: None if border is None else Border(border["width"], border["color"])
                                for side, border in cell["borders"].items()})
                  for cell in data["cells"]]
+        margins = data["cell_margins"]
         return Table(widths=data["widths"], rows=data["rows"], cells=cells, header_rows=data["header_rows"],
-                     align=data["align"])
+                     align=data["align"], space_before=data["space_before"],
+                     cell_margins=None if margins is None else tuple(margins))
     return PageBreak()
 
 

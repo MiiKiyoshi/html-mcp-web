@@ -47,6 +47,7 @@ AFTER_CONTEXTUAL_SPACING = ("w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:t
                             "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
 AFTER_TC_BORDERS = ("w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign",
                     "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange")
+AFTER_TBL_CELL_MAR = ("w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange")
 AFTER_TBL_HEADER = ("w:tblCellSpacing", "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange")
 AFTER_PARAGRAPH_MARK = ("w:sectPr", "w:pPrChange")
 AFTER_NUM = ("w:numIdMacAtCleanup",)
@@ -229,6 +230,13 @@ def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> Non
     table = document.add_table(rows=model.rows, cols=len(model.widths))
     table.alignment = getattr(WD_TABLE_ALIGNMENT, TABLE_ALIGNS[model.align])
     table.autofit = False
+    if model.cell_margins is not None:
+        # The space inside every cell, which Word otherwise sets at 108 twips left and right.
+        margins = _element("w:tblCellMar")
+        top, right, bottom, left = model.cell_margins
+        for side, value in (("top", top), ("left", left), ("bottom", bottom), ("right", right)):
+            margins.append(_element(f"w:{side}", w=str(_pt(value).twips), type="dxa"))
+        table._tbl.tblPr.insert_element_before(margins, *AFTER_TBL_CELL_MAR)
     width = table._tbl.tblPr.find(qn("w:tblW"))
     width.set(qn("w:type"), "dxa")
     width.set(qn("w:w"), str(sum(_pt(w).twips for w in model.widths)))
@@ -357,27 +365,34 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
     num_ids = _define_lists(document, model.blocks)
     previous = None
+    last = None
     for block in model.blocks:
         if isinstance(block, Table):
-            if isinstance(previous, Table):
-                # Word joins two tables that touch into one.
-                _fill(document.add_paragraph(), Paragraph([]), counts, base)
+            # Word joins two tables that touch into one; and a table has no space before of its
+            # own, so it stands under the paragraph above it, or under one set for it.
+            if isinstance(previous, Table) or (previous is None and block.space_before > 0):
+                last = document.add_paragraph()
+                _fill(last, Paragraph([]), counts, base)
+            if block.space_before > 0:
+                form = last.paragraph_format
+                form.space_after = max(form.space_after or 0, _pt(block.space_before))
             _add_table(document, block, counts, base)
         elif isinstance(block, PageBreak):
             # The break sits in a paragraph of its own, set like any empty one; Word keeps
             # that paragraph's mark on the page before, so the next page starts clean, and
             # a table can follow the break, which a pageBreakBefore could not carry.
-            paragraph = document.add_paragraph()
+            paragraph = last = document.add_paragraph()
             _fill(paragraph, Paragraph([]), counts, base)
             run = paragraph.add_run()
             _set_marks(run, base)
             run.add_break(WD_BREAK.PAGE)
         elif isinstance(block, ListItem):
-            paragraph = document.add_paragraph(style="List Paragraph")
+            paragraph = last = document.add_paragraph(style="List Paragraph")
             _fill(paragraph, block.paragraph, counts, base)
             _number(paragraph, num_ids[block.list_id], block.level)
         else:
-            _fill(document.add_paragraph(), block, counts, base)
+            last = document.add_paragraph()
+            _fill(last, block, counts, base)
             counts["paragraphs"] += 1
         previous = block
     if not model.blocks:

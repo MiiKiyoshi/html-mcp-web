@@ -454,12 +454,90 @@ def test_a_table_taller_than_a_page_keeps_every_row(tmp_path):
 
 
 @needs_browser
-@pytest.mark.parametrize("where", ["outside", "missing", "missing svg"])
-def test_an_image_outside_the_project_or_missing_stops_the_read(tmp_path, where):
-    if where == "outside":
-        _save_png(tmp_path.parent / f"{tmp_path.name}-outside.png")
-        src = f"../{tmp_path.name}-outside.png"
+@pytest.mark.parametrize("where, alt", [("outside", "A box"), ("missing", "A box"), ("missing svg", "A box"),
+                                        ("missing svg", ""), ("outside svg", "")])
+def test_an_image_outside_the_project_or_missing_stops_the_read(tmp_path, where, alt):
+    """An svg image is shot as drawn, and is still a file the project must hold, drawn or
+    not: one without alt text draws nothing when it is missing."""
+    if where.startswith("outside"):
+        name = f"{tmp_path.name}-outside.{'svg' if 'svg' in where else 'png'}"
+        if "svg" in where:
+            (tmp_path.parent / name).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+        else:
+            _save_png(tmp_path.parent / name)
+        src = f"../{name}"
     else:
         src = "fig/missing.svg" if where == "missing svg" else "fig/missing.png"
     with pytest.raises(FileNotFoundError, match=re.escape(repr(src))):
-        read_built(tmp_path, f'<figure><img src="{src}" alt="A box"></figure>')
+        read_built(tmp_path, f'<figure><img src="{src}" alt="{alt}"></figure>')
+
+
+@needs_browser
+def test_a_tables_caption_stands_on_its_side_of_the_table(tmp_path):
+    """A caption above its table is measured before it, one below after its last row, and
+    what follows stands under the caption."""
+    _, model = read_built(tmp_path, """<p>Above.</p>
+<table><caption>Top caption.</caption><tr><td>1</td></tr></table>
+<p>Between.</p>
+<table><caption style="caption-side: bottom">Bottom caption.</caption><tr><td>2</td></tr></table>
+<p>Below.</p>""")
+    kinds = [(type(block).__name__, getattr(block, "caption", None)) for block in model.blocks]
+    assert kinds == [("Paragraph", False), ("Paragraph", True), ("Table", None), ("Paragraph", False),
+                     ("Table", None), ("Paragraph", True), ("Paragraph", False)]
+    _, top, first, between, second, bottom, below = model.blocks
+    assert top.space_before == pytest.approx(6, abs=0.5)
+    assert first.space_before == pytest.approx(0, abs=0.5)
+    assert between.space_before == pytest.approx(6, abs=0.5)
+    assert second.space_before == pytest.approx(6, abs=0.5)
+    assert bottom.space_before == pytest.approx(0, abs=0.5)
+    assert below.space_before == pytest.approx(6, abs=0.5)
+
+
+@needs_browser
+def test_text_beside_blocks_is_measured_by_its_line_boxes(tmp_path):
+    _, model = read_built(tmp_path, "<p>Above.</p>\n<div>Loose text<p>Block.</p>Tail text</div>")
+    _, loose, block, tail = model.blocks
+    assert [loose.space_before, block.space_before, tail.space_before] == pytest.approx([6, 0, 0], abs=0.3)
+
+
+@needs_browser
+def test_the_examples_table_keeps_its_gap_and_its_cell_padding(tmp_path):
+    from docx.text.paragraph import Paragraph as WordParagraph
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "neutral-document" / "document.html"
+    model = read_document(example.as_uri(), example.parent)
+    table = next(block for block in model.blocks if isinstance(block, Table))
+    assert table.space_before == pytest.approx(6, abs=0.3)
+    assert table.cell_margins == pytest.approx((2, 5, 2, 5), abs=0.01)
+    out = tmp_path / "out.docx"
+    write_docx(model, out)
+    document = docx.Document(str(out))
+    tbl = document.tables[0]._tbl
+    assert WordParagraph(tbl.getprevious(), document._body).paragraph_format.space_after == Pt(6)
+    margins = tbl.tblPr.find(qn("w:tblCellMar"))
+    assert [(side.tag.split("}")[1], side.get(qn("w:w"))) for side in margins] == [
+        ("top", "40"), ("left", "100"), ("bottom", "40"), ("right", "100")]
+
+
+def test_a_tables_space_before_goes_under_what_stands_above_it(tmp_path):
+    def table(space):
+        return Table(widths=[72], rows=1, cells=[Cell(0, 0, [Paragraph([Run("x")])])], space_before=space)
+
+    document = written(tmp_path, DocumentModel(blocks=[table(9), Paragraph([Run("text")]), table(6), table(4),
+                                                       Paragraph([Run("end")]), table(0)]))
+    body = [child.tag.split("}")[1] for child in document.element.body if not child.tag.endswith("sectPr")]
+    assert body == ["p", "tbl", "p", "tbl", "p", "tbl", "p", "tbl"]
+    assert [p.paragraph_format.space_after for p in document.paragraphs] == [Pt(9), Pt(6), Pt(4), Pt(0)]
+
+
+def test_cell_margins_are_written_in_twips(tmp_path):
+    def table(margins):
+        return Table(widths=[72], rows=1, cells=[Cell(0, 0, [])], cell_margins=margins)
+
+    tblPr = written(tmp_path, DocumentModel(blocks=[table((2, 5, 2.5, 5.5))])).tables[0]._tbl.tblPr
+    margins = tblPr.find(qn("w:tblCellMar"))
+    assert [(side.tag.split("}")[1], side.get(qn("w:w")), side.get(qn("w:type"))) for side in margins] == [
+        ("top", "40", "dxa"), ("left", "110", "dxa"), ("bottom", "50", "dxa"), ("right", "100", "dxa")]
+    order = [child.tag.split("}")[1] for child in tblPr]
+    assert order.index("tblCellMar") > order.index("tblLayout")
+    assert written(tmp_path, DocumentModel(blocks=[table(None)])).tables[0]._tbl.tblPr.find(qn("w:tblCellMar")) is None

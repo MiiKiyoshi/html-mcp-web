@@ -106,7 +106,7 @@ def test_math_heads_captions_and_gaps_keep_the_documents_measures(tmp_path: Path
     for rule in ("main.pages .katex:not(.katex-display .katex) { line-height: 0; }",
                  "main.pages .katex:not(.katex-display .katex) .vlist-t { line-height: 1.2; }",
                  ".eq, .katex-display { margin: 6pt 0; text-align: center; }",
-                 ".eq > .katex-display { margin: 0; }",
+                 ".eq .katex-display { margin: 0; }",
                  "h1, h2, h3, h4, h5, h6, figcaption, caption, th, td, .page-header, .page-footer { line-height: 1.3; }",
                  ":is(p, ul, ol, div, pre, table, figure) + :is(p, ul, ol, div, pre, table, figure) { margin-top: 6pt; }"):
         assert rule in built, rule
@@ -263,3 +263,20 @@ def test_a_document_figure_prints_by_its_place_among_the_drawings(tmp_path: Path
         assert abs(pdf[0].rect.width - 150) < 1 and abs(pdf[0].rect.height - 112.5) < 1, pdf[0].rect
     with pytest.raises(ValueError, match="no drawing 3"):
         print_figure_pdf(document.as_uri(), 3, labelled=False)
+
+
+@needs_browser
+def test_a_displayed_equation_takes_no_margin_of_its_own(tmp_path: Path) -> None:
+    """The paragraph holds the space around a displayed equation: KaTeX's own 1em margin on
+    the display, which the build wraps in a span, adds nothing to it."""
+    result = run_in_document(tmp_path, "<!doctype html>\n<title>Eq</title>\n<body>\n<p>Text.</p>\n"
+                             "<p class=\"eq\">$$a=b$$</p>\n<p>After.</p>\n</body>\n", """
+const display = document.querySelector('main.pages .katex-display');
+const eq = display.closest('p');
+const style = getComputedStyle(display);
+return {margins: [style.marginTop, style.marginBottom],
+        above: eq.getBoundingClientRect().top - eq.previousElementSibling.getBoundingClientRect().bottom,
+        below: eq.nextElementSibling.getBoundingClientRect().top - eq.getBoundingClientRect().bottom};""")
+    assert result["margins"] == ["0px", "0px"]
+    assert result["above"] == pytest.approx(8, abs=0.5)
+    assert result["below"] == pytest.approx(8, abs=0.5)
