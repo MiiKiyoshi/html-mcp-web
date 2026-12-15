@@ -46,3 +46,25 @@ def test_the_flow_adds_no_text_of_its_own(tmp_path: Path, monkeypatch: pytest.Mo
     assert footer is not None and 'class="page-number"' in footer.group(1)
     assert '<template id="page-header"' not in built
     assert "6 blocks" in capsys.readouterr().out
+
+
+def test_math_heads_captions_and_gaps_keep_the_documents_measures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inline math keeps the line pitch the pour counts on, a displayed equation stands
+    centred without KaTeX's own margin, heads, captions, cells and the running parts are
+    set at 1.3, and a table or figure stands as far from its neighbours as a paragraph."""
+    engine = importlib.import_module("html_mcp_web.document.build")
+    monkeypatch.setattr(engine, "set_pages", lambda document: document.read_text(encoding="utf-8"))
+    content = tmp_path / "content.html"
+    content.write_text("<!doctype html>\n<title>Memo</title>\n<body>\n<p>Text with $x$.</p>\n</body>\n", encoding="utf-8")
+    output = tmp_path / "document.html"
+
+    engine.build(content, output, SKIN)
+
+    built = output.read_text(encoding="utf-8")
+    for rule in ("main.pages .katex:not(.katex-display .katex) { line-height: 0; }",
+                 "main.pages .katex:not(.katex-display .katex) .vlist-t { line-height: 1.2; }",
+                 ".eq, .katex-display { margin: 6pt 0; text-align: center; }",
+                 ".eq > .katex-display { margin: 0; }",
+                 "h1, h2, h3, h4, h5, h6, figcaption, caption, th, td, .page-header, .page-footer { line-height: 1.3; }",
+                 ":is(p, ul, ol, div, pre, table, figure) + :is(p, ul, ol, div, pre, table, figure) { margin-top: 6pt; }"):
+        assert rule in built, rule

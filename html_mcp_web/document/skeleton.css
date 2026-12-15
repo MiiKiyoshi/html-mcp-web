@@ -26,12 +26,21 @@
   font-family: var(--serif);
   font-size: var(--size);
   line-height: var(--pitch);
+  /* No ligature and no contextual alternate. A browser may print such a glyph, which no
+     character maps to, into a PDF under a wrong character: printed from one, the text read
+     "onice" for "office", "Ýuestion" for "Question" and "(om)" for "(of)" when copied or
+     searched. The page is set, and printed in any browser, in one glyph per letter. */
+  font-variant-ligatures: none;
 }
 
 /* Hangul fills its em more than Latin letters do, and a Korean text takes a wider pitch. */
 html:lang(ko) { --pitch: 17.6pt; }
 
 body { margin: 0; background: #fff; }
+/* Glyphs advance by their own fractional widths, as the headless Chrome that sets the
+   pages advances them: Chromium on a Linux desktop rounded each advance to a whole pixel,
+   and a line set elsewhere ended up to 14px off. */
+main.pages { text-rendering: geometricPrecision; }
 main.pages section.page { width: 210mm; height: 297mm; overflow: hidden; }
 #report-flow { position: absolute; left: -10000px; top: 0; width: 159.2mm; }
 
@@ -60,9 +69,20 @@ main.pages section.page { width: 210mm; height: 297mm; overflow: hidden; }
 p { margin: 0; text-align: justify; text-indent: 0; hyphens: manual; }
 /* A paragraph cut at the foot of a page keeps its last line full. */
 p.split { text-align-last: justify; }
-:is(p, ul, ol, div, pre) + :is(p, ul, ol, div, pre) { margin-top: 6pt; }
+/* Blocks stand 6pt apart, a table or a figure as far from its neighbours as a paragraph. */
+:is(p, ul, ol, div, pre, table, figure) + :is(p, ul, ol, div, pre, table, figure) { margin-top: 6pt; }
 b, strong { font-weight: 700; }
 pre { margin: 0; font-family: var(--mono); white-space: pre-wrap; }
+/* A displayed equation stands centred, and the paragraph holds the space around it: the
+   display inside adds none of KaTeX's own margin. */
+.eq, .katex-display { margin: 6pt 0; text-align: center; }
+.eq > .katex-display { margin: 0; }
+/* Inline math keeps the line pitch: KaTeX's own line height, measured in its faces, stood
+   above a line of this text and pushed the next line down. Its stacks, such as a fraction
+   or a root, keep KaTeX's line height inside: at 0 WebKit drew a fraction's rule and its
+   letters 4px above where Chrome drew them. */
+main.pages .katex:not(.katex-display .katex) { line-height: 0; }
+main.pages .katex:not(.katex-display .katex) .vlist-t { line-height: 1.2; }
 
 /* ---- Heads ---- */
 h1, h2, h3, h4, h5, h6 { margin: 12pt 0 6pt; font-family: var(--sans); font-weight: 700; text-align: left; }
@@ -70,6 +90,8 @@ h1 { font-size: 16pt; }
 h2 { font-size: 14pt; }
 h3 { font-size: 12pt; }
 h4, h5, h6 { font-size: 11pt; }
+/* Heads, captions, table cells and the header and footer are set tighter than the text. */
+h1, h2, h3, h4, h5, h6, figcaption, caption, th, td, .page-header, .page-footer { line-height: 1.3; }
 
 /* ---- Lists ---- */
 ul, ol { margin: 0; padding-left: 18pt; }
