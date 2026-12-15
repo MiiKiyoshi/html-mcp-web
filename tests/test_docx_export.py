@@ -1,4 +1,5 @@
 import io
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -230,7 +231,7 @@ def test_an_empty_document_still_opens(tmp_path):
 
 def test_characters_xml_forbids_are_left_out(tmp_path):
     document = written(tmp_path, DocumentModel(
-        blocks=[Paragraph([Run("a\x00b\x0bc\x1fd￾", link="https://example.com/\x01x")]),
+        blocks=[Paragraph([Run("a\x00b\x0bc\x1fd\ufffe\uffff", link="https://example.com/\x01x")]),
                 Paragraph([Run("line\nnext\ttab")])],
         title="T\x07itle",
     ))
@@ -239,3 +240,107 @@ def test_characters_xml_forbids_are_left_out(tmp_path):
     link = document.paragraphs[0]._p.find(qn("w:hyperlink"))
     assert document.part.rels[link.get(qn("r:id"))].target_ref == "https://example.com/x"
     assert document.core_properties.title == "Title"
+
+
+def _png() -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (30, 15), (200, 30, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _marks(rPr) -> tuple:
+    fonts = rPr.find(qn("w:rFonts"))
+    return (fonts.get(qn("w:ascii")), fonts.get(qn("w:eastAsia")), rPr.find(qn("w:sz")).get(qn("w:val")))
+
+
+def test_list_labels_and_paragraph_marks_take_the_first_runs_marks(tmp_path):
+    document = written(tmp_path, DocumentModel(blocks=[
+        ListItem(Paragraph([Run("small item", size=9)]), list_id=1, level=0, ordered=True,
+                 format="decimal")]))
+    paragraph = document.paragraphs[0]
+    numbering = document.part.numbering_part.element
+    lvl = numbering.findall(qn("w:abstractNum"))[-1].find(qn("w:lvl"))
+    assert _marks(lvl.find(qn("w:rPr"))) == ("Times New Roman", "Batang", "18")
+    assert _marks(paragraph._p.pPr.find(qn("w:rPr"))) == ("Times New Roman", "Batang", "18")
+
+
+def _template_spacing(document) -> list[str]:
+    """Every w:p of the body and its tables that is not set as the page sets it."""
+    found = []
+    for p in document.element.body.iter(qn("w:p")):
+        pPr = p.find(qn("w:pPr"))
+        spacing = None if pPr is None else pPr.find(qn("w:spacing"))
+        if spacing is None or spacing.get(qn("w:after")) == "200" or pPr.find(qn("w:rPr")) is None:
+            found.append("".join(t.text for t in p.iter(qn("w:t"))) or "(empty)")
+    return found
+
+
+def test_every_paragraph_is_set_without_the_templates_spacing(tmp_path):
+    cells = [Cell(0, 0, [Paragraph([Run("tall")])], rowspan=2), Cell(0, 1, []),
+             Cell(1, 1, [Paragraph([Run("b")])])]
+    # (2, 0) and (2, 1) are left out of the model.
+    document = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("before")]), PageBreak(), Paragraph([Run("after")]),
+        Table(widths=[72, 72], rows=3, cells=cells)]))
+    assert _template_spacing(document) == []
+    assert any(br.get(qn("w:type")) == "page" for br in document.element.body.iter(qn("w:br")))
+    empty = written(tmp_path, DocumentModel(blocks=[]))
+    assert _template_spacing(empty) == []
+
+
+@pytest.mark.parametrize("cells", [
+    [Cell(0, 0, [], colspan=2), Cell(0, 1, [])],
+    [Cell(0, 0, [], rowspan=2), Cell(1, 0, [])],
+    [Cell(0, 0, []), Cell(0, 0, [])],
+])
+def test_cells_that_overlap_are_refused(tmp_path, cells):
+    with pytest.raises(ValueError):
+        written(tmp_path, DocumentModel(blocks=[Table(widths=[72, 72], rows=2, cells=cells)]))
+
+
+@pytest.mark.parametrize("cell", [
+    Cell(0, 0, [], borders={"top": Border(1.0, "#000000"), "right": None, "bottom": None, "left": None}),
+    Cell(0, 0, [], fill="red"),
+])
+def test_border_and_fill_colours_must_be_six_hex_digits(tmp_path, cell):
+    with pytest.raises(ValueError):
+        written(tmp_path, DocumentModel(blocks=[Table(widths=[72], rows=1, cells=[cell])]))
+
+
+def test_sizes_round_to_the_half_point(tmp_path):
+    document = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("a", size=10.3), Run("b", size=10.2)])]))
+    assert [run.font.size for run in document.paragraphs[0].runs] == [Pt(10.5), Pt(10)]
+
+
+def test_a_list_deeper_than_word_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        written(tmp_path, DocumentModel(blocks=[
+            ListItem(Paragraph([Run("deep")]), list_id=1, level=9, ordered=False, format="disc")]))
+
+
+def test_picture_ids_are_unique_across_header_body_and_footer(tmp_path):
+    def picture():
+        return Paragraph([Run(picture=Picture(_png(), 36, 18))])
+
+    out = tmp_path / "out.docx"
+    write_docx(DocumentModel(blocks=[picture(), picture()], header=[picture()], footer=[picture()]), out)
+    ids = []
+    with zipfile.ZipFile(out) as archive:
+        for name in archive.namelist():
+            if name.startswith("word/") and name.endswith(".xml"):
+                xml = archive.read(name).decode()
+                ids += [chunk.split('id="')[1].split('"')[0] for chunk in xml.split("<wp:docPr ")[1:]]
+    assert len(ids) == 4
+    assert len(set(ids)) == 4
+
+
+def test_adjacent_tables_are_kept_apart(tmp_path):
+    def table():
+        return Table(widths=[72], rows=1, cells=[Cell(0, 0, [Paragraph([Run("x")])])])
+
+    document = written(tmp_path, DocumentModel(blocks=[table(), table()]))
+    kinds = [child.tag.split("}")[1] for child in document.element.body if not child.tag.endswith("sectPr")]
+    assert kinds == ["tbl", "p", "tbl"]

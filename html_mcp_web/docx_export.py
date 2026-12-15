@@ -37,7 +37,8 @@ TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
 
 # What XML 1.0 forbids, and a carriage return: lxml refuses the first, and a run's line
 # breaks come as "\n" alone.
-FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff￾￿]")
+FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
+HEX = re.compile("[0-9A-Fa-f]{6}")
 
 # The schema's order after an element placed by hand: it goes before the first of these.
 AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
@@ -47,6 +48,7 @@ AFTER_CONTEXTUAL_SPACING = ("w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:t
 AFTER_TC_BORDERS = ("w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign",
                     "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange")
 AFTER_TBL_HEADER = ("w:tblCellSpacing", "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange")
+AFTER_PARAGRAPH_MARK = ("w:sectPr", "w:pPrChange")
 AFTER_NUM = ("w:numIdMacAtCleanup",)
 AFTER_ABSTRACT_NUM = ("w:num",) + AFTER_NUM
 
@@ -65,6 +67,23 @@ def _pt(value: float):
     return Twips(round(value * 20))
 
 
+def _hex(color: str, what: str) -> str:
+    if not HEX.fullmatch(color):
+        raise ValueError(f'{what} colour "{color}" is not six hex digits')
+    return color.upper()
+
+
+def _faces(face: str) -> tuple[str, str]:
+    if face not in FACES:
+        raise ValueError(f'a run set in "{face}" has no Word face; the export knows {", ".join(FACES)}')
+    return FACES[face]
+
+
+def _half_points(size: float) -> int:
+    """A size in Word's half points: the page's size to the nearest half point."""
+    return round(size * 2)
+
+
 def _element(tag: str, **attrs: str):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -78,21 +97,29 @@ def _set_marks(run, model: Run) -> None:
     from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
 
-    if model.face not in FACES:
-        raise ValueError(f'a run set in "{model.face}" has no Word face; the export knows '
-                         f'{", ".join(FACES)}')
-    ascii_face, east_asian_face = FACES[model.face]
+    ascii_face, east_asian_face = _faces(model.face)
     font = run.font
     font.name = ascii_face
     font.bold = model.bold
     font.italic = model.italic
     font.underline = model.underline
-    font.color.rgb = RGBColor.from_string(model.color.upper())
-    font.size = Pt(model.size)
+    font.color.rgb = RGBColor.from_string(_hex(model.color, "a run's"))
+    font.size = Pt(_half_points(model.size) / 2)
     rPr = run._r.get_or_add_rPr()
     rPr.rFonts.set(qn("w:eastAsia"), east_asian_face)
     rPr.get_or_add_vertAlign().set(
         qn("w:val"), "superscript" if model.sup else "subscript" if model.sub else "baseline")
+
+
+def _mark(model: Run):
+    """A w:rPr with a run's faces, colour and size, for a paragraph mark or a list label;
+    without one they fall back to the template's Calibri 11 pt."""
+    ascii_face, east_asian_face = _faces(model.face)
+    rPr = _element("w:rPr")
+    rPr.append(_element("w:rFonts", ascii=ascii_face, hAnsi=ascii_face, eastAsia=east_asian_face))
+    rPr.append(_element("w:color", val=_hex(model.color, "a run's")))
+    rPr.append(_element("w:sz", val=str(_half_points(model.size))))
+    return rPr
 
 
 def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
@@ -124,7 +151,8 @@ def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
         counts["pictures"] += 1
 
 
-def _fill(paragraph, model: Paragraph, counts: dict[str, int]) -> None:
+def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> None:
+    """Set one paragraph; ``base`` gives the mark of a paragraph without runs."""
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.oxml.ns import qn
@@ -148,6 +176,7 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int]) -> None:
         form.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
         form.line_spacing = _pt(model.line_height)
     p = paragraph._p
+    p.pPr.insert_element_before(_mark(model.runs[0] if model.runs else base), *AFTER_PARAGRAPH_MARK)
     for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
         container = p
         if link is not None:
@@ -164,7 +193,8 @@ def _border(side: str, border: Border | None):
         return _element(f"w:{side}", val="nil")
     # Word draws a cell border from 1/4 to 12 points, in eighths of a point.
     size = min(max(round(border.width * 8), 2), 96)
-    return _element(f"w:{side}", val="single", sz=str(size), space="0", color=border.color.upper())
+    return _element(f"w:{side}", val="single", sz=str(size), space="0",
+                    color=_hex(border.color, "a border's"))
 
 
 def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
@@ -177,17 +207,25 @@ def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
         borders.append(_border(side, cell.borders.get(side) if drawn else None))
     tcPr.insert_element_before(borders, *AFTER_TC_BORDERS)
     if cell.fill:
-        shading = _element("w:shd", val="clear", color="auto", fill=cell.fill.upper())
+        shading = _element("w:shd", val="clear", color="auto", fill=_hex(cell.fill, "a cell's fill"))
         tcPr.insert_element_before(shading, *AFTER_TC_BORDERS[1:])
 
 
-def _add_table(document, model: Table, counts: dict[str, int]) -> None:
+def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> None:
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph as WordParagraph
 
     if model.align not in TABLE_ALIGNS:
         raise ValueError(f'a table aligned "{model.align}" has no Word alignment; the export '
                          f'knows {", ".join(TABLE_ALIGNS)}')
+    covered = set()
+    for cell in model.cells:
+        for row in range(cell.row, cell.row + cell.rowspan):
+            for column in range(cell.column, cell.column + cell.colspan):
+                if (row, column) in covered:
+                    raise ValueError(f"two cells of a table both take row {row}, column {column}")
+                covered.add((row, column))
     table = document.add_table(rows=model.rows, cols=len(model.widths))
     table.alignment = getattr(WD_TABLE_ALIGNMENT, TABLE_ALIGNS[model.align])
     table.autofit = False
@@ -206,18 +244,24 @@ def _add_table(document, model: Table, counts: dict[str, int]) -> None:
     for cell in model.cells:
         target = table.cell(cell.row, cell.column)
         for index, paragraph in enumerate(cell.paragraphs):
-            _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts)
+            _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts, base)
         last = cell.row + cell.rowspan - 1
         for row in range(cell.row, last + 1):
             tc = table._tbl.tr_lst[row].tc_at_grid_offset(cell.column)
             _dress_cell(tc, cell, top=row == cell.row, bottom=row == last)
+    # A cell without paragraphs, one the model leaves out, and the lower rows of a cell
+    # spanning rows still hold a paragraph; it is set as an empty one, not the template's.
+    for p in list(table._tbl.iter(qn("w:p"))):
+        if p.pPr is None:
+            _fill(WordParagraph(p, table), Paragraph([]), counts, base)
     for row in table.rows[:model.header_rows]:
         row._tr.get_or_add_trPr().insert_element_before(_element("w:tblHeader"), *AFTER_TBL_HEADER)
     counts["tables"] += 1
 
 
 def _level(level: int, item: ListItem, start: int):
-    """One w:lvl, its children in the schema's order: start, numFmt, lvlText, lvlJc."""
+    """One w:lvl, its children in the schema's order: start, numFmt, lvlText, lvlJc, rPr;
+    the label takes the face, colour and size of its item's first run."""
     if item.ordered:
         number_format = NUMBER_FORMATS.get(item.format, "decimal")
         text = f"%{level + 1}."
@@ -233,6 +277,7 @@ def _level(level: int, item: ListItem, start: int):
     lvl.append(_element("w:numFmt", val=number_format))
     lvl.append(_element("w:lvlText", val=text))
     lvl.append(_element("w:lvlJc", val="left"))
+    lvl.append(_mark(item.paragraph.runs[0] if item.paragraph.runs else Run()))
     return lvl
 
 
@@ -243,6 +288,8 @@ def _define_lists(document, blocks) -> dict[int, int]:
     levels: dict[int, dict[int, ListItem]] = {}
     for block in blocks:
         if isinstance(block, ListItem):
+            if not 0 <= block.level <= 8:
+                raise ValueError(f"a list item at level {block.level}; Word numbers levels 0 to 8")
             levels.setdefault(block.list_id, {}).setdefault(block.level, block)
     if not levels:
         return {}
@@ -274,14 +321,16 @@ def _number(paragraph, num_id: int, level: int) -> None:
     pPr.insert_element_before(_element("w:contextualSpacing", val="0"), *AFTER_CONTEXTUAL_SPACING)
 
 
-def _fill_story(story, paragraphs: list[Paragraph], counts: dict[str, int]) -> None:
+def _fill_story(story, paragraphs: list[Paragraph], counts: dict[str, int], base: Run) -> None:
     story.is_linked_to_previous = False
     for index, paragraph in enumerate(paragraphs):
-        _fill(story.paragraphs[0] if index == 0 else story.add_paragraph(), paragraph, counts)
+        _fill(story.paragraphs[0] if index == 0 else story.add_paragraph(), paragraph, counts, base)
 
 
 def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     import docx
+    from docx.enum.text import WD_BREAK
+    from docx.oxml.ns import qn
 
     document = docx.Document()
     section = document.sections[0]
@@ -300,26 +349,51 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         rPr = document.styles["Normal"].element.get_or_add_rPr()
         rPr.insert_element_before(_element("w:lang", eastAsia="ko-KR"), *AFTER_LANG)
 
+    # The body's face, colour and size, for a paragraph that has no runs of its own.
+    first = next((block.runs[0] for block in model.blocks if isinstance(block, Paragraph)
+                  and block.runs and not block.heading and not block.caption), Run())
+    base = Run(face=first.face, size=first.size, color=first.color)
+
     counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
     num_ids = _define_lists(document, model.blocks)
+    previous = None
     for block in model.blocks:
         if isinstance(block, Table):
-            _add_table(document, block, counts)
+            if isinstance(previous, Table):
+                # Word joins two tables that touch into one.
+                _fill(document.add_paragraph(), Paragraph([]), counts, base)
+            _add_table(document, block, counts, base)
         elif isinstance(block, PageBreak):
-            document.add_page_break()
+            # The break sits in a paragraph of its own, set like any empty one; Word keeps
+            # that paragraph's mark on the page before, so the next page starts clean, and
+            # a table can follow the break, which a pageBreakBefore could not carry.
+            paragraph = document.add_paragraph()
+            _fill(paragraph, Paragraph([]), counts, base)
+            run = paragraph.add_run()
+            _set_marks(run, base)
+            run.add_break(WD_BREAK.PAGE)
         elif isinstance(block, ListItem):
             paragraph = document.add_paragraph(style="List Paragraph")
-            _fill(paragraph, block.paragraph, counts)
+            _fill(paragraph, block.paragraph, counts, base)
             _number(paragraph, num_ids[block.list_id], block.level)
         else:
-            _fill(document.add_paragraph(), block, counts)
+            _fill(document.add_paragraph(), block, counts, base)
             counts["paragraphs"] += 1
+        previous = block
     if not model.blocks:
-        document.add_paragraph()
+        _fill(document.add_paragraph(), Paragraph([]), counts, base)
     if model.header:
-        _fill_story(section.header, model.header, counts)
+        _fill_story(section.header, model.header, counts, base)
     if model.footer:
-        _fill_story(section.footer, model.footer, counts)
+        _fill_story(section.footer, model.footer, counts, base)
+    # python-docx numbers a picture's wp:docPr within its own part, so a header picture and
+    # a body picture can share an id; Word wants them unique across the document.
+    ids = itertools.count(1)
+    for part in document.part.package.iter_parts():
+        element = getattr(part, "_element", None)
+        if element is not None:
+            for docPr in element.iter(qn("wp:docPr")):
+                docPr.set("id", str(next(ids)))
 
     document.save(str(out_path))
     return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": len(num_ids),
