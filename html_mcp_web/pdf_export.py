@@ -39,10 +39,15 @@ def print_artifact_pdf(artifact_url: str, layout: str) -> bytes:
 # drawing keeps the size and the inherited text style it was set at, and the sheet is its
 # svg's box. Returns the sheet's width and height in CSS pixels, or why there is none.
 ISOLATE_FIGURE = """
-const label = `Figure ${arguments[0]}:`;
-const figure = [...document.querySelectorAll('figure')]
-  .find((candidate) => candidate.querySelector('.caption-label')?.textContent.trim() === label);
-if (!figure) return `no figure is captioned "${label}"`;
+// A report's figure is found by its caption number. A document has none: its figure is the
+// Nth drawing, over the built pages in document order, a figure holding a table not counted.
+const labelled = arguments[1];
+const label = labelled ? `Figure ${arguments[0]}:` : `drawing ${arguments[0]}`;
+const figures = [...document.querySelectorAll(labelled ? 'figure' : 'main.pages figure')];
+const figure = labelled
+  ? figures.find((candidate) => candidate.querySelector('.caption-label')?.textContent.trim() === label)
+  : figures.filter((candidate) => !candidate.querySelector('table'))[arguments[0] - 1];
+if (!figure) return labelled ? `no figure is captioned "${label}"` : `the document has no ${label}`;
 const drawing = figure.querySelector(':scope .svg-html') ?? figure.querySelector(':scope svg');
 if (!drawing) return `${label} holds no svg`;
 // The sheet is the svg's box. The HTML lifted over it stays where it was on the drawing,
@@ -72,16 +77,17 @@ return [width, height];
 """
 
 
-def print_figure_pdf(artifact_url: str, number: int) -> bytes:
+def print_figure_pdf(artifact_url: str, number: int, labelled: bool = True) -> bytes:
     """Report figure number's drawing as a PDF of one sheet its own size, its text vector
-    text in the document's embedded faces."""
+    text in the document's embedded faces. A document's figure, with labelled false, is its
+    number'th drawing, as the pages hold them."""
     with chrome() as page:
         page.navigate(artifact_url)
         try:
             wait_loaded(page)
         except TimeoutError:
             pass
-        size = page.execute_script(ISOLATE_FIGURE, [number])
+        size = page.execute_script(ISOLATE_FIGURE, [number, labelled])
         if isinstance(size, str):
             raise ValueError(size)
         return page.print_pdf(size[0] / 96, size[1] / 96)

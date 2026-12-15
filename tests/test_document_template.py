@@ -236,3 +236,30 @@ return {last: columns.map((column) => column.lastElementChild?.tagName), moved};
 
     assert not any(re.fullmatch(r"H[1-6]", tag or "") for tag in result["last"])
     assert any(result["moved"])
+
+
+@needs_browser
+def test_a_document_figure_prints_by_its_place_among_the_drawings(tmp_path: Path) -> None:
+    """A document has no caption numbers: figure N is the Nth drawing in the built pages,
+    a figure that holds a table, directly or nested, not counted. One that is not there
+    is named."""
+    import pymupdf
+
+    from html_mcp_web.pdf_export import print_figure_pdf
+
+    html = (
+        "<!doctype html>\n<title>Runner</title>\n<body>\n"
+        f"<p>{SENTENCE * 6}</p>\n"
+        '<figure><svg viewBox="0 0 300 100" width="300" height="100"><rect width="300" height="100" fill="#ccc"/></svg></figure>\n'
+        "<figure><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table></figure>\n"
+        '<figure><div><table><tr><td><svg width="50" height="50"></svg></td></tr></table></div></figure>\n'
+        f"<p>{SENTENCE * 6}</p>\n"
+        '<figure><svg viewBox="0 0 200 150" width="200" height="150"><rect width="200" height="150" fill="#ccc"/></svg></figure>\n'
+        "</body>\n")
+    document = build_document(tmp_path, html)
+    with pymupdf.open(stream=print_figure_pdf(document.as_uri(), 2, labelled=False), filetype="pdf") as pdf:
+        assert pdf.page_count == 1
+        # Chrome rounds a sheet to its own paper units: 0.54 pt over at this height.
+        assert abs(pdf[0].rect.width - 150) < 1 and abs(pdf[0].rect.height - 112.5) < 1, pdf[0].rect
+    with pytest.raises(ValueError, match="no drawing 3"):
+        print_figure_pdf(document.as_uri(), 3, labelled=False)

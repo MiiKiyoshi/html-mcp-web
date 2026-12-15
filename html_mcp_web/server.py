@@ -1034,11 +1034,12 @@ class HtmlReviewServer:
         return web.json_response({"path": str(self._save_render(request.query["save"], png))})
 
     async def render_figure(self, request: web.Request) -> web.Response:
-        """One figure of a report as a vector PDF of the drawing's own size, for a paper
-        that includes it as a graphic."""
+        """One figure of a report or a document as a vector PDF of the drawing's own size,
+        for a paper that includes it as a graphic."""
         runtime = self.runtime(request)
-        if runtime.config.layout != "report":
-            raise web.HTTPBadRequest(text="a figure is exported from a report artifact")
+        layout = runtime.config.layout
+        if layout not in ("report", "document"):
+            raise web.HTTPBadRequest(text="a figure is exported from a report or a document artifact")
         try:
             number = int(request.query["number"])
         except (KeyError, ValueError) as error:
@@ -1046,7 +1047,8 @@ class HtmlReviewServer:
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact?print=1"
         try:
             async with self.pdf_lock:
-                pdf = await asyncio.get_running_loop().run_in_executor(None, print_figure_pdf, url, number)
+                pdf = await asyncio.get_running_loop().run_in_executor(
+                    None, print_figure_pdf, url, number, layout == "report")
         except ValueError as error:
             raise web.HTTPNotFound(text=str(error)) from error
         except Exception as error:

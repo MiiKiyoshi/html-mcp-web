@@ -455,10 +455,10 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
     @_compact
     async def figure(
         artifact: artifact_alias,
-        number: Annotated[int, Field(ge=1, description="The figure's number, as its caption reads it.")],
+        number: Annotated[int, Field(ge=1, description="The figure's number: in a report, as its caption reads it; in a document, its place among the document's drawings, from 1.")],
         out: Annotated[str, Field(description="The path of the PDF, relative to the project, or absolute or from ~ for a place outside it.")],
     ) -> str:
-        """Write one figure of a report as a vector PDF the size of its drawing, without
+        """Write one figure of a report or a document as a vector PDF the size of its drawing, without
         its caption, for \\includegraphics in a paper."""
         client = binding.require_client()
         artifact = await alias_of(client, artifact)
