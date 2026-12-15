@@ -1,12 +1,54 @@
 import importlib
 import re
+import time
 from pathlib import Path
 
 import pytest
 
+from tests.documents import build_document
+from tests.html_chrome import launch, needs_browser
+
 
 REPO = Path(__file__).resolve().parents[1]
 SKIN = REPO / "templates" / "neutral-document"
+
+SENTENCE = ("The runner builds every change the queue holds and keeps the logs of the last few, "
+            "and the team reads them when a build fails, so a broken change is found the same day. ")
+
+
+def run_in_document(tmp_path: Path, html: str, script: str) -> dict:
+    """Build html with the neutral document template, open it in Chrome once its fonts are
+    in, and return what script returns."""
+    document = build_document(tmp_path, html)
+    browser = launch()
+    try:
+        browser.set_window_rect(width=1200, height=900)
+        browser.navigate(document.as_uri())
+        for _ in range(50):
+            if browser.execute_script("return document.fonts.status === 'loaded'"):
+                break
+            time.sleep(0.2)
+        time.sleep(0.5)
+        return browser.execute_script(script)
+    finally:
+        browser.quit()
+
+
+# What runs past the foot of a column, unless it stands there alone.
+OVERFLOW = """
+const overflow = [];
+for (const column of document.querySelectorAll('.column')) {
+  const foot = column.getBoundingClientRect().bottom + 0.5;
+  for (const child of column.children) {
+    if (child.getBoundingClientRect().bottom > foot && column.children.length > 1) overflow.push(child.textContent.slice(0, 30));
+  }
+}
+"""
+# The data-block numbers of the column children, page by page.
+ORDER = """
+const order = Array.from(document.querySelectorAll('main.pages > section.page')).flatMap((page) =>
+  Array.from(page.querySelectorAll('.column > *'), (child) => Number(child.dataset.block)));
+"""
 
 
 def test_the_flow_adds_no_text_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -68,3 +110,129 @@ def test_math_heads_captions_and_gaps_keep_the_documents_measures(tmp_path: Path
                  "h1, h2, h3, h4, h5, h6, figcaption, caption, th, td, .page-header, .page-footer { line-height: 1.3; }",
                  ":is(p, ul, ol, div, pre, table, figure) + :is(p, ul, ol, div, pre, table, figure) { margin-top: 6pt; }"):
         assert rule in built, rule
+
+
+@needs_browser
+def test_a_document_pours_one_column_on_a4_with_word_margins(tmp_path: Path) -> None:
+    """Every page holds one column inside Word's default margins, nothing runs past its foot,
+    and a paragraph cut at a foot goes on at the head of the next page with not a letter
+    lost or doubled."""
+    paragraphs = [f"{index} {SENTENCE * 4}" for index in range(40)]
+    paragraphs[7] = f"7 {SENTENCE * 2}<b>{SENTENCE}</b>{SENTENCE}"
+    html = "<!doctype html>\n<title>Runner</title>\n<body>\n" + "\n".join(f"<p>{text}</p>" for text in paragraphs) + "\n</body>\n"
+    result = run_in_document(tmp_path, html, OVERFLOW + """
+const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
+const texts = {};
+for (const part of document.querySelectorAll('.column > [data-block]')) {
+  const copy = part.cloneNode(true);
+  copy.querySelectorAll('.pour-hyphen').forEach((hyphen) => hyphen.remove());
+  texts[part.dataset.block] = (texts[part.dataset.block] ?? '') + copy.textContent;
+}
+return {
+  columns: pages.map((page) => page.querySelectorAll('.column').length),
+  boxes: pages.map((page) => {
+    const sheet = page.getBoundingClientRect();
+    const box = page.querySelector('.column').getBoundingClientRect();
+    return [box.left - sheet.left, box.top - sheet.top, box.width, box.height];
+  }),
+  overflow,
+  split: document.querySelectorAll('p.split').length,
+  texts,
+};""")
+
+    assert len(result["columns"]) >= 3
+    assert all(count == 1 for count in result["columns"])
+    for left, top, width, height in result["boxes"]:
+        assert left == pytest.approx(96, abs=0.5)
+        assert top == pytest.approx(96, abs=0.5)
+        assert width == pytest.approx(601.70, abs=0.5)
+        assert height == pytest.approx(930.52, abs=0.5)
+    assert result["overflow"] == []
+    assert result["split"] > 0
+    collapse = lambda text: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", text)).strip()
+    assert {key: collapse(text) for key, text in result["texts"].items()} == {
+        str(index): collapse(text) for index, text in enumerate(paragraphs)}
+
+
+@needs_browser
+def test_blocks_keep_the_order_of_the_content(tmp_path: Path) -> None:
+    """A figure stands where the content puts it, whatever its height: the blocks read page
+    by page in the content's order. Heads, captions and cells are set at their own line
+    height, and still nothing runs past the foot of a column."""
+    rows = "".join(f"<tr><td>Runner {n}</td><td>{SENTENCE}</td></tr>" for n in range(4))
+    blocks = [f"<p>{index} {SENTENCE * 3}</p>" for index in range(8)]
+    blocks[1:1] = ["<h2>Why a second runner</h2>"]
+    blocks[4:4] = ['<figure><svg viewBox="0 0 400 500" width="400" height="500"><rect width="400" height="500" fill="#ccc"/></svg>'
+                   "<figcaption>The queue over a week.</figcaption></figure>"]
+    blocks[6:6] = ["<h3>What it costs</h3>", f"<table><tr><th>Runner</th><th>Use</th></tr>{rows}</table>"]
+    blocks += ["<h2>What follows</h2>"] + [f"<p>{index} {SENTENCE * 3}</p>" for index in range(8, 20)]
+    html = "<!doctype html>\n<title>Runner</title>\n<body>\n" + "\n".join(blocks) + "\n</body>\n"
+    result = run_in_document(tmp_path, html, OVERFLOW + ORDER + "return {order, overflow};")
+
+    assert result["order"] == sorted(result["order"])
+    assert set(result["order"]) == set(range(len(blocks)))
+    assert result["overflow"] == []
+
+
+@needs_browser
+def test_a_page_break_starts_the_next_page(tmp_path: Path) -> None:
+    """The block after a page break opens the next page, and the break ends its own."""
+    html = (f"<!doctype html>\n<title>Runner</title>\n<body>\n<p>{SENTENCE}</p>\n<hr class=\"page-break\">\n"
+            f"<p>{SENTENCE * 2}</p>\n</body>\n")
+    result = run_in_document(tmp_path, html, """
+const columns = Array.from(document.querySelectorAll('main.pages > section.page .column'));
+return columns.map((column) => Array.from(column.children, (child) => child.tagName + (child.className ? '.' + child.className : '')));""")
+
+    assert len(result) == 2
+    assert result[0][-1] == "HR.page-break"
+    assert result[1][0] == "P"
+
+
+@needs_browser
+def test_every_page_repeats_the_header_and_numbers_its_footer(tmp_path: Path) -> None:
+    """The header stands on every page, and the footer gives each page its number. The text
+    still starts at the page's top margin."""
+    paragraphs = "\n".join(f"<p>{index} {SENTENCE * 4}</p>" for index in range(30))
+    html = ("<!doctype html>\n<title>Runner</title>\n<body>\n<header><p>Request for a build runner</p></header>\n"
+            f'<footer><p>Page <span class="page-number"></span></p></footer>\n{paragraphs}\n</body>\n')
+    result = run_in_document(tmp_path, html, """
+const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
+return {
+  headers: pages.map((page) => page.querySelector(':scope > .page-header')?.textContent.trim() ?? null),
+  numbers: pages.map((page) => page.querySelector(':scope > .page-footer .page-number')?.textContent ?? null),
+  tops: pages.map((page) => page.querySelector('.column').getBoundingClientRect().top - page.getBoundingClientRect().top),
+};""")
+
+    assert len(result["numbers"]) >= 2
+    assert result["numbers"] == [str(number) for number in range(1, len(result["numbers"]) + 1)]
+    assert result["headers"] == ["Request for a build runner"] * len(result["numbers"])
+    assert result["tops"] == [pytest.approx(96, abs=0.5)] * len(result["numbers"])
+
+
+@needs_browser
+def test_a_head_goes_on_with_its_text(tmp_path: Path) -> None:
+    """A head with room for itself at a page's foot but not for two lines of its text goes
+    on to the next page with the text: no column ends with a heading."""
+    # One-line paragraphs stand 30px apart, so on one of these pages the h4 lands on the
+    # last line.
+    parts = []
+    for count in range(26, 34):
+        parts += [f"<p>Line {n}.</p>" for n in range(count)]
+        parts += ["<h4>A head near the foot</h4>", f"<p>{SENTENCE * 3}</p>", '<hr class="page-break">']
+    html = "<!doctype html>\n<title>Runner</title>\n<body>\n" + "\n".join(parts[:-1]) + "\n</body>\n"
+    result = run_in_document(tmp_path, html, """
+const columns = Array.from(document.querySelectorAll('main.pages > section.page .column'));
+const moved = [];
+columns.forEach((column, index) => {
+  if (index === 0 || column.firstElementChild?.tagName !== 'H4') return;
+  // The room the head left at the foot of the page before, against the height it takes.
+  const before = columns[index - 1];
+  const head = column.firstElementChild;
+  const style = getComputedStyle(head);
+  const room = before.getBoundingClientRect().bottom - before.lastElementChild.getBoundingClientRect().bottom;
+  moved.push(room >= head.getBoundingClientRect().height + parseFloat(style.marginTop));
+});
+return {last: columns.map((column) => column.lastElementChild?.tagName), moved};""")
+
+    assert not any(re.fullmatch(r"H[1-6]", tag or "") for tag in result["last"])
+    assert any(result["moved"])

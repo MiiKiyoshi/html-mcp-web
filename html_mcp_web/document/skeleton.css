@@ -51,6 +51,8 @@ main.pages section.page { width: 210mm; height: 297mm; overflow: hidden; }
 .page-body { position: absolute; left: 25.4mm; top: 25.4mm; width: 159.2mm; height: 246.2mm; display: flex; flex-direction: column; }
 .page-top { flex: none; }
 .columns { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+/* The frame's divs keep none of the 6pt that stands between two blocks of the text. */
+.page-body, .columns { margin-top: 0; }
 .column { position: relative; min-height: 0; }
 .column > :first-child { margin-top: 0 !important; }
 

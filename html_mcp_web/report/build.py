@@ -119,13 +119,30 @@ PAGINATE_SCRIPT = r"""<script>
   }
   const pristine = flow.cloneNode(true);
   flow.replaceChildren();
-  const head = JSON.parse(pristine.dataset.runningHead);
-  const isFloat = (node) => node.tagName === "FIGURE";
+  // A document is poured one column a page, its blocks in the content's order: a figure
+  // stands where it is written, any head is kept with its text, and the header and footer
+  // the content gives stand on every page in place of the running head.
+  const single = pristine.dataset.columns === "1";
+  const head = single ? null : JSON.parse(pristine.dataset.runningHead);
+  const isFloat = (node) => !single && node.tagName === "FIGURE";
+  const keptHead = single ? /^H[1-6]$/ : /^H[23]$/;
+  // The header or footer the content gives, on a page with its number.
+  const pagePart = (name, number) => {
+    const template = document.getElementById(name);
+    if (template === null) return null;
+    const part = document.createElement("div");
+    part.className = name;
+    part.append(template.content.cloneNode(true));
+    part.querySelectorAll(".page-number").forEach((place) => { place.textContent = String(number); });
+    return part;
+  };
 
   function newPage(number) {
     const page = document.createElement("section");
     page.className = "page";
-    if (number > 1) {
+    const header = single ? pagePart("page-header", number) : null;
+    if (header !== null) page.append(header);
+    if (!single && number > 1) {
       const running = document.createElement("div");
       running.className = "running-head";
       const left = document.createElement("span");
@@ -140,7 +157,7 @@ PAGINATE_SCRIPT = r"""<script>
     top.className = "page-top";
     const columns = document.createElement("div");
     columns.className = "columns";
-    for (let index = 0; index < 2; index += 1) {
+    for (let index = 0; index < (single ? 1 : 2); index += 1) {
       const column = document.createElement("div");
       column.className = "column";
       column.setAttribute("data-layout-guard", "");
@@ -148,6 +165,8 @@ PAGINATE_SCRIPT = r"""<script>
     }
     body.append(top, columns);
     page.append(body);
+    const footer = single ? pagePart("page-footer", number) : null;
+    if (footer !== null) page.append(footer);
     holder.append(page);
     return page;
   }
@@ -271,7 +290,13 @@ PAGINATE_SCRIPT = r"""<script>
       rest.removeAttribute("id");
       rest.classList.add("cont");
       rest.append(cut.extractContents());
-      if (letter[2]) node.append("‐");
+      if (letter[2] && single) {
+        // A document's hyphen stands in a span of its own, which the reader of the built page skips.
+        const mark = document.createElement("span");
+        mark.className = "pour-hyphen";
+        mark.textContent = "‐";
+        node.append(mark);
+      } else if (letter[2]) node.append("‐");
       node.classList.add("split");
       if (fits(node, column)) return rest;
       node.classList.remove("split");
@@ -304,7 +329,7 @@ PAGINATE_SCRIPT = r"""<script>
 
     const nextColumn = () => {
       columnIndex += 1;
-      if (columnIndex === 2) {
+      if (columnIndex === (single ? 1 : 2)) {
         pageNumber += 1;
         page = newPage(pageNumber);
         columnIndex = 0;
@@ -341,6 +366,12 @@ PAGINATE_SCRIPT = r"""<script>
         page.querySelector(".page-top").append(block);
         continue;
       }
+      // A page break ends its page.
+      if (single && block.matches("hr.page-break")) {
+        column.append(block);
+        nextColumn();
+        continue;
+      }
       if (isFloat(block) && block.classList.contains("wide")) {
         waitingWide.push(block);
         continue;
@@ -368,7 +399,7 @@ PAGINATE_SCRIPT = r"""<script>
         // A head stays with the two lines of text after it. A figure between them floats
         // and is not what the head is kept with.
         const following = blocks.find((next) => !isFloat(next));
-        if (/^H[23]$/.test(block.tagName) && following !== undefined) {
+        if (keptHead.test(block.tagName) && following !== undefined) {
           // The head stays when what follows can begin under it as the pour would set it: a
           // copy is placed and cut the same way, so a paragraph whose cut would leave a line
           // alone, or a list whose first item does not fit, sends the head on.
@@ -382,7 +413,7 @@ PAGINATE_SCRIPT = r"""<script>
             block.remove();
             // A section head right above a subsection head goes on with it.
             const above = column.lastElementChild;
-            const heads = above !== null && /^H[23]$/.test(above.tagName) && column.children.length > 1 ? [above, block] : [block];
+            const heads = above !== null && keptHead.test(above.tagName) && column.children.length > 1 ? [above, block] : [block];
             if (heads.length === 2) above.remove();
             nextColumn();
             blocks.unshift(...heads);
@@ -418,6 +449,8 @@ PAGINATE_SCRIPT = r"""<script>
     // The document's other scripts set up what they placed, such as a figure's lifted HTML,
     // again on the poured copy.
     for (const setup of window.htmlMcpPageSetup ?? []) setup(holder);
+    // A document's page ends where its text does.
+    if (single) return;
     const pages = Array.from(holder.children);
     for (const page of pages.slice(0, -1)) page.querySelectorAll(".column").forEach(spread);
     balance(pages[pages.length - 1]);
