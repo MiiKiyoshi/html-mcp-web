@@ -259,3 +259,64 @@ def parse_template_content(path: Path) -> TemplateContent:
         tables=tables,
         references=references,
     )
+
+
+@dataclass(frozen=True)
+class DocumentContent:
+    title: str
+    # The language the content is written in, from the body's data-lang.
+    lang: str
+    # How every table is drawn, from the body's data-tables: "plain" or empty.
+    tables: str
+    header: Element | None
+    footer: Element | None
+    # The body's element children other than the header and the footer, in order.
+    blocks: list[Element]
+
+
+def parse_document_content(path: Path) -> DocumentContent:
+    parser = ContentParser()
+    parser.feed(path.read_text(encoding="utf-8"))
+    parser.close()
+    titles = _elements(parser.root, "title")
+    bodies = _elements(parser.root, "body")
+    if len(titles) != 1 or len(bodies) != 1:
+        raise ValueError("content requires exactly one title and one body")
+    body = bodies[0]
+    children = [child for child in body.children if isinstance(child, Element)]
+    for child in children:
+        if child.tag == "section":
+            raise ValueError(
+                f'a document is a body of blocks in order: write the part "{child.attributes.get("data-title", "")}" '
+                "as a heading (h1 to h6) followed by its blocks, without section"
+            )
+    for aside in _elements(body, "aside"):
+        if "script" in aside.attributes.get("class", "").split():
+            raise ValueError("a document has no speaker script")
+    if _elements(body, "cite") or any(
+        "references" in ol.attributes.get("class", "").split() for ol in _elements(body, "ol")
+    ):
+        raise ValueError("a document numbers no references: write a reference in the text, or as the content's own list")
+    for rule in _elements(body, "hr"):
+        if "page-break" not in rule.attributes.get("class", "").split():
+            raise ValueError('hr in a document is a page break: write <hr class="page-break">')
+    headers = [child for child in children if child.tag == "header"]
+    footers = [child for child in children if child.tag == "footer"]
+    if len(headers) > 1 or len(footers) > 1:
+        raise ValueError("a document takes at most one header and one footer")
+    if any(isinstance(child, str) and child.strip() and not child.lstrip().startswith("<!--")
+           for child in body.children):
+        raise ValueError("text outside a block element")
+    tables = body.attributes.get("data-tables", "").strip()
+    if tables not in {"", "plain"}:
+        raise ValueError(f'body data-tables is "plain" or left out, not "{tables}"')
+    _group_head_rows(body)
+    _mark_shifted_rows(body)
+    return DocumentContent(
+        title=html.unescape(titles[0].text()).strip(),
+        lang=body.attributes.get("data-lang", "en").strip() or "en",
+        tables=tables,
+        header=headers[0] if headers else None,
+        footer=footers[0] if footers else None,
+        blocks=[child for child in children if child.tag not in {"header", "footer"}],
+    )
