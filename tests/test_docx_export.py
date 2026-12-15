@@ -322,6 +322,20 @@ def test_list_labels_and_paragraph_marks_take_the_first_runs_marks(tmp_path):
     assert _marks(paragraph._p.pPr.find(qn("w:rPr"))) == ("Times New Roman", "Batang", "18")
 
 
+def test_a_callout_opening_an_item_leaves_its_label_the_items_colour(tmp_path):
+    """The label and the paragraph mark take the marks of the item's text, past the circled
+    digit of a callout that opens it, which is in the ring's colour."""
+    document = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("\u2461", color="6D928D"), Run(" Boil the water", color="333333")]),
+        ListItem(Paragraph([Run("\u2461", color="6D928D"), Run(" Boil the water", color="333333")]),
+                 list_id=1, level=0, ordered=True, format="decimal"),
+        PageBreak()]))
+    numbering = document.part.numbering_part.element
+    lvl = numbering.findall(qn("w:abstractNum"))[-1].find(qn("w:lvl"))
+    marks = [lvl.find(qn("w:rPr"))] + [p._p.pPr.find(qn("w:rPr")) for p in document.paragraphs]
+    assert [rPr.find(qn("w:color")).get(qn("w:val")) for rPr in marks] == ["333333"] * 4
+
+
 def _template_spacing(document) -> list[str]:
     """Every w:p of the body and its tables that is not set as the page sets it."""
     found = []

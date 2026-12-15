@@ -40,6 +40,8 @@ TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
 # breaks come as "\n" alone.
 FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
 HEX = re.compile("[0-9A-Fa-f]{6}")
+# The circled digits 1 to 20, which the page reader writes for a callout.
+CIRCLED = re.compile("[\u2460-\u2473]")
 
 # The schema's order after an element placed by hand: it goes before the first of these.
 AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
@@ -124,6 +126,12 @@ def _mark(model: Run):
     return rPr
 
 
+def _text_run(runs: list[Run], base: Run) -> Run:
+    """The run whose marks a paragraph mark or a list label takes: the first, past a callout
+    opening the paragraph, which is in its ring's colour; ``base`` when there is none."""
+    return next((run for run in runs if not CIRCLED.fullmatch(run.text)), runs[0] if runs else base)
+
+
 def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
     from docx.oxml.ns import qn
     from docx.shared import Pt
@@ -178,7 +186,7 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> Non
         form.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
         form.line_spacing = _pt(model.line_height)
     p = paragraph._p
-    p.pPr.insert_element_before(_mark(model.runs[0] if model.runs else base), *AFTER_PARAGRAPH_MARK)
+    p.pPr.insert_element_before(_mark(_text_run(model.runs, base)), *AFTER_PARAGRAPH_MARK)
     for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
         container = p
         # A link to a place in the page has no file for Word to open; its runs stay plain.
@@ -271,7 +279,7 @@ def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> Non
 
 def _level(level: int, item: ListItem, start: int):
     """One w:lvl, its children in the schema's order: start, numFmt, lvlText, lvlJc, rPr;
-    the label takes the face, colour and size of its item's first run."""
+    the label takes the face, colour and size of its item's text."""
     if item.ordered:
         number_format = NUMBER_FORMATS.get(item.format, "decimal")
         text = f"%{level + 1}."
@@ -287,7 +295,7 @@ def _level(level: int, item: ListItem, start: int):
     lvl.append(_element("w:numFmt", val=number_format))
     lvl.append(_element("w:lvlText", val=text))
     lvl.append(_element("w:lvlJc", val="left"))
-    lvl.append(_mark(item.paragraph.runs[0] if item.paragraph.runs else Run()))
+    lvl.append(_mark(_text_run(item.paragraph.runs, Run())))
     return lvl
 
 
@@ -388,7 +396,7 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         rPr.insert_element_before(_element("w:lang", eastAsia="ko-KR"), *AFTER_LANG)
 
     # The body's face, colour and size, for a paragraph that has no runs of its own.
-    first = next((block.runs[0] for block in model.blocks if isinstance(block, Paragraph)
+    first = next((_text_run(block.runs, Run()) for block in model.blocks if isinstance(block, Paragraph)
                   and block.runs and not block.heading and not block.caption), Run())
     base = Run(face=first.face, size=first.size, color=first.color)
 
