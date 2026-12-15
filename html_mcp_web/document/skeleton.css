@@ -108,7 +108,13 @@ ul ul ul { list-style-type: square; }
 
 /* ---- Tables and figures, in the flow where the content puts them ---- */
 table { border-collapse: collapse; font-size: 10pt; }
-th, td { padding: 2pt 5pt; border: 0.5pt solid var(--line); }
+th, td { padding: 2pt 5pt; }
+body:not([data-tables="plain"]) :is(th, td) { border: 0.5pt solid var(--line); }
+/* data-tables="plain" rules a table as a paper does: over its first row and under its last,
+   and lighter under its head. */
+body[data-tables="plain"] table > :nth-child(1 of thead, tbody, tfoot) > tr:first-child > * { border-top: 0.75pt solid var(--ink); }
+body[data-tables="plain"] thead > tr:last-child > * { border-bottom: 0.5pt solid var(--ink); }
+body[data-tables="plain"] table > :nth-last-child(1 of thead, tbody, tfoot) > tr:last-child > * { border-bottom: 0.75pt solid var(--ink); }
 figure { margin: 6pt 0; text-align: center; }
 figure img, figure svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figure table { margin: 0 auto; }

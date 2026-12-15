@@ -446,6 +446,12 @@ def test_a_paragraph_and_a_list_cut_by_a_page_come_back_whole(tmp_path):
 
 
 @needs_browser
+def test_a_block_of_the_report_title_class_reaches_the_model(tmp_path):
+    _, model = read_built(tmp_path, '<div class="title-block"><p>Title block text.</p></div>\n<p>After it.</p>')
+    assert ["".join(run.text for run in block.runs) for block in model.blocks] == ["Title block text.", "After it."]
+
+
+@needs_browser
 def test_a_table_taller_than_a_page_keeps_every_row(tmp_path):
     rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(80))
     _, model = read_built(tmp_path, f"<table>{rows}</table>")

@@ -362,7 +362,7 @@ PAGINATE_SCRIPT = r"""<script>
     while (blocks.length && guard < 5000) {
       guard += 1;
       const block = blocks.shift();
-      if (block.classList.contains("title-block")) {
+      if (!single && block.classList.contains("title-block")) {
         page.querySelector(".page-top").append(block);
         continue;
       }
@@ -443,6 +443,9 @@ PAGINATE_SCRIPT = r"""<script>
       if (waitingWide.length) { columnIndex = 1; nextColumn(); continue; }
       nextColumn();
     }
+    // A document's last block, taller than a page or a page break, opened a page nothing
+    // follows onto.
+    if (single && column.children.length === 0 && holder.children.length > 1) page.remove();
     for (const caption of holder.querySelectorAll("figcaption")) {
       if (lineBoxes(caption).length <= 1) caption.classList.add("single");
     }

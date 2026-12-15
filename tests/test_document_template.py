@@ -280,3 +280,58 @@ return {margins: [style.marginTop, style.marginBottom],
     assert result["margins"] == ["0px", "0px"]
     assert result["above"] == pytest.approx(8, abs=0.5)
     assert result["below"] == pytest.approx(8, abs=0.5)
+
+
+@needs_browser
+def test_a_block_taller_than_a_page_at_the_end_adds_no_empty_page(tmp_path: Path) -> None:
+    """A table taller than a page stands alone on its page, and with nothing after it the
+    document ends there."""
+    rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(80))
+    html = f"<!doctype html>\n<title>Runner</title>\n<body>\n<p>{SENTENCE}</p>\n<table>{rows}</table>\n</body>\n"
+    result = run_in_document(tmp_path, html, """
+return Array.from(document.querySelectorAll('main.pages > section.page .column'), (column) =>
+  Array.from(column.children, (child) => child.tagName));""")
+
+    assert result == [["P"], ["TABLE"]]
+
+
+@needs_browser
+def test_a_title_block_stays_in_the_documents_column(tmp_path: Path) -> None:
+    """The report's title block is the report's: in a document a block of that class is
+    one more block of the column, where the export reads it."""
+    html = ("<!doctype html>\n<title>Runner</title>\n<body>\n"
+            '<div class="title-block"><p>Title block text.</p></div>\n<p>After it.</p>\n</body>\n')
+    result = run_in_document(tmp_path, html, """
+return {top: Array.from(document.querySelectorAll('.page-top > *'), (child) => child.className),
+        column: Array.from(document.querySelectorAll('.column > *'), (child) => child.textContent.trim())};""")
+
+    assert result == {"top": [], "column": ["Title block text.", "After it."]}
+
+
+# The borders of each cell, row by row: which sides draw a line.
+CELL_BORDERS = """
+return Array.from(document.querySelectorAll('main.pages table'), (table) => Array.from(table.rows, (row) =>
+  Array.from(row.cells, (cell) => {
+    const s = getComputedStyle(cell);
+    return ['Top', 'Right', 'Bottom', 'Left'].filter((side) => s['border' + side + 'Style'] !== 'none'
+      && parseFloat(s['border' + side + 'Width']) > 0).join(' ');
+  })));"""
+
+
+@needs_browser
+@pytest.mark.parametrize("tables", ["", ' data-tables="plain"'])
+def test_plain_tables_are_ruled_as_a_paper_rules_them(tmp_path: Path, tables: str) -> None:
+    """A document draws every cell's grid; data-tables="plain" draws a paper's three rules
+    instead, over the first row, under the head and under the last row."""
+    html = (f"<!doctype html>\n<title>Runner</title>\n<body{tables}>\n<p>{SENTENCE}</p>\n"
+            "<table><thead><tr><th>A</th><th>B</th></tr></thead>"
+            "<tbody><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td>5</td><td>6</td></tr></tbody></table>\n"
+            "<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>\n</body>\n")
+    result = run_in_document(tmp_path, html, CELL_BORDERS)
+
+    if not tables:
+        assert all(sides == "Top Right Bottom Left" for table in result for row in table for sides in row)
+        return
+    headed, bare = result
+    assert headed == [["Top Bottom"] * 2, [""] * 2, [""] * 2, ["Bottom"] * 2]
+    assert bare == [["Top"] * 2, ["Bottom"] * 2]
