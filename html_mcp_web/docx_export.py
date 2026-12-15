@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table
+from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table, read_document
 
 # (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
 FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
@@ -413,3 +413,11 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     document.save(str(out_path))
     return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": len(num_ids),
             "tables": counts["tables"], "pictures": counts["pictures"]}
+
+
+def export_docx(html_url: str, out_path: Path, project_dir: Path) -> dict[str, Any]:
+    """The built document at *html_url* written as a docx at *out_path*. A page that cannot
+    be read raises before anything is written."""
+    model = read_document(html_url, project_dir)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    return write_docx(model, out_path)

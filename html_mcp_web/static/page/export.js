@@ -1,10 +1,20 @@
-// Export PDF and Export PPTX in the ⋯ menu. The PDF and the pptx are built on the server while
+// Export PDF, Export PPTX and Export DOCX in the ⋯ menu. The PDF, the pptx and the docx are built on the server while
 // their button shows it is busy and takes no second press; the file then downloads. A plain link
 // would leave the button silent for the seconds the export takes, and each further press would
-// start another export and download another copy. attachExport({ base }) wires the two buttons,
+// start another export and download another copy. attachExport({ base }) wires the three buttons,
 // base() giving the route of the artifact's calls.
 
 import { $, h } from "../shared/dom.js";
+
+// The name a download is saved under: the decoded filename*=UTF-8'' of the header when it has
+// one, which keeps a Hangul name, else its quoted filename, else the format's own.
+export function downloadName(disposition, format) {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  if (encoded) {
+    try { return decodeURIComponent(encoded); } catch { /* fall through to the plain name */ }
+  }
+  return /filename="([^"]+)"/.exec(disposition)?.[1] || `${format}.${format}`;
+}
 
 export function attachExport({ base }) {
   async function download(button, format) {
@@ -18,7 +28,7 @@ export function attachExport({ base }) {
       const response = await fetch(`${base()}/download/${format}`);
       if (!response.ok) throw new Error(await response.text());
       const blob = await response.blob();
-      const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "")?.[1] || `${format}.${format}`;
+      const name = downloadName(response.headers.get("Content-Disposition") || "", format);
       const url = URL.createObjectURL(blob);
       const link = h("a", { href: url, download: name });
       document.body.appendChild(link);
@@ -39,4 +49,5 @@ export function attachExport({ base }) {
 
   $("#download-pdf-btn").addEventListener("click", (event) => download(event.currentTarget, "pdf"));
   $("#download-pptx-btn").addEventListener("click", (event) => download(event.currentTarget, "pptx"));
+  $("#download-docx-btn").addEventListener("click", (event) => download(event.currentTarget, "docx"));
 }

@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import yaml
 from aiohttp import WSCloseCode, WSMsgType, web
@@ -60,6 +60,7 @@ from . import chrome
 from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
 from . import __version__
+from .docx_export import export_docx
 from .pptx_export import export_pptx
 from .shared import accounts, shared_file
 from .shared.calls import Calls
@@ -91,6 +92,13 @@ PANEL_ALSO = ("*.pdf", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg", "*.webp")
 STATUS_FROM_PAGE = ("an agent does not change a thread's status: reply, record the edited files and "
                     "leave it open; the reviewer resolves, archives or reopens it from the page")
 STATUSES = ("open", "resolved", "archived")
+
+
+def _attachment(name: str) -> str:
+    """A Content-Disposition for *name*: the plain filename when it is ASCII, else
+    document.docx, and the UTF-8 name in filename* for a browser that reads it."""
+    plain = name if name.isascii() else "document.docx"
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 def comment_json(comment: Comment) -> dict[str, Any]:
@@ -913,6 +921,39 @@ class HtmlReviewServer:
         return web.Response(
             body=body, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             headers={"Content-Disposition": f'attachment; filename="{out.name}"', "Cache-Control": "no-store"})
+
+    async def _export_docx(self, runtime: ArtifactRuntime, out: Path) -> dict[str, Any]:
+        if runtime.config.layout != "document":
+            raise web.HTTPBadRequest(text="docx export applies to document artifacts")
+        url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
+        try:
+            async with self.pdf_lock:
+                return await asyncio.get_running_loop().run_in_executor(
+                    None, export_docx, url, out, self.project_dir)
+        except Exception as error:
+            raise web.HTTPServiceUnavailable(text=f"docx export failed: {error}") from error
+
+    def default_docx_path(self, runtime: ArtifactRuntime) -> Path:
+        return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.docx"
+
+    async def export_docx(self, request: web.Request) -> web.Response:
+        runtime = self.runtime(request)
+        data = await request.json()
+        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_docx_path(runtime)
+        if not out.is_relative_to(self.project_dir):
+            raise web.HTTPBadRequest(text="out must stay inside the project directory")
+        return web.json_response(await self._export_docx(runtime, out))
+
+    async def download_docx(self, request: web.Request) -> web.Response:
+        runtime = self.runtime(request)
+        name = f"{alias_file_name(runtime.alias)}.docx"
+        with tempfile.TemporaryDirectory(prefix="html_mcp_docx_") as folder:
+            out = Path(folder) / name
+            await self._export_docx(runtime, out)
+            body = out.read_bytes()
+        return web.Response(
+            body=body, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
     @staticmethod
     def _render_options(request: web.Request) -> tuple[int, bool]:
@@ -2086,6 +2127,8 @@ class HtmlReviewServer:
         app.router.add_get(f"{base}/download/pdf", self.download_pdf)
         app.router.add_post(f"{base}/export/pptx", self.export_pptx)
         app.router.add_get(f"{base}/download/pptx", self.download_pptx)
+        app.router.add_post(f"{base}/export/docx", self.export_docx)
+        app.router.add_get(f"{base}/download/docx", self.download_docx)
         app.router.add_get(f"{base}/render/page", self.render_page)
         app.router.add_get(f"{base}/render/pages", self.render_pages)
         app.router.add_get(f"{base}/render/figure", self.render_figure)
