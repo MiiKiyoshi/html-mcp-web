@@ -726,3 +726,26 @@ def test_a_korean_document_carries_its_own_hangul_faces() -> None:
     cmap = set(TTFont(io.BytesIO(base64.b64decode(faces[0][2]))).getBestCmap())
     assert {ord(c) for c in "가나다한글"} <= cmap and ord("라") not in cmap
     assert cjk_faces("<p>English</p>", "en") == ""
+
+
+@pytest.mark.parametrize("ring, problem", [
+    ('<span class="callout">21</span>', 'a callout holds a whole number from 1 to 20, not "21"'),
+    ('<span class="callout">0</span>', 'a callout holds a whole number from 1 to 20, not "0"'),
+    ('<span class="callout">A</span>', 'a callout holds a whole number from 1 to 20, not "A"'),
+    ('<span class="callout"><b>3</b></span>', 'a callout holds a whole number from 1 to 20, not "3"'),
+    ('<svg viewBox="0 0 40 40"><text class="callout" x="20">4</text></svg>',
+     'the callout "4" in a figure needs x and y, the middle of its ring'),
+])
+def test_a_callout_holds_one_number_powerpoint_can_circle(tmp_path: Path, ring: str, problem: str) -> None:
+    """PowerPoint carries a callout as one circled digit, and Unicode has those for 1 to 20, so
+    the build stops for anything else rather than drawing a ring the export cannot keep. A
+    figure's callout is placed by the middle of its ring."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>Talk</title>\n'
+                       f'<body data-author="A" data-meta="B">\n<section data-title="Steps"><p>{ring} Step</p></section>\n</body>\n',
+                       encoding="utf-8")
+    with pytest.raises(ValueError) as stopped:
+        build(content, tmp_path / "slides.html", Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    assert str(stopped.value) == problem

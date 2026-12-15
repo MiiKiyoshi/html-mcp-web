@@ -819,5 +819,57 @@ def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> No
     assert round(-int(first.get("indent")) / 9525) == round(0.82 * 30)
     assert markers(slides[2], "One") == ["•", "◦"]
     assert markers(slides[2], "First") == ["arabicPeriod"]
+    # A number takes the room the page gives it, past the 14px that set "1." against its word,
+    # and no more than the list's own indent.
+    number = next(s for s in slides[2].shapes if s.has_text_frame and s.text_frame.text.startswith("First"))
+    properties = number.text_frame.paragraphs[0]._p.find(qn("a:pPr"))
+    assert 14 < -int(properties.get("indent")) / 9525 <= int(properties.get("marL")) / 9525, properties.attrib
     closing = [shape.text_frame.text for shape in slides[3].shapes if shape.has_text_frame]
     assert "Questions?" in closing and "Presenter" in closing, closing
+
+
+def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) -> None:
+    """A callout is a number in a ring of the skin's colour, in a bullet and in a figure.
+    PowerPoint has no ring around a letter, so the number in text is the circled digit of the
+    same number, as wide as the ring and in its colour, and the bullet before it keeps the
+    item's colour. A figure travels as its own file, without the page's style sheet, so its
+    ring carries the colours it is drawn in: without them it came out a black disc."""
+    from html_mcp_web.slides import build
+    from pptx.oxml.ns import qn
+    from lxml import etree
+
+    content = tmp_path / "content.html"
+    content.write_text('''<!doctype html>
+<meta charset="utf-8">
+<title>Talk</title>
+<body data-author="Presenter" data-meta="Lab|Day">
+<section data-title="Steps"><svg viewBox="0 0 160 100" width="160"><rect x="10" y="20" width="130" height="70" fill="none" stroke="#888"/>
+<text class="callout" x="140" y="20">12</text></svg>
+<ul><li><span class="callout">1</span> Rinse the rice</li><li><span class="callout">12</span> Boil the water</li></ul></section>
+</body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "out" / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    deck = pptx.Presentation(str(out))
+    slide = list(deck.slides)[1]
+    figure = next(part for part in deck.part.package.iter_parts() if str(part.partname).endswith(".svg"))
+    drawn = etree.fromstring(figure.blob)
+    circle = drawn.find(".//{http://www.w3.org/2000/svg}circle")
+    number = drawn.find(".//{http://www.w3.org/2000/svg}g/{http://www.w3.org/2000/svg}text")
+    stroke = re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", circle.get("stroke") or "")
+    assert stroke is not None and number.get("fill") == circle.get("stroke") and circle.get("fill"), etree.tostring(drawn)
+    assert number.get("font-weight") == "bold" and number.text == "12"
+    accent = "".join(f"{int(value):02X}" for value in stroke.groups())
+    assert accent != "000000"
+
+    items = next(s for s in slide.shapes if s.has_text_frame and "Rinse" in s.text_frame.text).text_frame.paragraphs
+    for paragraph, glyph in zip(items, ("\u2460", "\u246b")):
+        ring = paragraph.runs[0]
+        assert ring.text == glyph, [run.text for run in paragraph.runs]
+        assert str(ring.font.color.rgb) == accent
+        # As wide as the ring, which is 1.7 times the ring's type: well above the words' size.
+        assert ring.font.size.pt > paragraph.runs[1].font.size.pt * 1.2, (ring.font.size.pt, paragraph.runs[1].font.size.pt)
+        colour = paragraph._p.find(qn("a:pPr")).find(qn("a:buClr"))
+        assert colour is not None and colour[0].get("val") != accent

@@ -25,6 +25,8 @@
   --hl-3: #d4ecd2;
   --hl-4: #e6daf3;
   --hl-5: #f6ebb0;
+  /* The colour of a callout, the numbered ring that ties a bullet to a place in a figure. */
+  --callout: var(--accent);
   /* KaTeX's faces stand smaller than most text faces, so math is set 1.21 times the text
      unless a layout's own face is matched to it at another size. */
   --math-scale: 1.21em;
@@ -168,3 +170,36 @@ body[data-tables="plain"] table :is(.pos, .neg):not(strong, b) { font-weight: 40
 body[data-tables="plain"] thead th { border-bottom-color: var(--ink); }
 body[data-tables="plain"] tbody th { border-bottom-width: 1px; border-bottom-color: var(--line); }
 body[data-tables="plain"] tfoot td { border-top-color: var(--ink); }
+/* A callout is a number in a ring, written in text as span.callout and in a figure as a
+   text.callout, which the builder sets in its ring. In text the ring is --callout-ring
+   across, in the callout's own type, and its digits stand in the middle of it by their own
+   height, as the contents page's ring holds its number: the line is trimmed to the digits'
+   cap height and the padding fills the rest, so no face's ascent or descent moves them. The
+   ring is raised so its middle stands at the middle of the capitals around it. */
+span.callout {
+  --callout-ring: 1.7em;
+  --callout-line: max(1px, .09em);
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--callout-ring);
+  height: var(--callout-ring);
+  padding-block: calc((var(--callout-ring) - 1cap) / 2 - var(--callout-line));
+  border: var(--callout-line) solid var(--callout);
+  border-radius: 50%;
+  color: var(--callout);
+  font-size: .82em;
+  font-weight: 650;
+  font-variant-numeric: proportional-nums;
+  line-height: 1;
+  text-align: center;
+  text-indent: 0;
+  text-box: trim-both cap alphabetic;
+  /* Its digits' baseline is half a cap below the ring's middle, and the capitals around it,
+     at 1/.82 of its size, have their middle 0.11 of its cap higher than its own. */
+  vertical-align: calc(.11 * 1cap);
+  /* The ring stands a little taller than a report's line, and its margins take back what it
+     would add, so a line holding one keeps the pitch of the others. */
+  margin-block: calc(var(--callout-ring) / -2);
+}
+svg g.callout circle { fill: var(--paper); stroke: var(--callout); }
+svg g.callout text { fill: var(--callout); font-weight: 650; font-variant-numeric: proportional-nums; }

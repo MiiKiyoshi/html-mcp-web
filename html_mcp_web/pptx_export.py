@@ -230,14 +230,27 @@ const badgeRun = (el, s, base) => {
     : (parseFloat(s.borderTopLeftRadius) || 0) / Math.max(1, Math.min(rects[0].width, rects[0].height));
   if (radius < 0.4) return null;
   const number = Number(el.textContent.trim());
-  if (!Number.isInteger(number) || number < 1 || number > 10) return null;
-  // Filled when the disc is darker than what is written on it, hollow when it is not; the
-  // glyph is one colour and the numeral is left open, which is how the page draws it too.
-  const filled = luminance(s.backgroundColor) < luminance(s.color);
+  if (!Number.isInteger(number) || number < 1 || number > 20) return null;
+  // Filled when the disc is darker than what is written on it, hollow when it is not, as a
+  // ring with no fill is; the glyph is one colour and the numeral is left open, which is how
+  // the page draws it too. Unicode has both for 1 to 20, in two runs each for the filled.
+  const painted = s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent';
+  const filled = painted && luminance(s.backgroundColor) < luminance(s.color);
+  const glyph = !filled ? 0x2460 + number - 1 : number <= 10 ? 0x2776 + number - 1 : 0x24EB + number - 11;
+  // A ring drawn by its border is as wide as the page draws it, so the circled digit is set at
+  // the size whose circle is that wide in the item's face; at the ring's type it came out
+  // little more than half as wide.
+  let size = parseFloat(s.fontSize);
+  if (!painted) {
+    numberRuler.font = `${s.fontStyle} ${s.fontWeight} 100px ${s.fontFamily}`;
+    const ink = numberRuler.measureText(String.fromCodePoint(glyph));
+    const across = ink.actualBoundingBoxLeft + ink.actualBoundingBoxRight;
+    if (across > 0) size = rects[0].width * 100 / across;
+  }
   return Object.assign({}, base, {
-    text: String.fromCodePoint((filled ? 0x2776 : 0x2460) + number - 1),
+    text: String.fromCodePoint(glyph),
     color: filled ? s.backgroundColor : s.color,
-    size: parseFloat(s.fontSize), mono: false, chip: null,
+    size, mono: false, chip: null,
   });
 };
 
@@ -267,8 +280,10 @@ const runsOf = (node, out, base) => {
       if (s.display === 'none') continue;
       const mono = /mono/i.test(s.fontFamily) || tg === 'code' || base.mono;
       const painted = s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent';
-      // A full-bleed page keeps the disc in its picture, so its digit stays a digit.
-      const marker = painted && !fullBleed ? badgeRun(n, s, base) : null;
+      // A full-bleed page keeps the disc in its picture, so its digit stays a digit. A ring
+      // drawn by its border, such as a callout, is a disc too.
+      const ringed = parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none';
+      const marker = (painted || ringed) && !fullBleed ? badgeRun(n, s, base) : null;
       if (marker) { out.push(marker); continue; }
       // Every inline background travels the same way, whatever paints it: a highlight mark, a
       // code chip, or a span coloured in place. Only code carried it before, and a table's
@@ -311,6 +326,23 @@ const paraOf = (el, level, marginTop) => {
           // bullets are usually spaced with this one alone.
           marginBottom: parseFloat(s.marginBottom) || 0};
 };
+const numberRuler = document.createElement('canvas').getContext('2d');
+// An svg travels as a file of its own, without the page's style sheet, so a shape that takes
+// its colours from a class, such as a callout's ring set in the skin's colour, came out
+// filled black with its number black on it. Such an element, and what it holds, carries its
+// colours and weight as drawn.
+const standalone = (svg) => {
+  const copy = svg.cloneNode(true);
+  const drawn = svg.querySelectorAll(':scope [class], :scope [class] *');
+  const copied = copy.querySelectorAll(':scope [class], :scope [class] *');
+  drawn.forEach((element, index) => {
+    const s = cs(element);
+    for (const name of ['fill', 'stroke', 'stroke-width']) copied[index].setAttribute(name, s.getPropertyValue(name));
+    // A reader of the file takes bold or normal, and drew a 650 as normal.
+    copied[index].setAttribute('font-weight', parseInt(s.fontWeight) >= 600 ? 'bold' : 'normal');
+  });
+  return copy;
+};
 const listParas = (list, level, out, root = list) => {
   const origin = root.getBoundingClientRect().left;
   for (const li of list.children) {
@@ -318,8 +350,11 @@ const listParas = (list, level, out, root = list) => {
     const s = cs(li);
     // The marker the page draws, which a skin or a component may set to square or none, and
     // where the item's text starts, measured from the list's left edge.
+    // A number's room is what the browser gives it: the number, its point and a space in the
+    // item's face. A fixed 14px left "1." touching its words.
+    numberRuler.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
     const para = Object.assign(paraOf(li, level, parseFloat(s.marginTop) || 0), {
-      marker: s.listStyleType,
+      marker: s.listStyleType, numberRoom: numberRuler.measureText(`${li.value}. `).width, markerColor: s.color,
       textLeft: li.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) - origin});
     out.push(para);
     const subs = [...li.children].filter((child) => /^(ul|ol)$/i.test(child.tagName));
@@ -401,7 +436,7 @@ const emit = (el) => {
     // real vector so it stays sharp; the screenshot still rides along as the fallback for
     // viewers older than PowerPoint 2016. KaTeX is HTML, not one svg, so it stays raster.
     const item = {kind: 'shot', rect, i: mark(el)};
-    if (tag === 'svg') item.svg = new XMLSerializer().serializeToString(el);
+    if (tag === 'svg') item.svg = new XMLSerializer().serializeToString(standalone(el));
     items.push(item); return;
   }
   if (tag === 'table') {
@@ -621,7 +656,7 @@ def _set_font(run, name: str) -> None:
 
 def _clear_bullet(pPr) -> None:
     from pptx.oxml.ns import qn
-    for tag in ("a:buNone", "a:buChar", "a:buAutoNum", "a:buFont"):
+    for tag in ("a:buNone", "a:buChar", "a:buAutoNum", "a:buFont", "a:buClr"):
         for element in pPr.findall(qn(tag)):
             pPr.remove(element)
 
@@ -640,9 +675,18 @@ def _set_list_marker(p_xml, para: dict[str, Any], font: str) -> None:
     if marker not in BULLETS and marker not in NUMBERS:
         raise ValueError(f'a list item marked "{marker}" has no PowerPoint marker; the export knows '
                          + ", ".join([*BULLETS, *NUMBERS, "none"]))
-    # The browser gives a marker room in proportion to the item's type, 14px beside 17px text,
-    # so a large item's marker kept to 14px ran into its first letter.
-    pPr.set("indent", str(int(-max(14, 0.82 * para["size"]) * EMU_PER_PX)))
+    # The browser gives a dot or a square room in proportion to the item's type, 14px beside
+    # 17px text, so a large item's marker kept to 14px ran into its first letter, and a number
+    # the width of the number, its point and a space.
+    room = para["numberRoom"] if marker in NUMBERS else max(14, 0.82 * para["size"])
+    pPr.set("indent", str(int(-room * EMU_PER_PX)))
+    # The marker keeps the item's colour; PowerPoint otherwise takes its first run's, and a
+    # callout opening the item turned the dot the callout's colour.
+    colour = _rgb(para["markerColor"])
+    if colour is not None:
+        clr = pPr.makeelement(qn("a:buClr"), {})
+        clr.append(clr.makeelement(qn("a:srgbClr"), {"val": str(colour)}))
+        pPr.append(clr)
     if marker in BULLETS:
         # A dot or a square comes from Arial, which every reader has and which draws it at the
         # middle of the letters. The deck's CJK face draws it as a full-width ideograph, wider

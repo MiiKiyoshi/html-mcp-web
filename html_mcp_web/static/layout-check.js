@@ -702,6 +702,40 @@ export function createLayoutChecks(dependencies) {
             + `${describeElement(visual)} but is not in the list directly below it. ${INTERPRETATION_ADVICE}`, item);
         }
       }
+      // A callout's number stands in the middle of its ring. Its letters are measured as a
+      // label's are, with a canvas measureText in its font at a hundred times the size, round
+      // the baseline a zero-size box set before them stands on, and their middle is taken
+      // against the ring's. A ring that centres its digits by a line height, or by the face's
+      // ascent, set them low in one face and high in another. In a Korean document the digits
+      // stand in a span of their language, whose face is the one to measure.
+      for (const ring of page.querySelectorAll("span.callout")) {
+        const walker = doc.createTreeWalker(ring, 4);
+        const digits = walker.nextNode();
+        if (digits === null || walker.nextNode() !== null || !/^\d+$/.test(digits.nodeValue) || !seen(ring)) continue;
+        const outer = ring.getBoundingClientRect();
+        const scale = outer.width / ring.offsetWidth;
+        const style = frameWindow().getComputedStyle(digits.parentElement);
+        const ruler = doc.createElement("canvas").getContext("2d");
+        ruler.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) * 100}px ${style.fontFamily}`;
+        ruler.textAlign = "left";
+        const ink = ruler.measureText(digits.nodeValue);
+        const range = doc.createRange();
+        range.selectNodeContents(digits);
+        const run = range.getBoundingClientRect();
+        const probe = doc.createElement("span");
+        probe.style.cssText = "display: inline-block; width: 0; height: 0";
+        digits.before(probe);
+        const baseline = probe.getBoundingClientRect().bottom;
+        probe.remove();
+        const k = scale / 100;
+        const across = (run.left + (ink.actualBoundingBoxRight - ink.actualBoundingBoxLeft) * k / 2 - (outer.left + outer.right) / 2) / scale;
+        const down = (baseline + (ink.actualBoundingBoxDescent - ink.actualBoundingBoxAscent) * k / 2 - (outer.top + outer.bottom) / 2) / scale;
+        // Down is held to the half pixel of a label on its shape. Across, the digits are set in
+        // the middle of their advance, and a 1's flag leaves its ink a little off that.
+        if (Math.abs(down) <= 0.5 && Math.abs(across) <= 1) continue;
+        addError(`page ${index + 1} callout "${digits.nodeValue}" stands off the middle of its ring by `
+          + `${across.toFixed(1)}px across and ${down.toFixed(1)}px down. Leave the callout's size, face and spacing to the kit`, ring);
+      }
       // An image drawn in another shape than its source's. Inside its box, object-fit fill
       // stretches the picture to the content box, and every other value keeps its
       // proportions, so letterboxing and a frame of padding or border are not stretching.
@@ -1026,13 +1060,15 @@ export function createLayoutChecks(dependencies) {
         // the sides are compared: a label that runs off the box's top or bottom is caught
         // as an overlap, or is a caption above the box. The slot the builder leaves where
         // a foreignObject's HTML was lifted out is no box: a label beside a formula sat
-        // in the slot's corner and was reported past it.
+        // in the slot's corner and was reported past it. A callout's number is written in
+        // its own ring, which is set on a box's edge to point at it.
         const boxes = Array.from(svg.element.querySelectorAll("rect:not([data-html-slot])"))
           .filter((rect) => rect.closest("defs, symbol, clipPath, mask, pattern, marker") === null)
           .map((rect) => inViewport(rect))
           .filter((box) => box !== null);
         let spilled = 0;
         for (const label of labels) {
+          if (label.text.closest("g.callout") !== null) continue;
           const box = label.box;
           const anchor = doc.defaultView.getComputedStyle(label.text).textAnchor;
           const at = {

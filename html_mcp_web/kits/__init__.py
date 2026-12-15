@@ -112,6 +112,45 @@ def check_svg_center(body_html: str) -> None:
                              "a centred label is one line")
 
 
+def set_callouts(body_html: str) -> str:
+    # A callout is a whole number from 1 to 20, which PowerPoint carries as one circled digit.
+    # In a figure, text.callout is the number and x and y the ring's middle: the builder sets
+    # it in a ring 1.7 times its size across, so the ring and its line keep the proportions
+    # of a callout in text, and centres the digits on the ring with data-center.
+    if 'callout' not in body_html:
+        return body_html
+    body = ContentParser()
+    body.feed(body_html)
+    body.close()
+
+    def visit(element: Element) -> None:
+        for index, child in enumerate(element.children):
+            if not isinstance(child, Element):
+                continue
+            if "callout" in child.attributes.get("class", "").split() and child.tag in ("span", "text"):
+                number = child.text().strip()
+                if any(isinstance(inner, Element) for inner in child.children) or not re.fullmatch(r"[1-9]\d?", number) \
+                        or int(number) > 20:
+                    raise ValueError(f'a callout holds a whole number from 1 to 20, not "{child.text().strip()}"')
+                if child.tag == "text":
+                    if "x" not in child.attributes or "y" not in child.attributes:
+                        raise ValueError(f'the callout "{number}" in a figure needs x and y, the middle of its ring')
+                    size = float(child.attributes.get("font-size", "14").strip().removesuffix("px"))
+                    x, y = child.attributes["x"], child.attributes["y"]
+                    child.attributes.update({"font-size": f"{size:g}", "data-center": ""})
+                    child.attributes["class"] = " ".join(name for name in child.attributes["class"].split() if name != "callout")
+                    if not child.attributes["class"]:
+                        del child.attributes["class"]
+                    ring = Element("circle", {"cx": x, "cy": y, "r": f"{0.85 * size:g}",
+                                              "stroke-width": f"{max(1.0, 0.09 * size):g}"}, [])
+                    element.children[index] = Element("g", {"class": "callout"}, [ring, child])
+                continue
+            visit(child)
+
+    visit(body.root)
+    return body.root.inner_html()
+
+
 def descendants(element: Element) -> list[Element]:
     found = []
     for child in element.children:
@@ -319,6 +358,7 @@ def prepare_body(body_html: str, references: dict[str, str], numbers: dict[str, 
     Returns the HTML and the keys it cites."""
     check_svg_math(body_html)
     check_svg_center(body_html)
+    body_html = set_callouts(body_html)
     body_html = set_families(body_html, families)
     body_html, cited = cite_references(body_html, references, numbers)
     return mark_text(lift_svg_html(body_html), lang), cited

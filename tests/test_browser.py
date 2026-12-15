@@ -3057,6 +3057,131 @@ def test_a_table_column_saying_the_same_in_every_row_is_reported_under_the_neutr
 
 
 @needs_browser
+def test_a_callout_holds_its_number_in_the_middle_of_its_ring_in_text_and_in_a_figure(tmp_path: Path) -> None:
+    """A number in a ring ties a bullet to a place in a figure. Set by a line height, its
+    digits sat low in a Korean face, whose ascent stands above its letters. span.callout holds
+    them in the middle of the ring by their own height and raises the ring to the middle of the
+    capitals around it, and text.callout in a figure is set in a ring of the same proportions
+    and colour. The layout check takes the digits' ink against the ring and reports a callout
+    whose spacing was restyled."""
+    import urllib.request
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Callouts</title>\n'
+        '<body data-author="A" data-meta="B" data-lang="ko">\n<section data-title="표시">'
+        '<svg viewBox="0 0 160 100" width="160"><rect x="10" y="20" width="130" height="70" fill="none" stroke="#888"/>'
+        '<text class="callout" x="140" y="20">1</text></svg>'
+        '<ul><li id="item"><span class="callout">1</span> 재료를 씻습니다</li>'
+        '<li><span class="callout">12</span> 물을 끓입니다</li></ul></section>\n'
+        '<section data-title="고친 링"><p><span class="callout" style="text-box: none">2</span> 줄 높이로 세운 숫자</p></section>\n'
+        '</body>\n', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    built = html.read_text(encoding="utf-8")
+    assert '<g class="callout"><circle cx="140" cy="20" r="11.9" stroke-width="1.26"></circle>' in built, built
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        # The ring's bold face is fetched when it is first drawn or asked for, and a canvas asked
+        # before it arrives measures a fallback face's letters.
+        browser.execute_script("""window.ringFaces = false;
+          const style = getComputedStyle(document.querySelector("span.callout span"));
+          document.fonts.load(`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, "0123456789")
+            .then(() => { window.ringFaces = true; });""")
+        wait_until(lambda: browser.execute_script("return window.ringFaces"))
+        seen = browser.execute_script("""
+          const ruler = document.createElement("canvas").getContext("2d");
+          const ink = (element, text) => {
+            const style = getComputedStyle(element);
+            ruler.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) * 100}px ${style.fontFamily}`;
+            return ruler.measureText(text);
+          };
+          const rings = [...document.querySelectorAll("li span.callout")].map((ring) => {
+            // A Korean document sets the digits in a span of their language.
+            const digits = document.createTreeWalker(ring, 4).nextNode(), box = ring.getBoundingClientRect();
+            const probe = document.createElement("span");
+            probe.style.cssText = "display: inline-block; width: 0; height: 0";
+            digits.before(probe);
+            const baseline = probe.getBoundingClientRect().bottom;
+            probe.remove();
+            const m = ink(digits.parentElement, digits.nodeValue);
+            const middle = baseline + (m.actualBoundingBoxDescent - m.actualBoundingBoxAscent) / 200;
+            return {off: middle - (box.top + box.bottom) / 2, width: box.width, height: box.height,
+                    colour: getComputedStyle(ring).borderTopColor, digits: getComputedStyle(ring).color};
+          });
+          const item = document.getElementById("item");
+          const words = document.createRange();
+          words.setStart(item.lastChild, 1); words.setEnd(item.lastChild, 3);
+          const capitals = ink(item, "H");
+          const line = words.getClientRects()[0];
+          const probe = document.createElement("span");
+          probe.style.cssText = "display: inline-block; width: 0; height: 0";
+          item.lastChild.before(probe);
+          const baseline = probe.getBoundingClientRect().bottom;
+          probe.remove();
+          const ring = item.querySelector(".callout").getBoundingClientRect();
+          const circle = document.querySelector("g.callout circle");
+          return {rings, raise: (ring.top + ring.bottom) / 2 - (baseline - capitals.actualBoundingBoxAscent / 200),
+                  accent: getComputedStyle(document.body).getPropertyValue("--accent").trim(),
+                  stroke: getComputedStyle(circle).stroke, figureDigits: getComputedStyle(circle.nextElementSibling).fill};
+        """)
+    finally:
+        if browser is not None:
+            browser.quit()
+    for ring in seen["rings"]:
+        assert abs(ring["off"]) <= 0.5, seen
+        assert abs(ring["width"] - ring["height"]) < 0.01 and ring["colour"] == ring["digits"] == seen["stroke"] == seen["figureDigits"], seen
+    # The ring's middle stands at the middle of the capitals beside it.
+    assert abs(seen["raise"]) <= 0.75, seen
+
+    # A report's line is shorter than the ring, and a line holding one keeps the others' pitch.
+    from html_mcp_web.report import build as build_report
+    words = "재료를 씻어 물에 넣고 Pot 뚜껑을 덮은 뒤 약한 불로 끓입니다. " * 5
+    report_content = tmp_path / "report.content.html"
+    report_content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Callouts</title>\n<body data-author="A" data-meta="B" data-lang="ko">\n'
+        f'<section data-title="Method"><p id="ringed">{words}<span class="callout">1</span> {words}</p></section>\n'
+        '</body>\n', encoding="utf-8")
+    report = tmp_path / "report.html"
+    build_report(report_content, report, Path(__file__).resolve().parents[1] / "templates" / "neutral-report")
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(report.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('ringed')"))
+        # The same paragraph with the ring flattened to nothing, at its width, wraps the same.
+        heights = browser.execute_script("""
+          const paragraph = document.getElementById("ringed");
+          const drawn = paragraph.getBoundingClientRect().height;
+          paragraph.querySelector(".callout").style.cssText = "height: 0; padding: 0; border-width: 0; overflow: hidden";
+          return [drawn, paragraph.getBoundingClientRect().height];""")
+    finally:
+        if browser is not None:
+            browser.quit()
+    assert abs(heights[0] - heights[1]) < 0.5, heights
+
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({"artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+                                           "watch": ["*.html"], "port": port}, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    try:
+        shared.ensure()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/artifacts/slides/layout",
+                                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN) as response:
+            errors = json.loads(response.read())["errors"]
+    finally:
+        shared.stop()
+    # The figure's ring sits on its box's corner to point at it, and is not a label run past it.
+    assert errors == [error for error in errors if error.startswith('page 3 callout "2" stands off the middle of its ring by ')] \
+        and len(errors) == 1, errors
+
+
+@needs_browser
 def test_a_bullet_citing_a_visual_from_another_column_is_reported_under_the_neutral_guideline(tmp_path: Path) -> None:
     """Bullets that read a table's numbers were placed under an equation in the next column,
     and the check passed them. Normal cases that look alike must pass: the table's own list
