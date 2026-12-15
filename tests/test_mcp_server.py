@@ -852,6 +852,32 @@ def test_guide_gives_each_artifact_the_neutral_guideline_of_its_layout(tmp_path:
         binding.stop()
 
 
+def test_guide_gives_a_document_the_report_guideline_and_its_own(tmp_path: Path) -> None:
+    """A document under a project guideline of neutral-report reads neutral-report and then
+    neutral-document, which extends it; a deck in the same project reads only its own."""
+    config = project(tmp_path)
+    (tmp_path / "memo").mkdir()
+    (tmp_path / "memo" / "document.html").write_text(
+        '<!doctype html><html><body><main class="pages"><section class="page"></section></main></body></html>',
+        encoding="utf-8")
+    data = yaml.safe_load(config.config_path.read_text(encoding="utf-8"))
+    data["artifacts"]["memo"] = {"layout": "document", "main": "memo/document.html"}
+    data["guideline"] = "neutral-report"
+    config.config_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    built_in = Path(config_module.__file__).resolve().parent.parent / "guidelines"
+
+    binding = ProjectBinding(tmp_path)
+    try:
+        mcp = create_server(binding)
+        assert guided(mcp, "memo")["read"][-2:] == [
+            str(built_in / "neutral-report" / "GUIDELINE.md"), str(built_in / "neutral-document" / "GUIDELINE.md")]
+        assert guided(mcp, "slides")["read"][-1] == str(built_in / "neutral-slides" / "GUIDELINE.md")
+        artifacts = asyncio.run(binding.require_client().request_json("GET", "/state"))["artifacts"]
+        assert artifacts["memo"]["neutral_guideline"] is True
+    finally:
+        binding.stop()
+
+
 def test_guide_lists_the_configured_guideline_after_the_one_it_extends(
     tmp_path: Path, monkeypatch,
 ) -> None:
