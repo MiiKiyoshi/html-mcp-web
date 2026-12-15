@@ -529,6 +529,15 @@ def test_a_callout_becomes_the_circled_digit_of_its_number(tmp_path):
 
 
 @needs_browser
+def test_the_grid_leaves_a_column_boundary_its_own_rule(tmp_path):
+    """The cell grid is set as lightly as a plain th or td, so sep's 1px rule still wins."""
+    _, model = read_built(tmp_path, '<table><tr><td>1</td><td class="sep">2</td></tr></table>')
+    table = next(block for block in model.blocks if isinstance(block, Table))
+    lefts = {cell.column: cell.borders["left"].width for cell in table.cells}
+    assert lefts == {0: pytest.approx(0.5, abs=0.01), 1: pytest.approx(0.75, abs=0.01)}
+
+
+@needs_browser
 def test_a_table_taller_than_a_page_keeps_every_row(tmp_path):
     rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(80))
     _, model = read_built(tmp_path, f"<table>{rows}</table>")
