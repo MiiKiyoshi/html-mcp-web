@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Request for a Second Build Runner</title>
+<body>
+
+<header><p>Build and CI Team · Request for a second build runner</p></header>
+<footer><p>Page <span class="page-number"></span></p></footer>
+
+<h1>Request for a Second Build Runner</h1>
+<p>To: Infrastructure Committee. From: Build and CI Team. Date: 5 October 2026.</p>
+
+<h2>Summary</h2>
+<p>We ask for one more build runner, to be in service by 2 November. The team's single runner builds every change in turn. Since the release branch was opened to outside contributors in August, the queue for a build has grown from a few minutes to more than an hour at midday, and a contributor who pushes a fix waits that long to learn whether it passed. A second runner of the same size halves the queue at its worst hour, at a cost of 1,900 euros for the machine and 40 euros a month to run it.</p>
+
+<h2>Background</h2>
+<p>The runner is a 16-core machine that builds one change at a time. A build takes 12 minutes on average. Builds begin as soon as a change is pushed, so the wait for a build is the time until the runner has finished the builds ahead of it.</p>
+<h3>What changed in August</h3>
+<p>Before August, about 30 changes a day came from the team. Opening the release branch to contributors raised that to about 70, and most of them arrive between 10:00 and 15:00. At 12 minutes a build, one runner finishes five builds an hour at best, so any burst of more than five pushes in an hour makes the queue grow.</p>
+<h3>What a wait costs</h3>
+<p>A contributor who waits an hour for a result often starts another change meanwhile, and returns to the first one only when its failure arrives. The team reviewed 60 changes from September: 41 of them were pushed again after the first build failed, and the second push came on average 74 minutes after the first.</p>
+
+<h2>Request</h2>
+<p>We ask the committee to approve the following, in this order:</p>
+<ol>
+<li>The purchase of one build runner of the same size as the current one.
+<ol>
+<li>The machine is placed in the same rack, on the same network segment.</li>
+<li>The team installs and registers it with the scheduler, which already supports several runners.</li>
+</ol>
+</li>
+<li>A monthly budget of 40 euros for its power and cooling.</li>
+<li>A review in January, with the queue times from the first two months.</li>
+</ol>
+
+<hr class="page-break">
+
+<h2>Cost and Effect</h2>
+<p>The table gives the cost of each choice and the queue time at midday that we expect from it. The queue times follow from the August figures of 70 changes a day and 12 minutes a build.</p>
+<figure>
+<table class="num">
+<thead>
+<tr><th rowspan="2">Choice</th><th colspan="2">Cost</th><th rowspan="2">Longest wait at midday</th></tr>
+<tr><th>Purchase</th><th>Monthly</th></tr>
+</thead>
+<tbody>
+<tr><td>Keep one runner</td><td>0 €</td><td>0 €</td><td>71 min</td></tr>
+<tr><td>Add a second runner</td><td>1,900 €</td><td>40 €</td><td>34 min</td></tr>
+<tr><td>Add a third runner</td><td>3,800 €</td><td>80 €</td><td>12 min</td></tr>
+</tbody>
+</table>
+<figcaption>Cost of each choice and the longest wait for a build at midday.</figcaption>
+</figure>
+<p>A third runner would bring the wait down to the length of one build, but at midday only. For the rest of the day the third runner would stand idle, so we do not ask for it now and will return to it in January if the queue has not eased.</p>
+
+<h2>Risks</h2>
+<p>Two risks remain. A second runner doubles the number of builds that run at once, and the shared package cache may then become the slow part. We will watch its load during the first week. The second risk is that contributor traffic keeps growing: at 100 changes a day, two runners give a wait of about 50 minutes, and we would ask again.</p>
+
+<h2>Decision Needed</h2>
+<p>We ask for a decision at the committee's meeting on 19 October, so that the machine can be ordered and installed before 2 November.</p>
+</body>

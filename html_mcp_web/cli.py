@@ -42,7 +42,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         main.parent.mkdir(parents=True, exist_ok=True)
         source.parent.mkdir(parents=True, exist_ok=True)
         if not source.exists():
-            if content is not None:
+            if content is not None and args.layout == "document":
+                document = '''<!doctype html>
+<meta charset="utf-8">
+<title>Untitled</title>
+<body>
+<h1>Untitled</h1>
+<p>Add your content here.</p>
+</body>
+'''
+            elif content is not None:
                 document = '''<!doctype html>
 <meta charset="utf-8">
 <title>Untitled</title>

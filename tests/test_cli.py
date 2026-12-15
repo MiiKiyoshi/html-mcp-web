@@ -223,16 +223,22 @@ def test_init_creates_a_viewable_plain_document(tmp_path, monkeypatch, layout, w
 
 
 @pytest.mark.parametrize("layout", ["slides", pytest.param("report", marks=pytest.mark.skipif(
-    CHROME is None, reason="a report is set in Chrome"))])
+    CHROME is None, reason="a report is set in Chrome")), pytest.param("document", marks=pytest.mark.skipif(
+    CHROME is None, reason="a document is set in Chrome"))])
 def test_init_builds_missing_template_output(tmp_path, monkeypatch, layout):
-    from html_mcp_web.template_content import parse_template_content
+    from html_mcp_web.template_content import parse_document_content, parse_template_content
     monkeypatch.chdir(tmp_path)
     assert main(["init", "--name", "talk", "--layout", layout, "--main", "output/main.html",
                  "--template", f"neutral-{layout}", "--content", "source/content.html"]) == 0
-    parsed = parse_template_content(tmp_path / "source/content.html")
-    assert len(parsed.sections) == 1
     output = (tmp_path / "output/main.html").read_text(encoding="utf-8")
     assert '<main class="pages">' in output
+    if layout == "document":
+        blocks = parse_document_content(tmp_path / "source/content.html").blocks
+        assert [block.tag for block in blocks].count("h1") == 1 and [block.tag for block in blocks].count("p") == 1
+        assert "data-frozen" in output and output.count('class="column"') == output.count('<section class="page"')
+        return
+    parsed = parse_template_content(tmp_path / "source/content.html")
+    assert len(parsed.sections) == 1
     if layout == "slides":
         assert output.count('<section class="page') == 2
     else:

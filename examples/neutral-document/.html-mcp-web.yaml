@@ -1,0 +1,18 @@
+artifacts:
+  document:
+    layout: document
+    main: document.html
+    template: neutral-document
+    content: content.html
+watch:
+- '*.html'
+- '*.css'
+- '*.js'
+- '*.svg'
+- '*.png'
+- '*.jpg'
+- '*.jpeg'
+- '*.gif'
+- '*.webp'
+ignore: []
+port: 8878

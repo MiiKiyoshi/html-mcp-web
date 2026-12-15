@@ -79,11 +79,13 @@ the answer:
 
     Name      : talk  (the page's tab and the tools call the artifact by it)
     Folder    : artifacts/  (the project's artifacts, each in a folder named after it: artifacts/talk/)
-    Layout    : slides, 16:9 (default), or report, A4
+    Layout    : slides, 16:9 (default), report, A4, two columns, or document, A4, one column
     Template  : neutral-slides, plain slides without organization marks (slide default)
                 neutral-report, a two-column paper (report default)
+                neutral-document, a Word-style document, one column (document default)
     Guideline : neutral-slides, writing rules the agent follows for slides (slide default)
                 neutral-report, writing rules the agent follows for a paper (report default)
+                neutral-document, writing rules the agent follows for a document (document default)
     Port      : 8765  (the page opens at http://localhost:8765)
     Page token: off  (on: the page opens only from its link, for a machine others log in to)
     Share     : none (accounts on this machine that may open the page and call your agent)
@@ -108,7 +110,7 @@ working directory. Keep the document's subfolder in `--main` and `--content` ins
 running init from that subfolder. Changing the shell's working directory does not change the
 MCP process's startup directory.
 
-    html-mcp-web init --name <name> --layout <slides|report> --main <file> --port <port> \
+    html-mcp-web init --name <name> --layout <slides|report|document> --main <file> --port <port> \
       [--template <name> --content <file>] [--guideline <name>]
 
 For example, `--name talk --main artifacts/talk/slides.html --content artifacts/talk/content.html`.
