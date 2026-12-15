@@ -153,3 +153,18 @@ table.num :is(th, td):first-child { text-align: left; }
 table.num :is(th, td):first-child[data-column] { text-align: right; }
 /* A head cell over several columns names their group and stands over their middle. */
 table thead th[colspan] { text-align: center; }
+/* A document whose body sets data-tables="plain" draws its tables as a paper does, over
+   any skin: the head, the rules under the head and over a tfoot, the units and the
+   table's heading in the text's own colour, and no cell bold but what the content marks,
+   so the words the page is about are the ones that stand out. pos and neg keep their
+   colours. The rule under the head stays heavy and the rows keep their light lines, as
+   booktabs draws them, so a th starting a body row takes a row's line. Each rule is
+   reached through the body attribute, so it outranks a skin's plain th or .units, which
+   comes later. Widths and colours only: a layout that draws no border under a cell, as a
+   report does, draws none here either. */
+body[data-tables="plain"] :is(th, .table-head, .units) { color: var(--ink); }
+body[data-tables="plain"] :is(th, tfoot td) { font-weight: 400; }
+body[data-tables="plain"] table :is(.pos, .neg):not(strong, b) { font-weight: 400; }
+body[data-tables="plain"] thead th { border-bottom-color: var(--ink); }
+body[data-tables="plain"] tbody th { border-bottom-width: 1px; border-bottom-color: var(--line); }
+body[data-tables="plain"] tfoot td { border-top-color: var(--ink); }

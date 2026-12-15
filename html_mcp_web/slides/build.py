@@ -483,7 +483,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 {skin.css}
   </style>{assets[0]}
 </head>
-<body>
+<body{f' data-tables="{content.tables}"' if content.tables else ""}>
   <main class="pages">
 
 {body_html}

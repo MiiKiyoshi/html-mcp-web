@@ -113,6 +113,8 @@ def test_export_bakes_chrome_into_background_and_keeps_body_editable(tmp_path: P
     assert table.cell(0, 1).span_width == 2    # and "Group" reaches across both of its columns
     # A header written as two block spans keeps its two lines, not one run of both words.
     assert table.cell(1, 1).text == "Value" and table.cell(1, 2).text == "Share\v(%)"
+    # A head cell carries the weight the page draws it in: bold under this skin.
+    assert all(run.font.bold for run in table.cell(0, 0).text_frame.paragraphs[0].runs)
     # A cell as tall as the two rows it spans is not the height of the row it starts in. Taking
     # it for one stretched the table past where the page ends it, over the block underneath.
     card_title = next(shape for shape in kinds["TEXT_BOX"] if shape.text_frame.text == "Card title")
@@ -737,3 +739,28 @@ def test_an_appendix_number_is_editable_text_not_a_field(tmp_path: Path) -> None
     assert main.text_frame.paragraphs[0]._p.find(qn("a:fld")).get("type") == "slidenum"
     backup = next(s for s in slides[2].shapes if s.has_text_frame and s.text_frame.text == "A1 / A1")
     assert backup.text_frame.paragraphs[0]._p.find(qn("a:fld")) is None
+
+
+@needs_browser
+def test_plain_tables_keep_their_regular_head_in_the_export(tmp_path: Path) -> None:
+    """The export set every head cell bold whatever the page drew, so a document with
+    data-tables="plain" showed a regular head on the page and a bold one in PowerPoint. A head
+    cell now takes its weight and colour from the page, as every other run does."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(CONTENT.replace('data-sub="Subtitle line"', 'data-sub="Subtitle line" data-tables="plain"'),
+                       encoding="utf-8")
+    (tmp_path / "fig").mkdir()
+    from PIL import Image
+    Image.new("RGB", (120, 60), "#3366aa").save(tmp_path / "fig" / "box.png")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "out" / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    prs = pptx.Presentation(str(out))
+    table = next(shape for slide in prs.slides for shape in slide.shapes if shape.has_table).table
+    head = table.cell(0, 0).text_frame.paragraphs[0].runs
+    body = table.cell(2, 0).text_frame.paragraphs[0].runs
+    assert head and not any(run.font.bold for run in head)
+    assert {str(run.font.color.rgb) for run in head} == {str(run.font.color.rgb) for run in body}

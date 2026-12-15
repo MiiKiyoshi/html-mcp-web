@@ -99,6 +99,9 @@ class TemplateContent:
     # The language the content is written in, from the body's data-lang: it decides where
     # lines may break, and Korean breaks only between words.
     lang: str = "en"
+    # How every table of the document is drawn, from the body's data-tables: "plain" sets
+    # them as a paper does, and empty leaves them to the skin.
+    tables: str = ""
     # A reference's markup by its key, from the body's ol.references.
     references: dict[str, str] = field(default_factory=dict)
 
@@ -234,6 +237,9 @@ def parse_template_content(path: Path) -> TemplateContent:
         if key in references:
             raise ValueError(f'reference "{key}" is defined twice')
         references[key] = entry.inner_html().strip()
+    tables = body.attributes.get("data-tables", "").strip()
+    if tables not in {"", "plain"}:
+        raise ValueError(f'body data-tables is "plain" or left out, not "{tables}"')
     return TemplateContent(
         title=html.unescape(titles[0].text()).strip(),
         author=body.attributes["data-author"].strip(),
@@ -242,5 +248,6 @@ def parse_template_content(path: Path) -> TemplateContent:
         sections=sections,
         subtitle=body.attributes.get("data-sub", "").strip(),
         lang=body.attributes.get("data-lang", "en").strip() or "en",
+        tables=tables,
         references=references,
     )

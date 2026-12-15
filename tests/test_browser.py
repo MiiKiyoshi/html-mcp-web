@@ -1484,6 +1484,71 @@ def test_a_compact_table_keeps_its_size_in_the_middle_of_the_page(tmp_path: Path
 
 
 @needs_browser
+def test_a_document_with_plain_tables_draws_them_as_a_paper_does_over_its_skin(tmp_path: Path) -> None:
+    """A skin draws a table's head, units and heading in its own colours and weights, and the
+    content could only take that look or restyle the page by hand. data-tables="plain" on the
+    body sets the head, its rule, the foot's rule, the units and the heading in the text's
+    colour, leaves no cell bold but what the content marks, keeps pos and neg in their
+    colours, and gives a th starting a body row a row's light line, over a skin that sets all
+    of these itself. Without the attribute the skin's look stays."""
+    from html_mcp_web.slides import build
+
+    skin = tmp_path / "skin"
+    skin.mkdir()
+    (skin / "skin.css").write_text(
+        "th { color: #7a1fa2; font-weight: 700; }\n.units { color: #2a9d8f; }\n"
+        ".table-head { color: #e76f51; }\ntd.pos, td .neg { font-weight: 800; }\n", encoding="utf-8")
+    table = ('<div><p class="table-head" id="head">Runs</p><p class="units" id="units">Time: ms</p>'
+             '<table class="num"><thead><tr><th id="th">Run</th><th>Time</th></tr></thead>'
+             '<tbody><tr><th id="row">first</th><td class="pos" id="pos">1.0</td></tr>'
+             '<tr><td id="cell">second</td><td><strong class="neg" id="marked">2.0</strong></td></tr></tbody>'
+             '<tfoot><tr><td id="foot">mean</td><td>1.5</td></tr></tfoot></table></div>')
+    seen = {}
+    browser = None
+    try:
+        browser = launch()
+        for name, attribute in (("plain", ' data-tables="plain"'), ("skin", "")):
+            content = tmp_path / f"{name}.content.html"
+            content.write_text(
+                '<!doctype html>\n<meta charset="utf-8">\n<title>Tables</title>\n'
+                f'<body data-author="A" data-meta="B"{attribute}>\n'
+                f'<section data-title="Results">{table}</section>\n</body>\n', encoding="utf-8")
+            html = tmp_path / f"{name}.html"
+            build(content, html, skin)
+            browser.navigate(html.as_uri())
+            wait_until(lambda: browser.execute_script("return !!document.getElementById('foot')"))
+            seen[name] = browser.execute_script("""
+              const style = (id) => getComputedStyle(document.getElementById(id));
+              const pick = (id, ...names) => Object.fromEntries(names.map((n) => [n, style(id)[n]]));
+              return {ink: getComputedStyle(document.body).color, good: style("pos").getPropertyValue("--good"),
+                      th: pick("th", "color", "fontWeight", "borderBottomColor", "borderBottomWidth"),
+                      row: pick("row", "color", "fontWeight", "borderBottomColor", "borderBottomWidth"),
+                      cell: pick("cell", "borderBottomColor", "borderBottomWidth"),
+                      foot: pick("foot", "fontWeight", "borderTopColor"),
+                      head: pick("head", "color", "fontWeight"), units: pick("units", "color"),
+                      pos: pick("pos", "color", "fontWeight"), marked: pick("marked", "fontWeight")};
+            """)
+    finally:
+        if browser is not None:
+            browser.quit()
+    plain, skinned = seen["plain"], seen["skin"]
+    ink = plain["ink"]
+    assert plain["th"]["color"] == plain["row"]["color"] == plain["head"]["color"] == plain["units"]["color"] == ink, plain
+    assert plain["th"]["fontWeight"] == plain["row"]["fontWeight"] == plain["foot"]["fontWeight"] == "400", plain
+    assert plain["th"]["borderBottomColor"] == plain["foot"]["borderTopColor"] == ink, plain
+    assert plain["th"]["borderBottomWidth"] == "2px", plain
+    assert (plain["row"]["borderBottomColor"], plain["row"]["borderBottomWidth"]) == \
+        (plain["cell"]["borderBottomColor"], plain["cell"]["borderBottomWidth"]), plain
+    assert plain["pos"]["fontWeight"] == "400" and plain["pos"]["color"] != ink, plain
+    assert int(plain["marked"]["fontWeight"]) >= 700, plain
+    assert plain["head"]["fontWeight"] == "700", plain
+    assert skinned["th"]["color"] == "rgb(122, 31, 162)" and skinned["th"]["fontWeight"] == "700", skinned
+    assert skinned["units"]["color"] == "rgb(42, 157, 143)", skinned
+    assert skinned["head"]["color"] == "rgb(231, 111, 81)", skinned
+    assert skinned["pos"]["fontWeight"] == "800", skinned
+
+
+@needs_browser
 def test_a_highlight_fits_its_letters_in_text_and_in_a_figure(tmp_path: Path) -> None:
     """Spans of a file's lines were coloured in a figure by rectangles drawn under svg text,
     each sized from a letter count and a guessed letter width, and the guess missed the face

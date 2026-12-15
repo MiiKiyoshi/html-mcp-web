@@ -821,7 +821,7 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
   </style>{assets[0]}
   <style data-pour>[data-hyphenated] {{ hyphens: manual !important; }}</style>
 </head>
-<body>
+<body{f' data-tables="{content.tables}"' if content.tables else ""}>
   <main class="pages"></main>
   <div id="report-flow" data-running-head="{running}">
 {flow_html}

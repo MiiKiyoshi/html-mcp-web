@@ -308,6 +308,19 @@ def test_shared_metadata_is_required(tmp_path: Path) -> None:
         parse_template_content(content_file)
 
 
+def test_the_body_chooses_plain_tables_or_leaves_them_to_the_skin(tmp_path: Path) -> None:
+    """data-tables names how every table of the document is drawn. "plain" is the one look it
+    names, so a misspelt value stops the build instead of leaving the skin's look in place."""
+    content_file = tmp_path / "content.html"
+    page = '<title>T</title><body data-author="A" data-meta="B"{}><section data-title="P"></section></body>'
+    for attribute, tables in (("", ""), (' data-tables="plain"', "plain")):
+        content_file.write_text(page.format(attribute), encoding="utf-8")
+        assert parse_template_content(content_file).tables == tables
+    content_file.write_text(page.format(' data-tables="paper"'), encoding="utf-8")
+    with pytest.raises(ValueError, match='data-tables is "plain" or left out, not "paper"'):
+        parse_template_content(content_file)
+
+
 @pytest.mark.parametrize("opening", ["", '<p class="lead">Opening.</p>'])
 def test_takeaway_is_outside_the_spread_and_uses_skin_lead_style(tmp_path: Path, opening: str) -> None:
     from html_mcp_web.slides import build

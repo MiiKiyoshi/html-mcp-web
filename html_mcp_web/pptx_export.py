@@ -405,7 +405,7 @@ const emit = (el) => {
           bottom = Math.max(bottom, b.bottom);
         }
         const textWidth = boxes.length ? Math.max(...boxes.map((b) => b.right)) - Math.min(...boxes.map((b) => b.left)) : 0;
-        cells.push({rect: rel(td.getBoundingClientRect()), header: td.tagName.toLowerCase() === 'th',
+        cells.push({rect: rel(td.getBoundingClientRect()),
                     colSpan: td.colSpan || 1, rowSpan: td.rowSpan || 1,
                     padding: [parseFloat(s2.paddingLeft) || 0, parseFloat(s2.paddingTop) || 0,
                               parseFloat(s2.paddingRight) || 0, parseFloat(s2.paddingBottom) || 0],
@@ -645,7 +645,7 @@ def _set_run_highlight(run, color) -> None:
         rPr.insert(0, highlight)
 
 
-def _fill_paragraph(p, para: dict[str, Any], font: str, bold_all: bool = False,
+def _fill_paragraph(p, para: dict[str, Any], font: str,
                     space_before: float | None = None) -> None:
     from pptx.enum.text import PP_ALIGN
     from pptx.util import Pt
@@ -677,7 +677,7 @@ def _fill_paragraph(p, para: dict[str, Any], font: str, bold_all: bool = False,
         # Kern at every size, the way the browser does; PowerPoint otherwise leaves small
         # text unkerned and the Latin words read looser than on the page.
         run._r.get_or_add_rPr().set("kern", "0")
-        run.font.bold = bool(piece["bold"]) or bold_all
+        run.font.bold = bool(piece["bold"])
         run.font.italic = bool(piece["italic"])
         color = _rgb(piece["color"])
         if color is not None:
@@ -919,7 +919,7 @@ def _add_table(slide, item: dict[str, Any], font: str) -> None:
                 continue
             frame = cell.text_frame
             frame.word_wrap = not source["oneLine"]
-            _fill_paragraph(frame.paragraphs[0], source["para"], font, bold_all=source["header"])
+            _fill_paragraph(frame.paragraphs[0], source["para"], font)
 
 
 def _alpha(color_format, css: str | None) -> None:

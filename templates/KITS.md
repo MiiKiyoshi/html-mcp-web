@@ -8,13 +8,13 @@ Artifact Kits are what every artifact is built from, whatever its template, skin
 
 1.2 **Every output carries the same content.** One feature has one result on every output. What the browser shows, the printed PDF and the PowerPoint export carry the same text, marks, numbers and figures. Article 8 names what an export turns into another form.
 
-1.3 **Content names a role, never a look.** Content names a role, never a look. A highlight, a table, a citation or a formula is marked by what it is, and the skin and the layout decide its colour, size and face. A style attribute does not restate what a component already sets.
+1.3 **Content names a role, never a look.** Content names a role, never a look. A highlight, a table, a citation or a formula is marked by what it is, and the skin and the layout decide its colour, size and face. A style attribute does not restate what a component already sets. Only `data-tables` (4.7) chooses a look, for every table of the document at once.
 
 1.4 **A layout adds only its document's features.** A layout adds only what its kind of document has. Article 9 lists what only a deck has and Article 10 what only a report has, and the look each gives the shared features. A component of Article 9 is not drawn in a report.
 
 ## Article 2. The content file
 
-2.1 **Body attributes carry author and meta lines.** `<title>` is the document's title. `<body>` carries `data-author`, the author line, and `data-meta`, further lines separated by `|`. Optional `data-sub` adds a subtitle.
+2.1 **Body attributes carry author and meta lines.** `<title>` is the document's title. `<body>` carries `data-author`, the author line, and `data-meta`, further lines separated by `|`. Optional `data-sub` adds a subtitle, and optional `data-tables` sets how the document's tables are drawn (4.7).
 
 2.2 **data-lang declares the content language.** `data-lang` on `<body>` names the language the content is written in, `en` when it is absent. A document declared `ko` breaks Korean lines only between words, in every layout, and sets Hangul in Noto Serif CJK KR and Noto Sans CJK KR, which the builder subsets to the characters the document uses and embeds, so the layout check, the PDF and every reader break the same lines. In a document declared `ko`, `ja` or `zh`, the builder marks each run of Latin letters outside math and code as English, so a layout that hyphenates breaks those words by English rules. A justified line of a `ko` document spreads its slack between Korean letters as well as between words, and inside those English words only between words. In such a document a line may also end before an opening parenthesis written against a word of two letters or more, as in `SGS-LoRA(Self-Gated`.
 
@@ -55,6 +55,8 @@ Artifact Kits are what every artifact is built from, whatever its template, skin
 4.5 **Top th rows form the table head.** The rows of `th` cells at the top of a table are its head, written in a `thead` or not. Rows after it may be split into several `tbody` groups, such as a row of averages after the designs.
 
 4.6 **Wide tables share width as tabularx does.** A table too wide for its place shares the width as LaTeX's tabularx does. A column whose longest line fits in an even share of the width left keeps that line whole, and the columns of longer text divide the rest and wrap.
+
+4.7 **data-tables="plain" draws tables as a paper does.** `data-tables="plain"` on `<body>` draws every table of the document as a paper does, under any skin. The head cells, the rules under the head and over a `tfoot`, `p.table-head` and `p.units` take the text's colour, and no cell is bold but what the content marks with `<strong>` or `<b>`, so the words the page is about are the ones that stand out. `pos` and `neg` keep their colours at the text's weight. The rule under the head stays heavy and the rows keep their light lines, as booktabs draws them. It is a setting of the whole document, so all its tables are drawn one way and the content still names no colour (1.3). A report draws its tables this way already (10.9), so there it changes only the weight of `pos` and `neg`. Any other value stops the build.
 
 ## Article 5. Figures
 
