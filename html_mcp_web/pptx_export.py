@@ -311,15 +311,32 @@ const paraOf = (el, level, marginTop) => {
           // bullets are usually spaced with this one alone.
           marginBottom: parseFloat(s.marginBottom) || 0};
 };
-const listParas = (list, level, out) => {
+const listParas = (list, level, out, root = list) => {
+  const origin = root.getBoundingClientRect().left;
   for (const li of list.children) {
     if (li.tagName.toLowerCase() !== 'li') continue;
-    // The marker the page draws: a skin or a component may set square or none.
-    out.push(Object.assign(paraOf(li, level, parseFloat(cs(li).marginTop) || 0), {marker: cs(li).listStyleType}));
-    for (const sub of li.children) {
-      const t = sub.tagName.toLowerCase();
-      if (t === 'ul' || t === 'ol') listParas(sub, level + 1, out);
+    const s = cs(li);
+    // The marker the page draws, which a skin or a component may set to square or none, and
+    // where the item's text starts, measured from the list's left edge.
+    const para = Object.assign(paraOf(li, level, parseFloat(s.marginTop) || 0), {
+      marker: s.listStyleType,
+      textLeft: li.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) - origin});
+    out.push(para);
+    const subs = [...li.children].filter((child) => /^(ul|ol)$/i.test(child.tagName));
+    if (!subs.length) continue;
+    // On the page an item's gap under it comes after its sub-items, and a sub-list's own top
+    // margin stands between the item's text and its first sub-item. Laid out item by item,
+    // the gap went under the item's text and nothing stood between the last sub-item and the
+    // next item.
+    para.marginBottom = 0;
+    for (const sub of subs) {
+      const start = out.length;
+      listParas(sub, level + 1, out, root);
+      if (out.length > start) out[start].marginTop = Math.max(out[start].marginTop, parseFloat(cs(sub).marginTop) || 0);
     }
+    const last = out[out.length - 1];
+    last.marginBottom = Math.max(last.marginBottom, parseFloat(s.marginBottom) || 0,
+                                 ...subs.map((sub) => parseFloat(cs(sub).marginBottom) || 0));
   }
 };
 // Positioned children (a footer's page number and label) keep their own boxes too, and so
@@ -430,7 +447,7 @@ const emit = (el) => {
   if ((tag === 'ul' || tag === 'ol') && !fullBleed) {
     const paras = [];
     listParas(el, 0, paras);
-    items.push({kind: 'text', rect, paras, list: tag, padLeft: parseFloat(s.paddingLeft) || 0, i: mark(el)});
+    items.push({kind: 'text', rect, paras, list: tag, i: mark(el)});
     return;
   }
   if (painted(s)) {
@@ -609,11 +626,12 @@ def _clear_bullet(pPr) -> None:
             pPr.remove(element)
 
 
-def _set_list_marker(p_xml, level: int, pad_left: float, marker: str, font: str) -> None:
+def _set_list_marker(p_xml, para: dict[str, Any], font: str) -> None:
     from pptx.oxml.ns import qn
     pPr = p_xml.get_or_add_pPr()
-    indent_px = pad_left + 18 * level
-    pPr.set("marL", str(int(indent_px * EMU_PER_PX)))
+    marker = para["marker"]
+    # The text starts where the page starts it, and the marker hangs in the room before it.
+    pPr.set("marL", str(int(para["textLeft"] * EMU_PER_PX)))
     _clear_bullet(pPr)
     if marker == "none":
         pPr.set("indent", "0")
@@ -622,12 +640,18 @@ def _set_list_marker(p_xml, level: int, pad_left: float, marker: str, font: str)
     if marker not in BULLETS and marker not in NUMBERS:
         raise ValueError(f'a list item marked "{marker}" has no PowerPoint marker; the export knows '
                          + ", ".join([*BULLETS, *NUMBERS, "none"]))
-    pPr.set("indent", str(int(-14 * EMU_PER_PX)))
-    pPr.append(pPr.makeelement(qn("a:buFont"), {"typeface": font}))
-    if marker in NUMBERS:
-        pPr.append(pPr.makeelement(qn("a:buAutoNum"), {"type": NUMBERS[marker]}))
-    else:
+    # The browser gives a marker room in proportion to the item's type, 14px beside 17px text,
+    # so a large item's marker kept to 14px ran into its first letter.
+    pPr.set("indent", str(int(-max(14, 0.82 * para["size"]) * EMU_PER_PX)))
+    if marker in BULLETS:
+        # A dot or a square comes from Arial, which every reader has and which draws it at the
+        # middle of the letters. The deck's CJK face draws it as a full-width ideograph, wider
+        # than the marker's room, and a reader that lacks that face set it at the cap line.
+        pPr.append(pPr.makeelement(qn("a:buFont"), {"typeface": "Arial"}))
         pPr.append(pPr.makeelement(qn("a:buChar"), {"char": BULLETS[marker]}))
+        return
+    pPr.append(pPr.makeelement(qn("a:buFont"), {"typeface": font}))
+    pPr.append(pPr.makeelement(qn("a:buAutoNum"), {"type": NUMBERS[marker]}))
 
 
 def _no_marker(p_xml) -> None:
@@ -729,7 +753,7 @@ def _add_text(slide, item: dict[str, Any], font: str) -> None:
     for index, para in enumerate(item["paras"]):
         p = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
         if item["list"]:
-            _set_list_marker(p._p, para["level"], item["padLeft"], para["marker"], font)
+            _set_list_marker(p._p, para, font)
         else:
             _no_marker(p._p)
         # Neighbouring margins collapse on the page, where the gap is the larger of the two;

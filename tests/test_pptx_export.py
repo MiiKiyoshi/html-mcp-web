@@ -781,7 +781,7 @@ def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> No
 <title>Talk</title>
 <body data-author="Presenter" data-meta="Lab|Day">
 <section data-layout="outline" data-title="Outline" data-current="Method">
-  <ul><li>Background</li><li>Method<ul><li>Model</li></ul></li></ul></section>
+  <ul><li>Background</li><li>Method<ul><li>Model</li></ul></li><li>Results</li></ul></section>
 <section data-title="Points"><ul><li>One<ul><li>Under one</li></ul></li></ul><ol><li>First</li></ol></section>
 <section data-layout="closing"><p class="label">Questions?</p></section>
 </body>
@@ -803,7 +803,20 @@ def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> No
                          else properties.find(qn("a:buAutoNum")).get("type"))
         return found
 
-    assert markers(slides[1], "Background") == ["▪", "▪", "none"]
+    assert markers(slides[1], "Background") == ["▪", "▪", "none", "▪"]
+    # A part's gap of 30px comes after its sub-items, as on the page, and the sub-list's 6px
+    # stands between the part and its first sub-item. Each line starts where the page starts
+    # it, and a marker is an Arial glyph hanging in room that grows with the part's type: the
+    # deck's CJK face drew the square full width, over the part's first letter.
+    outline = next(s for s in slides[1].shapes if s.has_text_frame and s.text_frame.text.startswith("Background"))
+    lines = outline.text_frame.paragraphs
+    gaps = [round(line.space_before.pt / 0.75) if line.space_before is not None else 0 for line in lines]
+    assert gaps[1:] == [30, 6, 30], gaps
+    starts = [round(int(line._p.find(qn("a:pPr")).get("marL")) / 9525) for line in lines]
+    assert starts == [34, 34, 36, 34], starts
+    first = lines[0]._p.find(qn("a:pPr"))
+    assert first.find(qn("a:buFont")).get("typeface") == "Arial"
+    assert round(-int(first.get("indent")) / 9525) == round(0.82 * 30)
     assert markers(slides[2], "One") == ["•", "◦"]
     assert markers(slides[2], "First") == ["arabicPeriod"]
     closing = [shape.text_frame.text for shape in slides[3].shapes if shape.has_text_frame]
