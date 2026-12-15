@@ -79,7 +79,7 @@ the answer:
 
     Name      : talk  (the page's tab and the tools call the artifact by it)
     Folder    : artifacts/  (the project's artifacts, each in a folder named after it: artifacts/talk/)
-    Layout    : slides, 16:9 (default), report, A4, two columns, or document, A4, one column
+    Layout    : slides (16:9, default), report (A4, two columns) or document (A4, one column)
     Template  : neutral-slides, plain slides without organization marks (slide default)
                 neutral-report, a two-column paper (report default)
                 neutral-document, a Word-style document, one column (document default)

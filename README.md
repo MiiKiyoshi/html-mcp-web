@@ -48,14 +48,14 @@ do html init
 The agent asks what is yours to choose and writes nothing until you answer: the artifact's
 name, which the page's tab shows; the folder your artifacts are gathered in, `artifacts/` by
 default, where each gets a folder named after it; slides (16:9), a report (A4, two columns) or a
-document (A4, one column); the template; the guideline; the page's port, the first free one from 8765 by default; and whether other
-people log in to this machine, which turns the page token on. Slides default to
-the `neutral-slides` template, plain slides without organization marks, and the
+document (A4, one column); the template; the guideline; the page's port, the first free one from
+8765 by default; and whether other people log in to this machine, which turns the page token on.
+Slides default to the `neutral-slides` template, plain slides without organization marks, and the
 `neutral-slides` guideline, writing rules the agent follows for slides. Reports default to the
-`neutral-report` template, a two-column paper, and the `neutral-report` guideline, writing
-rules for a paper. Documents default to the `neutral-document` template, a Word-style document in
-one column, and the `neutral-document` guideline, writing rules for a document. Accept the
-defaults or name what to change.
+`neutral-report` template, a two-column paper, and the `neutral-report` guideline, writing rules
+for a paper. Documents default to the `neutral-document` template, a Word-style document in one
+column, and the `neutral-document` guideline, writing rules for a document. Accept the defaults
+or name what to change.
 
 ## Listen
 
@@ -186,7 +186,8 @@ layout, and the browser keeps the arrangement.
 
 **Export PPTX** in the ⋯ menu makes an editable PowerPoint deck of the slides, **Export DOCX**,
 shown for a document, makes an editable Word file of it, and **Export PDF** prints every page.
-[`templates/KITS.md`](templates/KITS.md) Article 12 says what each part of a document becomes in Word.
+[`templates/KITS.md`](templates/KITS.md) Article 12 says what each part of a document becomes in
+Word.
 
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
 saves each page as `p1.png`, `p2.png` and on:

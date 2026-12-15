@@ -2,7 +2,7 @@
 <html lang="en" data-poured="" data-frozen=""><head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Request for a Second Build Runner</title>
+  <title>Request for a second build runner</title>
   <style>
 /* What the components of templates/KITS.md are, in the part that holds whatever page
    they sit on. A deck's page is 1280x720 pixels and a report's is A4, so sizes, spacing
@@ -31,6 +31,8 @@
   --hl-3: #d4ecd2;
   --hl-4: #e6daf3;
   --hl-5: #f6ebb0;
+  /* The colour of a callout, the numbered ring that ties a bullet to a place in a figure. */
+  --callout: var(--accent);
   /* KaTeX's faces stand smaller than most text faces, so math is set 1.21 times the text
      unless a layout's own face is matched to it at another size. */
   --math-scale: 1.21em;
@@ -174,6 +176,39 @@ body[data-tables="plain"] table :is(.pos, .neg):not(strong, b) { font-weight: 40
 body[data-tables="plain"] thead th { border-bottom-color: var(--ink); }
 body[data-tables="plain"] tbody th { border-bottom-width: 1px; border-bottom-color: var(--line); }
 body[data-tables="plain"] tfoot td { border-top-color: var(--ink); }
+/* A callout is a number in a ring, written in text as span.callout and in a figure as a
+   text.callout, which the builder sets in its ring. In text the ring is --callout-ring
+   across, in the callout's own type, and its digits stand in the middle of it by their own
+   height, as the contents page's ring holds its number: the line is trimmed to the digits'
+   cap height and the padding fills the rest, so no face's ascent or descent moves them. The
+   ring is raised so its middle stands at the middle of the capitals around it. */
+span.callout {
+  --callout-ring: 1.7em;
+  --callout-line: max(1px, .09em);
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--callout-ring);
+  height: var(--callout-ring);
+  padding-block: calc((var(--callout-ring) - 1cap) / 2 - var(--callout-line));
+  border: var(--callout-line) solid var(--callout);
+  border-radius: 50%;
+  color: var(--callout);
+  font-size: .82em;
+  font-weight: 650;
+  font-variant-numeric: proportional-nums;
+  line-height: 1;
+  text-align: center;
+  text-indent: 0;
+  text-box: trim-both cap alphabetic;
+  /* Its digits' baseline is half a cap below the ring's middle, and the capitals around it,
+     at 1/.82 of its size, have their middle 0.11 of its cap higher than its own. */
+  vertical-align: calc(.11 * 1cap);
+  /* The ring stands a little taller than a report's line, and its margins take back what it
+     would add, so a line holding one keeps the pitch of the others. */
+  margin-block: calc(var(--callout-ring) / -2);
+}
+svg g.callout circle { fill: var(--paper); stroke: var(--callout); }
+svg g.callout text { fill: var(--callout); font-weight: 650; font-variant-numeric: proportional-nums; }
 
 /* A document on an A4 page, set the way a word processor sets one by default: one column
    inside 25.4mm margins on every side, 11pt serif text on a 16.5pt line, sans heads, and a
@@ -285,7 +320,13 @@ ul ul ul { list-style-type: square; }
 
 /* ---- Tables and figures, in the flow where the content puts them ---- */
 table { border-collapse: collapse; font-size: 10pt; }
-th, td { padding: 2pt 5pt; border: 0.5pt solid var(--line); }
+th, td { padding: 2pt 5pt; }
+body:not([data-tables="plain"]) :is(th, td) { border: 0.5pt solid var(--line); }
+/* data-tables="plain" rules a table as a paper does: over its first row and under its last,
+   and lighter under its head. */
+body[data-tables="plain"] table > :nth-child(1 of thead, tbody, tfoot) > tr:first-child > * { border-top: 0.75pt solid var(--ink); }
+body[data-tables="plain"] thead > tr:last-child > * { border-bottom: 0.5pt solid var(--ink); }
+body[data-tables="plain"] table > :nth-last-child(1 of thead, tbody, tfoot) > tr:last-child > * { border-bottom: 0.75pt solid var(--ink); }
 figure { margin: 6pt 0; text-align: center; }
 figure img, figure svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figure table { margin: 0 auto; }
@@ -316,7 +357,7 @@ hr.page-break { border: 0; height: 0; margin: 0; }
   
 </head>
 <body>
-  <main class="pages"><section class="page"><div class="page-header"><p><span class="ln" data-width="268.828" data-spaces="10">Build and CI Team · Request for a second build runner</span></p></div><div class="page-body"><div class="page-top"></div><div class="columns"><div class="column" data-layout-guard=""><h1 data-block="0"><span class="ln" data-width="340.609" data-spaces="5">Request for a Second Build Runner</span></h1><p data-block="1"><span class="ln" data-width="467.563" data-spaces="11">To: Infrastructure Committee. From: Build and CI Team. Date: 5 October 2026.</span></p><h2 data-block="2"><span class="ln">Summary</span></h2><p data-block="3"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.6666666666666666px; word-spacing: 0.666667px;">We ask for one more build runner, to be in service by 2 November. The team's single runner builds </span><span class="ln set" data-width="601.688" data-spaces="15" style="--ls: 0.7333350000000001px; word-spacing: 1.43958px;">every change in turn. Since the release branch was opened to outside contributors in August, the </span><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.3963815789473684px; word-spacing: 0.396382px;">queue for a build has grown from a few minutes to more than an hour at midday, and a contributor </span><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.01069078947368421px; word-spacing: 0.0106908px;">who pushes a fix waits that long to learn whether it passed. A second runner of the same size halves </span><span class="ln" data-width="591.453" data-spaces="22">the queue at its worst hour, at a cost of 1,900 euros for the machine and 40 euros a month to run it.</span></p><h2 data-block="4"><span class="ln">Background</span></h2><p data-block="5"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.7333350000000001px; word-spacing: 2.11979px;">The runner is a 16-core machine that builds one change at a time. A build takes 12 minutes on </span><span class="ln set" data-width="601.688" data-spaces="20" style="--ls: 0.7333350000000001px; word-spacing: 1.65625px;">average. Builds begin as soon as a change is pushed, so the wait for a build is the time until the </span><span class="ln" data-width="249.672" data-spaces="7">runner has finished the builds ahead of it.</span></p><h3 data-block="6"><span class="ln" data-width="179.828" data-spaces="3">What changed in August</span></h3><p data-block="7"><span class="ln set" data-width="601.688" data-spaces="15" style="--ls: 0.7333350000000001px; word-spacing: 3.94583px;">Before August, about 30 changes a day came from the team. Opening the release branch to </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 3.17773px;">contributors raised that to about 70, and most of them arrive between 10:00 and 15:00. At 12 </span><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.7333350000000001px; word-spacing: 2.1467px;">minutes a build, one runner finishes five builds an hour at best, so any burst of more than five </span><span class="ln" data-width="248.781" data-spaces="7">pushes in an hour makes the queue grow.</span></p><h3 data-block="8"><span class="ln" data-width="128.313" data-spaces="3">What a wait costs</span></h3><p data-block="9"><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.2978515625px; word-spacing: 0.297852px;">A contributor who waits an hour for a result often starts another change meanwhile, and returns to </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 1.82129px;">the first one only when its failure arrives. The team reviewed 60 changes from September: 41 of </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 3.16309px;">them were pushed again after the first build failed, and the second push came on average 74 </span><span class="ln" data-width="133.906" data-spaces="3">minutes after the first.</span></p><h2 data-block="10"><span class="ln">Request</span></h2><p data-block="11"><span class="ln" data-width="368.234" data-spaces="10">We ask the committee to approve the following, in this order:</span></p><ol data-block="12">
+  <main class="pages"><section class="page"><div class="page-header"><p><span class="ln" data-width="268.828" data-spaces="10">Build and CI Team · Request for a second build runner</span></p></div><div class="page-body"><div class="page-top"></div><div class="columns"><div class="column" data-layout-guard=""><h1 data-block="0"><span class="ln" data-width="330.406" data-spaces="5">Request for a second build runner</span></h1><p data-block="1"><span class="ln" data-width="467.563" data-spaces="11">To: Infrastructure Committee. From: Build and CI Team. Date: 5 October 2026.</span></p><h2 data-block="2"><span class="ln">Summary</span></h2><p data-block="3"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.6666666666666666px; word-spacing: 0.666667px;">We ask for one more build runner, to be in service by 2 November. The team's single runner builds </span><span class="ln set" data-width="601.688" data-spaces="15" style="--ls: 0.7333350000000001px; word-spacing: 1.43958px;">every change in turn. Since the release branch was opened to outside contributors in August, the </span><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.3963815789473684px; word-spacing: 0.396382px;">queue for a build has grown from a few minutes to more than an hour at midday, and a contributor </span><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.01069078947368421px; word-spacing: 0.0106908px;">who pushes a fix waits that long to learn whether it passed. A second runner of the same size halves </span><span class="ln" data-width="591.453" data-spaces="22">the queue at its worst hour, at a cost of 1,900 euros for the machine and 40 euros a month to run it.</span></p><h2 data-block="4"><span class="ln">Background</span></h2><p data-block="5"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.7333350000000001px; word-spacing: 2.11979px;">The runner is a 16-core machine that builds one change at a time. A build takes 12 minutes on </span><span class="ln set" data-width="601.688" data-spaces="20" style="--ls: 0.7333350000000001px; word-spacing: 1.65625px;">average. Builds begin as soon as a change is pushed, so the wait for a build is the time until the </span><span class="ln" data-width="249.672" data-spaces="7">runner has finished the builds ahead of it.</span></p><h3 data-block="6"><span class="ln" data-width="179.828" data-spaces="3">What changed in August</span></h3><p data-block="7"><span class="ln set" data-width="601.688" data-spaces="15" style="--ls: 0.7333350000000001px; word-spacing: 3.94583px;">Before August, about 30 changes a day came from the team. Opening the release branch to </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 3.17773px;">contributors raised that to about 70, and most of them arrive between 10:00 and 15:00. At 12 </span><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.7333350000000001px; word-spacing: 2.1467px;">minutes a build, one runner finishes five builds an hour at best, so any burst of more than five </span><span class="ln" data-width="248.781" data-spaces="7">pushes in an hour makes the queue grow.</span></p><h3 data-block="8"><span class="ln" data-width="128.313" data-spaces="3">What a wait costs</span></h3><p data-block="9"><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.2978515625px; word-spacing: 0.297852px;">A contributor who waits an hour for a result often starts another change meanwhile, and returns to </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 1.82129px;">the first one only when its failure arrives. The team reviewed 60 changes from September: 41 of </span><span class="ln set" data-width="601.688" data-spaces="16" style="--ls: 0.7333350000000001px; word-spacing: 3.16309px;">them were pushed again after the first build failed, and the second push came on average 74 </span><span class="ln" data-width="133.906" data-spaces="3">minutes after the first.</span></p><h2 data-block="10"><span class="ln">Request</span></h2><p data-block="11"><span class="ln" data-width="368.234" data-spaces="10">We ask the committee to approve the following, in this order:</span></p><ol data-block="12">
 <li>The purchase of one build runner of the same size as the current one.
 <ol>
 <li><span class="ln" data-width="426.391" data-spaces="12">The machine is placed in the same rack, on the same network segment.</span></li>
@@ -325,7 +366,7 @@ hr.page-break { border: 0; height: 0; margin: 0; }
 </li>
 <li><span class="ln" data-width="336.563" data-spaces="10">A monthly budget of 40 euros for its power and cooling.</span></li>
 <li><span class="ln" data-width="415.047" data-spaces="12">A review in January, with the queue times from the first two months.</span></li>
-</ol><hr class="page-break" data-block="13"></div></div></div><div class="page-footer"><p><span class="ln" data-width="32.563" data-spaces="1">Page <span class="page-number">1</span></span></p></div></section><section class="page"><div class="page-header"><p><span class="ln" data-width="268.828" data-spaces="10">Build and CI Team · Request for a second build runner</span></p></div><div class="page-body"><div class="page-top"></div><div class="columns"><div class="column" data-layout-guard=""><h2 data-block="14"><span class="ln" data-width="129.234" data-spaces="2">Cost and Effect</span></h2><p data-block="15"><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.7333350000000001px; word-spacing: 1.2426px;">The table gives the cost of each choice and the queue time at midday that we expect from it. The </span><span class="ln" data-width="524.313" data-spaces="16">queue times follow from the August figures of 70 changes a day and 12 minutes a build.</span></p><figure data-block="16">
+</ol><hr class="page-break" data-block="13"></div></div></div><div class="page-footer"><p><span class="ln" data-width="32.563" data-spaces="1">Page <span class="page-number">1</span></span></p></div></section><section class="page"><div class="page-header"><p><span class="ln" data-width="268.828" data-spaces="10">Build and CI Team · Request for a second build runner</span></p></div><div class="page-body"><div class="page-top"></div><div class="columns"><div class="column" data-layout-guard=""><h2 data-block="14"><span class="ln" data-width="127.641" data-spaces="2">Cost and effect</span></h2><p data-block="15"><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.7333350000000001px; word-spacing: 1.2426px;">The table gives the cost of each choice and the queue time at midday that we expect from it. The </span><span class="ln" data-width="524.313" data-spaces="16">queue times follow from the August figures of 70 changes a day and 12 minutes a build.</span></p><figure data-block="16">
 <table class="num" style="width: 601.688px; table-layout: fixed;"><colgroup><col style="width: 178.609px;"><col style="width: 96.0938px;"><col style="width: 96.0938px;"><col style="width: 225.672px;"></colgroup>
 <thead>
 <tr><th rowspan="2"><span class="ln">Choice</span></th><th colspan="2"><span class="ln">Cost</span></th><th rowspan="2"><span class="ln" data-width="147.672" data-spaces="3">Longest wait at midday</span></th></tr>
@@ -338,7 +379,7 @@ hr.page-break { border: 0; height: 0; margin: 0; }
 </tbody>
 </table>
 <figcaption class="single"><span class="ln" data-width="339.203" data-spaces="12">Cost of each choice and the longest wait for a build at midday.</span></figcaption>
-</figure><p data-block="17"><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.7333350000000001px; word-spacing: 1.16447px;">A third runner would bring the wait down to the length of one build, but at midday only. For the </span><span class="ln set" data-width="601.688" data-spaces="23" style="--ls: 0.22554347826086957px; word-spacing: 0.225543px;">rest of the day the third runner would stand idle, so we do not ask for it now and will return to it in </span><span class="ln" data-width="209.547" data-spaces="6">January if the queue has not eased.</span></p><h2 data-block="18"><span class="ln">Risks</span></h2><p data-block="19"><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.7333350000000001px; word-spacing: 1.04779px;">Two risks remain. A second runner doubles the number of builds that run at once, and the shared </span><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.7333350000000001px; word-spacing: 1.39062px;">package cache may then become the slow part. We will watch its load during the first week. The </span><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.6112132352941176px; word-spacing: 0.611213px;">second risk is that contributor traffic keeps growing: at 100 changes a day, two runners give a wait </span><span class="ln" data-width="273.094" data-spaces="8">of about 50 minutes, and we would ask again.</span></p><h2 data-block="20"><span class="ln" data-width="143.469" data-spaces="1">Decision Needed</span></h2><p data-block="21"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.2508680555555556px; word-spacing: 0.250868px;">We ask for a decision at the committee's meeting on 19 October, so that the machine can be ordered </span><span class="ln" data-width="196.922" data-spaces="4">and installed before 2 November.</span></p></div></div></div><div class="page-footer"><p><span class="ln" data-width="32.563" data-spaces="1">Page <span class="page-number">2</span></span></p></div></section></main>
+</figure><p data-block="17"><span class="ln set" data-width="601.688" data-spaces="19" style="--ls: 0.7333350000000001px; word-spacing: 1.16447px;">A third runner would bring the wait down to the length of one build, but at midday only. For the </span><span class="ln set" data-width="601.688" data-spaces="23" style="--ls: 0.22554347826086957px; word-spacing: 0.225543px;">rest of the day the third runner would stand idle, so we do not ask for it now and will return to it in </span><span class="ln" data-width="209.547" data-spaces="6">January if the queue has not eased.</span></p><h2 data-block="18"><span class="ln">Risks</span></h2><p data-block="19"><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.7333350000000001px; word-spacing: 1.04779px;">Two risks remain. A second runner doubles the number of builds that run at once, and the shared </span><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.7333350000000001px; word-spacing: 1.39062px;">package cache may then become the slow part. We will watch its load during the first week. The </span><span class="ln set" data-width="601.688" data-spaces="17" style="--ls: 0.6112132352941176px; word-spacing: 0.611213px;">second risk is that contributor traffic keeps growing: at 100 changes a day, two runners give a wait </span><span class="ln" data-width="273.094" data-spaces="8">of about 50 minutes, and we would ask again.</span></p><h2 data-block="20"><span class="ln" data-width="140.719" data-spaces="1">Decision needed</span></h2><p data-block="21"><span class="ln set" data-width="601.688" data-spaces="18" style="--ls: 0.2508680555555556px; word-spacing: 0.250868px;">We ask for a decision at the committee's meeting on 19 October, so that the machine can be ordered </span><span class="ln" data-width="196.922" data-spaces="4">and installed before 2 November.</span></p></div></div></div><div class="page-footer"><p><span class="ln" data-width="32.563" data-spaces="1">Page <span class="page-number">2</span></span></p></div></section></main>
   <template id="page-header"><p>Build and CI Team · Request for a second build runner</p></template>
   <template id="page-footer"><p>Page <span class="page-number"></span></p></template>
   <div id="report-flow" data-columns="1"></div>
@@ -747,7 +788,7 @@ hr.page-break { border: 0; height: 0; margin: 0; }
     while (blocks.length && guard < 5000) {
       guard += 1;
       const block = blocks.shift();
-      if (block.classList.contains("title-block")) {
+      if (!single && block.classList.contains("title-block")) {
         page.querySelector(".page-top").append(block);
         continue;
       }
@@ -828,6 +869,9 @@ hr.page-break { border: 0; height: 0; margin: 0; }
       if (waitingWide.length) { columnIndex = 1; nextColumn(); continue; }
       nextColumn();
     }
+    // A document's last block, taller than a page or a page break, opened a page nothing
+    // follows onto.
+    if (single && column.children.length === 0 && holder.children.length > 1) page.remove();
     for (const caption of holder.querySelectorAll("figcaption")) {
       if (lineBoxes(caption).length <= 1) caption.classList.add("single");
     }

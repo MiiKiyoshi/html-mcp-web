@@ -37,7 +37,7 @@ export function attachExport({ base }) {
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       button.textContent = label;
     } catch (error) {
-      // A 404 on the pptx means the review server predates its export: restart the MCP process.
+      // A 404 on an export means the review server predates it: restart the MCP process.
       button.textContent = `${label} failed`;
       button.title = String(error.message || error);
       setTimeout(() => { button.textContent = label; button.title = title; }, 6000);
