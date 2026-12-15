@@ -5,7 +5,8 @@ html[data-html-mcp-layout="slides"] {
   --html-mcp-print-height: 7.5in;
 }
 
-html[data-html-mcp-layout="report"] {
+html[data-html-mcp-layout="report"],
+html[data-html-mcp-layout="document"] {
   --html-mcp-page-width: 210mm;
   --html-mcp-page-height: 297mm;
   --html-mcp-print-width: 210mm;

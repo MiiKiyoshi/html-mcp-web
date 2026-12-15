@@ -189,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     init = subcommands.add_parser("init")
     init.add_argument("--name", required=True, help="the artifact's name, which the review page's tab and the tools use")
-    init.add_argument("--layout", required=True, choices=["slides", "report"])
+    init.add_argument("--layout", required=True, choices=["slides", "report", "document"])
     init.add_argument("--main", default="artifact.html")
     init.add_argument("--port", type=int, default=8765)
     init.add_argument("--template", help="template directory name; --content is then required")

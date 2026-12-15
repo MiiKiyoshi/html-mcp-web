@@ -80,7 +80,7 @@ from .watcher import Watcher
 logger = logging.getLogger(__name__)
 
 
-PRINT_PAGE_SIZES = {"slides": "13.333in 7.5in", "report": "A4 portrait"}
+PRINT_PAGE_SIZES = {"slides": "13.333in 7.5in", "report": "A4 portrait", "document": "A4 portrait"}
 NO_CACHE = {"Cache-Control": "no-cache"}
 # What the file panel lists beside the files the watch patterns name: the pictures and PDFs a
 # reader opens there, whatever the page reloads for.

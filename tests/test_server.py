@@ -297,6 +297,20 @@ def test_report_artifact_uses_portrait_a4_print_page(tmp_path: Path) -> None:
     assert '@page { size: A4 portrait; margin: 0; }' in artifact
 
 
+def test_document_artifact_uses_portrait_a4_print_page(tmp_path: Path) -> None:
+    memo = tmp_path / "memo.html"
+    memo.write_text("<!doctype html><html><head></head><body><main class=\"pages\"><section class=\"page\"></section></main></body></html>", encoding="utf-8")
+    review = HtmlReviewServer(Config(
+        artifacts={"memo": ArtifactConfig(layout="document", main="memo.html")},
+        config_path=tmp_path / ".html-mcp-web.yaml",
+    ))
+    artifact = review._artifact_html(review.artifacts["memo"])
+    assert '<html data-html-mcp-layout="document">' in artifact
+    assert '@page { size: A4 portrait; margin: 0; }' in artifact
+    from html_mcp_web.pdf_export import PRINT_PAGE_INCHES
+    assert PRINT_PAGE_INCHES["document"] == PRINT_PAGE_INCHES["report"]
+
+
 async def test_state_includes_layout_and_pending_check(client) -> None:
     test_client, review = client
     state = await (await test_client.get("/state")).json()

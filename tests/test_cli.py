@@ -204,7 +204,7 @@ def test_a_missing_mcp_import_is_reported_as_it_failed(monkeypatch, capsys) -> N
     assert "html-mcp-web[mcp]" in said
 
 
-@pytest.mark.parametrize("layout, width, height", [("slides", "1280px", "720px"), ("report", "210mm", "297mm")])
+@pytest.mark.parametrize("layout, width, height", [("slides", "1280px", "720px"), ("report", "210mm", "297mm"), ("document", "210mm", "297mm")])
 def test_init_creates_a_viewable_plain_document(tmp_path, monkeypatch, layout, width, height):
     from html_mcp_web.template_content import ContentParser, Element
     monkeypatch.chdir(tmp_path)

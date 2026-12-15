@@ -15,8 +15,8 @@ DEFAULT_CONFIG_NAME = ".html-mcp-web.yaml"
 DEFAULT_PORT = 8765
 DEFAULT_WATCH = ["*.html", "*.css", "*.js", "*.svg", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp"]
 USER_CONFIG_DIR = Path.home() / ".config" / "html-mcp-web"
-LayoutMode = Literal["slides", "report"]
-LAYOUT_MODES = {"slides", "report"}
+LayoutMode = Literal["slides", "report", "document"]
+LAYOUT_MODES = {"slides", "report", "document"}
 
 
 # An artifact goes by one name, its alias: the review page's tab shows it, the tools take it,
@@ -44,7 +44,7 @@ class ArtifactConfig:
         template = str(data["template"]) if "template" in data and data["template"] else None
         content = str(data["content"]) if "content" in data and data["content"] else None
         if layout not in LAYOUT_MODES:
-            raise ValueError(f"artifact {alias!r} layout must be slides or report")
+            raise ValueError(f"artifact {alias!r} layout must be slides, report or document")
         if not main.endswith((".html", ".htm")):
             raise ValueError(f"artifact {alias!r} main must name an HTML file")
         if (template is None) != (content is None):
@@ -343,11 +343,10 @@ def _extended_name(path: Path) -> str | None:
     return name
 
 
-def get_guideline_files(config: Config) -> list[Path]:
-    """The configured guideline and every guideline it extends, base first, so an agent
+def _guideline_chain(name: str) -> list[Path]:
+    """The guideline called name and every guideline it extends, base first, so an agent
     reads the general rules before the ones that add to or override them."""
     files: list[Path] = []
-    name = config.guideline
     while name is not None:
         path = _guideline_file(name)
         if path in files:
@@ -359,19 +358,25 @@ def get_guideline_files(config: Config) -> list[Path]:
     return files
 
 
+def get_guideline_files(config: Config) -> list[Path]:
+    """The configured guideline and every guideline it extends, base first."""
+    return _guideline_chain(config.guideline) if config.guideline is not None else []
+
+
 # The neutral guideline of each layout. They share their principles and the numbers of
 # the clauses they share, and each adds what only its kind of document has.
-NEUTRAL = {"slides": "neutral-slides", "report": "neutral-report"}
+NEUTRAL = {"slides": "neutral-slides", "report": "neutral-report", "document": "neutral-document"}
 
 
 def guideline_files_for(config: Config, layout: str) -> list[Path]:
-    """The guideline files an artifact of layout follows, base first. A chain built on the
-    neutral guideline of the other layout is for that layout's documents, as a meeting
-    guideline built on neutral-slides is for decks, and a report in the same project
-    follows its own neutral guideline instead."""
+    """The guideline files an artifact of layout follows, base first. A chain whose last
+    neutral guideline is another layout's is for that layout's documents, as a meeting
+    guideline built on neutral-slides is for decks, and an artifact of this layout in the
+    same project follows its own neutral guideline instead."""
     files = get_guideline_files(config)
-    if files and files[0].parent.name in NEUTRAL.values() and files[0].parent.name != NEUTRAL[layout]:
-        return [_guideline_file(NEUTRAL[layout])]
+    neutral = [path.parent.name for path in files if path.parent.name in NEUTRAL.values()]
+    if neutral and neutral[-1] != NEUTRAL[layout]:
+        return _guideline_chain(NEUTRAL[layout])
     return files
 
 

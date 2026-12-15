@@ -16,6 +16,7 @@ from .chrome import chrome, wait_loaded
 PRINT_PAGE_INCHES = {
     "slides": (1280 / 96, 720 / 96),
     "report": (21.0 / 2.54, 29.7 / 2.54),
+    "document": (21.0 / 2.54, 29.7 / 2.54),
 }
 
 

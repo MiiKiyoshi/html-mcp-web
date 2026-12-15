@@ -62,7 +62,7 @@ def test_config_rejects_non_html_main() -> None:
 def test_config_requires_supported_layout() -> None:
     with pytest.raises(ValueError, match="requires layout"):
         Config.from_dict({"artifacts": {"brief": {"main": "brief.html"}}})
-    with pytest.raises(ValueError, match="slides or report"):
+    with pytest.raises(ValueError, match="slides, report or document"):
         Config.from_dict({"artifacts": {"brief": artifact("book")}})
 
 
@@ -308,3 +308,25 @@ def test_the_update_check_is_on_unless_the_config_turns_it_off() -> None:
     assert off.update_check is False and off.to_dict()["update_check"] is False
     with pytest.raises(ValueError, match="update_check must be true or false"):
         Config.from_dict({"artifacts": {"slides": artifact()}, "update_check": "no"})
+
+
+def test_a_document_is_an_artifact_kind() -> None:
+    config = Config.from_dict({"artifacts": {"memo": artifact("document", "memo.html")}})
+    assert config.artifacts["memo"].layout == "document"
+
+
+def test_a_document_follows_the_document_guideline_built_on_the_report_one(tmp_path, monkeypatch) -> None:
+    from html_mcp_web.config import guideline_files_for
+    user = tmp_path / ".config" / "html-mcp-web"
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", user)
+    mine = user / "guidelines" / "neutral-document" / "GUIDELINE.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("---\nextends: neutral-report\n---\n# Document\n", encoding="utf-8")
+    built_in = Path(config_module.__file__).resolve().parent.parent / "guidelines"
+    report = built_in / "neutral-report" / "GUIDELINE.md"
+    for configured in ("neutral-report", "neutral-document", "neutral-slides"):
+        config = Config.from_dict({"artifacts": {"memo": artifact("document")}, "guideline": configured})
+        assert guideline_files_for(config, "document") == [report, mine]
+    config = Config.from_dict({"artifacts": {"memo": artifact("document")}, "guideline": "neutral-document"})
+    assert guideline_files_for(config, "report") == [report]
+    assert guideline_files_for(config, "slides") == [built_in / "neutral-slides" / "GUIDELINE.md"]
