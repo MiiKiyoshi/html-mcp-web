@@ -37,6 +37,7 @@ mcp = [
     "PyMuPDF>=1.24.12",
     "Pillow>=10.0",
     "python-pptx>=1.0",
+    "python-docx>=1.1",
     "lxml>=4.9",
 ]
 dev = [
@@ -45,6 +46,7 @@ dev = [
     "pytest-timeout>=2.1",
     "pytest-xdist>=3.0",
     "python-pptx>=1.0",
+    "python-docx>=1.1",
     "selenium>=4.11",
     "lxml>=4.9",
 ]

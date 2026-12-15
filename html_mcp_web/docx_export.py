@@ -1,0 +1,326 @@
+"""Write a document's page model as an editable docx with python-docx.
+
+The page model (html_mcp_web/document/model.py) holds what the built page draws; this
+module sets it one block for one on python-docx's default template:
+  - Paragraph          -> a paragraph; a heading takes "Heading N", a caption "Caption"
+  - ListItem           -> a "List Paragraph" numbered through one definition per list_id,
+                          so a list cut by other blocks keeps counting
+  - Table              -> a table with the page's column widths, merges, borders, fills
+                          and heading rows repeated on each page
+  - PageBreak          -> a page break
+  - header and footer  -> the section's header and footer, a "PAGE" field as Word's field
+Every run states each of its marks and its faces, East Asian included, so a style of the
+template never shows through. Elements python-docx has no API for are placed by hand at
+their position in the schema's sequence, since Word refuses a file whose properties come
+out of order.
+"""
+import io
+import itertools
+import re
+from pathlib import Path
+from typing import Any
+
+from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table
+
+# (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
+FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
+         "mono": ("Consolas", "Malgun Gothic")}
+# Word's number format by CSS list-style-type; an unknown ordered type is decimal.
+NUMBER_FORMATS = {"decimal": "decimal", "decimal-leading-zero": "decimalZero", "lower-alpha": "lowerLetter",
+                  "lower-latin": "lowerLetter", "upper-alpha": "upperLetter", "upper-latin": "upperLetter",
+                  "lower-roman": "lowerRoman", "upper-roman": "upperRoman", "hangul": "ganada",
+                  "hangul-consonant": "chosung"}
+# A bullet's marker by CSS list-style-type; a quoted string type is its trimmed text.
+BULLETS = {"disc": "•", "circle": "◦", "square": "▪"}
+ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
+TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
+
+# What XML 1.0 forbids, and a carriage return: lxml refuses the first, and a run's line
+# breaks come as "\n" alone.
+FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff￾￿]")
+
+# The schema's order after an element placed by hand: it goes before the first of these.
+AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
+AFTER_CONTEXTUAL_SPACING = ("w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:textDirection",
+                            "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId",
+                            "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
+AFTER_TC_BORDERS = ("w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign",
+                    "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange")
+AFTER_TBL_HEADER = ("w:tblCellSpacing", "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange")
+AFTER_NUM = ("w:numIdMacAtCleanup",)
+AFTER_ABSTRACT_NUM = ("w:num",) + AFTER_NUM
+
+
+def _clean(text: str) -> str:
+    return FORBIDDEN.sub("", text)
+
+
+def _mm(value: float):
+    from docx.shared import Twips
+    return Twips(round(value / 25.4 * 1440))
+
+
+def _pt(value: float):
+    from docx.shared import Twips
+    return Twips(round(value * 20))
+
+
+def _element(tag: str, **attrs: str):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    element = OxmlElement(tag)
+    for name, value in attrs.items():
+        element.set(qn(f"w:{name}"), value)
+    return element
+
+
+def _set_marks(run, model: Run) -> None:
+    from docx.oxml.ns import qn
+    from docx.shared import Pt, RGBColor
+
+    if model.face not in FACES:
+        raise ValueError(f'a run set in "{model.face}" has no Word face; the export knows '
+                         f'{", ".join(FACES)}')
+    ascii_face, east_asian_face = FACES[model.face]
+    font = run.font
+    font.name = ascii_face
+    font.bold = model.bold
+    font.italic = model.italic
+    font.underline = model.underline
+    font.color.rgb = RGBColor.from_string(model.color.upper())
+    font.size = Pt(model.size)
+    rPr = run._r.get_or_add_rPr()
+    rPr.rFonts.set(qn("w:eastAsia"), east_asian_face)
+    rPr.get_or_add_vertAlign().set(
+        qn("w:val"), "superscript" if model.sup else "subscript" if model.sub else "baseline")
+
+
+def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    def new_run():
+        run = paragraph.add_run()
+        _set_marks(run, model)
+        container.append(run._r)
+        return run
+
+    if model.field:
+        # A complex field: its code, then the result the page shows until Word updates it.
+        new_run()._r.append(_element("w:fldChar", fldCharType="begin"))
+        code = _element("w:instrText")
+        code.set(qn("xml:space"), "preserve")
+        code.text = f" {model.field} "
+        new_run()._r.append(code)
+        new_run()._r.append(_element("w:fldChar", fldCharType="separate"))
+        new_run().text = _clean(model.text)
+        new_run()._r.append(_element("w:fldChar", fldCharType="end"))
+        return
+    run = new_run()
+    run.text = _clean(model.text)
+    if model.picture is not None:
+        picture = model.picture
+        run.add_picture(io.BytesIO(picture.data), width=Pt(picture.width), height=Pt(picture.height))
+        counts["pictures"] += 1
+
+
+def _fill(paragraph, model: Paragraph, counts: dict[str, int]) -> None:
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml.ns import qn
+
+    if model.heading:
+        paragraph.style = f"Heading {model.heading}"
+    elif model.caption:
+        paragraph.style = "Caption"
+    if model.align not in ALIGNS:
+        raise ValueError(f'a paragraph aligned "{model.align}" has no Word alignment; the export '
+                         f'knows {", ".join(ALIGNS)}')
+    form = paragraph.paragraph_format
+    form.alignment = getattr(WD_ALIGN_PARAGRAPH, ALIGNS[model.align])
+    form.left_indent = _pt(model.indent_left)
+    form.right_indent = _pt(model.indent_right)
+    form.first_line_indent = _pt(model.first_line)
+    form.space_before = _pt(model.space_before)
+    form.space_after = _pt(0)
+    if model.line_height is not None:
+        # The rule first: given a length under any other rule, python-docx makes it exact.
+        form.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
+        form.line_spacing = _pt(model.line_height)
+    p = paragraph._p
+    for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
+        container = p
+        if link is not None:
+            r_id = paragraph.part.relate_to(_clean(link), RT.HYPERLINK, is_external=True)
+            container = _element("w:hyperlink")
+            container.set(qn("r:id"), r_id)
+            p.append(container)
+        for run in runs:
+            _add_run(paragraph, container, run, counts)
+
+
+def _border(side: str, border: Border | None):
+    if border is None:
+        return _element(f"w:{side}", val="nil")
+    # Word draws a cell border from 1/4 to 12 points, in eighths of a point.
+    size = min(max(round(border.width * 8), 2), 96)
+    return _element(f"w:{side}", val="single", sz=str(size), space="0", color=border.color.upper())
+
+
+def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
+    """Borders and fill on one w:tc of the cell; a cell spanning rows has one per row, and
+    only the first draws its top and only the last its bottom."""
+    tcPr = tc.get_or_add_tcPr()
+    borders = _element("w:tcBorders")
+    for side in ("top", "left", "bottom", "right"):
+        drawn = (side != "top" or top) and (side != "bottom" or bottom)
+        borders.append(_border(side, cell.borders.get(side) if drawn else None))
+    tcPr.insert_element_before(borders, *AFTER_TC_BORDERS)
+    if cell.fill:
+        shading = _element("w:shd", val="clear", color="auto", fill=cell.fill.upper())
+        tcPr.insert_element_before(shading, *AFTER_TC_BORDERS[1:])
+
+
+def _add_table(document, model: Table, counts: dict[str, int]) -> None:
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml.ns import qn
+
+    if model.align not in TABLE_ALIGNS:
+        raise ValueError(f'a table aligned "{model.align}" has no Word alignment; the export '
+                         f'knows {", ".join(TABLE_ALIGNS)}')
+    table = document.add_table(rows=model.rows, cols=len(model.widths))
+    table.alignment = getattr(WD_TABLE_ALIGNMENT, TABLE_ALIGNS[model.align])
+    table.autofit = False
+    width = table._tbl.tblPr.find(qn("w:tblW"))
+    width.set(qn("w:type"), "dxa")
+    width.set(qn("w:w"), str(sum(_pt(w).twips for w in model.widths)))
+    for column, w in zip(table.columns, model.widths):
+        column.width = _pt(w)
+        for cell in column.cells:
+            cell.width = _pt(w)
+    # Merged before they are filled: python-docx joins the text of merged cells.
+    for cell in model.cells:
+        if cell.rowspan > 1 or cell.colspan > 1:
+            table.cell(cell.row, cell.column).merge(
+                table.cell(cell.row + cell.rowspan - 1, cell.column + cell.colspan - 1))
+    for cell in model.cells:
+        target = table.cell(cell.row, cell.column)
+        for index, paragraph in enumerate(cell.paragraphs):
+            _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts)
+        last = cell.row + cell.rowspan - 1
+        for row in range(cell.row, last + 1):
+            tc = table._tbl.tr_lst[row].tc_at_grid_offset(cell.column)
+            _dress_cell(tc, cell, top=row == cell.row, bottom=row == last)
+    for row in table.rows[:model.header_rows]:
+        row._tr.get_or_add_trPr().insert_element_before(_element("w:tblHeader"), *AFTER_TBL_HEADER)
+    counts["tables"] += 1
+
+
+def _level(level: int, item: ListItem, start: int):
+    """One w:lvl, its children in the schema's order: start, numFmt, lvlText, lvlJc."""
+    if item.ordered:
+        number_format = NUMBER_FORMATS.get(item.format, "decimal")
+        text = f"%{level + 1}."
+    else:
+        number_format = "bullet"
+        kind = item.format.strip()
+        if len(kind) >= 2 and kind[0] == kind[-1] and kind[0] in "\"'":
+            text = _clean(kind[1:-1].strip())
+        else:
+            text = BULLETS.get(kind, "•")
+    lvl = _element("w:lvl", ilvl=str(level))
+    lvl.append(_element("w:start", val=str(start)))
+    lvl.append(_element("w:numFmt", val=number_format))
+    lvl.append(_element("w:lvlText", val=text))
+    lvl.append(_element("w:lvlJc", val="left"))
+    return lvl
+
+
+def _define_lists(document, blocks) -> dict[int, int]:
+    """One w:abstractNum and one w:num for each list_id; returns its numId."""
+    from docx.oxml.ns import qn
+
+    levels: dict[int, dict[int, ListItem]] = {}
+    for block in blocks:
+        if isinstance(block, ListItem):
+            levels.setdefault(block.list_id, {}).setdefault(block.level, block)
+    if not levels:
+        return {}
+    numbering = document.part.numbering_part.element
+    taken = [int(a.get(qn("w:abstractNumId"))) for a in numbering.findall(qn("w:abstractNum"))]
+    abstract_id = max(taken, default=-1) + 1
+    num_ids = {}
+    for list_id, seen in levels.items():
+        abstract = _element("w:abstractNum", abstractNumId=str(abstract_id))
+        abstract.append(_element("w:multiLevelType", val="multilevel"))
+        # Word defines nine levels, so a level the page never reached still numbers when an
+        # item is moved down in Word; it is set as the nearest shallower level the page drew.
+        for level in range(9):
+            shallower = [k for k in seen if k <= level]
+            item = seen[max(shallower)] if shallower else seen[min(seen)]
+            abstract.append(_level(level, item, item.start if level in seen else 1))
+        numbering.insert_element_before(abstract, *AFTER_ABSTRACT_NUM)
+        num_ids[list_id] = numbering.add_num(abstract_id).numId
+        abstract_id += 1
+    return num_ids
+
+
+def _number(paragraph, num_id: int, level: int) -> None:
+    pPr = paragraph._p.get_or_add_pPr()
+    numPr = pPr.get_or_add_numPr()
+    numPr.get_or_add_ilvl().val = level
+    numPr.get_or_add_numId().val = num_id
+    # List Paragraph drops the space between its own paragraphs; the page's space stays.
+    pPr.insert_element_before(_element("w:contextualSpacing", val="0"), *AFTER_CONTEXTUAL_SPACING)
+
+
+def _fill_story(story, paragraphs: list[Paragraph], counts: dict[str, int]) -> None:
+    story.is_linked_to_previous = False
+    for index, paragraph in enumerate(paragraphs):
+        _fill(story.paragraphs[0] if index == 0 else story.add_paragraph(), paragraph, counts)
+
+
+def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
+    import docx
+
+    document = docx.Document()
+    section = document.sections[0]
+    page = model.page
+    section.page_width = _mm(page.width)
+    section.page_height = _mm(page.height)
+    section.top_margin = _mm(page.top)
+    section.right_margin = _mm(page.right)
+    section.bottom_margin = _mm(page.bottom)
+    section.left_margin = _mm(page.left)
+    section.header_distance = _mm(page.header)
+    section.footer_distance = _mm(page.footer)
+    # Word's core properties hold at most 255 characters.
+    document.core_properties.title = _clean(model.title)[:255]
+    if model.lang.split("-")[0].lower() == "ko":
+        rPr = document.styles["Normal"].element.get_or_add_rPr()
+        rPr.insert_element_before(_element("w:lang", eastAsia="ko-KR"), *AFTER_LANG)
+
+    counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
+    num_ids = _define_lists(document, model.blocks)
+    for block in model.blocks:
+        if isinstance(block, Table):
+            _add_table(document, block, counts)
+        elif isinstance(block, PageBreak):
+            document.add_page_break()
+        elif isinstance(block, ListItem):
+            paragraph = document.add_paragraph(style="List Paragraph")
+            _fill(paragraph, block.paragraph, counts)
+            _number(paragraph, num_ids[block.list_id], block.level)
+        else:
+            _fill(document.add_paragraph(), block, counts)
+            counts["paragraphs"] += 1
+    if not model.blocks:
+        document.add_paragraph()
+    if model.header:
+        _fill_story(section.header, model.header, counts)
+    if model.footer:
+        _fill_story(section.footer, model.footer, counts)
+
+    document.save(str(out_path))
+    return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": len(num_ids),
+            "tables": counts["tables"], "pictures": counts["pictures"]}
