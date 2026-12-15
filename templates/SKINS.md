@@ -75,3 +75,14 @@ and the pour come from `html_mcp_web/report/skeleton.css` and the engine's scrip
 `skin.css` follows: a skin can restate a measure, but the pour, the columns ending on
 their foot, the spacing it spreads and the balanced last page are the engine's and hold
 under every skin.
+
+## Document skins
+
+A document skin is a folder of the same kind, as `templates/neutral-document` is: `skin.css`
+names the faces and colours of the page, `fonts/` holds the `.woff2` files it declares, and
+its `build.py` calls `html_mcp_web.document.build` with the folder. The frame and the
+measures come from `html_mcp_web/document/skeleton.css`, and the pour is the report's, one
+column a page, which `skin.css` follows: a skin can restate a measure, but the builder adds
+no text of its own under any skin (KITS 12.3). Export DOCX reads the page as the skin draws
+it, so a skin sets its look in `skin.css` alone and needs nothing for Word, whose faces are
+those of KITS 12.4.

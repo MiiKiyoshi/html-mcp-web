@@ -37,13 +37,13 @@ Registration is user-level, available in every folder. Do not ask about scope. A
 
 When Chrome is offered, give both outcomes so the user can choose:
 
-- Install: `layout()` and `image()`, with which the agent checks the pages it edits, PDF
-  and PPTX export, and building a report, whose pages are set in Chrome, work. On Debian or
-  Ubuntu, Chrome is installed for the whole system from Google's package, which needs
+- Install: `layout()` and `image()`, with which the agent checks the pages it edits, PDF,
+  PPTX and DOCX export, and building a report or a document, whose pages are set in Chrome,
+  work. On Debian or Ubuntu, Chrome is installed for the whole system from Google's package, which needs
   administrator rights and adds Google's package repository to the system's sources.
 - Decline: the review page, comments, editing and building a deck work. `layout()`,
-  `image()`, PDF and PPTX export and building a report do not, since all of them render the
-  pages in a headless Chrome, until it is installed.
+  `image()`, PDF, PPTX and DOCX export and building a report or a document do not, since all
+  of them render the pages in a headless Chrome, until it is installed.
 
 ## 3. Install
 
@@ -58,6 +58,9 @@ its file.
     "$DIR/.venv/bin/python" -m pip install -q -U pip                    # editable installs need a recent pip
     "$DIR/.venv/bin/python" -m pip install -e "${DIR}[mcp]"
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
+
+The `[mcp]` extra brings python-pptx, which writes the PPTX export, and python-docx, which
+writes the DOCX export.
 
 Chrome, when the user chose to install it:
 
@@ -109,15 +112,16 @@ information:
 
 - `neutral-slides`: plain 16:9 slides without organization marks. The default template for slides.
 - `neutral-report`: a two-column paper on A4. The default template for reports.
-- `neutral-slides` and `neutral-report` guidelines: writing rules the agent follows for slides
-  and for a paper. Selected by default for each layout.
+- `neutral-document`: a Word-style document, one column on A4. The default template for documents.
+- `neutral-slides`, `neutral-report` and `neutral-document` guidelines: writing rules the agent
+  follows for slides, for a paper and for a document. Selected by default for each layout.
 
 They can add their own templates and guidelines, which will also appear among the choices at
 setup.
 
 Ask them to restart the agent in the folder where they want to work, then say "do html init"
 once per folder. At setup, they just choose from the available templates and guidelines. They
-can accept the slide defaults or name a change, such as a report. After setup, say "do html
+can accept the slide defaults or name a change, such as a report or a document. After setup, say "do html
 listen" to start reviewing. The agent gives them the review page address and gets ready to
 handle their comments when they press **Call agent**. They open that address in their browser.
 With the plugin, Claude Code started in a folder already set up listens on its own.

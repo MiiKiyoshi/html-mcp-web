@@ -29,10 +29,10 @@ Consult references in `consult`, including [KITS.md](KITS.md), only by the artic
 </body>
 ```
 
-A deck makes a cover and then one page per section, and a report sets the sections as a two-column paper whose text runs on across columns and pages. [KITS.md](KITS.md) gives what every part of this file becomes, and in Articles 9 and 10 what only a deck or only a report has, such as the takeaway and the speaker script of a deck.
+A deck makes a cover and then one page per section, and a report sets the sections as a two-column paper whose text runs on across columns and pages. A document sets blocks in the order the content gives them, in one column on A4, and exports to Word; [neutral-document/README.md](neutral-document/README.md) describes its content file and KITS Article 12 what it becomes. [KITS.md](KITS.md) gives what every part of this file becomes, and in Articles 9 and 10 what only a deck or only a report has, such as the takeaway and the speaker script of a deck.
 
 Image paths are relative to the project directory containing `.html-mcp-web.yaml`, not the content file.
 
 ## Without a template
 
-`init` creates a minimal document at `--main` if the file does not exist. Its body contains only `main.pages`, whose page children are `section.page`. The viewer, layout checker, and exporter use that structure. `--layout slides` makes each page a 1280 × 720 CSS pixel slide, and `--layout report` an A4 page (210 × 297 mm).
+`init` creates a minimal document at `--main` if the file does not exist. Its body contains only `main.pages`, whose page children are `section.page`. The viewer, layout checker, and exporter use that structure. `--layout slides` makes each page a 1280 × 720 CSS pixel slide, and `--layout report` or `--layout document` an A4 page (210 × 297 mm).

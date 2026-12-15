@@ -10,15 +10,15 @@ Artifact Kits are what every artifact is built from, whatever its template, skin
 
 1.3 **Content names a role, never a look.** Content names a role, never a look. A highlight, a table, a citation or a formula is marked by what it is, and the skin and the layout decide its colour, size and face. A style attribute does not restate what a component already sets. Only `data-tables` (4.7) chooses a look, for every table of the document at once.
 
-1.4 **A layout adds only its document's features.** A layout adds only what its kind of document has. Article 9 lists what only a deck has and Article 10 what only a report has, and the look each gives the shared features. A component of Article 9 is not drawn in a report.
+1.4 **A layout adds only its document's features.** A layout adds only what its kind of document has. Article 9 lists what only a deck has, Article 10 what only a report has and Article 12 what only a document has, and the look each gives the shared features. A component of Article 9 is not drawn in a report.
 
 ## Article 2. The content file
 
-2.1 **Body attributes carry author and meta lines.** `<title>` is the document's title. `<body>` carries `data-author`, the author line, and `data-meta`, further lines separated by `|`. Optional `data-sub` adds a subtitle, and optional `data-tables` sets how the document's tables are drawn (4.7).
+2.1 **Body attributes carry author and meta lines.** `<title>` is the document's title. `<body>` carries `data-author`, the author line, and `data-meta`, further lines separated by `|`. Optional `data-sub` adds a subtitle, and optional `data-tables` sets how the document's tables are drawn (4.7). A document needs neither (12.2).
 
 2.2 **data-lang declares the content language.** `data-lang` on `<body>` names the language the content is written in, `en` when it is absent. A document declared `ko` breaks Korean lines only between words, in every layout, and sets Hangul in Noto Serif CJK KR and Noto Sans CJK KR, which the builder subsets to the characters the document uses and embeds, so the layout check, the PDF and every reader break the same lines. In a document declared `ko`, `ja` or `zh`, the builder marks each run of Latin letters outside math and code as English, so a layout that hyphenates breaks those words by English rules. A justified line of a `ko` document spreads its slack between Korean letters as well as between words, and inside those English words only between words. In such a document a line may also end before an opening parenthesis written against a word of two letters or more, as in `SGS-LoRA(Self-Gated`.
 
-2.3 **Each body section is one titled part.** Each direct `<section>` of `<body>` is one part of the document with its name in `data-title`. Article 9 says what a part is in a deck and Article 10 in a report.
+2.3 **Each body section is one titled part.** Each direct `<section>` of `<body>` is one part of the document with its name in `data-title`. Article 9 says what a part is in a deck and Article 10 in a report. A document has no sections (12.2).
 
 2.4 **Top-level ol.references defines the references.** `<ol class="references">` directly in `<body>`, outside all sections, defines the references under Article 7.
 
@@ -106,6 +106,8 @@ Short definitions may share an item, with the middle dot outside the math delimi
 8.1 **The PDF prints the browser's layout.** The printed PDF is the pages as the browser lays them out, with their backgrounds and highlights.
 
 8.2 **PowerPoint export keeps slide content editable.** PowerPoint export makes each slide's text, tables and shapes editable at their places. A highlight becomes the run's highlight in its colour. A callout in text becomes the circled digit of its number in its colour, as wide as its ring. An SVG figure stays a vector and the HTML over it becomes a picture over the vector. A paragraph, list item or table that holds math becomes one picture of itself, so its text is not editable. A report is printed, not exported to PowerPoint.
+
+8.3 **Word export makes a document editable.** Export DOCX makes an editable Word file of a document, as 12.4 says. A deck and a report have no Word export.
 
 ## Article 9. Decks
 
@@ -212,9 +214,9 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 
 ## Article 11. Layout check reports
 
-11.1 **layout() passes when errors is empty.** `layout(artifact=...)` checks the current document and `layout(artifact=..., page=...)` one page. It waits for the check. An empty `errors` means the current revision has no layout errors. `warnings` lists likely faults the check cannot confirm and is left out when there are none: a report column ending short of its foot (11.2). The same call returns blocks and free space. Build failures appear as described in [README.md](README.md#with-a-template).
+11.1 **layout() passes when errors is empty.** `layout(artifact=...)` checks the current document and `layout(artifact=..., page=...)` one page. It waits for the check. An empty `errors` means the current revision has no layout errors. `warnings` lists likely faults the check cannot confirm and is left out when there are none: a report column ending short of its foot (11.2), which a document does not have. The same call returns blocks and free space. Build failures appear as described in [README.md](README.md#with-a-template).
 
-11.2 **Clipping and short last lines are errors.** The check reports clipped body content, title text outside the title bar or over an image in it, and on contents and divider pages overflow anywhere above the footer bar, using the scaled size of a contents list. On deck pages it reports a text block outside `pre` whose last line is no wider than six font sizes or a quarter of its widest other line, quoting that line's words, and overflowing lines in `pre`. On report pages it reports the same of a paragraph or list item outside the references, and a paragraph that runs on into the next column is judged by its last part against the lines of all its parts. It also reports a head standing at a column's foot without two lines of its text (10.11), and a paragraph or list item whose justified line opens a word space or its Korean letters past 10.12, naming the width and quoting the line. Under `warnings` it lists a column that ends more than 1pt above the foot of the text area on any page but the last (10.10), with how far.
+11.2 **Clipping and short last lines are errors.** The check reports clipped body content, title text outside the title bar or over an image in it, and on contents and divider pages overflow anywhere above the footer bar, using the scaled size of a contents list. On deck pages it reports a text block outside `pre` whose last line is no wider than six font sizes or a quarter of its widest other line, quoting that line's words, and overflowing lines in `pre`. On report pages it reports the same of a paragraph or list item outside the references, and a paragraph that runs on into the next column is judged by its last part against the lines of all its parts. It also reports a head standing at a column's foot without two lines of its text (10.11), and a paragraph or list item whose justified line opens a word space or its Korean letters past 10.12, naming the width and quoting the line. Under `warnings` it lists a column that ends more than 1pt above the foot of the text area on any page but the last (10.10), with how far. A document is checked like a report's column, with heads up to `h6` and without the column-foot warning.
 
 11.3 **Overlapping or off-centre SVG labels are errors.** For inline SVG it reports shapes beyond the `viewBox`, borders of rectangles, circles, ellipses and polygons cut at the `viewBox` edge, empty space of a quarter or more of a side, overlapping labels, and labels beyond the sides of the rectangle they sit on, naming the side and the excess. It reports a label whose letters' middle stands more than 0.5px from the middle of the shape it is set on, naming how far across and down, and 5.6 is the remedy. A label is taken as set on a rectangle, circle or ellipse when it is centred (`text-anchor="middle"` or `data-center`), it is the only label in that shape and nothing else is drawn inside it, and the shape is at most five times as tall as its letters. It reports a callout in text whose digits' middle stands more than 0.5px from its ring's middle down, or 1px across, which happens only when its spacing or face is restyled. A figure's callout is a label on its ring, not on the rectangle it is set on. It reports an arrowhead whose tip stops within 0.2 of a label's font size of that label's letters, unless the label sits in a shape the head stops outside, such as a sign in a circle.
 
@@ -223,3 +225,21 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 11.5 **foreignObject HTML is checked like labels.** For the HTML of a `<foreignObject>` it reports a line printed over a label and a line past the sides of the rectangle it sits on, as for labels. The `<foreignObject>`'s own box is not a limit.
 
 11.6 **Overfull wrapped and fitted labels are reported.** A wrapped label past `data-max-lines` reports `needs N lines, box allows M`. A fitted label past `data-fit-stretch` reports such as `is loose in 196x92 at 12px`, and one no size fits such as `does not fit 196x92 at 10px`.
+
+## Article 12. Documents
+
+12.1 **A document is one column on A4.** A document is one column on A4 (210 × 297 mm) with margins of 25.4 mm on every side, set as a word processor sets one. A paragraph cut at a page's foot goes on at the head of the next, and a list is cut between its items. A head stays with two lines of what follows it. A table and a figure move to the next page whole. Nothing floats, and no page is stretched to end on its foot.
+
+12.2 **The content file holds blocks in order.** The content has one `<title>` and one `body` whose blocks stand directly in it in the order they are read: `h1` to `h6`, `p`, `ul`, `ol`, `table`, `figure`, `pre`, a `div` wrapping blocks that belong together, and `<hr class="page-break">` where the next block starts a new page. A `header` and a `footer` in the `body` repeat on every page, and `<span class="page-number"></span>` in either shows the page's number. `data-lang` and `data-tables` (only `plain`) are used as in Articles 2 and 4. `data-author`, `data-meta` and `section` are not used, and `section`, `aside.script`, `cite`, `ol.references` and an `hr` that is not a page break stop the build.
+
+12.3 **The builder adds no text.** A document has no section number, no "Table N:" or "Figure N:" label, no title block, no references heading and no equation number. A heading, a caption and an equation carry the text the content gives them, and the blocks keep the order of the content.
+
+12.4 **Export DOCX keeps each part editable.** Export DOCX writes the document's blocks one for one, and every run states its own face, size, colour and marks, so no style of Word's template shows through.
+- A heading becomes Heading 1 to 6 and a figure's or table's caption becomes Caption.
+- A list is numbered by Word, one definition for each list, so a list cut by other blocks keeps counting. `hangul` is numbered 가, 나, 다 and `hangul-consonant` ㄱ, ㄴ, ㄷ, and the other `list-style-type` values their Word forms.
+- A table keeps its merges, its borders, its fills and the widths of its columns, the gap above it and the padding inside its cells, and its head rows repeat on each page.
+- An image is embedded at the size the page draws it.
+- Math and inline SVG become pictures, drawn at three times the page's resolution.
+- A link keeps the page's colour and underline.
+- The header and the footer are Word's, and a page number in either is a `PAGE` field.
+- A serif run is set in Times New Roman with Batang for East Asian text, a sans run in Arial with Malgun Gothic, and code in Consolas with Malgun Gothic (`FACES` in `html_mcp_web/docx_export.py`). The East Asian face is set on every run.
