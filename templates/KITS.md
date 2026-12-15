@@ -236,10 +236,11 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 
 12.4 **Export DOCX keeps each part editable.** Export DOCX writes the document's blocks one for one, and every run states its own face, size, colour and marks, so no style of Word's template shows through.
 - A heading becomes Heading 1 to 6 and a figure's or table's caption becomes Caption.
-- A list is numbered by Word, one definition for each list, so a list cut by other blocks keeps counting. `hangul` is numbered 가, 나, 다 and `hangul-consonant` ㄱ, ㄴ, ㄷ, and the other `list-style-type` values their Word forms.
+- A list is numbered by Word, one definition for each list, so a list cut by other blocks keeps counting, and one for each list nested in it, which takes its own format and starts again. `hangul` is numbered 가, 나, 다 and `hangul-consonant` ㄱ, ㄴ, ㄷ, and the other `list-style-type` values their Word forms.
 - A table keeps its merges, its borders, its fills and the widths of its columns, the gap above it and the padding inside its cells, and its head rows repeat on each page.
 - An image is embedded at the size the page draws it.
 - Math and inline SVG become pictures, drawn at three times the page's resolution.
-- A link keeps the page's colour and underline.
+- A link keeps the page's colour and underline. A link to a place in the page (`href="#…"`) is plain text in that look.
+- A callout becomes the circled digit of its number in its colour, at the size of the text around it.
 - The header and the footer are Word's, and a page number in either is a `PAGE` field.
 - A serif run is set in Times New Roman with Batang for East Asian text, a sans run in Arial with Malgun Gothic, and code in Consolas with Malgun Gothic (`FACES` in `html_mcp_web/docx_export.py`). The East Asian face is set on every run.

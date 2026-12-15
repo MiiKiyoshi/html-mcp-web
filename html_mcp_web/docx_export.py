@@ -4,10 +4,11 @@ The page model (html_mcp_web/document/model.py) holds what the built page draws;
 module sets it one block for one on python-docx's default template:
   - Paragraph          -> a paragraph; a heading takes "Heading N", a caption "Caption"
   - ListItem           -> a "List Paragraph" numbered through one definition per list_id,
-                          so a list cut by other blocks keeps counting
+                          so a list cut by other blocks keeps counting, and one for each
+                          list nested in it, which takes its own format and starts again
   - Table              -> a table with the page's column widths, merges, borders, fills
                           and heading rows repeated on each page
-  - PageBreak          -> a page break
+  - PageBreak          -> a page break; the file declares Word 2013's compatibility mode
   - header and footer  -> the section's header and footer, a "PAGE" field as Word's field
 Every run states each of its marks and its faces, East Asian included, so a style of the
 template never shows through. Elements python-docx has no API for are placed by hand at
@@ -180,7 +181,8 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> Non
     p.pPr.insert_element_before(_mark(model.runs[0] if model.runs else base), *AFTER_PARAGRAPH_MARK)
     for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
         container = p
-        if link is not None:
+        # A link to a place in the page has no file for Word to open; its runs stay plain.
+        if link is not None and not link.startswith("#"):
             r_id = paragraph.part.relate_to(_clean(link), RT.HYPERLINK, is_external=True)
             container = _element("w:hyperlink")
             container.set(qn("r:id"), r_id)
@@ -289,23 +291,28 @@ def _level(level: int, item: ListItem, start: int):
     return lvl
 
 
-def _define_lists(document, blocks) -> dict[int, int]:
-    """One w:abstractNum and one w:num for each list_id; returns its numId."""
+def _define_lists(document, blocks) -> tuple[dict[int, int], int]:
+    """A w:abstractNum and a w:num for each list_id, which its top items share, and one for
+    each list nested in it: a sub-list takes its own format and starts at its own first
+    number, and the top list's count goes on through it. A sub-list opens where an item
+    steps down from a shallower one, or where an item's kind differs from the sub-list's.
+    Returns the numId of each ListItem by its index in blocks, and the number of lists."""
     from docx.oxml.ns import qn
 
-    levels: dict[int, dict[int, ListItem]] = {}
-    for block in blocks:
+    items: dict[int, list[tuple[int, ListItem]]] = {}
+    for index, block in enumerate(blocks):
         if isinstance(block, ListItem):
             if not 0 <= block.level <= 8:
                 raise ValueError(f"a list item at level {block.level}; Word numbers levels 0 to 8")
-            levels.setdefault(block.list_id, {}).setdefault(block.level, block)
-    if not levels:
-        return {}
+            items.setdefault(block.list_id, []).append((index, block))
+    if not items:
+        return {}, 0
     numbering = document.part.numbering_part.element
     taken = [int(a.get(qn("w:abstractNumId"))) for a in numbering.findall(qn("w:abstractNum"))]
-    abstract_id = max(taken, default=-1) + 1
-    num_ids = {}
-    for list_id, seen in levels.items():
+    next_abstract = itertools.count(max(taken, default=-1) + 1)
+
+    def define(seen: dict[int, ListItem], starts: dict[int, int]) -> int:
+        abstract_id = next(next_abstract)
         abstract = _element("w:abstractNum", abstractNumId=str(abstract_id))
         abstract.append(_element("w:multiLevelType", val="multilevel"))
         # Word defines nine levels, so a level the page never reached still numbers when an
@@ -313,11 +320,30 @@ def _define_lists(document, blocks) -> dict[int, int]:
         for level in range(9):
             shallower = [k for k in seen if k <= level]
             item = seen[max(shallower)] if shallower else seen[min(seen)]
-            abstract.append(_level(level, item, item.start if level in seen else 1))
+            abstract.append(_level(level, item, starts.get(level, 1)))
         numbering.insert_element_before(abstract, *AFTER_ABSTRACT_NUM)
-        num_ids[list_id] = numbering.add_num(abstract_id).numId
-        abstract_id += 1
-    return num_ids
+        return numbering.add_num(abstract_id).numId
+
+    num_ids = {}
+    for listed in items.values():
+        seen: dict[int, ListItem] = {}
+        for _, item in listed:
+            seen.setdefault(item.level, item)
+        top = define(seen, {level: item.start for level, item in seen.items()})
+        # The sub-list open at each level, by its numId and first item.
+        open_lists: dict[int, tuple[int, ListItem]] = {}
+        for index, item in listed:
+            for level in [k for k in open_lists if k > item.level]:
+                del open_lists[level]
+            if item.level == min(seen):
+                num_ids[index] = top
+                continue
+            current = open_lists.get(item.level)
+            if current is None or (current[1].ordered, current[1].format) != (item.ordered, item.format):
+                current = (define({**seen, item.level: item}, {item.level: item.start}), item)
+                open_lists[item.level] = current
+            num_ids[index] = current[0]
+    return num_ids, len(items)
 
 
 def _number(paragraph, num_id: int, level: int) -> None:
@@ -351,6 +377,10 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     section.left_margin = _mm(page.left)
     section.header_distance = _mm(page.header)
     section.footer_distance = _mm(page.footer)
+    # Word 2013's compatibility mode, which Word writes for a new file; the template has 14.
+    for setting in document.settings.element.iter(qn("w:compatSetting")):
+        if setting.get(qn("w:name")) == "compatibilityMode":
+            setting.set(qn("w:val"), "15")
     # Word's core properties hold at most 255 characters.
     document.core_properties.title = _clean(model.title)[:255]
     if model.lang.split("-")[0].lower() == "ko":
@@ -363,10 +393,10 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     base = Run(face=first.face, size=first.size, color=first.color)
 
     counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
-    num_ids = _define_lists(document, model.blocks)
+    num_ids, lists = _define_lists(document, model.blocks)
     previous = None
     last = None
-    for block in model.blocks:
+    for index, block in enumerate(model.blocks):
         if isinstance(block, Table):
             # Word joins two tables that touch into one; and a table has no space before of its
             # own, so it stands under the paragraph above it, or under one set for it.
@@ -378,9 +408,11 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 form.space_after = max(form.space_after or 0, _pt(block.space_before))
             _add_table(document, block, counts, base)
         elif isinstance(block, PageBreak):
-            # The break sits in a paragraph of its own, set like any empty one; Word keeps
-            # that paragraph's mark on the page before, so the next page starts clean, and
-            # a table can follow the break, which a pageBreakBefore could not carry.
+            # The break sits in a paragraph of its own, set like any empty one. In the
+            # compatibility mode the file declares, 15, Word keeps that paragraph's mark on
+            # the page before, so the next page starts clean (in 14 the mark went over, an
+            # empty line at the top), and a table can follow the break, which a
+            # pageBreakBefore could not carry.
             paragraph = last = document.add_paragraph()
             _fill(paragraph, Paragraph([]), counts, base)
             run = paragraph.add_run()
@@ -389,13 +421,14 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         elif isinstance(block, ListItem):
             paragraph = last = document.add_paragraph(style="List Paragraph")
             _fill(paragraph, block.paragraph, counts, base)
-            _number(paragraph, num_ids[block.list_id], block.level)
+            _number(paragraph, num_ids[index], block.level)
         else:
             last = document.add_paragraph()
             _fill(last, block, counts, base)
             counts["paragraphs"] += 1
         previous = block
-    if not model.blocks:
+    # Word keeps a paragraph after a table that ends the body, and a body needs one.
+    if not model.blocks or isinstance(previous, Table):
         _fill(document.add_paragraph(), Paragraph([]), counts, base)
     if model.header:
         _fill_story(section.header, model.header, counts, base)
@@ -411,7 +444,7 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 docPr.set("id", str(next(ids)))
 
     document.save(str(out_path))
-    return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": len(num_ids),
+    return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": lists,
             "tables": counts["tables"], "pictures": counts["pictures"]}
 
 

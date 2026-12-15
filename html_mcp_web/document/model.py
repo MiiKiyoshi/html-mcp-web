@@ -221,6 +221,13 @@ const runsOf = (nodes, out, base) => {
     if (/^(ul|ol|script|style|template)$/.test(tag) || n.matches('.pour-hyphen, .katex-mathml')) continue;
     const s = cs(n);
     if (s.display === 'none') continue;
+    // Word has no ring around a run: a callout, a whole number from 1 to 20, is the circled
+    // digit of its number in the ring's colour, as the PowerPoint export writes it.
+    if (n.matches('span.callout')) {
+      push(out, Object.assign({}, base, {text: String.fromCodePoint(0x2460 + Number(n.textContent.trim()) - 1),
+                                         color: hex(s.color) || base.color}));
+      continue;
+    }
     const run = marks(n, s, base);
     if (n.matches('.page-number')) { out.push(Object.assign(run, {text: n.textContent, field: 'PAGE'})); continue; }
     if (tag === 'img' && !shotted(n)) {

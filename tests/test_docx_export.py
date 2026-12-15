@@ -25,10 +25,6 @@ def written(tmp_path: Path, model: DocumentModel):
     return docx.Document(str(out))
 
 
-def body_paragraphs(document):
-    return [p for p in document.paragraphs if p.text]
-
-
 def test_the_page_is_a4_with_word_margins(tmp_path):
     document = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("Text")])]))
     sectPr = document.sections[0]._sectPr
@@ -87,6 +83,19 @@ def test_runs_keep_their_marks(tmp_path):
     assert rel.target_ref == url
 
 
+def test_a_link_inside_the_document_is_written_as_plain_runs(tmp_path):
+    """A link to a place in the page has no file for Word to open: its runs keep the page's
+    look and stand outside any hyperlink."""
+    document = written(tmp_path, DocumentModel(blocks=[Paragraph([
+        Run("see "), Run("below", link="#later", color="0000EE", underline=True)])]))
+    paragraph = document.paragraphs[0]
+    assert paragraph._p.findall(qn("w:hyperlink")) == []
+    assert paragraph.text == "see below"
+    below = paragraph.runs[-1]
+    assert below.underline is True and below.font.color.rgb == RGBColor(0, 0, 0xEE)
+    assert not any(rel.reltype.endswith("/hyperlink") for rel in document.part.rels.values())
+
+
 def test_every_run_names_its_east_asian_face(tmp_path):
     serif = Paragraph([Run("serif 한글")])
     document = written(tmp_path, DocumentModel(
@@ -142,18 +151,51 @@ def test_lists_number_through_their_own_definitions(tmp_path, css, word):
         item("dot two", 9, 0, False, "disc"),
     ]))
     paragraphs = {p.text: p for p in document.paragraphs}
-    seven = {_num_id(paragraphs[t]) for t in ("one", "one a", "two")}
+    seven = {_num_id(paragraphs[t]) for t in ("one", "two")}
     nine = {_num_id(paragraphs[t]) for t in ("dot", "dot two")}
     assert len(seven) == 1 and len(nine) == 1 and seven != nine
     (seven_id,), (nine_id,) = seven, nine
     assert _abstract_level(document, seven_id, 0) == {"start": "3", "numFmt": "decimal", "lvlText": "%1."}
-    level_one = _abstract_level(document, seven_id, 1)
+    level_one = _abstract_level(document, _num_id(paragraphs["one a"]), 1)
     assert (level_one["numFmt"], level_one["lvlText"]) == (word, "%2.")
     level_bullet = _abstract_level(document, nine_id, 0)
     assert (level_bullet["numFmt"], level_bullet["lvlText"]) == ("bullet", "•")
     ind = paragraphs["one"]._p.pPr.find(qn("w:ind"))
     assert ind.get(qn("w:left")) == "720"
     assert ind.get(qn("w:hanging")) == "360"
+
+
+def _abstract_id(document, num_id: str) -> str:
+    numbering = document.part.numbering_part.element
+    num = next(n for n in numbering.findall(qn("w:num")) if n.get(qn("w:numId")) == num_id)
+    return num.find(qn("w:abstractNumId")).get(qn("w:val"))
+
+
+def test_each_nested_list_takes_its_own_format_and_starts_again(tmp_path):
+    """Bullets under the first item and numbered steps under the second are two lists of
+    their own in Word, each starting at its own first number, while the top list counts on
+    through them."""
+    def item(text, level, ordered, fmt):
+        return ListItem(Paragraph([Run(text)]), list_id=4, level=level, ordered=ordered, format=fmt)
+
+    document = written(tmp_path, DocumentModel(blocks=[
+        item("first", 0, True, "decimal"),
+        item("point", 1, False, "disc"),
+        item("point two", 1, False, "disc"),
+        item("second", 0, True, "decimal"),
+        item("step", 1, True, "lower-alpha"),
+        item("step two", 1, True, "lower-alpha"),
+        item("third", 0, True, "decimal"),
+    ]))
+    ids = {p.text: _num_id(p) for p in document.paragraphs}
+    assert ids["first"] == ids["second"] == ids["third"]
+    assert ids["point"] == ids["point two"] and ids["step"] == ids["step two"]
+    assert len({ids["first"], ids["point"], ids["step"]}) == 3
+    # Each nested list counts in a definition of its own, so the top list's count goes on.
+    assert len({_abstract_id(document, ids[t]) for t in ("first", "point", "step")}) == 3
+    assert _abstract_level(document, ids["point"], 1) == {"start": "1", "numFmt": "bullet", "lvlText": "•"}
+    assert _abstract_level(document, ids["step"], 1) == {"start": "1", "numFmt": "lowerLetter", "lvlText": "%2."}
+    assert _abstract_level(document, ids["first"], 0) == {"start": "1", "numFmt": "decimal", "lvlText": "%1."}
 
 
 def test_tables_keep_merges_widths_borders_and_head(tmp_path):
@@ -225,6 +267,17 @@ def test_a_page_break_is_a_word_page_break(tmp_path):
         if text:
             order.append(text)
     assert order == ["before", "break", "after"]
+
+
+def test_the_file_declares_word_2013_compatibility(tmp_path):
+    """Compatibility mode 15, as Word 2013 and later write a new file: in python-docx's own 14
+    the mark of a page break's paragraph went to the next page, an empty line at its top."""
+    out = tmp_path / "out.docx"
+    write_docx(DocumentModel(blocks=[Paragraph([Run("before")]), PageBreak(), Paragraph([Run("after")])]), out)
+    with zipfile.ZipFile(out) as package:
+        settings = package.read("word/settings.xml").decode("utf-8")
+    modes = re.findall(r'<w:compatSetting w:name="compatibilityMode"[^>]*w:val="(\d+)"', settings)
+    assert modes == ["15"]
 
 
 def test_an_empty_document_still_opens(tmp_path):
@@ -346,7 +399,17 @@ def test_adjacent_tables_are_kept_apart(tmp_path):
 
     document = written(tmp_path, DocumentModel(blocks=[table(), table()]))
     kinds = [child.tag.split("}")[1] for child in document.element.body if not child.tag.endswith("sectPr")]
-    assert kinds == ["tbl", "p", "tbl"]
+    assert kinds == ["tbl", "p", "tbl", "p"]
+
+
+def test_a_body_ending_in_a_table_ends_in_an_empty_paragraph(tmp_path):
+    """Word keeps a paragraph after a table that ends the body; it is set as an empty one."""
+    document = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("text")]), Table(widths=[72], rows=1, cells=[Cell(0, 0, [Paragraph([Run("x")])])])]))
+    body = [child for child in document.element.body if not child.tag.endswith("sectPr")]
+    assert [child.tag.split("}")[1] for child in body] == ["p", "tbl", "p"]
+    assert "".join(t.text for t in body[-1].iter(qn("w:t"))) == ""
+    assert _template_spacing(document) == []
 
 
 SENTENCE = ("The runner builds every change the queue holds and keeps the logs of the last few, "
@@ -452,6 +515,20 @@ def test_a_block_of_the_report_title_class_reaches_the_model(tmp_path):
 
 
 @needs_browser
+def test_a_callout_becomes_the_circled_digit_of_its_number(tmp_path):
+    """Word has no ring around a run: a callout is the circled digit of its number, in the
+    ring's colour and the size of the text around it, as the PowerPoint export writes it."""
+    _, model = read_built(tmp_path, '<p>Boil <span class="callout">2</span> the water, then <span class="callout">12</span>.</p>')
+    runs = model.blocks[0].runs
+    assert "".join(run.text for run in runs) == "Boil \u2461 the water, then \u246b."
+    callouts = [run for run in runs if run.text in ("\u2461", "\u246b")]
+    # The components' --callout, their accent, which the document's skeleton keeps.
+    assert [(run.color, run.size, run.bold) for run in callouts] == [("6D928D", 11, False)] * 2
+    document = written(tmp_path, model)
+    assert document.paragraphs[0].text == "Boil \u2461 the water, then \u246b."
+
+
+@needs_browser
 def test_a_table_taller_than_a_page_keeps_every_row(tmp_path):
     rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(80))
     _, model = read_built(tmp_path, f"<table>{rows}</table>")
@@ -532,8 +609,8 @@ def test_a_tables_space_before_goes_under_what_stands_above_it(tmp_path):
     document = written(tmp_path, DocumentModel(blocks=[table(9), Paragraph([Run("text")]), table(6), table(4),
                                                        Paragraph([Run("end")]), table(0)]))
     body = [child.tag.split("}")[1] for child in document.element.body if not child.tag.endswith("sectPr")]
-    assert body == ["p", "tbl", "p", "tbl", "p", "tbl", "p", "tbl"]
-    assert [p.paragraph_format.space_after for p in document.paragraphs] == [Pt(9), Pt(6), Pt(4), Pt(0)]
+    assert body == ["p", "tbl", "p", "tbl", "p", "tbl", "p", "tbl", "p"]
+    assert [p.paragraph_format.space_after for p in document.paragraphs] == [Pt(9), Pt(6), Pt(4), Pt(0), Pt(0)]
 
 
 def test_cell_margins_are_written_in_twips(tmp_path):
