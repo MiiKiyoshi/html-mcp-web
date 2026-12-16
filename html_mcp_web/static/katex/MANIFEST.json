@@ -1,0 +1,10 @@
+{
+  "source": "tex-mcp-web c2ce809",
+  "files": {
+    "LICENSE": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
+    "VERSION": "8babb8b6205bc5e03ca4992de18d97c88ef4c6b7b245290f68758be1f2af680d",
+    "auto-render.min.js": "bb53eb953394531aae36fdd537065c4244eb8542901a3ce914601d932675b8ac",
+    "katex.min.css": "19095127357ed6d29fe0a63a6b000c913a89f7f1963b765dd3715e97c9852e75",
+    "katex.min.js": "e8d885505949f3a5f4abdd5dd0d53696bd1371ad26ffbf4f310dcd77c8cdae89"
+  }
+}

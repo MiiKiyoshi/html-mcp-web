@@ -20,7 +20,8 @@ from ..template_content import ContentParser, Element
 HERE = Path(__file__).parent
 # What a component is, in the part that holds whatever page it sits on.
 COMPONENTS = HERE / "components.css"
-KATEX = HERE / "vendor" / "katex"
+# KaTeX, which tex-mcp-web shares with the review pages, whose comments draw math with it.
+KATEX = HERE.parent / "static" / "katex"
 MONO = HERE / "vendor" / "noto-sans-mono"
 # The faces a document in a CJK language sets its own script in, by language: the
 # family's serif and sans, each a regular and a bold file. Only Korean is shipped.

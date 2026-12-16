@@ -1,5 +1,5 @@
 {
-  "source": "tex-mcp-web 72cd9cd",
+  "source": "tex-mcp-web c2ce809",
   "files": {
     "agent-bell.css": "4c4474b0b75c4f41697df70dc22988067b3ae76da2bad550ef551338db713428",
     "agent-bell.js": "fc8dc5a734ab0d74a87b910d99ebb5fe76883fc4e7f4981b03c8bb928e0ca582",
@@ -10,7 +10,7 @@
     "comment-keys.js": "3cc98e89a5443cba201853a4dbc559900be3583ae27af2515a3e78bdcff1f85e",
     "comment-list.js": "f3543c52957aeec9258118842b5bbfa171c71b107e4c218c32f8ce18e5c414cf",
     "comment-markup.js": "0f3592f74dcde13fb74de40ed80e5da05ef5d253692c03305d5380361278f34b",
-    "comment-panel.css": "63673535996ca587e1889b3ad5112c8f963a799f87e67682b771fde448a67bd9",
+    "comment-panel.css": "7cf11da95585741e2ac323bbe98fdf74a22f013c6b740bcc5150b6e590ef769b",
     "comment-panel.js": "b029bd665c82ab08d231db14e325ed14f8dceaab3481dfaebb84714f541916d9",
     "comment-row.js": "67408a63e7ab1a49a1e014c3877e7c68b188b1bba756ed985691e6296a7fe5de",
     "comment-search.js": "3c5d581815fabe4ef5ffc686599986b281037595f531a2d7f2eda76cb064b5d7",
@@ -25,7 +25,7 @@
     "listeners.js": "0af56930ee7b0344c3ebb82466b285fd61bb304079e1a6de9a7d63c0aa52b0a0",
     "look-early.js": "6338806c29bb27e3047c772c8a9db8e5d86e02b1e5730ae9ca5808e608891a02",
     "look.css": "eab189b4e99afd34735331cab258962cca7163322619e6a5b62e57dcc55c031b",
-    "markdown.js": "7f49fce18f5ab57f161584d227eac3629f28adcd2a9874ce0f4304f06d4bcb35",
+    "markdown.js": "cbb60048c1ab5ed5f919f8d3116a02a13ff61b3114bb6afa9ca54013040eb093",
     "page-keys.js": "76c89765767f3bb6d51a0a58ba77b20a13c8135ce94becaf5d18f6dea8a6a45f",
     "page-zoom.js": "2c363d3fc3979267e40598b5ec9b31515c4465ee38a298f58dce65df1eb41b27",
     "panel-grips.css": "e379efd020c814766019680d6dedbb3b2c77b4199086700eb11386367627439a",

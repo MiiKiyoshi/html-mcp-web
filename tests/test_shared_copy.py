@@ -9,9 +9,10 @@ import html_mcp_web
 PACKAGE = Path(html_mcp_web.__file__).resolve().parent
 
 
-@pytest.mark.parametrize("folder", ["static/shared", "shared"])
+@pytest.mark.parametrize("folder", ["static/shared", "static/katex", "static/katex/fonts", "shared"])
 def test_the_shared_files_are_the_copies_their_manifest_names(folder: str) -> None:
-    """The files in static/shared, which the page loads, and in shared, the server modules, are
+    """The files in static/shared, which the page loads, with static/katex and its fonts, the
+    KaTeX it draws math with, and in shared, the server modules, are
     written in tex-mcp-web and copied here by its scripts/share_page.py, never edited here: each
     is the copy its folder's manifest names, and no other file is in the folder. A change
     belongs in tex-mcp-web, copied again."""

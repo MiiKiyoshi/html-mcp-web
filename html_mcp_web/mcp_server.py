@@ -287,7 +287,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             "add: the new comment. reply: the replies as one text, each starting at a line head "
             "with its comment id and a colon ('c-1a2b3c4d: ') and running to the next such head. "
             "edit: rewrites of your own entries, each headed 'c-1a2b3c4d/e-5e6f7a8b@<rev>: '. "
-            "suggest, withdraw: why."))] = None,
+            "suggest, withdraw: why. The page draws it as markdown, with TeX math between $ and $ "
+            "or $$ and $$; write < and & as they are, never as HTML entities."))] = None,
         anchor: Annotated[dict[str, Any] | None, Field(description=(
             'add: where the comment sits. {"kind": "artifact"}, {"kind": "page", "number": N}, '
             '{"kind": "area", "number": N, "bbox": [x1, y1, x2, y2]} in page pixels as layout() '

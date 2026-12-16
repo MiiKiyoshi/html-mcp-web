@@ -1,13 +1,17 @@
 // The words of a comment as the markdown an agent writes them: **bold**, *italic* and
-// _italic_, `code`, links, fenced code blocks, lists and headings. Every line stays where it
+// _italic_, `code`, links, fenced code blocks, lists and headings, and TeX math between $ and $,
+// or $$ and $$ for a formula set apart, drawn by KaTeX. Every line stays where it
 // was written, blank lines too, and anything else is shown as written: a word with
 // underscores, a*b*c, a path, a backslash, HTML, and a line of a suggestion that starts with
 // − or +.
 //
 //   renderMarkdown(text)  the text drawn, as a DocumentFragment, for an element whose
-//                         white-space is pre-wrap
+//                         white-space is pre-wrap. Math shows as written until KaTeX has
+//                         loaded, which happens once, the first time a text has math, and
+//                         stays as written where KaTeX cannot read it.
 //   markdownToText(text)  the same words without their marks, line by line, for a one-glance
-//                         preview: a bullet as •, a numbered item with its number
+//                         preview: a bullet as •, a numbered item with its number, math as
+//                         written
 //
 // Text with no markdown in it comes back as it was, as one text node or the same string.
 //
@@ -34,6 +38,14 @@ const WORD = /[A-Za-z0-9]/;
 // letter outside ASCII. Anything else keeps the mark as written: snake_case, src/*.js,
 // $f^*$ and $x^{2}_{i}$.
 const OPENS_AFTER = /[\s(["']|[^\x00-\x7f]/;
+// Math, as pandoc reads it: $ with no space after it, to the next $ with no space or backslash
+// before it and no digit after it, so a price as in $5 and $10 stays as written; and $$ to the
+// next $$, spaces inside as one likes.
+const MATH = /^(?:\$\$((?:[^$\\]|\\.)+?)\$\$|\$(?![\s$])((?:[^$\\]|\\.)+?)(?<![\s\\])\$(?!\d))/;
+// KaTeX, the files every review page serves beside the shared ones.
+const KATEX = new URL("../katex/", import.meta.url);
+let katex = null;
+let katexLoading = null;
 
 export function renderMarkdown(text) {
   const parts = [];
@@ -48,7 +60,36 @@ export function renderMarkdown(text) {
   });
   const fragment = document.createDocumentFragment();
   fragment.append(...joined(parts));
+  const math = Array.from(fragment.querySelectorAll("span.math"));
+  if (math.length) typeset(math);
   return fragment;
+}
+
+// The formulas drawn by KaTeX, now if it has loaded, or once it has. A formula KaTeX cannot
+// read stays as written.
+function typeset(spans) {
+  if (katex === null) {
+    katexLoading ??= new Promise((resolve, reject) => {
+      document.head.append(h("link", { rel: "stylesheet", href: new URL("katex.min.css", KATEX).href }));
+      const script = h("script", { src: new URL("katex.min.js", KATEX).href });
+      script.addEventListener("load", () => resolve((katex = window.katex)));
+      script.addEventListener("error", reject);
+      document.head.append(script);
+    });
+    katexLoading.then(() => typeset(spans), () => {});
+    return;
+  }
+  for (const span of spans) {
+    // KaTeX's render empties the element before it reads the formula, so the formula is read
+    // first. Its markup escapes what it was given.
+    let drawn;
+    try {
+      drawn = katex.renderToString(span.title, { displayMode: span.classList.contains("display"), throwOnError: true });
+    } catch {
+      continue;
+    }
+    span.innerHTML = drawn;
+  }
 }
 
 export function markdownToText(text) {
@@ -147,6 +188,13 @@ function inline(line, linking = true) {
       at += end !== undefined ? end.index + 2 : ticks.length;
       continue;
     }
+    const math = before !== "\\" ? MATH.exec(rest) : null;
+    if (math) {
+      // The formula as written until it is drawn, and on hover after.
+      parts.push(h("span", { class: math[1] ? "math display" : "math", title: (math[1] ?? math[2]).trim(), text: math[0] }));
+      at += math[0].length;
+      continue;
+    }
     const linked = linking ? LINK.exec(rest) : null;
     if (linked) {
       parts.push(link(linked[2], inline(linked[1], false)));
@@ -176,7 +224,7 @@ function inline(line, linking = true) {
       continue;
     }
     // The words up to the next mark or address, or a mark that starts nothing, as they are.
-    const words = /^(?:[^`[*_h]|h(?!ttps?:\/\/))+/.exec(rest)?.[0] ?? rest[0];
+    const words = /^(?:[^`[*_h$]|h(?!ttps?:\/\/))+/.exec(rest)?.[0] ?? rest[0];
     parts.push(words);
     at += words.length;
   }
