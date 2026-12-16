@@ -377,6 +377,7 @@ def test_a_name_as_long_as_a_file_name_may_be_is_written(tmp_path):
     write_hwpx(DocumentModel(blocks=[P("Text")]), path)
     assert path.is_file() and [entry.name for entry in tmp_path.iterdir()] == [path.name]
 
+
 def test_a_file_python_hwpx_finds_wrong_is_not_written(tmp_path, monkeypatch):
     monkeypatch.setattr(hwpx.HwpxDocument, "validate", lambda self: types.SimpleNamespace(issues=("bad",)))
     path = tmp_path / "out.hwpx"
@@ -1420,9 +1421,10 @@ def test_the_export_hwpx_route_reports_a_picture_left_out(tmp_path):
 
 
 @needs_browser
-def test_an_export_route_refuses_a_folder_or_a_path_outside_for_either_format(tmp_path):
-    """docx and hwpx share one route helper: an out naming a folder, or a default export/ that
-    a link sends outside the project, gives 400 for both; an empty body counts as {}."""
+def test_an_export_route_refuses_a_bad_body_a_folder_or_a_path_outside_for_either_format(tmp_path):
+    """docx and hwpx share one route helper: a body that is not a JSON object, an out that is
+    not a string or names a folder, or a default export/ that a link sends outside the project,
+    gives 400 for both; an empty body counts as {}."""
     import urllib.error
     import urllib.request
 
@@ -1433,21 +1435,32 @@ def test_an_export_route_refuses_a_folder_or_a_path_outside_for_either_format(tm
     build_document(project, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
                             f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
     (project / "export").symlink_to(outside, target_is_directory=True)
+    (project / "folder").mkdir()
     shared, port = serve_project(project, {"memo": {"layout": "document", "main": "document.html"}})
 
-    def post_empty(url: str):
-        return urllib.request.urlopen(urllib.request.Request(url, method="POST", data=b""), timeout=120)
+    def post(url: str, data: bytes = b""):
+        return urllib.request.urlopen(urllib.request.Request(url, method="POST", data=data), timeout=120)
 
+    refused = [(b'{"out": ""}', "out must name a file, not a folder"),
+               (b'{"out": "."}', "out must name a file, not a folder"),
+               (b'{"out": "folder"}', "out must name a file, not a folder"),
+               (b"{}", "out must stay inside the project directory"),
+               (b"", "out must stay inside the project directory"),
+               (b"[]", "the body must be a JSON object"),
+               (b'"export/memo"', "the body must be a JSON object"),
+               (b"not json", "the body must be a JSON object"),
+               (b'{"out": null}', "out must be a path, as a string"),
+               (b'{"out": 3}', "out must be a path, as a string")]
     try:
         base = f"http://127.0.0.1:{port}/artifacts/memo/export"
         for kind in ("docx", "hwpx"):
-            for payload in ({"out": ""}, {"out": "."}, {"out": "export"}, {}, None):
+            for data, text in refused:
                 with pytest.raises(urllib.error.HTTPError) as error:
-                    post_empty(f"{base}/{kind}") if payload is None else call(f"{base}/{kind}", payload)
-                assert error.value.code == 400, (kind, payload)
+                    post(f"{base}/{kind}", data)
+                assert (error.value.code, error.value.read().decode("utf-8")) == (400, text), (kind, data)
         assert list(outside.iterdir()) == []
         (project / "export").unlink()
-        with post_empty(f"{base}/hwpx") as response:
+        with post(f"{base}/hwpx") as response:
             assert response.status == 200
         assert (project / "export" / "memo.hwpx").is_file()
     finally:

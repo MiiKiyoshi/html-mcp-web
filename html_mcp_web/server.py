@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -101,6 +102,30 @@ def _attachment(name: str) -> str:
     document.hwpx), and the UTF-8 name in filename* for a browser that reads it."""
     plain = re.sub(r'["\\]', "_", name) if name.isascii() else f"document{Path(name).suffix}"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callable[[str, Path, Path], dict[str, Any]]:
+    """*write* (url, out, project_dir) made to write beside *out* and move the file over it, so
+    a reader opening *out* during an export finds the old file or the new one, whole. A failed
+    write leaves neither the file beside it nor a folder made for it."""
+    def written(url: str, out: Path, project_dir: Path) -> dict[str, Any]:
+        # Deepest first, so each is empty once the one inside it is gone.
+        made = [folder for folder in (out.parent, *out.parent.parents) if not folder.exists()]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        temporary = out.with_name(f".{uuid.uuid4().hex}.tmp")
+        try:
+            report = write(url, temporary, project_dir)
+            os.replace(temporary, out)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            for folder in made:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+            raise
+        return {**report, "path": str(out)}
+    return written
 
 
 def comment_json(comment: Comment) -> dict[str, Any]:
@@ -938,12 +963,20 @@ class HtmlReviewServer:
 
     async def _export_document_to(self, request: web.Request, kind: str, write) -> web.Response:
         """POST export/<kind>: the file goes to the body's out, a path in the project, or to
-        export/<alias>.<kind>. An empty body is {}. Either path is resolved, so a link cannot
-        lead it out of the project, and it must not name a folder."""
+        export/<alias>.<kind>. The body is a JSON object, and an empty body is {}. Either path
+        is resolved, so a link cannot lead it out of the project, and it must not name a folder."""
         runtime = self.runtime(request)
         body = await request.text()
-        data = json.loads(body) if body.strip() else {}
-        out = (self.project_dir / data.get("out", f"export/{alias_file_name(runtime.alias)}.{kind}")).resolve()
+        try:
+            data = json.loads(body) if body.strip() else {}
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="the body must be a JSON object")
+        out = data.get("out", f"export/{alias_file_name(runtime.alias)}.{kind}")
+        if not isinstance(out, str):
+            raise web.HTTPBadRequest(text="out must be a path, as a string")
+        out = (self.project_dir / out).resolve()
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
         if out.is_dir():
@@ -962,11 +995,13 @@ class HtmlReviewServer:
                             headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
     async def export_docx(self, request: web.Request) -> web.Response:
-        return await self._export_document_to(request, "docx", export_docx)
+        # Written beside its target and moved over it, as the hwpx writer does by itself.
+        return await self._export_document_to(request, "docx", _written_whole(export_docx))
 
     async def download_docx(self, request: web.Request) -> web.Response:
         return await self._download_document(
-            request, "docx", export_docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            request, "docx", _written_whole(export_docx),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
     async def export_hwpx(self, request: web.Request) -> web.Response:
         return await self._export_document_to(request, "hwpx", export_hwpx)

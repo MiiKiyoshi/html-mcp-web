@@ -717,6 +717,64 @@ def test_a_document_without_pages_fails_to_export_and_writes_nothing(tmp_path):
 
 
 @needs_browser
+def test_a_reader_never_opens_a_half_written_docx(tmp_path):
+    """The route writes the docx beside its target and moves it over it, so a reader opening
+    the file while it is exported again finds the old file or the new one, whole."""
+    import threading
+    import time
+
+    build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                             f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
+    shared, port = serve_project(tmp_path, {"memo": {"layout": "document", "main": "document.html"}})
+    url = f"http://127.0.0.1:{port}/artifacts/memo/export/docx"
+    path = tmp_path / "export" / "memo.docx"
+    broken = []
+    reads = 0
+    done = threading.Event()
+
+    def read():
+        nonlocal reads
+        while not done.is_set():
+            try:
+                with zipfile.ZipFile(path) as package:
+                    package.read("word/document.xml")
+            except (zipfile.BadZipFile, KeyError, EOFError, OSError) as error:
+                broken.append(repr(error))
+            reads += 1
+
+    try:
+        call(url, {}).close()
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                call(url, {}).close()
+        finally:
+            done.set()
+            reader.join()
+        assert reads > 0 and broken == []
+        assert sorted(entry.name for entry in path.parent.iterdir()) == ["memo.docx"]
+    finally:
+        shared.stop()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_docx_write_leaves_no_file_beside_it_and_no_folder_it_made(tmp_path, existing):
+    from html_mcp_web.server import _written_whole
+
+    def fails(url, out, project_dir):
+        out.write_bytes(b"PK half a file")
+        raise ValueError("the write failed")
+
+    if existing:
+        (tmp_path / "export").mkdir()
+    with pytest.raises(ValueError, match="the write failed"):
+        _written_whole(fails)("unused", tmp_path / "export" / "deep" / "memo.docx", tmp_path)
+    assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == (
+        [Path("export")] if existing else [])
+
+@needs_browser
 def test_a_list_numbered_by_callouts_hangs_its_lines_after_the_ring_in_word(tmp_path):
     """An item opening with a callout is numbered by it: Word gives it no label of its own,
     the ring is followed by a tab to the hanging indent, where the item's later lines start,
