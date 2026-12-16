@@ -1,3 +1,4 @@
+import os
 import types
 import zipfile
 from dataclasses import dataclass
@@ -248,13 +249,14 @@ def test_links_are_hangul_hyperlink_fields(tmp_path):
 
 
 def test_an_empty_link_is_written_as_plain_runs(tmp_path):
-    """href="" has no target for Hangul to open, nor has one that clean() empties; the runs
-    stay plain, as a link inside the page does."""
+    """href="" has no target for Hangul to open, nor has one that clean() empties or that is
+    only spaces; the runs stay plain, as a link inside the page does."""
     w = written(tmp_path, DocumentModel(blocks=[
-        Paragraph([Run("see "), Run("here", link="", underline=True), Run(" and there", link="\x01")])]))
+        Paragraph([Run("see "), Run("here", link="", underline=True), Run(" and there", link="\x01"),
+                   Run(" and", link=" "), Run(" below", link=" #part")])]))
     (p,) = w.body()
     assert list(p.iter(f"{{{HP}}}fieldBegin")) == []
-    assert w.text(p) == "see here and there"
+    assert w.text(p) == "see here and there and below"
 
 
 def _holds_something(run) -> bool:
@@ -266,14 +268,18 @@ def test_no_paragraph_keeps_a_stray_empty_run(tmp_path):
     w = written(tmp_path, DocumentModel(blocks=[
         Paragraph([body]), Paragraph([Run("x", link=URL), Run("y")]), PageBreak(),
         Paragraph([Run("Head", bold=True)], heading=1), Paragraph([Run("cap")], caption=True),
+        Paragraph([Run("a"), Run("\x02"), Run("", link=URL), Run("\x03", link=URL), Run("b")]),
     ]))
     first, *rest = w.body()
+    assert list(rest[-1].iter(f"{{{HP}}}fieldBegin")) == []
+    assert w.text(rest[-1]) == "ab"
     runs = first.findall(f"{{{HP}}}run")
     assert runs[0].find(f"{{{HP}}}secPr") is not None
     assert all(_holds_something(run) for run in runs[1:])
     assert all(_holds_something(run) for p in rest for run in p.findall(f"{{{HP}}}run"))
 
-    for blocks in ([Paragraph([body]), Paragraph([])], [PageBreak(), Paragraph([body])]):
+    for blocks in ([Paragraph([body]), Paragraph([])], [PageBreak(), Paragraph([body])],
+                   [Paragraph([body]), Paragraph([Run("\x02", size=20)])]):
         w = written(tmp_path, DocumentModel(blocks=blocks))
         empty = w.body()[1] if isinstance(blocks[0], Paragraph) else w.body()[0]
         (run,) = [run for run in empty.findall(f"{{{HP}}}run") if run.find(f"{{{HP}}}secPr") is None]
@@ -327,3 +333,27 @@ def test_a_file_the_check_refuses_is_not_written(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="^the hwpx failed Hangul's open check:"):
         write_hwpx(DocumentModel(blocks=[P("Text")]), path)
     assert not path.exists()
+
+
+def test_a_file_python_hwpx_finds_wrong_is_not_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(hwpx.HwpxDocument, "validate", lambda self: types.SimpleNamespace(issues=("bad",)))
+    path = tmp_path / "out.hwpx"
+    with pytest.raises(ValueError, match="^the hwpx failed validation:"):
+        write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+    assert not path.exists()
+
+
+def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    path = tmp_path / "out.hwpx"
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+    assert list(tmp_path.iterdir()) == []
+    path.write_bytes(b"old")
+    with pytest.raises(OSError, match="disk full"):
+        write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == b"old"

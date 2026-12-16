@@ -12,6 +12,8 @@ template never shows through. Nothing is written unless the file passes python-h
 validation and Hangul's open check.
 """
 import itertools
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from .document.writing import base_run, check_hex, clean, list_definitions
 FACES = {"serif": ("Times New Roman", "함초롬바탕"), "sans": ("Arial", "함초롬돋움"),
          "mono": ("Consolas", "함초롬돋움")}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
+HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 # Hangul's scripts besides Latin, which take a face's second name.
 SCRIPTS = ("hangul", "hanja", "japanese", "other", "symbol", "user")
 
@@ -107,9 +110,11 @@ class _Writer:
         goes once a run is written, and in a paragraph left without one it takes the body's
         shape, so an empty line is as tall as the text around it."""
         empty = [run for run in paragraph.runs if run.text == "" and run.is_plain_text]
-        for link, group in itertools.groupby(runs, key=lambda run: clean(run.link or "")):
-            # A link to a place in the page, or an empty one, has no file for Hangul to open;
-            # its runs stay plain.
+        # A run with no text once cleaned is not written, nor a link holding only such runs.
+        runs = [run for run in runs if clean(run.text) or run.picture is not None]
+        for link, group in itertools.groupby(runs, key=lambda run: clean(run.link or "").strip()):
+            # A link to a place in the page, or one with no address, has no file for Hangul to
+            # open; its runs stay plain.
             if link and not link.startswith("#"):
                 self.add_link(paragraph, link, list(group))
             else:
@@ -137,6 +142,8 @@ class _Writer:
         shape = self.run_shape(runs[0])
         paragraph.add_hyperlink(url, "", char_pr_id_ref=shape, field_char_pr_id_ref=shape)
         *_, text, end = paragraph.runs
+        if end.element.find(f"{{{HP}}}ctrl/{{{HP}}}fieldEnd") is None:
+            raise RuntimeError("python-hwpx no longer ends a hyperlink with a run holding its hp:fieldEnd")
         for run in runs:
             end.element.addprevious(self.add_run(paragraph, run).element)
         text.remove()
@@ -196,6 +203,15 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     if report.blocking_package_errors or not report.reopen_ok:
         raise ValueError(f"the hwpx failed Hangul's open check: "
                          f"{report.blocking_package_errors or report.reopen_error}")
-    out_path.write_bytes(data)
     _, _, lists = list_definitions(blocks)
+    # Written beside the target and moved over it, so a failed write leaves no partial file.
+    # open() rather than mkstemp, so the file takes the umask's mode as write_bytes gave it.
+    temporary = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(temporary, "xb") as file:
+            file.write(data)
+        os.replace(temporary, out_path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return {"path": str(out_path), "paragraphs": paragraphs, "lists": lists, "tables": 0, "pictures": 0}
