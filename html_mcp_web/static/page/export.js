@@ -32,6 +32,7 @@ export function attachExport({ base }) {
     if (button.disabled) return;
     const label = button.dataset.label;
     const title = button.dataset.title ??= button.title;
+    const keepsMenu = format === "docx" || format === "hwpx";
     const notice = $("#export-notes");
     notice.replaceChildren();
     button.disabled = true;
@@ -43,8 +44,10 @@ export function attachExport({ base }) {
       const blob = await response.blob();
       const name = downloadName(response.headers.get("Content-Disposition") || "", format);
       const url = URL.createObjectURL(blob);
-      // Its click is not the reviewer's: the menu stays open to show the notes.
-      const link = h("a", { href: url, download: name, onclick: (event) => event.stopPropagation() });
+      // The click of a document export's link is not the reviewer's: its menu stays open to show
+      // the notes. The other exports close the menu as their link's click reaches the page.
+      const link = h("a", { href: url, download: name });
+      if (keepsMenu) link.addEventListener("click", (event) => event.stopPropagation());
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -60,8 +63,9 @@ export function attachExport({ base }) {
     } finally {
       button.disabled = false;
       button.classList.remove("busy");
-      // The menu stays open, so the button that was busy takes the focus it lost.
-      button.focus();
+      // The menu stays open after a document export, so the button that was busy takes the
+      // focus it lost, unless the reviewer moved the focus elsewhere meanwhile.
+      if (keepsMenu && [document.body, button].includes(document.activeElement)) button.focus();
     }
   }
 

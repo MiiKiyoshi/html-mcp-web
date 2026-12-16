@@ -214,3 +214,73 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
         if browser is not None:
             browser.quit()
         shared.stop()
+
+
+@needs_browser
+def test_export_pdf_closes_the_menu_as_before_and_a_tabbed_focus_is_kept(tmp_path: Path) -> None:
+    """Only the document exports keep the menu open and return the focus: Export PDF of a deck
+    closes the menu once the file is saved, and a reviewer who moved the focus during a document
+    export keeps it where it is."""
+    pytest.importorskip("hwpx")
+    from tests.documents import build_document
+    from tests.html_chrome import READY_SEEN, launch
+    from tests.test_browser import slides_html
+
+    (tmp_path / "talk").mkdir()
+    (tmp_path / "talk" / "talk.html").write_text(slides_html(), encoding="utf-8")
+    build_document(tmp_path, '<!doctype html>\n<meta charset="utf-8">\n<title>Memo</title>\n'
+                            '<body data-lang="en">\n<p>Text.</p>\n</body>\n')
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"memo": {"layout": "document", "main": "document.html"},
+                      "talk": {"layout": "slides", "main": "talk/talk.html"}},
+        "watch": ["**/*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+
+        def choose(name, button):
+            browser.execute_script(
+                '[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.textContent === arguments[0]).click()',
+                [name])
+            wait_until(lambda: browser.execute_script(
+                'const tab = document.querySelector(".artifact-tab.active");'
+                'return tab?.textContent === arguments[0] && !document.querySelector(arguments[1]).hidden',
+                [name, button]))
+            if browser.execute_script('return document.querySelector("#more-menu").hidden'):
+                browser.execute_script('document.querySelector("#more-btn").click()')
+
+        def facts():
+            return browser.execute_script(
+                'return {open: document.querySelector("#more-btn").getAttribute("aria-expanded"),'
+                ' active: document.activeElement.id,'
+                ' idle: !document.querySelector(".download-btn.busy")}')
+
+        choose("talk", "#download-pdf-btn")
+        browser.execute_script('document.querySelector("#download-pdf-btn").click()')
+        closed = wait_until(lambda: facts() if facts()["open"] == "false" else None,
+                            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+        assert closed["active"] != "download-pdf-btn", closed
+
+        choose("memo", "#download-hwpx-btn")
+        browser.execute_script('document.querySelector("#download-hwpx-btn").click();'
+                               'document.querySelector("#artifact-comment-btn").focus()')
+        wait_until(lambda: browser.execute_script(
+            'return !document.querySelector("#download-hwpx-btn").disabled'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+        kept = facts()
+        assert kept["open"] == "true" and kept["active"] == "artifact-comment-btn", kept
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
