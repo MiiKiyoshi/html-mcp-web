@@ -25,9 +25,7 @@ import dataclasses
 import io
 import itertools
 import math
-import os
 import unicodedata
-import uuid
 import warnings
 from pathlib import Path
 from typing import Any
@@ -747,18 +745,7 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     if report.blocking_package_errors or not report.reopen_ok:
         raise ValueError(f"the hwpx failed Hangul's open check: "
                          f"{report.blocking_package_errors or report.reopen_error}")
-    # Written beside the target and moved over it, so a failed write leaves no partial file.
-    # open() rather than mkstemp, so the file takes the umask's mode as write_bytes gave it.
-    # Its name does not hold the target's, so a target name as long as a file name may be still
-    # leaves room for it.
-    temporary = out_path.with_name(f".{uuid.uuid4().hex}.tmp")
-    try:
-        with open(temporary, "xb") as file:
-            file.write(data)
-        os.replace(temporary, out_path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    out_path.write_bytes(data)
     result = {"path": str(out_path), "paragraphs": paragraphs, "lists": lists, "tables": len(tables),
               "pictures": writer.pictures}
     if writer.left_out:
@@ -769,18 +756,9 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
 
 def export_hwpx(html_url: str, out_path: Path, project_dir: Path) -> dict[str, Any]:
     """The built document at *html_url* written as an hwpx at *out_path*. A page that cannot
-    be read, or a file that fails the check, raises before anything is written, and the
-    folders made for the file are removed again while they are empty."""
+    be read, or a file that fails the check, raises before anything is written. The server
+    writes beside the target and moves the file over it (``_written_whole``), for hwpx and
+    docx alike."""
     model = read_document(html_url, project_dir)
-    # Deepest first, so each is empty once the one inside it is gone.
-    made = [folder for folder in (out_path.parent, *out_path.parent.parents) if not folder.exists()]
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        return write_hwpx(model, out_path)
-    except BaseException:
-        for folder in made:
-            try:
-                folder.rmdir()
-            except OSError:
-                break
-        raise
+    return write_hwpx(model, out_path)

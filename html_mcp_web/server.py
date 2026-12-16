@@ -999,7 +999,7 @@ class HtmlReviewServer:
         return web.Response(body=body, content_type=content_type, headers=headers)
 
     async def export_docx(self, request: web.Request) -> web.Response:
-        # Written beside its target and moved over it, as the hwpx writer does by itself.
+        # Written beside its target and moved over it, as the hwpx route is.
         return await self._export_document_to(request, "docx", _written_whole(export_docx))
 
     async def download_docx(self, request: web.Request) -> web.Response:
@@ -1008,11 +1008,12 @@ class HtmlReviewServer:
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
     async def export_hwpx(self, request: web.Request) -> web.Response:
-        return await self._export_document_to(request, "hwpx", export_hwpx)
+        return await self._export_document_to(request, "hwpx", _written_whole(export_hwpx))
 
     async def download_hwpx(self, request: web.Request) -> web.Response:
         # The content type the package's own mimetype entry names.
-        return await self._download_document(request, "hwpx", export_hwpx, "application/hwp+zip")
+        return await self._download_document(
+            request, "hwpx", _written_whole(export_hwpx), "application/hwp+zip")
 
     @staticmethod
     def _render_options(request: web.Request) -> tuple[int, bool]:

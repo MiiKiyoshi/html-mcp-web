@@ -357,25 +357,29 @@ def test_a_file_the_check_refuses_is_not_written(tmp_path, monkeypatch):
 
 def test_an_export_the_check_refuses_leaves_no_folder_it_made(tmp_path, monkeypatch):
     import html_mcp_web.hwpx_export as hwpx_export
+    from html_mcp_web.server import _written_whole
 
+    export = _written_whole(hwpx_export.export_hwpx)
     monkeypatch.setattr(hwpx_export, "read_document", lambda url, project: DocumentModel(blocks=[P("Text")]))
     monkeypatch.setattr(hwpx, "validate_editor_open_safety", lambda data: types.SimpleNamespace(
         blocking_package_errors=("broken",), reopen_ok=False, reopen_error=None))
     with pytest.raises(ValueError, match="^the hwpx failed Hangul's open check:"):
-        hwpx_export.export_hwpx("unused", tmp_path / "export" / "deep" / "memo.hwpx", tmp_path)
+        export("unused", tmp_path / "export" / "deep" / "memo.hwpx", tmp_path)
     assert list(tmp_path.iterdir()) == []
     # A folder that was there before the export stays, with what it holds.
     (tmp_path / "export").mkdir()
     with pytest.raises(ValueError):
-        hwpx_export.export_hwpx("unused", tmp_path / "export" / "memo.hwpx", tmp_path)
+        export("unused", tmp_path / "export" / "memo.hwpx", tmp_path)
     assert (tmp_path / "export").is_dir() and list((tmp_path / "export").iterdir()) == []
 
 
 def test_a_name_as_long_as_a_file_name_may_be_is_written(tmp_path):
     """An alias of 80 Hangul characters makes a 245-byte file name; the file written beside it
     first must not be longer than a file name may be."""
+    from html_mcp_web.server import _written_whole
+
     path = tmp_path / ("가" * 80 + ".hwpx")
-    write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+    _written_whole(lambda url, out, project: write_hwpx(DocumentModel(blocks=[P("Text")]), out))("unused", path, tmp_path)
     assert path.is_file() and [entry.name for entry in tmp_path.iterdir()] == [path.name]
 
 
@@ -391,15 +395,20 @@ def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
     def fail(src, dst):
         raise OSError("disk full")
 
+    from html_mcp_web.server import _written_whole
+
+    def write(url, out, project):
+        return write_hwpx(DocumentModel(blocks=[P("Text")]), out)
+
     path = tmp_path / "out.hwpx"
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError, match="disk full"):
-        write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+        _written_whole(write)("unused", path, tmp_path)
     assert list(tmp_path.iterdir()) == []
     path.write_bytes(b"old")
     with pytest.raises(OSError, match="disk full"):
-        write_hwpx(DocumentModel(blocks=[P("Text")]), path)
-    assert list(tmp_path.iterdir()) == [path]
+        _written_whole(write)("unused", path, tmp_path)
+    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == b"old"
     assert path.read_bytes() == b"old"
 
 
