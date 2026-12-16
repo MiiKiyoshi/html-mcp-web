@@ -12,11 +12,13 @@ module sets it one block for one on python-hwpx's new document:
   - PageBreak          -> the next block's paragraph starts a new page
   - a link             -> a Hangul hyperlink field around the link's runs
   - a picture          -> a picture set in its line as a character at the size the page draws it,
-                          scaled down to the line when wider; math and drawings come as pictures
+                          scaled down to fit its line and the page's body; math and drawings come
+                          as pictures; one Hangul cannot show is left out, and the report says so
 Every run states its marks and its faces for all seven of Hangul's scripts, so a style of the
 template never shows through. Nothing is written unless the file passes python-hwpx's own
 validation and Hangul's open check.
 """
+import collections
 import dataclasses
 import io
 import itertools
@@ -24,6 +26,7 @@ import math
 import os
 import unicodedata
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +48,13 @@ HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 # The images that go into the hwpx as they are, by their first bytes, as python-hwpx tells them.
 IMAGE_HEADS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"),
                (b"BM", "bmp"))
+# The formats a browser draws that Pillow reads in its own process; it would hand an EPS or a PDF to
+# Ghostscript, which a page's file can keep running forever.
+READ_FORMATS = ("PNG", "JPEG", "GIF", "BMP", "WEBP", "ICO", "AVIF", "TIFF")
+# The most pixels the export reads, well below Pillow's own limit against decompression bombs.
+MAX_PIXELS = 40_000_000
+NOT_AN_IMAGE = "not an image Hangul can show"
+TOO_LARGE = f"larger than {MAX_PIXELS // 1_000_000} million pixels"
 # Hangul's number format by an ordered list's CSS list-style-type; any other numbers in digits.
 NUMBER_FORMATS = {"decimal": "DIGIT", "decimal-leading-zero": "DIGIT", "lower-alpha": "LATIN_SMALL",
                   "lower-latin": "LATIN_SMALL", "upper-alpha": "LATIN_CAPITAL", "upper-latin": "LATIN_CAPITAL",
@@ -74,38 +84,63 @@ def _numbered(item: ListItem) -> bool:
     return item.ordered and item.format != "none"
 
 
+class LeftOut(ValueError):
+    """A picture the export leaves out; ``reason`` says why."""
+
+    def __init__(self, reason: str):
+        super().__init__(f"a picture of the document is {reason}")
+        self.reason = reason
+
+
 def image_format(data: bytes) -> tuple[bytes, str]:
     """``data`` as an image Hangul shows, with its format: PNG, JPEG, GIF and BMP as they are, any
-    other image Pillow reads as PNG. Pillow reads every image whole first, so a cut-off one is
-    refused too."""
-    from PIL import Image
+    other image of READ_FORMATS as PNG, turned as its EXIF orientation says, as the browser
+    draws it. Pillow reads every image whole first, so a cut-off one is refused too, and one of
+    more than MAX_PIXELS is refused before it is read."""
+    from PIL import Image, ImageOps
 
+    Image.init()
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        # MAX_PIXELS decides, so Pillow's warning, which comes as an error where warnings are
+        # made errors, does not.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            image = Image.open(io.BytesIO(data), formats=[name for name in READ_FORMATS if name in Image.OPEN])
+    except Image.DecompressionBombError as error:
+        raise LeftOut(TOO_LARGE) from error
+    except Exception as error:
+        raise LeftOut(NOT_AN_IMAGE) from error
+    with image:
+        if image.width * image.height > MAX_PIXELS:
+            raise LeftOut(TOO_LARGE)
+        try:
             image.load()
             for head, name in IMAGE_HEADS:
                 if data.startswith(head):
                     return data, name
+            turned = ImageOps.exif_transpose(image)
             png = io.BytesIO()
             try:
-                image.save(png, format="PNG")
+                turned.save(png, format="PNG")
             except OSError:
                 # A mode PNG does not hold (CMYK, floats) is drawn in RGBA.
                 png = io.BytesIO()
-                image.convert("RGBA").save(png, format="PNG")
+                turned.convert("RGBA").save(png, format="PNG")
             return png.getvalue(), "png"
-    except Exception as error:
-        raise ValueError("a picture of the document is not an image Hangul can show") from error
+        except Exception as error:
+            raise LeftOut(NOT_AN_IMAGE) from error
 
 
-def picture_size(picture: Picture, width: float) -> tuple[int, int]:
-    """The size in HWPUNIT of ``picture`` as the page draws it, scaled down to a line ``width``
-    points wide, its shape kept, when it is wider."""
-    drawn_width, drawn_height = _pt(picture.width), _pt(picture.height)
-    limit = math.floor(width * 100)
-    if drawn_width > limit:
-        return limit, round(drawn_height * limit / drawn_width)
-    return drawn_width, drawn_height
+def picture_size(picture: Picture, room: tuple[float, float]) -> tuple[int, int]:
+    """The size in HWPUNIT of ``picture`` as the page draws it, scaled down, its shape kept, to
+    fit ``room`` (width, height) points when it is wider or taller."""
+    width, height = _pt(picture.width), _pt(picture.height)
+    most_width, most_height = (math.floor(side * 100) for side in room)
+    if width > most_width:
+        width, height = most_width, round(height * most_width / width)
+    if height > most_height:
+        width, height = round(width * most_height / height), most_height
+    return width, height
 
 
 def _line_width(block: Paragraph, width: float) -> float:
@@ -113,10 +148,21 @@ def _line_width(block: Paragraph, width: float) -> float:
     return max(width - block.indent_left - block.indent_right, 1)
 
 
-def _picture_width(block: Paragraph, width: float) -> float:
-    """The width in points a picture of ``block`` fits in a column ``width`` points wide: its
-    narrowest line, which is the first when that is indented."""
-    return max(_line_width(block, width) - max(block.first_line, 0), 1)
+def _picture_room(block: Paragraph, width: float, height: float) -> tuple[float, float]:
+    """The width and height in points a picture of ``block`` fits in a column ``width`` points
+    wide and ``height`` high: its narrowest line, the first when that is indented; and the column
+    less the space before and what Hangul's line takes beyond the picture, a fifth of its
+    characters' size at 120 % (python-hwpx layout/_page_measure.py:_object_pitch)."""
+    line = max([run.size for run in block.runs], default=0) * 0.2
+    return (max(_line_width(block, width) - max(block.first_line, 0), 1),
+            max(height - block.space_before - line, 1))
+
+
+def _cell_frame(cell, margins) -> float:
+    """The height in points of a cell's top and bottom margins and borders, of its ``margins``
+    (left, right, top, bottom) in points."""
+    return margins[2] + margins[3] + sum(border.width for side in ("top", "bottom")
+                                         for border in [cell.borders.get(side)] if border)
 
 
 def border_mm(points: float) -> float:
@@ -174,13 +220,13 @@ def _fitted_widths(widths: list[int], floor: int) -> list[int]:
     return widths
 
 
-def _paragraph_height(block: Paragraph, width: float, base: Run) -> float:
-    """About how tall, in points, Hangul draws ``block`` at ``width`` points: its space before and
-    its lines at the pitch the writer sets, the text wrapped at an average advance of 0.55 em, a
-    full em for a wide (CJK) character, a picture as wide and tall as it is drawn, and a new line
-    at each line break."""
+def _paragraph_height(block: Paragraph, width: float, base: Run, height: float) -> float:
+    """About how tall, in points, Hangul draws ``block`` at ``width`` points, its pictures fitted
+    to a column ``height`` points high: its space before and its lines at the pitch the writer
+    sets, the text wrapped at an average advance of 0.55 em, a full em for a wide (CJK)
+    character, a picture as wide and tall as it is written, and a new line at each line break."""
     runs = [run for run in block.runs if clean(run.text) or run.picture is not None] or [base]
-    fit = _picture_width(block, width)
+    fit = _picture_room(block, width, height)
     width = _line_width(block, width)
     pitch = max([block.line_height or 0] + [picture_size(run.picture, fit)[1] / 100 if run.picture
                                             else run.size * 1.2 for run in runs])
@@ -196,17 +242,18 @@ def _paragraph_height(block: Paragraph, width: float, base: Run) -> float:
     return block.space_before + pitch * sum(max(1, math.ceil(line / width)) for line in lines)
 
 
-def table_height(model: Table, widths: list[float], margins, base: Run) -> float:
+def table_height(model: Table, widths: list[float], margins, base: Run, body: float) -> float:
     """About how tall, in points, Hangul draws ``model`` with its columns ``widths`` points wide
-    and its cells' ``margins`` (left, right, top, bottom) in points: each row as tall as its
-    tallest cell, a cell spanning rows shared out over them, and the space before the table."""
-    left, right, top, bottom = margins
+    and its cells' ``margins`` (left, right, top, bottom) in points on a page whose body is
+    ``body`` points high: each row as tall as its tallest cell, a cell spanning rows shared out
+    over them, and the space before the table."""
+    left, right = margins[:2]
     rows = [0.0] * model.rows
     for cell in model.cells:
         width = sum(widths[cell.column:cell.column + cell.colspan]) - left - right
-        lines = sum(border.width for side in ("top", "bottom") for border in [cell.borders.get(side)] if border)
-        height = top + bottom + lines + sum(_paragraph_height(block, width, base)
-                                            for block in cell.paragraphs or [Paragraph([])])
+        frame = _cell_frame(cell, margins)
+        height = frame + sum(_paragraph_height(block, width, base, body - frame)
+                             for block in cell.paragraphs or [Paragraph([])])
         for row in range(cell.row, cell.row + cell.rowspan):
             rows[row] = max(rows[row], height / cell.rowspan)
     return model.space_before + sum(rows)
@@ -226,17 +273,20 @@ class _Writer:
     """Sets the model's paragraphs into a python-hwpx document, making each character and
     paragraph shape once."""
 
-    def __init__(self, doc, base: Run, width: float):
+    def __init__(self, doc, base: Run, width: float, height: float):
         self.doc = doc
-        # The page's body width in points.
+        # The page's body in points.
         self.width = width
+        self.height = height
         self.run_shapes: dict[tuple, str] = {}
         self.paragraph_shapes: dict[tuple, str] = {}
-        # The binary item of each picture's bytes, None for bytes Hangul cannot show; the
-        # pictures written and those left out.
+        # The binary item of each picture's bytes, or the LeftOut saying why Hangul cannot show
+        # them; the item of each image's bytes as stored; the pictures written; and how many
+        # are left out for each reason.
         self.images: dict[bytes, Any] = {}
+        self.stored: dict[bytes, Any] = {}
         self.pictures = 0
-        self.left_out = 0
+        self.left_out: collections.Counter[str] = collections.Counter()
         # The body's face, colour and size, for a paragraph that has no runs of its own.
         self.base_run = base
         self.base = self.run_shape(base)
@@ -281,14 +331,14 @@ class _Writer:
         return self.paragraph_shapes[key]
 
     def add(self, block: Paragraph, tab_pr: str | None = None, heading: dict[str, str] | None = None,
-            fit: float | None = None):
-        """A new body paragraph holding ``block``, whose pictures fit ``fit`` points (by default
-        its own lines). Only a paragraph made with its run takes the line holding the section
-        settings when it is the first."""
+            fit: tuple[float, float] | None = None):
+        """A new body paragraph holding ``block``, whose pictures fit ``fit`` (width, height)
+        points, by default its own room on the page. Only a paragraph made with its run takes the
+        line holding the section settings when it is the first."""
         style = _style(block)
         paragraph = self.doc.add_paragraph("", style=style,
                                            para_pr_id_ref=self.paragraph_shape(block, style, tab_pr, heading))
-        self.fill(paragraph, block.runs, _picture_width(block, self.width) if fit is None else fit)
+        self.fill(paragraph, block.runs, _picture_room(block, self.width, self.height) if fit is None else fit)
         return paragraph
 
     def add_table(self, model: Table, body: float):
@@ -334,6 +384,7 @@ class _Writer:
         widths = _fitted_widths(widths, inner.left + inner.right + COLUMN_FLOOR_EXTRA)
         for column, width in enumerate(widths):
             table.set_column_width(column, width)
+        margins = (inner.left / 100, inner.right / 100, inner.top / 100, inner.bottom / 100)
         for cell in model.cells:
             if cell.rowspan > 1 or cell.colspan > 1:
                 table.merge_cells(cell.row, cell.column, cell.row + cell.rowspan - 1,
@@ -349,27 +400,28 @@ class _Writer:
             target = table.cell(cell.row, cell.column)
             target.vertical_alignment = CELL_VALIGNS[cell.valign]
             self.fill_cell(target, cell.paragraphs,
-                           (sum(widths[cell.column:cell.column + cell.colspan]) - inner.left - inner.right) / 100)
+                           (sum(widths[cell.column:cell.column + cell.colspan]) - inner.left - inner.right) / 100,
+                           body - _cell_frame(cell, margins))
             covered.update((row, column) for row in range(cell.row, cell.row + cell.rowspan)
                            for column in range(cell.column, cell.column + cell.colspan))
         for row in range(model.rows):
             for column in range(len(model.widths)):
                 if (row, column) not in covered:
-                    self.fill_cell(table.cell(row, column), [], (widths[column] - inner.left - inner.right) / 100)
+                    self.fill_cell(table.cell(row, column), [], (widths[column] - inner.left - inner.right) / 100,
+                                   body)
         # The head is the rows above the lowest line under a head row that no cell crosses.
         head = model.header_rows
         while head and any(cell.row < head < cell.row + cell.rowspan for cell in model.cells):
             head -= 1
         if head:
             table.set_header_rows(head)
-        margins = (inner.left / 100, inner.right / 100, inner.top / 100, inner.bottom / 100)
-        if table_height(model, [width / 100 for width in widths], margins, self.base_run) > body / 2:
+        if table_height(model, [width / 100 for width in widths], margins, self.base_run, body) > body / 2:
             table.treat_as_char = False
         return table
 
-    def fill_cell(self, cell, paragraphs: list[Paragraph], width: float) -> None:
-        """A cell's paragraphs, set as body paragraphs are in a column ``width`` points wide; a
-        cell without any holds an empty line in the body's shape."""
+    def fill_cell(self, cell, paragraphs: list[Paragraph], width: float, height: float) -> None:
+        """A cell's paragraphs, set as body paragraphs are in a column ``width`` points wide and
+        at most ``height`` high; a cell without any holds an empty line in the body's shape."""
         for index, block in enumerate(paragraphs or [Paragraph([])]):
             style = _style(block)
             shape = self.paragraph_shape(block, style)
@@ -379,7 +431,7 @@ class _Writer:
                 paragraph.para_pr_id_ref = shape
             else:
                 paragraph = cell.add_paragraph("", style=style, para_pr_id_ref=shape)
-            self.fill(paragraph, block.runs, _picture_width(block, width))
+            self.fill(paragraph, block.runs, _picture_room(block, width, height))
 
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
@@ -402,23 +454,26 @@ class _Writer:
             heading = {"type": "BULLET", "idRef": self.doc.styles.ensure_bullet(label), "level": str(item.level)}
         # The text, and a picture in it, starts after the head, where the page starts it.
         return self.add(dataclasses.replace(block, indent_left=block.indent_left + block.first_line, first_line=0),
-                        heading=heading, fit=_picture_width(block, self.width))
+                        heading=heading, fit=_picture_room(block, self.width, self.height))
 
     def image(self, data: bytes):
-        """The binary item showing ``data``, embedded once for the same bytes; None when Hangul
-        cannot show it."""
+        """The binary item showing ``data``, embedded once for the same bytes as stored, so an
+        image converted to the bytes of another shares its item; the LeftOut saying why when
+        Hangul cannot show it."""
         if data not in self.images:
             try:
-                shown = image_format(data)
-            except ValueError:
-                self.images[data] = None
+                shown, name = image_format(data)
+            except LeftOut as refused:
+                self.images[data] = refused
             else:
-                self.images[data] = self.doc.media.add_image(*shown)
+                if shown not in self.stored:
+                    self.stored[shown] = self.doc.media.add_image(shown, name)
+                self.images[data] = self.stored[shown]
         return self.images[data]
 
-    def fill(self, paragraph, runs: list[Run], width: float) -> None:
-        """Write ``runs`` into a paragraph python-hwpx made, its pictures no wider than ``width``
-        points. It starts every paragraph it makes (in the body, a cell, a header or a footer)
+    def fill(self, paragraph, runs: list[Run], fit: tuple[float, float]) -> None:
+        """Write ``runs`` into a paragraph python-hwpx made, its pictures fitted to ``fit``
+        (width, height) points. It starts every paragraph it makes (in the body, a cell, a header or a footer)
         with an empty run in 바탕글's shape: that run goes once a run is written, and in a
         paragraph left without one it takes the body's shape, so an empty line is as tall as the
         text around it."""
@@ -427,8 +482,9 @@ class _Writer:
         # picture Hangul cannot show is left out, and the report counts it.
         kept = []
         for run in runs:
-            if run.picture is not None and self.image(run.picture.data) is None:
-                self.left_out += 1
+            shown = None if run.picture is None else self.image(run.picture.data)
+            if isinstance(shown, LeftOut):
+                self.left_out[shown.reason] += 1
             elif clean(run.text) or run.picture is not None:
                 kept.append(run)
         runs = kept
@@ -436,10 +492,10 @@ class _Writer:
             # A link to a place in the page, or one with no address, has no file for Hangul to
             # open; its runs stay plain.
             if link and not link.startswith("#"):
-                self.add_link(paragraph, link, list(group), width)
+                self.add_link(paragraph, link, list(group), fit)
             else:
                 for run in group:
-                    self.add_run(paragraph, run, width)
+                    self.add_run(paragraph, run, fit)
         if runs:
             for run in empty:
                 run.remove()
@@ -449,11 +505,11 @@ class _Writer:
         else:
             paragraph.add_run("", char_pr_id_ref=self.base)
 
-    def add_run(self, paragraph, run: Run, width: float):
+    def add_run(self, paragraph, run: Run, fit: tuple[float, float]):
         """The hp:run element written at the end of ``paragraph`` for ``run``: its text, or its
-        picture set in the line as a character, no wider than ``width`` points."""
+        picture set in the line as a character, fitted to ``fit`` (width, height) points."""
         if run.picture is not None:
-            picture_width, picture_height = picture_size(run.picture, width)
+            picture_width, picture_height = picture_size(run.picture, fit)
             picture = paragraph.add_picture(self.image(run.picture.data), width=picture_width, height=picture_height,
                                             treat_as_char=True, char_pr_id_ref=self.run_shape(run))
             self.pictures += 1
@@ -461,7 +517,7 @@ class _Writer:
         # python-hwpx writes "\n" and "\t" as hp:lineBreak and hp:tab.
         return paragraph.add_run(clean(run.text), char_pr_id_ref=self.run_shape(run)).element
 
-    def add_link(self, paragraph, url: str, runs: list[Run], width: float) -> None:
+    def add_link(self, paragraph, url: str, runs: list[Run], fit: tuple[float, float]) -> None:
         """One hyperlink field around ``runs``. python-hwpx writes a link's own text straight
         into its hp:t, where a line break or a tab would be lost, so the field is made empty, the
         runs are written as any other and moved in before its end, and its empty text run goes."""
@@ -471,7 +527,7 @@ class _Writer:
         if end.element.find(f"{{{HP}}}ctrl/{{{HP}}}fieldEnd") is None:
             raise RuntimeError("python-hwpx no longer ends a hyperlink with a run holding its hp:fieldEnd")
         for run in runs:
-            end.element.addprevious(self.add_run(paragraph, run, width))
+            end.element.addprevious(self.add_run(paragraph, run, fit))
         text.remove()
 
 
@@ -516,8 +572,8 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             numberings[index] = doc.styles.add_numbering(levels)
 
         # The page's body in points, which the page's margins bound.
-        writer = _Writer(doc, base_run(blocks), (page.width - page.left - page.right) * 72 / 25.4)
         body = (page.height - page.top - page.bottom) * 72 / 25.4
+        writer = _Writer(doc, base_run(blocks), (page.width - page.left - page.right) * 72 / 25.4, body)
         paragraphs = 0
         tables = []
         started = False
@@ -583,6 +639,6 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     result = {"path": str(out_path), "paragraphs": paragraphs, "lists": lists, "tables": len(tables),
               "pictures": writer.pictures}
     if writer.left_out:
-        result["notes"] = [f"{writer.left_out} {'picture was' if writer.left_out == 1 else 'pictures were'} "
-                           f"left out: not an image Hangul can show"]
+        result["notes"] = [f"{count} {'picture was' if count == 1 else 'pictures were'} left out: {reason}"
+                           for reason, count in writer.left_out.items()]
     return result

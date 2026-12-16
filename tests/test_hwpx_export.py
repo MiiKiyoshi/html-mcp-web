@@ -963,3 +963,99 @@ def test_a_picture_hangul_cannot_show_is_left_out_with_a_note(tmp_path):
     assert pictures(w.section) == pictures(shown) and len(bin_data(w)) == 1
     assert w.report["pictures"] == 1
     assert w.report["notes"] == ["3 pictures were left out: not an image Hangul can show"]
+
+
+EPS = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 30 15\n{} loop\n"
+
+
+def test_only_images_a_browser_draws_are_read(tmp_path, monkeypatch):
+    """An EPS would be drawn by Ghostscript, which a page can make run forever."""
+    from PIL import EpsImagePlugin
+
+    runs = []
+
+    def ghostscript(*args, **kwargs):
+        runs.append(args)
+        raise OSError("Ghostscript ran")
+
+    monkeypatch.setattr(EpsImagePlugin, "Ghostscript", ghostscript)
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("a"), Run(picture=Picture(EPS, 30, 15))])]))
+    assert runs == []
+    assert w.report["notes"] == ["1 picture was left out: not an image Hangul can show"]
+
+
+def png_header(width: int, height: int) -> bytes:
+    """A PNG's signature, its header for an image of ``width`` × ``height`` and an empty data
+    chunk, where Pillow stops reading when it opens it: no pixels."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(
+        b"IDAT", b"")
+
+
+# Over the export's 40 million pixels; over Pillow's warning limit; over its error limit.
+GIANTS = [png_header(7000, 7000), png_header(10000, 10000), png_header(20000, 20000)]
+
+
+@pytest.mark.parametrize("data", GIANTS, ids=["over-40-million", "over-pillow-warning", "over-pillow-error"])
+def test_a_picture_too_large_is_refused_as_too_large(data):
+    import warnings
+
+    with pytest.raises(ValueError, match="larger than 40 million pixels"):
+        image_format(data)
+    # A warning made an error still says the picture is too large.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="larger than 40 million pixels"):
+            image_format(data)
+
+
+def test_pictures_too_large_are_left_out_with_their_own_note(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run(picture=Picture(data, 30, 15)) for data in GIANTS] + [Run(picture=Picture(b"x", 30, 15))])]))
+    assert pictures(w.section) == []
+    assert w.report["notes"] == ["3 pictures were left out: larger than 40 million pixels",
+                                 "1 picture was left out: not an image Hangul can show"]
+
+
+def test_a_converted_picture_shares_the_bytes_it_became(tmp_path):
+    webp = image("WEBP")
+    png, _ = image_format(webp)
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(png, 30, 15))]),
+                                                Paragraph([Run(picture=Picture(webp, 30, 15))])]))
+    assert len(bin_data(w)) == 1
+    assert len({item_ref(pic) for pic in pictures(w.section)}) == 1
+
+
+def test_a_converted_picture_turns_as_its_exif_says(tmp_path):
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    Image.new("RGB", (30, 15), 200).save(buffer, format="WEBP", exif=exif.tobytes())
+    png, name = image_format(buffer.getvalue())
+    with Image.open(io.BytesIO(png)) as picture:
+        assert (name, picture.size) == ("png", (15, 30))
+
+
+BODY_HEIGHT = (297 - 2 * 25.4) * 72 / 25.4
+
+
+def test_a_picture_taller_than_the_page_is_scaled_to_its_body(tmp_path):
+    def fitted(room: float) -> tuple[int, int]:
+        return round(30000 * math.floor(room * 100) / 300000), math.floor(room * 100)
+
+    tall = Run(picture=Picture(image("PNG"), 300, 3000))
+    table = Table(widths=[400], rows=1, cell_margins=(4, 9, 4, 9), cells=[
+        Cell(0, 0, [Paragraph([tall])], borders={"top": Border(1, "000000"), "bottom": Border(1, "000000")})])
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([tall]), Paragraph([tall], space_before=12), table]))
+    # The line takes a fifth of its characters' size (11 pt) more than the picture.
+    assert [size(pic) for pic in pictures(w.section)] == [
+        fitted(BODY_HEIGHT - 2.2), fitted(BODY_HEIGHT - 12 - 2.2), fitted(BODY_HEIGHT - 8 - 2 - 2.2)]
+    (tbl,) = tables(w)
+    assert not inline(tbl)
