@@ -101,6 +101,23 @@ def normalized_table(table: Table) -> Table:
                                header_rows=kept(rows, 0, table.header_rows))
 
 
+def _fitted_widths(widths: list[int], floor: int) -> list[int]:
+    """``widths`` (HWPUNIT) with every column at least ``floor``: what a narrow column gains, the
+    widest columns give, never below ``floor``, so the total stays when it can hold them all."""
+    total = max(sum(widths), floor * len(widths))
+    widths = [max(width, floor) for width in widths]
+    excess = sum(widths) - total
+    while excess > 0:
+        top = max(widths)
+        widest = [index for index, width in enumerate(widths) if width == top]
+        below = max([width for width in widths if width < top] + [floor])
+        cut = min(excess, (top - below) * len(widest))
+        for order, index in enumerate(widest):
+            widths[index] -= cut // len(widest) + (order < cut % len(widest))
+        excess -= cut
+    return widths
+
+
 def page_margins(page: PageSetup) -> dict[str, int]:
     """The page's margins in HWPUNIT. Hangul starts the body at top + header (python-hwpx
     layout/pages.py:_page), so the page's top margin is cut at the header's distance from the
@@ -199,8 +216,19 @@ class _Writer:
                                    treat_as_char=True, page_split="CELL", border_fill_id_ref=none,
                                    para_pr_id_ref=self.paragraph_shapes[key], char_pr_id_ref=self.base,
                                    in_margins=margins)
-        for column, width in enumerate(model.widths):
-            table.set_column_width(column, _pt(width))
+        # Hangul draws a column no narrower than its cells' side margins and 283. A narrower one
+        # is widened from the widest; when all of them cannot be, the side margins come down.
+        from hwpx.oxml.table_sizes import COLUMN_FLOOR_EXTRA
+
+        widths = [_pt(width) for width in model.widths]
+        inner = table.in_margins
+        sides = inner.left + inner.right
+        if sides and (sides + COLUMN_FLOOR_EXTRA) * len(widths) > sum(widths):
+            room = max(sum(widths) // len(widths) - COLUMN_FLOOR_EXTRA, 0)
+            table.set_in_margins(left=inner.left * room // sides, right=inner.right * room // sides)
+            inner = table.in_margins
+        for column, width in enumerate(_fitted_widths(widths, inner.left + inner.right + COLUMN_FLOOR_EXTRA)):
+            table.set_column_width(column, width)
         for cell in model.cells:
             if cell.rowspan > 1 or cell.colspan > 1:
                 table.merge_cells(cell.row, cell.column, cell.row + cell.rowspan - 1,

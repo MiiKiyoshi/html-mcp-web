@@ -718,3 +718,30 @@ def test_lists_in_a_cell_are_paragraphs_with_their_markers(tmp_path):
     paragraphs = tbl.findall(f".//{{{HP}}}subList/{{{HP}}}p")
     assert [w.text(p) for p in paragraphs] == ["1. a", "2. b"]
     assert {heading.get("type") for p in paragraphs for heading in w.para_pr(p).iter(f"{{{HH}}}heading")} == {"NONE"}
+
+
+def test_a_column_narrower_than_hangul_draws_is_widened_from_the_widest(tmp_path):
+    """Hangul draws a column no narrower than its cells' side margins and 283; a narrower one is
+    widened to that, taken from the widest columns, so the table keeps its width."""
+    def widths(table: Table) -> tuple:
+        (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+        cells = grid(tbl)
+        in_margin = tbl.find(f"{{{HP}}}inMargin")
+        return (int(tbl.find(f"{{{HP}}}sz").get("width")),
+                [int(cells[0, c].find(f"{{{HP}}}cellSz").get("width")) for c in range(len(table.widths))],
+                {side: int(in_margin.get(side)) for side in ("left", "right", "top", "bottom")})
+
+    def row(*w: float, padding=(4, 9, 4, 9)) -> Table:
+        return Table(widths=list(w), rows=1, cells=[Cell(0, c, [P(str(c))]) for c in range(len(w))],
+                     cell_margins=padding)
+
+    padding = {"left": 900, "right": 900, "top": 400, "bottom": 400}
+    assert widths(row(200, 15)) == (21500, [21500 - 2083, 2083], padding)
+    total, (a, b, narrow), kept = widths(row(100, 100, 5))
+    assert (total, sorted((a, b)), narrow, kept) == (20500, [9208, 9209], 2083, padding)
+    # Two columns of 10 pt cannot both hold 9 pt of padding each side: the padding goes down
+    # until they fit, and the widths stay.
+    total, columns, lowered = widths(row(10, 10))
+    assert (total, columns) == (2000, [1000, 1000])
+    assert (lowered["top"], lowered["bottom"]) == (400, 400)
+    assert 0 < lowered["left"] == lowered["right"] and lowered["left"] + lowered["right"] + 283 <= 1000
