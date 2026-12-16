@@ -15,7 +15,7 @@ from lxml import etree  # noqa: E402
 from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document)
 from html_mcp_web.hwpx_export import (  # noqa: E402
-    COLUMN_FLOOR_EXTRA, FACES, NUMBER_FORMATS, border_mm, image_format, normalized_table, page_margins, write_hwpx)
+    COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
 from tests.documents import (  # noqa: E402
     DOCUMENT_BODY, _save_png, build_document, call, read_built, serve_project)
 from tests.html_chrome import needs_browser  # noqa: E402
@@ -1490,8 +1490,10 @@ def test_the_example_document_exports_to_hwpx(tmp_path):
     w = written(tmp_path, model)
 
     headings = [block for block in model.blocks if isinstance(block, Paragraph) and block.heading]
+    assert headings
     outlined = [p for p in w.body() if w.style_name(p).startswith("개요")]
-    assert [own_text(p) for p in outlined] == ["".join(run.text for run in block.runs) for block in headings]
+    assert [(w.style_name(p), own_text(p)) for p in outlined] == [
+        (f"개요 {block.heading}", "".join(run.text for run in block.runs)) for block in headings]
 
     (tbl,) = tables(w)
     spans = {span(tc) for tc in grid(tbl).values()}
@@ -1502,8 +1504,7 @@ def test_the_example_document_exports_to_hwpx(tmp_path):
     assert [w.heading(p)[2] for p in listed] == [str(item.level) for item in items]
     assert len({w.heading(p)[1] for p in listed}) == 2
     (nested,) = {w.heading(p)[1] for p in listed if w.heading(p)[2] == "1"}
-    (fmt,) = {item.format for item in items if item.level == 1}
-    assert w.head(nested, 2).get("numFormat") == NUMBER_FORMATS[fmt]
+    assert w.head(nested, 2).get("numFormat") == "LATIN_SMALL"
 
     assert len([p for p in w.body() if p.get("pageBreak") == "1"]) == 1
     assert "PAGE" in [page_number(run) for run in story(w, "footer").iter(f"{{{HP}}}run")]
@@ -1566,8 +1567,9 @@ def test_a_korean_document_exports_to_hwpx(tmp_path):
 
 @needs_browser
 def test_a_long_table_and_a_long_list_survive_the_pour_in_hangul(tmp_path):
-    """The page pours both across pages; read back whole, the list is one numbering and the
-    table one table that flows in Hangul and repeats its head row on each page."""
+    """The page pours the list across two pages (42 items, then 18 in an ol with start="43"),
+    and the table, taller than a page, stands alone on its own page; read back, the list is one
+    numbering and the table one table that flows in Hangul and repeats its head row."""
     items = "".join(f"<li>Item {index} of the list.</li>" for index in range(60))
     rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(1, 80))
     head = "<thead><tr><th>#</th><th>Row</th></tr></thead>"
