@@ -162,7 +162,7 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
                 'const box = n.getBoundingClientRect();'
                 'return {open: document.querySelector("#more-btn").getAttribute("aria-expanded"),'
                 ' menu: !document.querySelector("#more-menu").hidden, text: n.textContent,'
-                ' shown: n.getClientRects().length > 0, fits: n.scrollWidth <= n.clientWidth,'
+                ' shown: box.height > 0, fits: n.scrollWidth <= n.clientWidth,'
                 ' inside: box.left >= 0 && box.right <= innerWidth,'
                 ' idle: !document.querySelector("#download-hwpx-btn").disabled}')
 
@@ -178,6 +178,16 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
                 browser.execute_script('document.querySelector("#more-btn").click()')
             browser.execute_script('document.querySelector("#download-hwpx-btn").click()')
 
+        # With the menu open and before any export, the status region is in the accessibility
+        # tree, empty, with no height.
+        browser.execute_script('document.querySelector("#more-btn").click()')
+        empty = browser.execute_script(
+            'const n = document.querySelector("#export-notes"); const box = n.getBoundingClientRect();'
+            'return {display: getComputedStyle(n).display, height: box.height, rects: n.getClientRects().length}')
+        assert empty["display"] != "none" and empty["height"] == 0 and empty["rects"] > 0, empty
+        nodes = browser.driver.execute_cdp_cmd("Accessibility.getFullAXTree", {})["nodes"]
+        assert [node for node in nodes if node.get("role", {}).get("value") == "status"
+                and not node.get("ignored")], nodes
         for width in (1400, 360):
             browser.set_window_rect(width=width, height=900)
             export("memo")
@@ -185,6 +195,8 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
                               timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
             assert seen["text"] == note and seen["shown"] and seen["fits"] and seen["inside"], seen
             assert seen["open"] == "true" and seen["menu"], seen
+            wait_until(lambda: state()["idle"])
+            assert browser.execute_script("return document.activeElement.id") == "download-hwpx-btn"
             # The export that leaves nothing out is finished once its button is idle again.
             export("plain")
             wait_until(lambda: state()["idle"] and not state()["text"])

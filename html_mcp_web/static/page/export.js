@@ -60,6 +60,8 @@ export function attachExport({ base }) {
     } finally {
       button.disabled = false;
       button.classList.remove("busy");
+      // The menu stays open, so the button that was busy takes the focus it lost.
+      button.focus();
     }
   }
 

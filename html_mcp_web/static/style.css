@@ -120,7 +120,10 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 }
 .more-menu[hidden] { display: none; }
 .export-notes { box-sizing: border-box; max-width: min(20rem, calc(100vw - 1rem)); margin: 0; padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); font-size: var(--text-fine); color: var(--fg-dim); white-space: normal; overflow-wrap: anywhere; }
-.export-notes:empty, .more-menu[hidden] ~ .export-notes { display: none; }
+/* Empty, it stays in the page with no height, so the screen reader holds the region before
+   its text comes; with the menu closed it is gone. */
+.export-notes:empty { height: 0; margin-top: -4px; padding: 0; border: 0; box-shadow: none; overflow: hidden; }
+.more-menu[hidden] ~ .export-notes { display: none; }
 .export-notes span { display: block; }
 .topbar-actions .more-menu button { border: 0; border-radius: 3px; background: transparent; text-align: left; padding: .35rem .6rem; }
 .topbar-actions .more-menu button:hover { background: var(--accent-soft); }
