@@ -33,7 +33,7 @@ export function attachExport({ base }) {
     const label = button.dataset.label;
     const title = button.dataset.title ??= button.title;
     const notice = $("#export-notes");
-    notice.hidden = true;
+    notice.replaceChildren();
     button.disabled = true;
     button.classList.add("busy");
     button.textContent = `${label}…`;
@@ -43,14 +43,14 @@ export function attachExport({ base }) {
       const blob = await response.blob();
       const name = downloadName(response.headers.get("Content-Disposition") || "", format);
       const url = URL.createObjectURL(blob);
-      const link = h("a", { href: url, download: name });
+      // Its click is not the reviewer's: the menu stays open to show the notes.
+      const link = h("a", { href: url, download: name, onclick: (event) => event.stopPropagation() });
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       const notes = exportNotes(response.headers.get("X-Export-Notes"));
       notice.replaceChildren(...notes.map((note) => h("span", {}, note)));
-      notice.hidden = !notes.length;
       button.textContent = label;
     } catch (error) {
       // A 404 on an export means the review server predates it: restart the MCP process.

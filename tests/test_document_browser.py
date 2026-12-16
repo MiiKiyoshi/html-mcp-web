@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 from html_mcp_web.config import load_config
@@ -121,8 +122,9 @@ def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
 
 @needs_browser
 def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
-    """After Export HWPX the menu shows what the export left out, and a later export that
-    leaves nothing out clears it."""
+    """After Export HWPX the menu stays open and shows what the export left out, in its box at
+    a wide and at a narrow window, and a later export that leaves nothing out clears it."""
+    hwpx = pytest.importorskip("hwpx")  # noqa: F841
     from tests.documents import build_document
     from tests.html_chrome import READY_SEEN, launch
 
@@ -144,18 +146,25 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
     }, sort_keys=False), encoding="utf-8")
     shared = SharedProjectServer(load_config(config_path))
     browser = None
+    note = "1 picture was left out: not an image Hangul can show"
     try:
         shared.ensure()
         browser = launch()
-        browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
+        browser.set_window_rect(width=1400, height=900)
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#artifact-status")?.textContent === "ready"'),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
-        def notice():
+        def state():
             return browser.execute_script(
-                'const n = document.querySelector("#export-notes"); return n.hidden ? null : n.textContent')
+                'const n = document.querySelector("#export-notes");'
+                'const box = n.getBoundingClientRect();'
+                'return {open: document.querySelector("#more-btn").getAttribute("aria-expanded"),'
+                ' menu: !document.querySelector("#more-menu").hidden, text: n.textContent,'
+                ' shown: n.getClientRects().length > 0, fits: n.scrollWidth <= n.clientWidth,'
+                ' inside: box.left >= 0 && box.right <= innerWidth,'
+                ' idle: !document.querySelector("#download-hwpx-btn").disabled}')
 
         def export(name):
             browser.execute_script(
@@ -165,14 +174,30 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
                 'const tab = document.querySelector(".artifact-tab.active");'
                 'return tab?.textContent === arguments[0] && !document.querySelector("#download-hwpx-btn").hidden',
                 [name]))
-            browser.execute_script('document.querySelector("#more-btn").click()')
+            if not state()["menu"]:
+                browser.execute_script('document.querySelector("#more-btn").click()')
             browser.execute_script('document.querySelector("#download-hwpx-btn").click()')
 
-        export("memo")
-        assert wait_until(notice, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN) == (
-            "1 picture was left out: not an image Hangul can show")
-        export("plain")
-        wait_until(lambda: notice() is None)
+        for width in (1400, 360):
+            browser.set_window_rect(width=width, height=900)
+            export("memo")
+            seen = wait_until(lambda: state() if state()["text"] else None,
+                              timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+            assert seen["text"] == note and seen["shown"] and seen["fits"] and seen["inside"], seen
+            assert seen["open"] == "true" and seen["menu"], seen
+            # The export that leaves nothing out is finished once its button is idle again.
+            export("plain")
+            wait_until(lambda: state()["idle"] and not state()["text"])
+            assert not state()["shown"]
+        # A click outside the menu still closes it.
+        browser.execute_script('document.body.click()')
+        assert state()["open"] == "false" and not state()["menu"]
+        # A header with a Hangul note is read whole, and a malformed one is ignored.
+        notes = browser.execute_script(
+            'const { exportNotes } = await import("/static/page/export.js");'
+            'return [exportNotes(encodeURIComponent(JSON.stringify(["그림 1개를 뺐습니다"]))),'
+            ' exportNotes("%E0%A4%A"), exportNotes("not json"), exportNotes("[1]"), exportNotes(null)]')
+        assert notes == [["그림 1개를 뺐습니다"], [], [], ["1"], []]
     finally:
         if browser is not None:
             browser.quit()

@@ -1,6 +1,7 @@
 // The ⋯ menu of the top bar, and Settings, which the bar and the menu both open. A choice in the
-// menu closes it, but for an export, which shows its progress there. attachMenu({ openSettings })
-// wires them.
+// menu closes it, but for an export, which shows its progress and what it left out there, and
+// the click of the link that saves its file does not close it. A click outside the menu closes it.
+// attachMenu({ openSettings }) wires them.
 
 import { $ } from "../shared/dom.js";
 

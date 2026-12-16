@@ -98,11 +98,17 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .arrange-hint { margin: 0 0 .4rem; color: var(--fg-dim); font-size: var(--text-fine); }
 #arrange-reset-btn { align-self: flex-start; font-size: var(--text-fine); }
 .more { position: relative; display: inline-flex; }
-.more-menu {
+.more-panel {
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
   z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+.more-menu {
   display: flex;
   flex-direction: column;
   min-width: 15rem;
@@ -113,9 +119,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
   box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
 }
 .more-menu[hidden] { display: none; }
-.more-menu .export-notes { max-width: 20rem; margin: .1rem .6rem .35rem; font-size: var(--text-fine); color: var(--fg-dim); }
-.more-menu .export-notes[hidden] { display: none; }
-.more-menu .export-notes span { display: block; }
+.export-notes { box-sizing: border-box; max-width: min(20rem, calc(100vw - 1rem)); margin: 0; padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); font-size: var(--text-fine); color: var(--fg-dim); white-space: normal; overflow-wrap: anywhere; }
+.export-notes:empty, .more-menu[hidden] ~ .export-notes { display: none; }
+.export-notes span { display: block; }
 .topbar-actions .more-menu button { border: 0; border-radius: 3px; background: transparent; text-align: left; padding: .35rem .6rem; }
 .topbar-actions .more-menu button:hover { background: var(--accent-soft); }
 .topbar-actions button { padding: .1rem .55rem; border-radius: 3px; font-size: var(--text-fine); }
