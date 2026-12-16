@@ -10,8 +10,9 @@ hwpx = pytest.importorskip("hwpx")
 
 from lxml import etree  # noqa: E402
 
-from html_mcp_web.document.model import DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run  # noqa: E402
-from html_mcp_web.hwpx_export import FACES, page_margins, write_hwpx  # noqa: E402
+from html_mcp_web.document.model import (  # noqa: E402
+    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run, Table)
+from html_mcp_web.hwpx_export import FACES, border_mm, normalized_table, page_margins, write_hwpx  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -518,3 +519,202 @@ def test_every_paragraph_shape_is_used(tmp_path):
     used = {element.get("paraPrIDRef") for root in (w.header, w.section)
             for element in root.iter() if element.get("paraPrIDRef") is not None}
     assert {para_pr.get("id") for para_pr in w.header.iter(f"{{{HH}}}paraPr")} <= used
+
+
+def tables(w: Written) -> list:
+    return list(w.section.iter(f"{{{HP}}}tbl"))
+
+
+def grid(tbl) -> dict[tuple[int, int], etree._Element]:
+    """The hp:tc of a table by the row and column it starts at."""
+    def at(tc):
+        address = tc.find(f"{{{HP}}}cellAddr")
+        return int(address.get("rowAddr")), int(address.get("colAddr"))
+    return {at(tc): tc for tc in tbl.iter(f"{{{HP}}}tc")}
+
+
+def holder(tbl):
+    """The hp:p whose run holds a table."""
+    return tbl.getparent().getparent()
+
+
+def border_fill(w: Written, element):
+    return w.header.find(f".//{{{HH}}}borderFill[@id='{element.get('borderFillIDRef')}']")
+
+
+def sides(w: Written, element) -> dict[str, tuple[str, str, str]]:
+    fill = border_fill(w, element)
+    return {side: (line.get("type"), line.get("width"), line.get("color"))
+            for side in ("top", "right", "bottom", "left") for line in [fill.find(f"{{{HH}}}{side}Border")]}
+
+
+def span(tc) -> tuple[str, str]:
+    cell_span = tc.find(f"{{{HP}}}cellSpan")
+    return cell_span.get("rowSpan"), cell_span.get("colSpan")
+
+
+def valign(tc) -> str:
+    return tc.find(f"{{{HP}}}subList").get("vertAlign")
+
+
+def table_of(rows: int, **table) -> Table:
+    return Table(widths=[144, 144], rows=rows, cells=[Cell(r, c, [P(f"{r}.{c}")]) for r in range(rows)
+                                                      for c in range(2)], **table)
+
+
+def test_tables_keep_merges_widths_borders_and_head(tmp_path):
+    table = Table(widths=[72, 144, 144], rows=3, header_rows=2, cells=[
+        Cell(0, 0, [P("corner")], rowspan=2, fill="EEEEEE", valign="middle"),
+        Cell(0, 1, [P("head")], colspan=2),
+        Cell(1, 1, [P("b")]), Cell(1, 2, [P("c")]),
+        Cell(2, 0, [P("d")]), Cell(2, 1, [P("e")]), Cell(2, 2, [P("f")], valign="bottom")])
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    assert (tbl.get("rowCnt"), tbl.get("colCnt"), tbl.get("repeatHeader")) == ("3", "3", "1")
+    cells = grid(tbl)
+    assert {at: tc.find(f"{{{HP}}}cellSz").get("width") for at, tc in cells.items()} == {
+        (0, 0): "7200", (0, 1): "28800", (1, 1): "14400", (1, 2): "14400",
+        (2, 0): "7200", (2, 1): "14400", (2, 2): "14400"}
+    assert (span(cells[0, 0]), span(cells[0, 1])) == (("2", "1"), ("1", "2"))
+    assert {at: tc.get("header") for at, tc in cells.items()} == {
+        (0, 0): "1", (0, 1): "1", (1, 1): "1", (1, 2): "1", (2, 0): "0", (2, 1): "0", (2, 2): "0"}
+    assert (valign(cells[0, 0]), valign(cells[2, 2]), valign(cells[1, 1])) == ("CENTER", "BOTTOM", "TOP")
+    assert {at: w.text(tc) for at, tc in cells.items()} == {
+        (0, 0): "corner", (0, 1): "head", (1, 1): "b", (1, 2): "c", (2, 0): "d", (2, 1): "e", (2, 2): "f"}
+    brush = border_fill(w, cells[0, 0]).find(f"{{{HC}}}fillBrush/{{{HC}}}winBrush")
+    assert brush.get("faceColor") == "#EEEEEE"
+    assert border_fill(w, cells[1, 1]).find(f"{{{HC}}}fillBrush") is None
+
+
+def test_cell_borders_take_hangul_widths(tmp_path):
+    assert (border_mm(1.0), border_mm(0.5), border_mm(0.75), border_mm(0), border_mm(100)) == (
+        0.4, 0.2, 0.25, 0.1, 5.0)
+    drawn = Cell(0, 0, [P("a")], borders={"top": Border(1.0, "000000"), "right": Border(0.5, "112233"),
+                                          "bottom": Border(0.75, "000000"), "left": None})
+    table = Table(widths=[72, 72], rows=2, cells=[drawn, Cell(0, 1, [P("b")]), Cell(1, 0, [])])
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    cells = grid(tbl)
+    assert sides(w, cells[0, 0]) == {"top": ("SOLID", "0.4 mm", "#000000"), "right": ("SOLID", "0.2 mm", "#112233"),
+                                     "bottom": ("SOLID", "0.25 mm", "#000000"),
+                                     "left": ("NONE", "0.1 mm", "#BFBFBF")}
+    # The table, and (1, 1), which no cell of the model covers, draw no line.
+    for element in (tbl, cells[1, 1]):
+        assert {kind for kind, _, _ in sides(w, element).values()} == {"NONE"}
+    # An empty cell and an uncovered one hold an empty line in the body's shapes.
+    before = w.body()[0]
+    text_run = run_of(w, before, "before")
+    for at in ((1, 0), (1, 1)):
+        (p,) = cells[at].findall(f"{{{HP}}}subList/{{{HP}}}p")
+        assert p.get("paraPrIDRef") == before.get("paraPrIDRef")
+        assert [run.get("charPrIDRef") for run in p.findall(f"{{{HP}}}run")] == [text_run.get("charPrIDRef")]
+
+
+def test_a_table_sits_in_its_line_as_the_page_places_it(tmp_path):
+    table = Table(widths=[72], rows=1, cells=[Cell(0, 0, [P("x")])], align="right", space_before=12,
+                  cell_margins=(2, 5, 2.5, 5.5))
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    assert tbl.find(f"{{{HP}}}pos").get("treatAsChar") == "1"
+    para_pr = w.para_pr(holder(tbl))
+    assert para_pr.find(f"{{{HH}}}align").get("horizontal") == "RIGHT"
+    assert w.margin(para_pr, "prev") == 1200
+    assert w.line_spacing(para_pr) == ("PERCENT", 100)
+    in_margin = tbl.find(f"{{{HP}}}inMargin")
+    assert {side: in_margin.get(side) for side in ("top", "right", "bottom", "left")} == {
+        "top": "200", "right": "500", "bottom": "250", "left": "550"}
+
+    model = DocumentModel(blocks=[P("before"), table_of(1), table_of(1)])
+    w = written(tmp_path, model)
+    before, first, second = w.body()
+    assert [len(list(p.iter(f"{{{HP}}}tbl"))) for p in (first, second)] == [1, 1]
+    assert write_hwpx(model, tmp_path / "count.hwpx")["tables"] == 2
+
+
+def test_a_table_taller_than_a_page_flows_and_repeats_its_head(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        P("before"), table_of(80, header_rows=1, align="center"), P("between"), table_of(3)]))
+    long, short = tables(w)
+    assert (long.get("pageBreak"), long.get("repeatHeader")) == ("CELL", "1")
+    position = long.find(f"{{{HP}}}pos")
+    assert (position.get("treatAsChar"), position.get("horzAlign")) == ("0", "CENTER")
+    assert long.get("rowCnt") == "80" and len(long.findall(f"{{{HP}}}tr")) == 80
+    assert w.text(long).endswith("79.079.1")
+    assert short.find(f"{{{HP}}}pos").get("treatAsChar") == "1"
+
+
+def test_a_row_no_cell_starts_in_is_dropped_before_merging(tmp_path):
+    table = Table(widths=[72, 72], rows=2, cells=[Cell(0, 0, [P("a")], rowspan=2), Cell(0, 1, [P("b")], rowspan=2)])
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    assert tbl.get("rowCnt") == "1"
+    cells = grid(tbl)
+    assert [span(cells[0, c]) for c in range(2)] == [("1", "1"), ("1", "1")]
+    assert [w.text(cells[0, c]) for c in range(2)] == ["a", "b"]
+
+    normalized = normalized_table(Table(widths=[50, 50, 50], rows=2, cells=[
+        Cell(0, 0, [], colspan=2), Cell(0, 2, []), Cell(1, 0, [], colspan=2), Cell(1, 2, [])]))
+    assert normalized.widths == [100, 50]
+    assert [(c.row, c.column, c.rowspan, c.colspan) for c in normalized.cells] == [
+        (0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1)]
+
+    # A head row dropped lowers the head with it: two head rows that are one become one.
+    head = Table(widths=[72, 72], rows=3, header_rows=2, cells=[
+        Cell(0, 0, [P("h")], rowspan=2), Cell(0, 1, [P("i")], rowspan=2), Cell(2, 0, [P("x")]), Cell(2, 1, [P("y")])])
+    assert (normalized_table(head).rows, normalized_table(head).header_rows) == (2, 1)
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), head]))
+    (tbl,) = tables(w)
+    assert (tbl.get("rowCnt"), tbl.get("repeatHeader")) == ("2", "1")
+    assert {at: tc.get("header") for at, tc in grid(tbl).items()} == {
+        (0, 0): "1", (0, 1): "1", (1, 0): "0", (1, 1): "0"}
+
+
+def test_a_head_row_a_cell_crosses_is_not_repeated(tmp_path):
+    def heads(header_rows: int):
+        table = Table(widths=[72, 72], rows=3, header_rows=header_rows, cells=[
+            Cell(0, 0, [P("tall")], rowspan=2), Cell(0, 1, [P("h")]), Cell(1, 1, [P("x")]),
+            Cell(2, 0, [P("y")]), Cell(2, 1, [P("z")])])
+        (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+        return tbl.get("repeatHeader"), sorted(at for at, tc in grid(tbl).items() if tc.get("header") == "1")
+
+    assert heads(1) == ("0", [])
+    assert heads(2) == ("1", [(0, 0), (0, 1), (1, 1)])
+
+
+@pytest.mark.parametrize("cells, message", [
+    ([Cell(0, 0, [], colspan=2), Cell(0, 1, [])], "two cells of a table both take row 0, column 1"),
+    ([Cell(0, 0, [], rowspan=2), Cell(1, 0, [])], "two cells of a table both take row 1, column 0"),
+    ([Cell(0, 0, []), Cell(0, 0, [])], "two cells of a table both take row 0, column 0"),
+    ([Cell(1, 0, [], rowspan=2)], "a cell reaches past the table's grid"),
+    ([Cell(0, 1, [], colspan=2)], "a cell reaches past the table's grid"),
+])
+def test_cells_that_overlap_are_refused(tmp_path, cells, message):
+    with pytest.raises(ValueError, match=message):
+        write_hwpx(DocumentModel(blocks=[Table(widths=[72, 72], rows=2, cells=cells)]), tmp_path / "out.hwpx")
+    assert not (tmp_path / "out.hwpx").exists()
+
+
+def test_a_document_opening_with_a_table_hides_the_empty_first_line(tmp_path):
+    def hidden(blocks) -> str:
+        w = written(tmp_path, DocumentModel(blocks=blocks))
+        return w.section.find(f".//{{{HP}}}visibility").get("hideFirstEmptyLine")
+
+    assert hidden([table_of(1), P("after")]) == "1"
+    assert hidden([P("first"), table_of(1)]) == "0"
+
+
+def test_a_page_break_before_a_table_moves_the_table(tmp_path):
+    for table in (table_of(1), table_of(80)):
+        w = written(tmp_path, DocumentModel(blocks=[P("one"), PageBreak(), table]))
+        (tbl,) = tables(w)
+        assert [p.get("pageBreak") for p in w.body()] == ["0", "1"]
+        assert holder(tbl).get("pageBreak") == "1"
+
+
+def test_lists_in_a_cell_are_paragraphs_with_their_markers(tmp_path):
+    table = Table(widths=[144], rows=1, cells=[Cell(0, 0, [P("1. a"), P("2. b")])])
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    paragraphs = tbl.findall(f".//{{{HP}}}subList/{{{HP}}}p")
+    assert [w.text(p) for p in paragraphs] == ["1. a", "2. b"]
+    assert {heading.get("type") for p in paragraphs for heading in w.para_pr(p).iter(f"{{{HH}}}heading")} == {"NONE"}

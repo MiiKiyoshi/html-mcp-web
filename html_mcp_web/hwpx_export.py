@@ -6,6 +6,9 @@ module sets it one block for one on python-hwpx's new document:
                           blanked, a caption "캡션", any other "바탕글"
   - ListItem           -> its paragraph, numbered by an hh:numbering for each definition
                           list_definitions groups the items into, or given an hh:bullet
+  - Table              -> a table with the page's column widths, merges, borders, fills and head
+                          rows, set in its line as a character, or flowing across pages when it is
+                          taller than one
   - PageBreak          -> the next block's paragraph starts a new page
   - a link             -> a Hangul hyperlink field around the link's runs
 Every run states its marks and its faces for all seven of Hangul's scripts, so a style of the
@@ -26,6 +29,10 @@ from .document.writing import base_run, bullet_label, check_hex, clean, level_so
 FACES = {"serif": ("Times New Roman", "함초롬바탕"), "sans": ("Arial", "함초롬돋움"),
          "mono": ("Consolas", "함초롬돋움")}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
+# The line widths in mm Hangul offers; python-hwpx refuses any other.
+BORDER_WIDTHS = (0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
+CELL_VALIGNS = {"top": "TOP", "middle": "CENTER", "bottom": "BOTTOM"}
+TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 # Hangul's number format by an ordered list's CSS list-style-type; any other numbers in digits.
 NUMBER_FORMATS = {"decimal": "DIGIT", "decimal-leading-zero": "DIGIT", "lower-alpha": "LATIN_SMALL",
@@ -46,9 +53,52 @@ def _pt(value: float) -> int:
     return round(value * 100)
 
 
+def _style(block: Paragraph) -> str:
+    """The Hangul style a paragraph takes."""
+    return f"개요 {block.heading}" if block.heading else "캡션" if block.caption else "바탕글"
+
+
 def _numbered(item: ListItem) -> bool:
     """Whether Hangul numbers ``item``: an ordered item the page draws a marker for."""
     return item.ordered and item.format != "none"
+
+
+def border_mm(points: float) -> float:
+    """The line width Hangul offers nearest to a border of ``points`` points, the thinner of two
+    as near."""
+    mm = points * 25.4 / 72
+    return min(BORDER_WIDTHS, key=lambda width: (abs(width - mm), width))
+
+
+def normalized_table(table: Table) -> Table:
+    """``table`` without the grid rows and columns in which no cell starts. python-hwpx removes
+    those when it merges, as Hangul does, so the grid is made to agree first: a removed column's
+    width goes to the column before it (to the first column kept, when it is a leading one), a span
+    crossing a removed row or column shrinks by one, and a removed head row lowers the head."""
+    covered = set()
+    for cell in table.cells:
+        if not (0 <= cell.row and cell.row + cell.rowspan <= table.rows
+                and 0 <= cell.column and cell.column + cell.colspan <= len(table.widths)):
+            raise ValueError("a cell reaches past the table's grid")
+        for row in range(cell.row, cell.row + cell.rowspan):
+            for column in range(cell.column, cell.column + cell.colspan):
+                if (row, column) in covered:
+                    raise ValueError(f"two cells of a table both take row {row}, column {column}")
+                covered.add((row, column))
+    rows = sorted({cell.row for cell in table.cells})
+    columns = sorted({cell.column for cell in table.cells})
+    widths = [0.0] * len(columns)
+    for column, width in enumerate(table.widths if columns else []):
+        widths[max(sum(kept <= column for kept in columns) - 1, 0)] += width
+
+    def kept(lines: list[int], start: int, count: int) -> int:
+        return sum(start <= line < start + count for line in lines)
+
+    cells = [dataclasses.replace(cell, row=rows.index(cell.row), column=columns.index(cell.column),
+                                 rowspan=kept(rows, cell.row, cell.rowspan),
+                                 colspan=kept(columns, cell.column, cell.colspan)) for cell in table.cells]
+    return dataclasses.replace(table, widths=widths, rows=len(rows), cells=cells,
+                               header_rows=kept(rows, 0, table.header_rows))
 
 
 def page_margins(page: PageSetup) -> dict[str, int]:
@@ -114,11 +164,85 @@ class _Writer:
     def add(self, block: Paragraph, tab_pr: str | None = None, heading: dict[str, str] | None = None):
         """A new body paragraph holding ``block``. Only a paragraph made with its run takes the
         line holding the section settings when it is the first."""
-        style = f"개요 {block.heading}" if block.heading else "캡션" if block.caption else "바탕글"
+        style = _style(block)
         paragraph = self.doc.add_paragraph("", style=style,
                                            para_pr_id_ref=self.paragraph_shape(block, style, tab_pr, heading))
         self.fill(paragraph, block.runs)
         return paragraph
+
+    def add_table(self, model: Table):
+        """A table in a paragraph of its own, set in its line as a character; None for a table
+        with no cells."""
+        from hwpx.objects import CellMargins, LineSpacing, LineSpacingType
+
+        if model.align not in TABLE_ALIGNS:
+            raise ValueError(f'a table aligned "{model.align}" has no Hangul alignment; the export '
+                             f'knows {", ".join(TABLE_ALIGNS)}')
+        model = normalized_table(model)
+        if not model.cells:
+            return None
+        # The line holding the table is as tall as the table and stands where the page puts it.
+        key = ("table", model.align, model.space_before)
+        if key not in self.paragraph_shapes:
+            self.paragraph_shapes[key] = self.doc.styles.ensure_paragraph_format(
+                base_para_pr_id_ref=self.doc.styles.resolve("바탕글").para_pr_id_ref,
+                alignment=TABLE_ALIGNS[model.align],
+                margins={"left": 0, "right": 0, "intent": 0, "prev": _pt(model.space_before), "next": 0},
+                line_spacing=LineSpacing(LineSpacingType.PERCENT, 100))
+        margins = None
+        if model.cell_margins is not None:
+            top, right, bottom, left = (_pt(value) for value in model.cell_margins)
+            margins = CellMargins(left=left, right=right, top=top, bottom=bottom)
+        # The table and every grid position the model leaves empty draw no line.
+        none = self.doc.styles.ensure_border_fill(sides=dict.fromkeys(("top", "right", "bottom", "left")))
+        table = self.doc.add_table(model.rows, len(model.widths), width=sum(_pt(w) for w in model.widths),
+                                   treat_as_char=True, page_split="CELL", border_fill_id_ref=none,
+                                   para_pr_id_ref=self.paragraph_shapes[key], char_pr_id_ref=self.base,
+                                   in_margins=margins)
+        for column, width in enumerate(model.widths):
+            table.set_column_width(column, _pt(width))
+        for cell in model.cells:
+            if cell.rowspan > 1 or cell.colspan > 1:
+                table.merge_cells(cell.row, cell.column, cell.row + cell.rowspan - 1,
+                                  cell.column + cell.colspan - 1)
+        covered = set()
+        for cell in model.cells:
+            sides = {side: None if border is None else {"type": "SOLID", "width_mm": border_mm(border.width),
+                                                        "color": "#" + check_hex(border.color, "a border's")}
+                     for side in ("top", "right", "bottom", "left") for border in [cell.borders.get(side)]}
+            fill = "#" + check_hex(cell.fill, "a cell's fill") if cell.fill else None
+            table.set_cell_border_fill(cell.row, cell.column,
+                                       self.doc.styles.ensure_border_fill(sides=sides, fill_color=fill))
+            target = table.cell(cell.row, cell.column)
+            target.vertical_alignment = CELL_VALIGNS[cell.valign]
+            self.fill_cell(target, cell.paragraphs)
+            covered.update((row, column) for row in range(cell.row, cell.row + cell.rowspan)
+                           for column in range(cell.column, cell.column + cell.colspan))
+        for row in range(model.rows):
+            for column in range(len(model.widths)):
+                if (row, column) not in covered:
+                    self.fill_cell(table.cell(row, column), [])
+        # The head is the rows above the lowest line under a head row that no cell crosses.
+        head = model.header_rows
+        while head and any(cell.row < head < cell.row + cell.rowspan for cell in model.cells):
+            head -= 1
+        if head:
+            table.set_header_rows(head)
+        return table
+
+    def fill_cell(self, cell, paragraphs: list[Paragraph]) -> None:
+        """A cell's paragraphs, set as body paragraphs are; a cell without any holds an empty
+        line in the body's shape."""
+        for index, block in enumerate(paragraphs or [Paragraph([])]):
+            style = _style(block)
+            shape = self.paragraph_shape(block, style)
+            if index == 0:
+                paragraph = cell.paragraphs[0]
+                paragraph.style_id_ref = self.doc.styles.resolve(style).id
+                paragraph.para_pr_id_ref = shape
+            else:
+                paragraph = cell.add_paragraph("", style=style, para_pr_id_ref=shape)
+            self.fill(paragraph, block.runs)
 
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
@@ -229,6 +353,7 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
 
         writer = _Writer(doc, base_run(blocks))
         paragraphs = 0
+        tables = []
         started = False
         pending = False
         for index, block in enumerate(blocks[:end]):
@@ -241,8 +366,17 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 pending = True
                 continue
             if isinstance(block, Table):
-                raise NotImplementedError("the hwpx export does not write tables yet")
-            if isinstance(block, ListItem):
+                table = writer.add_table(block)
+                if table is None:
+                    continue
+                if not started:
+                    # The table goes after the line holding the section settings, which Hangul
+                    # hides when it is empty. python-hwpx writes "true"; Hangul writes "1".
+                    doc.page.set_visibility(hide_first_empty_line=True)
+                    doc.sections[0].properties.element.find(f"{{{HP}}}visibility").set("hideFirstEmptyLine", "1")
+                tables.append((table, block))
+                paragraph = table.paragraph
+            elif isinstance(block, ListItem):
                 paragraph = writer.add_item(block, numberings.get(assigned[index]))
             else:
                 paragraph = writer.add(block)
@@ -254,6 +388,11 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # An empty body still has its one line in the body's shape.
         if not started:
             writer.add(Paragraph([]))
+        # A table taller than the page body flows across pages, split between cells; a flowing
+        # table takes its alignment from its own position, not its line's.
+        doc.tables.fix_page_overflow()
+        for table, block in tables:
+            table.alignment = TABLE_ALIGNS[block.align]
 
         issues = doc.validate().issues
         if issues:
@@ -274,4 +413,4 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
-    return {"path": str(out_path), "paragraphs": paragraphs, "lists": lists, "tables": 0, "pictures": 0}
+    return {"path": str(out_path), "paragraphs": paragraphs, "lists": lists, "tables": len(tables), "pictures": 0}
