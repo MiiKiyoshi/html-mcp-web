@@ -774,6 +774,7 @@ def test_a_failed_docx_write_leaves_no_file_beside_it_and_no_folder_it_made(tmp_
     assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == (
         [Path("export")] if existing else [])
 
+
 @needs_browser
 def test_a_list_numbered_by_callouts_hangs_its_lines_after_the_ring_in_word(tmp_path):
     """An item opening with a callout is numbered by it: Word gives it no label of its own,

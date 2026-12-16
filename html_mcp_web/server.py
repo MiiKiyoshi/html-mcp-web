@@ -966,15 +966,16 @@ class HtmlReviewServer:
         export/<alias>.<kind>. The body is a JSON object, and an empty body is {}. Either path
         is resolved, so a link cannot lead it out of the project, and it must not name a folder."""
         runtime = self.runtime(request)
-        body = await request.text()
+        body = await request.read()
         try:
-            data = json.loads(body) if body.strip() else {}
+            data = json.loads(body.decode("utf-8")) if body.strip() else {}
         except ValueError:
             data = None
         if not isinstance(data, dict):
             raise web.HTTPBadRequest(text="the body must be a JSON object")
         out = data.get("out", f"export/{alias_file_name(runtime.alias)}.{kind}")
-        if not isinstance(out, str):
+        # No file name holds a NUL, and the file system calls refuse one.
+        if not isinstance(out, str) or "\x00" in out:
             raise web.HTTPBadRequest(text="out must be a path, as a string")
         out = (self.project_dir / out).resolve()
         if not out.is_relative_to(self.project_dir):

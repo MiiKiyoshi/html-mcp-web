@@ -1449,8 +1449,10 @@ def test_an_export_route_refuses_a_bad_body_a_folder_or_a_path_outside_for_eithe
                (b"[]", "the body must be a JSON object"),
                (b'"export/memo"', "the body must be a JSON object"),
                (b"not json", "the body must be a JSON object"),
+               (b"\xff\xfe{", "the body must be a JSON object"),
                (b'{"out": null}', "out must be a path, as a string"),
-               (b'{"out": 3}', "out must be a path, as a string")]
+               (b'{"out": 3}', "out must be a path, as a string"),
+               (b'{"out": "a\\u0000b.docx"}', "out must be a path, as a string")]
     try:
         base = f"http://127.0.0.1:{port}/artifacts/memo/export"
         for kind in ("docx", "hwpx"):
