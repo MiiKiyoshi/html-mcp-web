@@ -17,11 +17,11 @@ out of order.
 """
 import io
 import itertools
-import re
 from pathlib import Path
 from typing import Any
 
 from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table, read_document
+from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
 
 # (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
 FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
@@ -31,17 +31,8 @@ NUMBER_FORMATS = {"decimal": "decimal", "decimal-leading-zero": "decimalZero", "
                   "lower-latin": "lowerLetter", "upper-alpha": "upperLetter", "upper-latin": "upperLetter",
                   "lower-roman": "lowerRoman", "upper-roman": "upperRoman", "hangul": "ganada",
                   "hangul-consonant": "chosung"}
-# A bullet's marker by CSS list-style-type; a quoted string type is its trimmed text.
-BULLETS = {"disc": "•", "circle": "◦", "square": "▪"}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
 TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
-
-# What XML 1.0 forbids, and a carriage return: lxml refuses the first, and a run's line
-# breaks come as "\n" alone.
-FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
-HEX = re.compile("[0-9A-Fa-f]{6}")
-# The circled digits 1 to 20, which the page reader writes for a callout.
-CIRCLED = re.compile("[\u2460-\u2473]")
 
 # The schema's order after an element placed by hand: it goes before the first of these.
 AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
@@ -58,10 +49,6 @@ AFTER_NUM = ("w:numIdMacAtCleanup",)
 AFTER_ABSTRACT_NUM = ("w:num",) + AFTER_NUM
 
 
-def _clean(text: str) -> str:
-    return FORBIDDEN.sub("", text)
-
-
 def _mm(value: float):
     from docx.shared import Twips
     return Twips(round(value / 25.4 * 1440))
@@ -70,12 +57,6 @@ def _mm(value: float):
 def _pt(value: float):
     from docx.shared import Twips
     return Twips(round(value * 20))
-
-
-def _hex(color: str, what: str) -> str:
-    if not HEX.fullmatch(color):
-        raise ValueError(f'{what} colour "{color}" is not six hex digits')
-    return color.upper()
 
 
 def _faces(face: str) -> tuple[str, str]:
@@ -108,7 +89,7 @@ def _set_marks(run, model: Run) -> None:
     font.bold = model.bold
     font.italic = model.italic
     font.underline = model.underline
-    font.color.rgb = RGBColor.from_string(_hex(model.color, "a run's"))
+    font.color.rgb = RGBColor.from_string(check_hex(model.color, "a run's"))
     font.size = Pt(_half_points(model.size) / 2)
     rPr = run._r.get_or_add_rPr()
     rPr.rFonts.set(qn("w:eastAsia"), east_asian_face)
@@ -122,15 +103,9 @@ def _mark(model: Run):
     ascii_face, east_asian_face = _faces(model.face)
     rPr = _element("w:rPr")
     rPr.append(_element("w:rFonts", ascii=ascii_face, hAnsi=ascii_face, eastAsia=east_asian_face))
-    rPr.append(_element("w:color", val=_hex(model.color, "a run's")))
+    rPr.append(_element("w:color", val=check_hex(model.color, "a run's")))
     rPr.append(_element("w:sz", val=str(_half_points(model.size))))
     return rPr
-
-
-def _text_run(runs: list[Run], base: Run) -> Run:
-    """The run whose marks a paragraph mark or a list label takes: the first, past a callout
-    opening the paragraph, which is in its ring's colour; ``base`` when there is none."""
-    return next((run for run in runs if not CIRCLED.fullmatch(run.text)), runs[0] if runs else base)
 
 
 def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
@@ -151,11 +126,11 @@ def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
         code.text = f" {model.field} "
         new_run()._r.append(code)
         new_run()._r.append(_element("w:fldChar", fldCharType="separate"))
-        new_run().text = _clean(model.text)
+        new_run().text = clean(model.text)
         new_run()._r.append(_element("w:fldChar", fldCharType="end"))
         return
     run = new_run()
-    run.text = _clean(model.text)
+    run.text = clean(model.text)
     if model.picture is not None:
         picture = model.picture
         run.add_picture(io.BytesIO(picture.data), width=Pt(picture.width), height=Pt(picture.height))
@@ -187,12 +162,12 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> Non
         form.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
         form.line_spacing = _pt(model.line_height)
     p = paragraph._p
-    p.pPr.insert_element_before(_mark(_text_run(model.runs, base)), *AFTER_PARAGRAPH_MARK)
+    p.pPr.insert_element_before(_mark(text_run(model.runs, base)), *AFTER_PARAGRAPH_MARK)
     for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
         container = p
         # A link to a place in the page has no file for Word to open; its runs stay plain.
         if link is not None and not link.startswith("#"):
-            r_id = paragraph.part.relate_to(_clean(link), RT.HYPERLINK, is_external=True)
+            r_id = paragraph.part.relate_to(clean(link), RT.HYPERLINK, is_external=True)
             container = _element("w:hyperlink")
             container.set(qn("r:id"), r_id)
             p.append(container)
@@ -206,7 +181,7 @@ def _border(side: str, border: Border | None):
     # Word draws a cell border from 1/4 to 12 points, in eighths of a point.
     size = min(max(round(border.width * 8), 2), 96)
     return _element(f"w:{side}", val="single", sz=str(size), space="0",
-                    color=_hex(border.color, "a border's"))
+                    color=check_hex(border.color, "a border's"))
 
 
 def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
@@ -219,7 +194,7 @@ def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
         borders.append(_border(side, cell.borders.get(side) if drawn else None))
     tcPr.insert_element_before(borders, *AFTER_TC_BORDERS)
     if cell.fill:
-        shading = _element("w:shd", val="clear", color="auto", fill=_hex(cell.fill, "a cell's fill"))
+        shading = _element("w:shd", val="clear", color="auto", fill=check_hex(cell.fill, "a cell's fill"))
         tcPr.insert_element_before(shading, *AFTER_TC_BORDERS[1:])
     # A head cell spanning two rows stood at the top in Word and in the middle on the page.
     if cell.valign != "top":
@@ -293,11 +268,7 @@ def _level(level: int, item: ListItem, start: int):
         text = f"%{level + 1}."
     else:
         number_format = "bullet"
-        kind = item.format.strip()
-        if len(kind) >= 2 and kind[0] == kind[-1] and kind[0] in "\"'":
-            text = _clean(kind[1:-1].strip())
-        else:
-            text = BULLETS.get(kind, "•")
+        text = bullet_label(item.format)
     lvl = _element("w:lvl", ilvl=str(level))
     lvl.append(_element("w:start", val=str(start)))
     lvl.append(_element("w:numFmt", val=number_format))
@@ -305,67 +276,38 @@ def _level(level: int, item: ListItem, start: int):
         lvl.append(_element("w:suff", val="nothing"))
     lvl.append(_element("w:lvlText", val=text))
     lvl.append(_element("w:lvlJc", val="left"))
-    lvl.append(_mark(_text_run(item.paragraph.runs, Run())))
+    lvl.append(_mark(text_run(item.paragraph.runs, Run())))
     return lvl
 
 
 def _define_lists(document, blocks) -> tuple[dict[int, int], int]:
-    """A w:abstractNum and a w:num for each list_id, which its top items share, and one for
-    each list nested in it: a sub-list takes its own format and starts at its own first
-    number, and the top list's count goes on through it. A sub-list opens where an item
-    steps down from a shallower one, or where an item's kind differs from the sub-list's.
-    Returns the numId of each ListItem by its index in blocks, and the number of lists."""
+    """A w:abstractNum and a w:num for each definition list_definitions groups the items
+    into (see there). Returns the numId of each ListItem by its index in blocks, and the
+    number of lists."""
     from docx.oxml.ns import qn
 
-    items: dict[int, list[tuple[int, ListItem]]] = {}
-    for index, block in enumerate(blocks):
-        if isinstance(block, ListItem):
-            if not 0 <= block.level <= 8:
-                raise ValueError(f"a list item at level {block.level}; Word numbers levels 0 to 8")
-            items.setdefault(block.list_id, []).append((index, block))
-    if not items:
+    for block in blocks:
+        if isinstance(block, ListItem) and not 0 <= block.level <= 8:
+            raise ValueError(f"a list item at level {block.level}; Word numbers levels 0 to 8")
+    definitions, assigned, lists = list_definitions(blocks)
+    if not definitions:
         return {}, 0
     numbering = document.part.numbering_part.element
     taken = [int(a.get(qn("w:abstractNumId"))) for a in numbering.findall(qn("w:abstractNum"))]
     next_abstract = itertools.count(max(taken, default=-1) + 1)
 
-    def define(seen: dict[int, ListItem], starts: dict[int, int]) -> int:
+    num_ids = []
+    for definition in definitions:
         abstract_id = next(next_abstract)
         abstract = _element("w:abstractNum", abstractNumId=str(abstract_id))
         abstract.append(_element("w:multiLevelType", val="multilevel"))
         # Word defines nine levels, so a level the page never reached still numbers when an
         # item is moved down in Word; it is set as the nearest shallower level the page drew.
         for level in range(9):
-            shallower = [k for k in seen if k <= level]
-            item = seen[max(shallower)] if shallower else seen[min(seen)]
-            abstract.append(_level(level, item, starts.get(level, 1)))
+            abstract.append(_level(level, level_source(definition, level), definition.starts.get(level, 1)))
         numbering.insert_element_before(abstract, *AFTER_ABSTRACT_NUM)
-        return numbering.add_num(abstract_id).numId
-
-    num_ids = {}
-    for listed in items.values():
-        seen: dict[int, ListItem] = {}
-        for _, item in listed:
-            seen.setdefault(item.level, item)
-        top = define(seen, {level: item.start for level, item in seen.items()})
-        # The sub-list open at each level, by its numId and first item.
-        open_lists: dict[int, tuple[int, ListItem]] = {}
-        for index, item in listed:
-            for level in [k for k in open_lists if k > item.level]:
-                del open_lists[level]
-            # A top item of another kind than the list's first, such as one numbered by a
-            # callout in a list of dots, takes a definition of its own, and the items after it
-            # count on in the list's.
-            first = seen[min(seen)]
-            if item.level == min(seen) and (item.ordered, item.format) == (first.ordered, first.format):
-                num_ids[index] = top
-                continue
-            current = open_lists.get(item.level)
-            if current is None or (current[1].ordered, current[1].format) != (item.ordered, item.format):
-                current = (define({**seen, item.level: item}, {item.level: item.start}), item)
-                open_lists[item.level] = current
-            num_ids[index] = current[0]
-    return num_ids, len(items)
+        num_ids.append(numbering.add_num(abstract_id).numId)
+    return {index: num_ids[d] for index, d in assigned.items()}, lists
 
 
 def _number(paragraph, num_id: int, level: int) -> None:
@@ -410,15 +352,13 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     if compat.find(qn("w:doNotExpandShiftReturn")) is None:
         compat.insert(0, _element("w:doNotExpandShiftReturn"))
     # Word's core properties hold at most 255 characters.
-    document.core_properties.title = _clean(model.title)[:255]
+    document.core_properties.title = clean(model.title)[:255]
     if model.lang.split("-")[0].lower() == "ko":
         rPr = document.styles["Normal"].element.get_or_add_rPr()
         rPr.insert_element_before(_element("w:lang", eastAsia="ko-KR"), *AFTER_LANG)
 
     # The body's face, colour and size, for a paragraph that has no runs of its own.
-    first = next((_text_run(block.runs, Run()) for block in model.blocks if isinstance(block, Paragraph)
-                  and block.runs and not block.heading and not block.caption), Run())
-    base = Run(face=first.face, size=first.size, color=first.color)
+    base = base_run(model.blocks)
 
     counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
     num_ids, lists = _define_lists(document, model.blocks)
