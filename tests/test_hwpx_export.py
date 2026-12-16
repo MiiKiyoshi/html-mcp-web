@@ -1312,6 +1312,19 @@ def test_a_picture_in_a_header_with_less_than_a_line_of_room_fits_the_body(tmp_p
     assert [size(pic) for pic in pictures(story(w, "footer"))] == [(8000, 4000), (width, round(1000 * width / 60000))]
 
 
+def test_a_header_picture_fits_its_area_whatever_size_the_body_text_is(tmp_path):
+    """Whether the area leaves a line of room is judged by the header's own text size, not the
+    body's: a 100 pt picture in a 36 pt area fits it (less its line gap) under a 32 pt first body paragraph too."""
+    logo = Run(picture=Picture(image("PNG"), 100, 100))
+    for body_size in (11, 32):
+        w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("Text", size=body_size)])],
+                                            header=[Paragraph([logo])]))
+        assert [size(pic) for pic in pictures(story(w, "header"))] == [(3379, 3379)], body_size
+    big = Run("Head", size=40)
+    w = written(tmp_path, DocumentModel(blocks=[P("Text")], header=[Paragraph([big, logo])]))
+    assert [size(pic) for pic in pictures(story(w, "header"))] != [(3379, 3379)]
+
+
 def test_a_page_number_alone_in_a_cell_or_a_link_is_written(tmp_path):
     number = Run("", field="PAGE")
     w = written(tmp_path, DocumentModel(blocks=[

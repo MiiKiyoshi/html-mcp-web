@@ -721,14 +721,15 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         if not started:
             writer.add(Paragraph([]))
         # Made once the page is set, so each area is the body's width and its own height. A
-        # picture fits that height, unless it leaves less than a line of the body's text: then a
+        # picture fits that height, unless it leaves less than a line of the story's own text: then a
         # logo would shrink to nothing, so it fits the body's height as a body picture does. A page
         # number is an hp:autoNum in its run; doc.page.set_page_number would add a second control.
         margins = page_margins(page)
         for story, area, make in ((model.header, margins["header"] / 100, doc.page.set_header),
                                   (model.footer, margins["footer"] / 100, doc.page.set_footer)):
             if story:
-                height = area if area >= writer.base_run.size * 1.2 else writer.height
+                line = max((run.size for paragraph in story for run in paragraph.runs), default=Run().size) * 1.2
+                height = area if area >= line else writer.height
                 writer.fill_paragraphs(make(text=""), story, (writer.width, height), style="머리말")
         # python-hwpx's own check flows any table the writer's estimate kept in its line and that
         # its lower bound still finds taller than the page; a flowing table takes its alignment
