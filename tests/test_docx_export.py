@@ -269,6 +269,14 @@ def test_a_page_break_is_a_word_page_break(tmp_path):
     assert order == ["before", "break", "after"]
 
 
+def test_a_page_break_at_the_end_adds_no_empty_page(tmp_path):
+    for blocks in ([Paragraph([Run("before")]), PageBreak()], [PageBreak(), PageBreak()]):
+        document = written(tmp_path, DocumentModel(blocks=blocks))
+        body = document.element.body
+        assert not [br for br in body.iter(qn("w:br")) if br.get(qn("w:type")) == "page"]
+        assert len(document.paragraphs) >= 1
+
+
 def test_the_file_declares_word_2013_compatibility(tmp_path):
     """Compatibility mode 15, as Word 2013 and later write a new file: in python-docx's own 14
     the mark of a page break's paragraph went to the next page, an empty line at its top."""
@@ -329,11 +337,11 @@ def test_a_callout_opening_an_item_leaves_its_label_the_items_colour(tmp_path):
         Paragraph([Run("\u2461", color="6D928D"), Run(" Boil the water", color="333333")]),
         ListItem(Paragraph([Run("\u2461", color="6D928D"), Run(" Boil the water", color="333333")]),
                  list_id=1, level=0, ordered=True, format="decimal"),
-        PageBreak()]))
+        PageBreak(), Paragraph([Run("after", color="333333")])]))
     numbering = document.part.numbering_part.element
     lvl = numbering.findall(qn("w:abstractNum"))[-1].find(qn("w:lvl"))
     marks = [lvl.find(qn("w:rPr"))] + [p._p.pPr.find(qn("w:rPr")) for p in document.paragraphs]
-    assert [rPr.find(qn("w:color")).get(qn("w:val")) for rPr in marks] == ["333333"] * 4
+    assert [rPr.find(qn("w:color")).get(qn("w:val")) for rPr in marks] == ["333333"] * 5
 
 
 def _template_spacing(document) -> list[str]:

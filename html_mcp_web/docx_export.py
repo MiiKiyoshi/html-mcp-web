@@ -404,7 +404,11 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     num_ids, lists = _define_lists(document, model.blocks)
     previous = None
     last = None
-    for index, block in enumerate(model.blocks):
+    # A break with nothing after it would leave Word an empty last page.
+    end = len(model.blocks)
+    while end and isinstance(model.blocks[end - 1], PageBreak):
+        end -= 1
+    for index, block in enumerate(model.blocks[:end]):
         if isinstance(block, Table):
             # Word joins two tables that touch into one; and a table has no space before of its
             # own, so it stands under the paragraph above it, or under one set for it.
@@ -436,7 +440,7 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             counts["paragraphs"] += 1
         previous = block
     # Word keeps a paragraph after a table that ends the body, and a body needs one.
-    if not model.blocks or isinstance(previous, Table):
+    if previous is None or isinstance(previous, Table):
         _fill(document.add_paragraph(), Paragraph([]), counts, base)
     if model.header:
         _fill_story(section.header, model.header, counts, base)
