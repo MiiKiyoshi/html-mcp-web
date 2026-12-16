@@ -924,72 +924,56 @@ class HtmlReviewServer:
             body=body, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             headers={"Content-Disposition": f'attachment; filename="{out.name}"', "Cache-Control": "no-store"})
 
-    async def _export_docx(self, runtime: ArtifactRuntime, out: Path) -> dict[str, Any]:
+    async def _export_document(self, runtime: ArtifactRuntime, kind: str, write, out: Path) -> dict[str, Any]:
+        """A document artifact written as *kind* by *write* at *out*, under pdf_lock, from the
+        screen URL; a failure is a 503 naming the format."""
         if runtime.config.layout != "document":
-            raise web.HTTPBadRequest(text="docx export applies to document artifacts")
+            raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
         try:
             async with self.pdf_lock:
-                return await asyncio.get_running_loop().run_in_executor(
-                    None, export_docx, url, out, self.project_dir)
+                return await asyncio.get_running_loop().run_in_executor(None, write, url, out, self.project_dir)
         except Exception as error:
-            raise web.HTTPServiceUnavailable(text=f"docx export failed: {error}") from error
+            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from error
 
-    def default_docx_path(self, runtime: ArtifactRuntime) -> Path:
-        return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.docx"
+    async def _export_document_to(self, request: web.Request, kind: str, write) -> web.Response:
+        """POST export/<kind>: the file goes to the body's out, a path in the project, or to
+        export/<alias>.<kind>. An empty body is {}. Either path is resolved, so a link cannot
+        lead it out of the project, and it must not name a folder."""
+        runtime = self.runtime(request)
+        body = await request.text()
+        data = json.loads(body) if body.strip() else {}
+        out = (self.project_dir / data.get("out", f"export/{alias_file_name(runtime.alias)}.{kind}")).resolve()
+        if not out.is_relative_to(self.project_dir):
+            raise web.HTTPBadRequest(text="out must stay inside the project directory")
+        if out.is_dir():
+            raise web.HTTPBadRequest(text="out must name a file, not a folder")
+        return web.json_response(await self._export_document(runtime, kind, write, out))
+
+    async def _download_document(self, request: web.Request, kind: str, write, content_type: str) -> web.Response:
+        runtime = self.runtime(request)
+        name = f"{alias_file_name(runtime.alias)}.{kind}"
+        # Built in a folder removed once it is read, so a download leaves no copy in the project.
+        with tempfile.TemporaryDirectory(prefix=f"html_mcp_{kind}_") as folder:
+            out = Path(folder) / name
+            await self._export_document(runtime, kind, write, out)
+            body = out.read_bytes()
+        return web.Response(body=body, content_type=content_type,
+                            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
     async def export_docx(self, request: web.Request) -> web.Response:
-        runtime = self.runtime(request)
-        data = await request.json()
-        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_docx_path(runtime)
-        if not out.is_relative_to(self.project_dir):
-            raise web.HTTPBadRequest(text="out must stay inside the project directory")
-        return web.json_response(await self._export_docx(runtime, out))
+        return await self._export_document_to(request, "docx", export_docx)
 
     async def download_docx(self, request: web.Request) -> web.Response:
-        runtime = self.runtime(request)
-        name = f"{alias_file_name(runtime.alias)}.docx"
-        with tempfile.TemporaryDirectory(prefix="html_mcp_docx_") as folder:
-            out = Path(folder) / name
-            await self._export_docx(runtime, out)
-            body = out.read_bytes()
-        return web.Response(
-            body=body, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
-
-    async def _export_hwpx(self, runtime: ArtifactRuntime, out: Path) -> dict[str, Any]:
-        if runtime.config.layout != "document":
-            raise web.HTTPBadRequest(text="hwpx export applies to document artifacts")
-        url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
-        try:
-            async with self.pdf_lock:
-                return await asyncio.get_running_loop().run_in_executor(
-                    None, export_hwpx, url, out, self.project_dir)
-        except Exception as error:
-            raise web.HTTPServiceUnavailable(text=f"hwpx export failed: {error}") from error
-
-    def default_hwpx_path(self, runtime: ArtifactRuntime) -> Path:
-        return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.hwpx"
+        return await self._download_document(
+            request, "docx", export_docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
     async def export_hwpx(self, request: web.Request) -> web.Response:
-        runtime = self.runtime(request)
-        data = await request.json()
-        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_hwpx_path(runtime)
-        if not out.is_relative_to(self.project_dir):
-            raise web.HTTPBadRequest(text="out must stay inside the project directory")
-        return web.json_response(await self._export_hwpx(runtime, out))
+        return await self._export_document_to(request, "hwpx", export_hwpx)
 
     async def download_hwpx(self, request: web.Request) -> web.Response:
-        runtime = self.runtime(request)
-        name = f"{alias_file_name(runtime.alias)}.hwpx"
-        with tempfile.TemporaryDirectory(prefix="html_mcp_hwpx_") as folder:
-            out = Path(folder) / name
-            await self._export_hwpx(runtime, out)
-            body = out.read_bytes()
         # The content type the package's own mimetype entry names.
-        return web.Response(
-            body=body, content_type="application/hwp+zip",
-            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+        return await self._download_document(request, "hwpx", export_hwpx, "application/hwp+zip")
 
     @staticmethod
     def _render_options(request: web.Request) -> tuple[int, bool]:

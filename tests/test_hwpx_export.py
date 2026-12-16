@@ -354,6 +354,29 @@ def test_a_file_the_check_refuses_is_not_written(tmp_path, monkeypatch):
     assert not path.exists()
 
 
+def test_an_export_the_check_refuses_leaves_no_folder_it_made(tmp_path, monkeypatch):
+    import html_mcp_web.hwpx_export as hwpx_export
+
+    monkeypatch.setattr(hwpx_export, "read_document", lambda url, project: DocumentModel(blocks=[P("Text")]))
+    monkeypatch.setattr(hwpx, "validate_editor_open_safety", lambda data: types.SimpleNamespace(
+        blocking_package_errors=("broken",), reopen_ok=False, reopen_error=None))
+    with pytest.raises(ValueError, match="^the hwpx failed Hangul's open check:"):
+        hwpx_export.export_hwpx("unused", tmp_path / "export" / "deep" / "memo.hwpx", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    # A folder that was there before the export stays, with what it holds.
+    (tmp_path / "export").mkdir()
+    with pytest.raises(ValueError):
+        hwpx_export.export_hwpx("unused", tmp_path / "export" / "memo.hwpx", tmp_path)
+    assert (tmp_path / "export").is_dir() and list((tmp_path / "export").iterdir()) == []
+
+
+def test_a_name_as_long_as_a_file_name_may_be_is_written(tmp_path):
+    """An alias of 80 Hangul characters makes a 245-byte file name; the file written beside it
+    first must not be longer than a file name may be."""
+    path = tmp_path / ("가" * 80 + ".hwpx")
+    write_hwpx(DocumentModel(blocks=[P("Text")]), path)
+    assert path.is_file() and [entry.name for entry in tmp_path.iterdir()] == [path.name]
+
 def test_a_file_python_hwpx_finds_wrong_is_not_written(tmp_path, monkeypatch):
     monkeypatch.setattr(hwpx.HwpxDocument, "validate", lambda self: types.SimpleNamespace(issues=("bad",)))
     path = tmp_path / "out.hwpx"
@@ -1215,6 +1238,7 @@ def test_the_report_counts_the_body_paragraphs_beside_a_header_and_footer(tmp_pa
     assert w.report["paragraphs"] == 2
     json.dumps(w.report)
 
+
 def test_a_page_number_alone_in_a_story_stays(tmp_path):
     """The run made for the number is never the empty run python-hwpx starts a paragraph with,
     which goes once a run is written."""
@@ -1391,5 +1415,40 @@ def test_the_export_hwpx_route_reports_a_picture_left_out(tmp_path):
         # The heading, the paragraph and the figure's own paragraph, whose picture is left out.
         assert result["paragraphs"] == 3
         assert result["notes"] == ["1 picture was left out: not an image Hangul can show"]
+    finally:
+        shared.stop()
+
+
+@needs_browser
+def test_an_export_route_refuses_a_folder_or_a_path_outside_for_either_format(tmp_path):
+    """docx and hwpx share one route helper: an out naming a folder, or a default export/ that
+    a link sends outside the project, gives 400 for both; an empty body counts as {}."""
+    import urllib.error
+    import urllib.request
+
+    project = tmp_path / "project"
+    outside = tmp_path / "outside"
+    project.mkdir()
+    outside.mkdir()
+    build_document(project, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                            f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
+    (project / "export").symlink_to(outside, target_is_directory=True)
+    shared, port = serve_project(project, {"memo": {"layout": "document", "main": "document.html"}})
+
+    def post_empty(url: str):
+        return urllib.request.urlopen(urllib.request.Request(url, method="POST", data=b""), timeout=120)
+
+    try:
+        base = f"http://127.0.0.1:{port}/artifacts/memo/export"
+        for kind in ("docx", "hwpx"):
+            for payload in ({"out": ""}, {"out": "."}, {"out": "export"}, {}, None):
+                with pytest.raises(urllib.error.HTTPError) as error:
+                    post_empty(f"{base}/{kind}") if payload is None else call(f"{base}/{kind}", payload)
+                assert error.value.code == 400, (kind, payload)
+        assert list(outside.iterdir()) == []
+        (project / "export").unlink()
+        with post_empty(f"{base}/hwpx") as response:
+            assert response.status == 200
+        assert (project / "export" / "memo.hwpx").is_file()
     finally:
         shared.stop()

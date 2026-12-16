@@ -748,7 +748,9 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                          f"{report.blocking_package_errors or report.reopen_error}")
     # Written beside the target and moved over it, so a failed write leaves no partial file.
     # open() rather than mkstemp, so the file takes the umask's mode as write_bytes gave it.
-    temporary = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
+    # Its name does not hold the target's, so a target name as long as a file name may be still
+    # leaves room for it.
+    temporary = out_path.with_name(f".{uuid.uuid4().hex}.tmp")
     try:
         with open(temporary, "xb") as file:
             file.write(data)
@@ -766,7 +768,18 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
 
 def export_hwpx(html_url: str, out_path: Path, project_dir: Path) -> dict[str, Any]:
     """The built document at *html_url* written as an hwpx at *out_path*. A page that cannot
-    be read, or a file that fails the check, raises before anything is written."""
+    be read, or a file that fails the check, raises before anything is written, and the
+    folders made for the file are removed again while they are empty."""
     model = read_document(html_url, project_dir)
+    # Deepest first, so each is empty once the one inside it is gone.
+    made = [folder for folder in (out_path.parent, *out_path.parent.parents) if not folder.exists()]
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    return write_hwpx(model, out_path)
+    try:
+        return write_hwpx(model, out_path)
+    except BaseException:
+        for folder in made:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+        raise
