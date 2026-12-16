@@ -94,8 +94,15 @@
    stretch handed an image with no stated width the whole column: max-height then cut only
    the height, so a 4:3 figure was drawn 1196x300, at 4:1. Centred because that is where a
    figure narrower than the text belongs, and held inside the column because an image wider
-   than it no longer has the stretch to keep it in. */
-.body > img, .body > .rest > img { align-self: center; max-width: 100%; }
+   than it no longer has the stretch to keep it in. A drawing and a column of two are the
+   same: a paper's first page in the wider column sat against its left edge with a third
+   of the column empty beside it, and an image wrapped in a column's div was stretched to
+   the column's width and ran below the page. */
+:is(.body, .body > .rest, .two > div) > :is(img, svg) { align-self: center; max-width: 100%; }
+.two > :is(img, svg) { justify-self: center; max-width: 100%; }
+/* A drawing whose HTML the builder lifted keeps its wrapper the width of its place, since a
+   drawing with no width of its own takes that width, and stands in the middle of it. */
+.svg-html > svg { margin-inline: auto; max-width: 100%; }
 
 .bbar {
   position: absolute;
