@@ -1402,6 +1402,35 @@ def test_a_document_without_pages_fails_to_export_hwpx_and_writes_nothing(tmp_pa
 
 
 @needs_browser
+def test_a_download_carries_the_notes_in_a_header_only_when_there_are_any(tmp_path):
+    import json
+    from urllib.parse import unquote
+
+    # The picture's document stands in the project folder, as a relative <img> is read from it.
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "box.eps").write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 30 15\n")
+    build_document(tmp_path / "plain", "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                       f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
+    build_document(tmp_path, "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                 f"<body data-lang=\"en\">\n{DOCUMENT_BODY}"
+                                 "<figure><img src=\"box.eps\" alt=\"box\"></figure>\n</body>\n")
+    shared, port = serve_project(tmp_path, {
+        "plain": {"layout": "document", "main": "plain/document.html"},
+        "left": {"layout": "document", "main": "document.html"}})
+    try:
+        base = f"http://127.0.0.1:{port}/artifacts"
+        with call(f"{base}/left/download/hwpx") as response:
+            response.read()
+            assert json.loads(unquote(response.headers["X-Export-Notes"])) == [
+                "1 picture was left out: not an image Hangul can show"]
+        with call(f"{base}/plain/download/hwpx") as response:
+            response.read()
+            assert response.headers["X-Export-Notes"] is None
+    finally:
+        shared.stop()
+
+
+@needs_browser
 def test_the_export_hwpx_route_reports_a_picture_left_out(tmp_path):
     import json
 

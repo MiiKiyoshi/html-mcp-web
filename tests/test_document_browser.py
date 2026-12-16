@@ -117,3 +117,63 @@ def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
         if browser is not None:
             browser.quit()
         shared.stop()
+
+
+@needs_browser
+def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
+    """After Export HWPX the menu shows what the export left out, and a later export that
+    leaves nothing out clears it."""
+    from tests.documents import build_document
+    from tests.html_chrome import READY_SEEN, launch
+
+    # The picture's document stands in the project folder, as a relative <img> is read from it.
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "box.eps").write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 30 15\n")
+    build_document(tmp_path, '<!doctype html>\n<meta charset="utf-8">\n<title>Memo</title>\n'
+                            '<body data-lang="en">\n<p>Text.</p>\n'
+                            '<figure><img src="box.eps" alt="box"></figure>\n</body>\n')
+    build_document(tmp_path / "plain", '<!doctype html>\n<meta charset="utf-8">\n<title>Plain</title>\n'
+                                       '<body data-lang="en">\n<p>Text.</p>\n</body>\n')
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"memo": {"layout": "document", "main": "document.html"},
+                      "plain": {"layout": "document", "main": "plain/document.html"}},
+        "watch": ["**/*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+
+        def notice():
+            return browser.execute_script(
+                'const n = document.querySelector("#export-notes"); return n.hidden ? null : n.textContent')
+
+        def export(name):
+            browser.execute_script(
+                '[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.textContent === arguments[0]).click()',
+                [name])
+            wait_until(lambda: browser.execute_script(
+                'const tab = document.querySelector(".artifact-tab.active");'
+                'return tab?.textContent === arguments[0] && !document.querySelector("#download-hwpx-btn").hidden',
+                [name]))
+            browser.execute_script('document.querySelector("#more-btn").click()')
+            browser.execute_script('document.querySelector("#download-hwpx-btn").click()')
+
+        export("memo")
+        assert wait_until(notice, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN) == (
+            "1 picture was left out: not an image Hangul can show")
+        export("plain")
+        wait_until(lambda: notice() is None)
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()

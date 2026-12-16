@@ -2,7 +2,9 @@
 // and the hwpx are built on the server while their button shows it is busy and takes no second
 // press; the file then downloads. A plain link would leave the button silent for the seconds the
 // export takes, and each further press would start another export and download another copy.
-// attachExport({ base }) wires the four buttons, base() giving the route of the artifact's calls.
+// What a document export left out (the X-Export-Notes header, a percent-encoded JSON list) is
+// shown under the buttons. attachExport({ base }) wires the four buttons, base() giving the
+// route of the artifact's calls.
 
 import { $, h } from "../shared/dom.js";
 
@@ -16,11 +18,22 @@ export function downloadName(disposition, format) {
   return /filename="([^"]+)"/.exec(disposition)?.[1] || `${format}.${format}`;
 }
 
+// The notes an export response carries, as a list of strings; none when it has no such header.
+export function exportNotes(header) {
+  if (!header) return [];
+  try {
+    const notes = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(notes) ? notes.map(String) : [];
+  } catch { return []; }
+}
+
 export function attachExport({ base }) {
   async function download(button, format) {
     if (button.disabled) return;
     const label = button.dataset.label;
     const title = button.dataset.title ??= button.title;
+    const notice = $("#export-notes");
+    notice.hidden = true;
     button.disabled = true;
     button.classList.add("busy");
     button.textContent = `${label}…`;
@@ -35,6 +48,9 @@ export function attachExport({ base }) {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const notes = exportNotes(response.headers.get("X-Export-Notes"));
+      notice.replaceChildren(...notes.map((note) => h("span", {}, note)));
+      notice.hidden = !notes.length;
       button.textContent = label;
     } catch (error) {
       // A 404 on an export means the review server predates it: restart the MCP process.

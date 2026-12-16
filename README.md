@@ -2,7 +2,7 @@
 
 # html-mcp-web
 
-Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word or Hangul file.
+Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word or Hancom Hangul (한/글) file.
 
 > ⭐ **If this helps your reviews, please give it a star.** It helps others find the project.
 

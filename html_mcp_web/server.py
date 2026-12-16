@@ -990,10 +990,13 @@ class HtmlReviewServer:
         # Built in a folder removed once it is read, so a download leaves no copy in the project.
         with tempfile.TemporaryDirectory(prefix=f"html_mcp_{kind}_") as folder:
             out = Path(folder) / name
-            await self._export_document(runtime, kind, write, out)
+            report = await self._export_document(runtime, kind, write, out)
             body = out.read_bytes()
-        return web.Response(body=body, content_type=content_type,
-                            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+        headers = {"Content-Disposition": _attachment(name), "Cache-Control": "no-store"}
+        # What the export left out reaches the menu in a header, as the file itself is the body.
+        if report.get("notes"):
+            headers["X-Export-Notes"] = quote(json.dumps(report["notes"], ensure_ascii=False), safe="")
+        return web.Response(body=body, content_type=content_type, headers=headers)
 
     async def export_docx(self, request: web.Request) -> web.Response:
         # Written beside its target and moved over it, as the hwpx writer does by itself.

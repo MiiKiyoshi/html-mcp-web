@@ -443,8 +443,8 @@ class _Writer:
     def add_table(self, model: Table, body: float):
         """A table in a paragraph of its own; None for a table with no cells. It is set in its
         line as a character, unless it may be taller than half the page's body (``body``
-        points high): then it flows across pages, split between cells, since Hangul cuts off a
-        table set as a character that is taller than the page."""
+        points high): then it flows across pages, split between rows and, inside a row, between
+        its lines, since Hangul cuts off a table set as a character that is taller than the page."""
         from hwpx.objects import CellMargins, LineSpacing, LineSpacingType
 
         if model.align not in TABLE_ALIGNS:

@@ -43,8 +43,8 @@ When Chrome is offered, give both outcomes so the user can choose:
   package, which needs administrator rights and adds Google's package repository to the
   system's sources.
 - Decline: the review page, comments, editing and building a deck work. `layout()`,
-  `image()`, PDF, PPTX, DOCX and HWPX export and building a report or a document do not, since all
-  of them render the pages in a headless Chrome, until it is installed.
+  `image()`, PDF, PPTX, DOCX and HWPX export and building a report or a document do not,
+  since all of them render the pages in a headless Chrome, until it is installed.
 
 ## 3. Install
 

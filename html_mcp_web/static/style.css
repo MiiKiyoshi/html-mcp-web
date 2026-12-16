@@ -113,6 +113,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
   box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
 }
 .more-menu[hidden] { display: none; }
+.more-menu .export-notes { max-width: 20rem; margin: .1rem .6rem .35rem; font-size: var(--text-fine); color: var(--fg-dim); }
+.more-menu .export-notes[hidden] { display: none; }
+.more-menu .export-notes span { display: block; }
 .topbar-actions .more-menu button { border: 0; border-radius: 3px; background: transparent; text-align: left; padding: .35rem .6rem; }
 .topbar-actions .more-menu button:hover { background: var(--accent-soft); }
 .topbar-actions button { padding: .1rem .55rem; border-radius: 3px; font-size: var(--text-fine); }
