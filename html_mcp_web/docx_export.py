@@ -48,6 +48,7 @@ AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
 AFTER_CONTEXTUAL_SPACING = ("w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:textDirection",
                             "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId",
                             "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
+CELL_VALIGNS = {"middle": "center", "bottom": "bottom"}
 AFTER_TC_BORDERS = ("w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign",
                     "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange")
 AFTER_TBL_CELL_MAR = ("w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange")
@@ -220,6 +221,9 @@ def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
     if cell.fill:
         shading = _element("w:shd", val="clear", color="auto", fill=_hex(cell.fill, "a cell's fill"))
         tcPr.insert_element_before(shading, *AFTER_TC_BORDERS[1:])
+    # A head cell spanning two rows stood at the top in Word and in the middle on the page.
+    if cell.valign != "top":
+        tcPr.insert_element_before(_element("w:vAlign", val=CELL_VALIGNS[cell.valign]), *AFTER_TC_BORDERS[6:])
 
 
 def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> None:

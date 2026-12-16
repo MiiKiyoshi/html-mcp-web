@@ -83,6 +83,8 @@ class Cell:
     colspan: int = 1
     borders: dict[str, Border | None] = field(default_factory=_no_borders)
     fill: str | None = None
+    # Where the cell's text stands from top to bottom: top, middle or bottom.
+    valign: str = "top"
 
 
 @dataclass
@@ -391,7 +393,9 @@ const tableOf = (table, place, out) => {
       const paragraphs = [];
       flow(td, paragraphs, inner, true);
       const borders = {top: side(s, 'Top'), right: side(s, 'Right'), bottom: side(s, 'Bottom'), left: side(s, 'Left')};
-      cells.push({row: rowIndex, column, rowspan, colspan, paragraphs, borders, fill: hex(s.backgroundColor)});
+      // A cell whose text stands on its first line's baseline has it at the top, as Word sets it.
+      const valign = s.verticalAlign === 'middle' || s.verticalAlign === 'bottom' ? s.verticalAlign : 'top';
+      cells.push({row: rowIndex, column, rowspan, colspan, paragraphs, borders, fill: hex(s.backgroundColor), valign});
     }
   });
   const leftGap = box.left - place.left, rightGap = place.right - box.right;
@@ -560,7 +564,7 @@ def _block(data: dict[str, Any], shots: list[bytes], project_dir: Path):
                         level=data["level"], ordered=data["ordered"], format=data["format"], start=data["start"])
     if data["kind"] == "table":
         cells = [Cell(cell["row"], cell["column"], [_paragraph(p, shots, project_dir) for p in cell["paragraphs"]],
-                      rowspan=cell["rowspan"], colspan=cell["colspan"], fill=cell["fill"],
+                      rowspan=cell["rowspan"], colspan=cell["colspan"], fill=cell["fill"], valign=cell["valign"],
                       borders={side: None if border is None else Border(border["width"], border["color"])
                                for side, border in cell["borders"].items()})
                  for cell in data["cells"]]

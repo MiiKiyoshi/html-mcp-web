@@ -202,7 +202,7 @@ def test_tables_keep_merges_widths_borders_and_head(tmp_path):
     rule = Border(1.0, "000000")
     cells = [
         Cell(0, 0, [Paragraph([Run("tall")])], rowspan=2,
-             borders={"top": rule, "right": None, "bottom": None, "left": None}, fill="EEEEEE"),
+             borders={"top": rule, "right": None, "bottom": None, "left": None}, fill="EEEEEE", valign="middle"),
         Cell(0, 1, [Paragraph([Run("wide")])], colspan=2),
         Cell(1, 1, [Paragraph([Run("b1")])]),
         Cell(1, 2, [Paragraph([Run("b2")])]),
@@ -223,6 +223,10 @@ def test_tables_keep_merges_widths_borders_and_head(tmp_path):
     assert (top.get(qn("w:val")), top.get(qn("w:sz")), top.get(qn("w:color"))) == ("single", "8", "000000")
     assert borders.find(qn("w:right")).get(qn("w:val")) == "nil"
     assert tcPr.find(qn("w:shd")).get(qn("w:fill")) == "EEEEEE"
+    # The tall cell's text stands in its middle, and a cell set at the top states nothing.
+    assert [element.tag for element in tcPr][-2:] == [qn("w:shd"), qn("w:vAlign")]
+    assert tcPr.find(qn("w:vAlign")).get(qn("w:val")) == "center"
+    assert table.cell(2, 0)._tc.tcPr.find(qn("w:vAlign")) is None
     assert table.rows[0]._tr.trPr.find(qn("w:tblHeader")) is not None
     assert table.rows[1]._tr.trPr is None or table.rows[1]._tr.trPr.find(qn("w:tblHeader")) is None
     texts = [[table.cell(r, c).text for c in range(3)] for r in range(3)]
@@ -493,6 +497,9 @@ def test_the_built_page_reads_back_as_its_blocks(tmp_path):
     assert {(cell.row, cell.column): (cell.rowspan, cell.colspan) for cell in table.cells} == {
         (0, 0): (1, 1), (0, 1): (1, 1), (0, 2): (1, 1),
         (1, 0): (2, 1), (1, 1): (1, 2), (2, 1): (1, 1), (2, 2): (1, 1)}
+    # A cell keeps where the page sets its text from top to bottom: the cell spanning two rows
+    # stood at the top in Word and in the middle on the page.
+    assert {cell.valign for cell in table.cells} == {"middle"}
     drawn = float(re.search(r'<table[^>]*style="width: ([\d.]+)px', document.read_text(encoding="utf-8")).group(1))
     assert sum(table.widths) == pytest.approx(drawn * 0.75, abs=1)
 
