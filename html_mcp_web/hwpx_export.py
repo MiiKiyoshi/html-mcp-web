@@ -10,6 +10,8 @@ module sets it one block for one on python-hwpx's new document:
                           rows, set in its line as a character, or flowing across pages when it may
                           be taller than half a page
   - PageBreak          -> the next block's paragraph starts a new page
+  - header and footer  -> the section's header and footer, on every page, in "머리말"
+  - a "PAGE" field     -> Hangul's own page number (hp:autoNum), in the header, the footer or the body
   - a link             -> a Hangul hyperlink field around the link's runs
   - a picture          -> a picture set in its line as a character at the size the page draws it,
                           scaled down to fit its line and the page's body; math and drawings come
@@ -528,6 +530,21 @@ class _Writer:
                 paragraph = cell.add_paragraph("", style=style, para_pr_id_ref=shape)
             self.fill(paragraph, block.runs, _picture_room(block, width, height))
 
+    def fill_story(self, story, paragraphs: list[Paragraph], height: float) -> None:
+        """A header's or footer's paragraphs, set as body paragraphs are in "머리말", their
+        pictures fitted to the body's width and the area's ``height`` points, so a picture does
+        not push the body."""
+        for index, block in enumerate(paragraphs):
+            shape = self.paragraph_shape(block, "머리말")
+            if index == 0:
+                paragraph = story.paragraphs[0]
+                # The style brings its own paragraph shape, so the block's comes after it.
+                paragraph.style = "머리말"
+                paragraph.para_pr_id_ref = shape
+            else:
+                paragraph = story.add_paragraph("", style="머리말", para_pr_id_ref=shape)
+            self.fill(paragraph, block.runs, _picture_room(block, self.width, height))
+
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
         page drew its marker and indents the text after it itself (the head's autoIndent). An
@@ -580,7 +597,7 @@ class _Writer:
             shown = None if run.picture is None else self.image(run.picture.data)
             if isinstance(shown, LeftOut):
                 self.left_out[shown.reason] += 1
-            elif clean(run.text) or run.picture is not None:
+            elif clean(run.text) or run.picture is not None or run.field:
                 kept.append(run)
         runs = kept
         for link, group in itertools.groupby(runs, key=lambda run: clean(run.link or "").strip()):
@@ -601,8 +618,15 @@ class _Writer:
             paragraph.add_run("", char_pr_id_ref=self.base)
 
     def add_run(self, paragraph, run: Run, fit: tuple[float, float]):
-        """The hp:run element written at the end of ``paragraph`` for ``run``: its text, or its
-        picture set in the line as a character, fitted to ``fit`` (width, height) points."""
+        """The hp:run element written at the end of ``paragraph`` for ``run``: its text, its
+        picture set in the line as a character, fitted to ``fit`` (width, height) points, or for a
+        field Hangul's own number, which Hangul counts itself, in place of the text the page shows."""
+        if run.field:
+            element = paragraph.add_run("", char_pr_id_ref=self.run_shape(run)).element
+            paragraph.add_auto_number(run.field)
+            if element.find(f"{{{HP}}}ctrl/{{{HP}}}autoNum") is None:
+                raise RuntimeError("python-hwpx no longer writes an automatic number into the run just made")
+            return element
         if run.picture is not None:
             picture_width, picture_height = picture_size(run.picture, fit)
             picture = paragraph.add_picture(self.image(run.picture.data), width=picture_width, height=picture_height,
@@ -705,6 +729,13 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # An empty body still has its one line in the body's shape.
         if not started:
             writer.add(Paragraph([]))
+        # Made once the page is set, so each area is the body's width and its own height. A page
+        # number is an hp:autoNum in its run; doc.page.set_page_number would add a second control.
+        margins = page_margins(page)
+        if model.header:
+            writer.fill_story(doc.page.set_header(text=""), model.header, margins["header"] / 100)
+        if model.footer:
+            writer.fill_story(doc.page.set_footer(text=""), model.footer, margins["footer"] / 100)
         # python-hwpx's own check flows any table the writer's estimate kept in its line and that
         # its lower bound still finds taller than the page; a flowing table takes its alignment
         # from its own position, not its line's.

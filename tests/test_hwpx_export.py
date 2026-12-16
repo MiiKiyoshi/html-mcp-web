@@ -1170,3 +1170,95 @@ def test_a_gif_is_kept_with_bytes_after_its_trailer_and_refused_cut():
     for data in (gif[:-1], gif[:len(gif) // 2], cut):
         with pytest.raises(ValueError, match="not an image Hangul can show"):
             image_format(data)
+
+
+def story(w: Written, kind: str):
+    """The section's hp:header or hp:footer."""
+    (element,) = w.section.iter(f"{{{HP}}}{kind}")
+    return element
+
+
+def page_number(run) -> str | None:
+    """The numType of the hp:autoNum a run holds, or None."""
+    number = run.find(f"{{{HP}}}ctrl/{{{HP}}}autoNum")
+    return None if number is None else number.get("numType")
+
+
+def test_header_and_footer_carry_a_page_number(tmp_path):
+    w = written(tmp_path, DocumentModel(
+        blocks=[P("Text")], header=[Paragraph([Run("머리말", size=9, face="sans")], align="right")],
+        footer=[Paragraph([Run("쪽 ", size=9), Run("1", size=9, field="PAGE"), Run(" 끝", size=9)], align="center")]))
+    header = story(w, "header")
+    assert header.get("applyPageType") == "BOTH"
+    assert w.text(header) == "머리말"
+    (p,) = header.iter(f"{{{HP}}}p")
+    assert w.style_name(p) == "머리말"
+    assert w.para_pr(p).find(f"{{{HH}}}align").get("horizontal") == "RIGHT"
+    assert header.find(f"{{{HP}}}subList").get("textHeight") == "3600"
+    footer = story(w, "footer")
+    assert footer.get("applyPageType") == "BOTH"
+    (p,) = footer.iter(f"{{{HP}}}p")
+    assert (w.style_name(p), w.para_pr(p).find(f"{{{HH}}}align").get("horizontal")) == ("머리말", "CENTER")
+    first, number, last = p.findall(f"{{{HP}}}run")
+    assert (w.text(first), w.text(number), w.text(last)) == ("쪽 ", "", " 끝")
+    assert (page_number(first), page_number(number), page_number(last)) == (None, "PAGE", None)
+    assert number.get("charPrIDRef") == first.get("charPrIDRef")
+    assert list(w.section.iter(f"{{{HP}}}pageNum")) == []
+
+
+def test_a_page_number_alone_in_a_story_stays(tmp_path):
+    """The run made for the number is never the empty run python-hwpx starts a paragraph with,
+    which goes once a run is written."""
+    w = written(tmp_path, DocumentModel(
+        blocks=[P("Text")], header=[Paragraph([Run("", size=10, field="PAGE")])],
+        footer=[Paragraph([Run("7", size=14, field="PAGE")], align="center"), Paragraph([Run("둘째")])]))
+    (p,) = story(w, "header").iter(f"{{{HP}}}p")
+    (run,) = p.findall(f"{{{HP}}}run")
+    assert page_number(run) == "PAGE"
+    assert w.char_pr(run).get("height") == "1000"
+    first, second = story(w, "footer").iter(f"{{{HP}}}p")
+    (run,) = first.findall(f"{{{HP}}}run")
+    assert (page_number(run), w.text(run), w.char_pr(run).get("height")) == ("PAGE", "", "1400")
+    assert (w.style_name(second), w.text(second)) == ("머리말", "둘째")
+    assert all(_holds_something(run) for run in second.findall(f"{{{HP}}}run"))
+
+
+def test_a_page_number_in_the_body_is_a_page_number_too(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("", size=14, field="PAGE")]), Paragraph([Run("page "), Run("3", field="PAGE", bold=True)]),
+        Paragraph([Run("see ", link=URL), Run("1", link=URL, field="PAGE")])]))
+    alone, after, linked = w.body()
+    (run,) = [run for run in alone.findall(f"{{{HP}}}run") if run.find(f"{{{HP}}}secPr") is None]
+    assert page_number(run) == "PAGE"
+    assert w.char_pr(run).get("height") == "1400"
+    text, number = after.findall(f"{{{HP}}}run")
+    assert (w.text(text), page_number(number), w.text(number)) == ("page ", "PAGE", "")
+    assert w.char_pr(number).find(f"{{{HH}}}bold") is not None
+    ((text, number),) = _field_runs(w, linked)
+    assert (w.text(text), page_number(number), w.text(number)) == ("see ", "PAGE", "")
+    assert list(w.section.iter(f"{{{HP}}}pageNum")) == []
+
+
+def test_no_header_writes_none(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[P("Text")]))
+    assert list(w.section.iter(f"{{{HP}}}header")) == []
+    assert list(w.section.iter(f"{{{HP}}}footer")) == []
+
+
+def test_a_picture_in_a_header_or_footer_fits_its_area(tmp_path):
+    """A header's area is the page's top margin less the header's distance from the edge, and
+    the same at the foot; a picture is scaled to it so it does not push the body down."""
+    tall = Run(picture=Picture(image("PNG"), 100, 100))
+    wide = Run(picture=Picture(image("PNG"), 600, 10))
+    w = written(tmp_path, DocumentModel(blocks=[P("Text")], page=PageSetup(bottom=30, footer=10),
+                                        header=[Paragraph([tall]), Paragraph([wide])], footer=[Paragraph([tall])]))
+    # The areas as written (HWPUNIT); the line takes a fifth of its characters' size (11 pt)
+    # more than the picture.
+    header = 3600 / 100 - 2.2
+    footer = round(20 / 25.4 * 7200) / 100 - 2.2
+    width = (210 - 2 * 25.4) * 72 / 25.4
+    assert [size(pic) for pic in pictures(story(w, "header"))] == [
+        (math.floor(header * 100),) * 2, (math.floor(width * 100), round(1000 * math.floor(width * 100) / 60000))]
+    assert [size(pic) for pic in pictures(story(w, "footer"))] == [(math.floor(footer * 100),) * 2]
+    assert story(w, "footer").find(f"{{{HP}}}subList").get("textHeight") == str(round(20 / 25.4 * 7200))
+    assert w.report["pictures"] == 3
