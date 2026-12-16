@@ -749,3 +749,21 @@ def test_a_callout_holds_one_number_powerpoint_can_circle(tmp_path: Path, ring: 
     with pytest.raises(ValueError) as stopped:
         build(content, tmp_path / "slides.html", Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
     assert str(stopped.value) == problem
+
+
+def test_an_item_opening_with_a_callout_is_marked_numbered_by_it(tmp_path: Path) -> None:
+    """The builder marks a list item that opens with a callout, drops the space written after
+    the ring, whose own gap the item's hang is measured with, and marks a list whose every
+    item is one. A callout later in an item's words leaves the item as it is."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>Talk</title>\n<body data-author="A" data-meta="B">\n'
+                       '<section data-title="Steps"><ul><li> <span class="callout">1</span> Rinse</li><li><span class="callout">2</span> Boil</li></ul>'
+                       '<ol><li>Plain</li><li><span class="callout">3</span> Ringed</li><li>See <span class="callout">4</span></li></ol></section>\n</body>\n',
+                       encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    built = html.read_text(encoding="utf-8")
+    assert '<ul data-callouts><li data-callout> <span class="callout">1</span>Rinse</li><li data-callout><span class="callout">2</span>Boil</li></ul>' in built
+    assert '<ol><li>Plain</li><li data-callout><span class="callout">3</span>Ringed</li><li>See <span class="callout">4</span></li></ol>' in built

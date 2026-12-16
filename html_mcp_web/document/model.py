@@ -226,7 +226,10 @@ const runsOf = (nodes, out, base) => {
     // Word has no ring around a run: a callout, a whole number from 1 to 20, is the circled
     // digit of its number in the ring's colour, as the PowerPoint export writes it.
     if (n.matches('span.callout')) {
-      push(out, Object.assign({}, base, {text: String.fromCodePoint(0x2460 + Number(n.textContent.trim()) - 1),
+      // One that opens a list item numbered by it is followed by a tab, which takes the words to
+      // the item's hanging indent, where its later lines start, as the ring's gap does.
+      const tab = n.closest('li[data-callout]')?.querySelector('span.callout') === n ? '\t' : '';
+      push(out, Object.assign({}, base, {text: String.fromCodePoint(0x2460 + Number(n.textContent.trim()) - 1) + tab,
                                          color: hex(s.color) || base.color}));
       continue;
     }
@@ -331,7 +334,9 @@ const listOf = (list, level, out, place, id, inCell) => {
         para.indent_left = pt(Math.max(0, para.indent_left / PT - indent));
         out.push(para);
       } else {
-        para.first_line = pt((parseFloat(s.textIndent) || 0) - indent);
+        // A marker hangs in the list's indent; an item drawn without one, as one numbered by a
+        // callout, starts its first line where its own indent puts it.
+        para.first_line = pt((parseFloat(s.textIndent) || 0) - (s.listStyleType === 'none' ? 0 : indent));
         out.push({kind: 'li', paragraph: para, list_id: id, level: Math.min(level, 8), ordered,
                   format: s.listStyleType, start: ordered ? list.start : 1});
       }

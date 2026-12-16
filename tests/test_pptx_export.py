@@ -831,8 +831,8 @@ def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> No
 def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) -> None:
     """A callout is a number in a ring of the skin's colour, in a bullet and in a figure.
     PowerPoint has no ring around a letter, so the number in text is the circled digit of the
-    same number, as wide as the ring and in its colour, and the bullet before it keeps the
-    item's colour. A figure travels as its own file, without the page's style sheet, so its
+    same number, as wide as the ring and in its colour. An item it opens is numbered by it:
+    no marker, and a tab after the ring to where the item's later lines start. A figure travels as its own file, without the page's style sheet, so its
     ring carries the colours it is drawn in: without them it came out a black disc."""
     from html_mcp_web.slides import build
     from pptx.oxml.ns import qn
@@ -867,9 +867,10 @@ def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) 
     items = next(s for s in slide.shapes if s.has_text_frame and "Rinse" in s.text_frame.text).text_frame.paragraphs
     for paragraph, glyph in zip(items, ("\u2460", "\u246b")):
         ring = paragraph.runs[0]
-        assert ring.text == glyph, [run.text for run in paragraph.runs]
+        # The item is numbered by its ring, which a tab follows to where its later lines start.
+        assert ring.text == glyph + "\t", [run.text for run in paragraph.runs]
+        properties = paragraph._p.find(qn("a:pPr"))
+        assert properties.find(qn("a:buNone")) is not None and int(properties.get("indent")) == -int(properties.get("marL")) < 0
         assert str(ring.font.color.rgb) == accent
         # As wide as the ring, which is 1.7 times the ring's type: well above the words' size.
         assert ring.font.size.pt > paragraph.runs[1].font.size.pt * 1.2, (ring.font.size.pt, paragraph.runs[1].font.size.pt)
-        colour = paragraph._p.find(qn("a:pPr")).find(qn("a:buClr"))
-        assert colour is not None and colour[0].get("val") != accent

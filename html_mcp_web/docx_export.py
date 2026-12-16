@@ -284,7 +284,11 @@ def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> Non
 def _level(level: int, item: ListItem, start: int):
     """One w:lvl, its children in the schema's order: start, numFmt, lvlText, lvlJc, rPr;
     the label takes the face, colour and size of its item's text."""
-    if item.ordered:
+    if item.format == "none":
+        # An item the page draws no marker for, as one numbered by a callout, has no label in
+        # Word either, and nothing after it: a dot or a number came out before the item's own.
+        number_format, text = "none", ""
+    elif item.ordered:
         number_format = NUMBER_FORMATS.get(item.format, "decimal")
         text = f"%{level + 1}."
     else:
@@ -297,6 +301,8 @@ def _level(level: int, item: ListItem, start: int):
     lvl = _element("w:lvl", ilvl=str(level))
     lvl.append(_element("w:start", val=str(start)))
     lvl.append(_element("w:numFmt", val=number_format))
+    if number_format == "none":
+        lvl.append(_element("w:suff", val="nothing"))
     lvl.append(_element("w:lvlText", val=text))
     lvl.append(_element("w:lvlJc", val="left"))
     lvl.append(_mark(_text_run(item.paragraph.runs, Run())))
@@ -347,7 +353,11 @@ def _define_lists(document, blocks) -> tuple[dict[int, int], int]:
         for index, item in listed:
             for level in [k for k in open_lists if k > item.level]:
                 del open_lists[level]
-            if item.level == min(seen):
+            # A top item of another kind than the list's first, such as one numbered by a
+            # callout in a list of dots, takes a definition of its own, and the items after it
+            # count on in the list's.
+            first = seen[min(seen)]
+            if item.level == min(seen) and (item.ordered, item.format) == (first.ordered, first.format):
                 num_ids[index] = top
                 continue
             current = open_lists.get(item.level)
@@ -393,6 +403,12 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     for setting in document.settings.element.iter(qn("w:compatSetting")):
         if setting.get(qn("w:name")) == "compatibilityMode":
             setting.set(qn("w:val"), "15")
+    # A justified line that a line break ends is set as a last line, as on the page: Word
+    # spreads it to the full width unless told not to, and the two words before a br stood at
+    # the two edges of the text.
+    compat = document.settings.element.find(qn("w:compat"))
+    if compat.find(qn("w:doNotExpandShiftReturn")) is None:
+        compat.insert(0, _element("w:doNotExpandShiftReturn"))
     # Word's core properties hold at most 255 characters.
     document.core_properties.title = _clean(model.title)[:255]
     if model.lang.split("-")[0].lower() == "ko":

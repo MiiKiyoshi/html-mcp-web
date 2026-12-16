@@ -27,6 +27,11 @@
   --hl-5: #f6ebb0;
   /* The colour of a callout, the numbered ring that ties a bullet to a place in a figure. */
   --callout: var(--accent);
+  /* A callout's ring across, in its own type; its type, of the text around it; and the gap
+     after a ring that opens a list item, in the item's type. */
+  --callout-ring-scale: 1.7;
+  --callout-type: .82;
+  --callout-gap: .3;
   /* KaTeX's faces stand smaller than most text faces, so math is set 1.21 times the text
      unless a layout's own face is matched to it at another size. */
   --math-scale: 1.21em;
@@ -177,7 +182,7 @@ body[data-tables="plain"] tfoot td { border-top-color: var(--ink); }
    cap height and the padding fills the rest, so no face's ascent or descent moves them. The
    ring is raised so its middle stands at the middle of the capitals around it. */
 span.callout {
-  --callout-ring: 1.7em;
+  --callout-ring: calc(var(--callout-ring-scale) * 1em);
   --callout-line: max(1px, .09em);
   display: inline-block;
   box-sizing: border-box;
@@ -187,7 +192,7 @@ span.callout {
   border: var(--callout-line) solid var(--callout);
   border-radius: 50%;
   color: var(--callout);
-  font-size: .82em;
+  font-size: calc(var(--callout-type) * 1em);
   font-weight: 650;
   font-variant-numeric: proportional-nums;
   line-height: 1;
@@ -201,5 +206,23 @@ span.callout {
      would add, so a line holding one keeps the pitch of the others. */
   margin-block: calc(var(--callout-ring) / -2);
 }
+/* A list item opening with a callout, which the builder marks, is numbered by it: the item
+   draws no marker of its own, its first line starts with the ring, and its later lines,
+   wrapped or after a br, start under the words after the ring. A list of such items stands
+   where its text would without a marker. */
+li[data-callout] {
+  --callout-hang: calc((var(--callout-ring-scale) * var(--callout-type) + var(--callout-gap)) * 1em);
+  list-style: none;
+  padding-left: var(--callout-hang);
+  text-indent: calc(-1 * var(--callout-hang));
+}
+/* A report or a document sets each of its lines in a span.ln of its own, and the first takes
+   the item's hang. */
+li[data-callout] > span.callout:first-child, li[data-callout] > .ln:first-child > span.callout:first-child {
+  margin-inline-end: calc(var(--callout-gap) / var(--callout-type) * 1em);
+}
+li[data-callout] > .ln:first-child { text-indent: inherit; }
+li[data-callout] :is(p, div, ul, ol, li, table, pre, figure) { text-indent: 0; }
+:is(ul, ol)[data-callouts] { padding-left: 0; }
 svg g.callout circle { fill: var(--paper); stroke: var(--callout); }
 svg g.callout text { fill: var(--callout); font-weight: 650; font-variant-numeric: proportional-nums; }

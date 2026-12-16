@@ -3182,6 +3182,81 @@ def test_a_callout_holds_its_number_in_the_middle_of_its_ring_in_text_and_in_a_f
 
 
 @needs_browser
+def test_a_list_item_numbered_by_a_callout_hangs_its_lines_after_the_ring(tmp_path: Path) -> None:
+    """A list of items each opening with a callout is numbered by the rings: the items draw no
+    dot, the rings stand where the text around the list starts, and a wrapped line or one after
+    a br starts under the words after the ring, not under the ring. It holds in a deck and in a
+    report and a document, which set each line in a span of its own, and there a line a br
+    ends is not spread to the column's width."""
+    from html_mcp_web.document.build import build as build_document
+    from html_mcp_web.report import build as build_report
+    from html_mcp_web.slides import build as build_deck
+
+    words = "재료를 씻어 물에 넣고 냄비 뚜껑을 덮은 뒤 약한 불로 오래 끓이면 국물이 맑게 우러납니다. " * 4
+    items = (f'<p>앞 문단입니다.</p><ul><li id="long"><span class="callout">1</span> {words}</li>'
+             '<li id="broken"><span class="callout">2</span> 첫 줄<br>→ 둘째 줄</li></ul>')
+    root = Path(__file__).resolve().parents[1] / "templates"
+    built = {}
+    for kind, build, body, skin in (
+            ("deck", build_deck, f'<section data-title="목록">{items}</section>', "neutral-slides"),
+            ("report", build_report, f'<section data-title="목록">{items}</section>', "neutral-report"),
+            ("document", build_document, items, "neutral-document")):
+        content = tmp_path / f"{kind}.content.html"
+        head = '<body data-lang="ko">' if kind == "document" else '<body data-author="A" data-meta="B" data-lang="ko">'
+        content.write_text(f'<!doctype html>\n<meta charset="utf-8">\n<title>목록</title>\n{head}\n{body}\n</body>\n', encoding="utf-8")
+        built[kind] = tmp_path / f"{kind}.html"
+        build(content, built[kind], root / skin)
+    assert '<li id="long" data-callout><span class="callout"><span lang="en">1</span></span>재료를' in (tmp_path / "deck.html").read_text(encoding="utf-8")
+
+    browser = None
+    try:
+        browser = launch()
+        for kind, html in built.items():
+            browser.navigate(html.as_uri())
+            wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('broken')"))
+            seen = browser.execute_script("""
+              const starts = (li) => {
+                // The letters' boxes: a report sets each line in a block as wide as the column.
+                const boxes = [];
+                const walker = document.createTreeWalker(li, 4);
+                while (walker.nextNode()) {
+                  const range = document.createRange(); range.selectNodeContents(walker.currentNode);
+                  boxes.push(...range.getClientRects());
+                }
+                const lines = [];
+                for (const box of boxes) {
+                  if (box.width < 1) continue;
+                  const line = lines.find((other) => Math.abs(other.top - box.top) < 4);
+                  if (line) { line.left = Math.min(line.left, box.left); line.right = Math.max(line.right, box.right); }
+                  else lines.push({top: box.top, left: box.left, right: box.right});
+                }
+                return lines.sort((a, b) => a.top - b.top);
+              };
+              const words = (li) => {
+                const ring = li.querySelector('.callout');
+                const walker = document.createTreeWalker(li, 4);
+                while (walker.nextNode()) if (!ring.contains(walker.currentNode) && walker.currentNode.data.trim()) break;
+                const range = document.createRange(); range.setStart(walker.currentNode, 0); range.setEnd(walker.currentNode, 1);
+                return range.getBoundingClientRect().left;
+              };
+              const long = document.getElementById('long'), broken = document.getElementById('broken');
+              return {before: long.parentElement.getBoundingClientRect().left, pad: getComputedStyle(long.parentElement).paddingLeft,
+                      ring: long.querySelector('.callout').getBoundingClientRect().left, marker: getComputedStyle(long).listStyleType,
+                      words: words(long), long: starts(long).map((line) => line.left),
+                      broken: starts(broken).map((line) => [line.left, line.right]), column: long.getBoundingClientRect().right};
+            """)
+            assert seen["marker"] == "none", (kind, seen)
+            assert seen["pad"] == "0px" and abs(seen["ring"] - seen["before"]) < 0.5, (kind, seen)
+            assert len(seen["long"]) >= 2 and all(abs(left - seen["words"]) < 0.5 for left in seen["long"][1:]), (kind, seen)
+            assert abs(seen["broken"][1][0] - seen["words"]) < 0.5, (kind, seen)
+            # The line before the br ends where its words do, well short of the column.
+            assert seen["broken"][0][1] < seen["column"] - 100, (kind, seen)
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_figure_narrower_than_its_column_stands_in_its_middle(tmp_path: Path) -> None:
     """A tall page in the wider column of two sat against the column's left edge, with a third
     of the column empty beside it, and the layout check passed it. A figure set directly in

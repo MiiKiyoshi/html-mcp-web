@@ -761,3 +761,33 @@ def test_a_document_without_pages_fails_to_export_and_writes_nothing(tmp_path):
         assert not (tmp_path / "export").exists()
     finally:
         shared.stop()
+
+
+@needs_browser
+def test_a_list_numbered_by_callouts_hangs_its_lines_after_the_ring_in_word(tmp_path):
+    """An item opening with a callout is numbered by it: Word gives it no label of its own,
+    the ring is followed by a tab to the hanging indent, where the item's later lines start,
+    and a line a break ends is not spread to the full width. One such item in a list of dots
+    takes its own definition, so it shows no dot."""
+    from html_mcp_web.docx_export import write_docx
+
+    _, model = read_built(tmp_path, """
+<ul><li><span class="callout">1</span> 재료를 씻습니다<br>→ 물을 끓입니다</li><li><span class="callout">2</span> 불을 줄입니다</li></ul>
+<ul><li>보통 항목</li><li><span class="callout">3</span> 번호 항목</li></ul>""", lang="ko")
+    items = [block for block in model.blocks if isinstance(block, ListItem)]
+    assert [item.format for item in items] == ["none", "none", "disc", "none"]
+    first = items[0].paragraph
+    assert first.runs[0].text == "①\t" and first.first_line == pytest.approx(-first.indent_left, abs=0.1)
+    # In a list of dots, the item without one starts its ring where the dot's item starts its words.
+    assert items[3].paragraph.indent_left + items[3].paragraph.first_line == pytest.approx(items[2].paragraph.indent_left, abs=0.1)
+
+    out = tmp_path / "out.docx"
+    write_docx(model, out)
+    document = docx.Document(str(out))
+    listed = [paragraph for paragraph in document.paragraphs if paragraph._p.pPr is not None
+              and paragraph._p.pPr.find(qn("w:numPr")) is not None]
+    assert _abstract_level(document, _num_id(listed[0]), 0) == {"start": "1", "numFmt": "none", "lvlText": ""}
+    assert _abstract_level(document, _num_id(listed[2]), 0)["numFmt"] == "bullet"
+    assert _abstract_level(document, _num_id(listed[3]), 0)["numFmt"] == "none"
+    assert listed[0]._p.find(".//" + qn("w:tab")) is not None
+    assert document.settings.element.find(qn("w:compat")).find(qn("w:doNotExpandShiftReturn")) is not None

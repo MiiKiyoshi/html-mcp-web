@@ -146,9 +146,30 @@ def set_callouts(body_html: str) -> str:
                     element.children[index] = Element("g", {"class": "callout"}, [ring, child])
                 continue
             visit(child)
+        # A list item that opens with a callout is numbered by it: it is marked so its lines
+        # hang after the ring, and the space written after the ring gives way to the ring's own
+        # gap, which the hang is measured with. A list whose every item is one draws no marker.
+        if element.tag == "li" and opens_with_callout(element):
+            element.attributes["data-callout"] = ""
+            ring = next(at for at, child in enumerate(element.children) if isinstance(child, Element))
+            if ring + 1 < len(element.children) and isinstance(element.children[ring + 1], str):
+                element.children[ring + 1] = element.children[ring + 1].lstrip()
+        items = [child for child in element.children if isinstance(child, Element) and child.tag == "li"]
+        if element.tag in ("ul", "ol") and items and all("data-callout" in item.attributes for item in items):
+            element.attributes["data-callouts"] = ""
 
     visit(body.root)
     return body.root.inner_html()
+
+
+def opens_with_callout(item: Element) -> bool:
+    for child in item.children:
+        if isinstance(child, str):
+            if child.strip():
+                return False
+            continue
+        return child.tag == "span" and "callout" in child.attributes.get("class", "").split()
+    return False
 
 
 def descendants(element: Element) -> list[Element]:

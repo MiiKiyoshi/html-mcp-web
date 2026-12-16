@@ -248,7 +248,9 @@ const badgeRun = (el, s, base) => {
     if (across > 0) size = rects[0].width * 100 / across;
   }
   return Object.assign({}, base, {
-    text: String.fromCodePoint(glyph),
+    // A ring that opens a list item numbered by it is followed by a tab, which takes the words
+    // to where the item's later lines start, as the ring's gap does on the page.
+    text: String.fromCodePoint(glyph) + (el.closest('li[data-callout]')?.querySelector('span.callout') === el ? '\t' : ''),
     color: filled ? s.backgroundColor : s.color,
     size, mono: false, chip: null,
   });
@@ -355,6 +357,7 @@ const listParas = (list, level, out, root = list) => {
     numberRuler.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
     const para = Object.assign(paraOf(li, level, parseFloat(s.marginTop) || 0), {
       marker: s.listStyleType, numberRoom: numberRuler.measureText(`${li.value}. `).width, markerColor: s.color,
+      firstLine: parseFloat(s.textIndent) || 0,
       textLeft: li.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) - origin});
     out.push(para);
     const subs = [...li.children].filter((child) => /^(ul|ol)$/i.test(child.tagName));
@@ -669,7 +672,9 @@ def _set_list_marker(p_xml, para: dict[str, Any], font: str) -> None:
     pPr.set("marL", str(int(para["textLeft"] * EMU_PER_PX)))
     _clear_bullet(pPr)
     if marker == "none":
-        pPr.set("indent", "0")
+        # An item with no marker starts its first line where the page does: a list item
+        # numbered by a callout hangs its later lines after the ring.
+        pPr.set("indent", str(int(para["firstLine"] * EMU_PER_PX)))
         pPr.append(pPr.makeelement(qn("a:buNone"), {}))
         return
     if marker not in BULLETS and marker not in NUMBERS:

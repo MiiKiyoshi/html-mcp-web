@@ -638,8 +638,10 @@ PAGINATE_SCRIPT = r"""<script>
       if (after === null) range.setEnd(block, block.childNodes.length); else range.setEndBefore(after);
       const line = document.createElement("span");
       line.className = "ln";
-      if (index < starts.length - 1 ? justified : lastJustified) line.classList.add("j");
       line.append(range.extractContents());
+      // A line a br ends is set as a last line is, as the browser sets it: spread to the
+      // full width, the two words before a br stood at the two edges of the column.
+      if (index < starts.length - 1 && !endsInBreak(line) ? justified : lastJustified) line.classList.add("j");
       if (hyphenated[index]) line.classList.add("h");
       if (after === null) block.append(line); else block.insertBefore(line, after);
       after = line;
@@ -647,6 +649,17 @@ PAGINATE_SCRIPT = r"""<script>
     // A break opportunity has done its work once the lines are set, and Chrome took one
     // even inside a line that does not wrap.
     block.querySelectorAll("wbr").forEach((opportunity) => opportunity.remove());
+  }
+
+  // Whether the last thing a line holds, past any space, is a br.
+  function endsInBreak(line) {
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let last = null;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === Node.ELEMENT_NODE ? node.tagName === "BR" : node.data.trim() !== "") last = node;
+    }
+    return last !== null && last.nodeType === Node.ELEMENT_NODE;
   }
 
   // A justified line keeps its spacing as the pour spreads it, written as letter and word
