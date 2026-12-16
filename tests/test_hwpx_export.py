@@ -984,21 +984,22 @@ def test_only_images_a_browser_draws_are_read(tmp_path, monkeypatch):
     assert w.report["notes"] == ["1 picture was left out: not an image Hangul can show"]
 
 
-def png_header(width: int, height: int) -> bytes:
-    """A PNG's signature, its header for an image of ``width`` × ``height`` and an empty data
-    chunk, where Pillow stops reading when it opens it: no pixels."""
+def tiff_header(width: int, height: int) -> bytes:
+    """A grey TIFF's header and directory for an image of ``width`` × ``height``, with no pixels:
+    Pillow reads its size when it opens it and decodes nothing."""
     import struct
-    import zlib
 
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    entries = [(256, 4, width), (257, 4, height), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 0),
+               (277, 3, 1), (278, 4, height), (279, 4, width * height)]
+    directory = struct.pack("<H", len(entries)) + b"".join(
+        struct.pack("<HHI", tag, kind, 1) + (struct.pack("<HH", value, 0) if kind == 3 else struct.pack("<I", value))
+        for tag, kind, value in entries) + struct.pack("<I", 0)
+    return b"II*\x00" + struct.pack("<I", 8) + directory
 
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(
-        b"IDAT", b"")
 
-
-# Over the export's 40 million pixels; over Pillow's warning limit; over its error limit.
-GIANTS = [png_header(7000, 7000), png_header(10000, 10000), png_header(20000, 20000)]
+# Images to convert: over the export's 40 million pixels; over Pillow's warning limit; over its
+# error limit.
+GIANTS = [tiff_header(7000, 7000), tiff_header(10000, 10000), tiff_header(20000, 20000)]
 
 
 @pytest.mark.parametrize("data", GIANTS, ids=["over-40-million", "over-pillow-warning", "over-pillow-error"])
@@ -1059,3 +1060,53 @@ def test_a_picture_taller_than_the_page_is_scaled_to_its_body(tmp_path):
         fitted(BODY_HEIGHT - 2.2), fitted(BODY_HEIGHT - 12 - 2.2), fitted(BODY_HEIGHT - 8 - 2 - 2.2)]
     (tbl,) = tables(w)
     assert not inline(tbl)
+
+
+def png_file(width: int, height: int) -> bytes:
+    """A whole PNG, every chunk and its checksum to IEND, whose header says ``width`` × ``height``
+    and whose data is a few compressed bytes: nothing reads its pixels."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00" * 64)) + chunk(b"IEND", b""))
+
+
+def jpeg_sized(width: int, height: int) -> bytes:
+    """A whole JPEG, from its start to its end marker, whose frame header says ``width`` ×
+    ``height``."""
+    data = bytearray(image("JPEG"))
+    frame = data.index(b"\xff\xc0")
+    data[frame + 5:frame + 9] = height.to_bytes(2, "big") + width.to_bytes(2, "big")
+    return bytes(data)
+
+
+# Kept as they are without reading their pixels, however many: a 48 million pixel JPEG, a 400
+# million pixel PNG, and a JPEG with a phone's video after its end.
+LARGE = [jpeg_sized(8000, 6000), png_file(20000, 20000), image("JPEG") + b"\x00\x00\x00\x18ftypmp42" + bytes(64)]
+
+
+@pytest.mark.parametrize("data", LARGE, ids=["jpeg-48-million", "png-400-million", "jpeg-with-video"])
+def test_a_whole_picture_passed_as_it_is_is_kept_at_any_size(tmp_path, data):
+    assert image_format(data) == (data, "png" if data.startswith(b"\x89PNG") else "jpg")
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(data, 300, 225))])]))
+    assert list(bin_data(w).values()) == [data]
+    assert "notes" not in w.report
+
+
+# Each format passed as it is, cut off: a PNG before its IEND, and inside its data; a JPEG before
+# its end marker, and inside its scan; a GIF before its trailer; a BMP inside its pixels.
+CUT = [image("PNG")[:-12], image("PNG")[:-20], image("JPEG")[:-2], image("JPEG")[:-40], image("GIF")[:-1],
+       image("BMP")[:-10], png_file(20000, 20000)[:-12], jpeg_sized(8000, 6000)[:-2]]
+
+
+@pytest.mark.parametrize("data", CUT, ids=["png-end", "png-data", "jpeg-end", "jpeg-scan", "gif-trailer",
+                                           "bmp-pixels", "large-png", "large-jpeg"])
+def test_a_cut_off_picture_passed_as_it_is_is_left_out(tmp_path, data):
+    with pytest.raises(ValueError, match="not an image Hangul can show"):
+        image_format(data)
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("a"), Run(picture=Picture(data, 30, 15))])]))
+    assert w.report["notes"] == ["1 picture was left out: not an image Hangul can show"]

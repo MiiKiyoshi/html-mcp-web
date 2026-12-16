@@ -51,7 +51,8 @@ IMAGE_HEADS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87
 # The formats a browser draws that Pillow reads in its own process; it would hand an EPS or a PDF to
 # Ghostscript, which a page's file can keep running forever.
 READ_FORMATS = ("PNG", "JPEG", "GIF", "BMP", "WEBP", "ICO", "AVIF", "TIFF")
-# The most pixels the export reads, well below Pillow's own limit against decompression bombs.
+# The most pixels the export decodes to convert an image, well below Pillow's own limit against
+# decompression bombs; an image passed as it is is not decoded and has no limit.
 MAX_PIXELS = 40_000_000
 NOT_AN_IMAGE = "not an image Hangul can show"
 TOO_LARGE = f"larger than {MAX_PIXELS // 1_000_000} million pixels"
@@ -92,13 +93,75 @@ class LeftOut(ValueError):
         self.reason = reason
 
 
+def _jpeg_whole(data: bytes) -> bool:
+    """Whether a JPEG's markers run from its start to its end marker (EOI): each segment skipped
+    by its length, and the coded data after a scan's header up to the next marker that is
+    neither a stuffed byte nor a restart. Nothing is decoded; a thumbnail inside a segment does
+    not count, nor anything after the end (a phone's video)."""
+    at = 2
+    while at + 2 <= len(data):
+        if data[at] != 0xFF:
+            return False
+        marker = data[at + 1]
+        if marker == 0xD9:
+            return True
+        if marker == 0xFF:
+            at += 1
+            continue
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            at += 2
+            continue
+        if at + 4 > len(data):
+            return False
+        at += 2 + int.from_bytes(data[at + 2:at + 4], "big")
+        if marker == 0xDA:
+            while True:
+                at = data.find(b"\xff", at)
+                if at < 0 or at + 1 >= len(data):
+                    return False
+                if data[at + 1] != 0 and not 0xD0 <= data[at + 1] <= 0xD7:
+                    break
+                at += 2
+    return False
+
+
+def _passed_whole(data: bytes, name: str) -> bool:
+    """Whether an image passed as it is holds all its bytes, checked without decoding its pixels:
+    a PNG by Pillow's verify (its chunks and their checksums to IEND), a JPEG by its markers to
+    its EOI, a GIF by its trailer (";") and a BMP by its length against its header's file size.
+    Each format's own Pillow reader takes the header, without Pillow's limit on pixels, which
+    are not decoded here."""
+    from PIL import BmpImagePlugin, GifImagePlugin, JpegImagePlugin, PngImagePlugin
+
+    readers = {"png": PngImagePlugin.PngImageFile, "jpg": JpegImagePlugin.JpegImageFile,
+               "gif": GifImagePlugin.GifImageFile, "bmp": BmpImagePlugin.BmpImageFile}
+    with readers[name](io.BytesIO(data)) as image:
+        if name == "png":
+            image.verify()
+            return True
+    if name == "jpg":
+        return _jpeg_whole(data)
+    if name == "gif":
+        return data.endswith(b";")
+    return len(data) >= int.from_bytes(data[2:6], "little")
+
+
 def image_format(data: bytes) -> tuple[bytes, str]:
-    """``data`` as an image Hangul shows, with its format: PNG, JPEG, GIF and BMP as they are, any
-    other image of READ_FORMATS as PNG, turned as its EXIF orientation says, as the browser
-    draws it. Pillow reads every image whole first, so a cut-off one is refused too, and one of
-    more than MAX_PIXELS is refused before it is read."""
+    """``data`` as an image Hangul shows, with its format: PNG, JPEG, GIF and BMP as they are once
+    found whole, any other image of READ_FORMATS as PNG, turned as its EXIF orientation says, as
+    the browser draws it. An image converted is read whole, so a cut-off one is refused too, and
+    one of more than MAX_PIXELS is refused before it is read."""
     from PIL import Image, ImageOps
 
+    for head, name in IMAGE_HEADS:
+        if data.startswith(head):
+            try:
+                whole = _passed_whole(data, name)
+            except Exception as error:
+                raise LeftOut(NOT_AN_IMAGE) from error
+            if not whole:
+                raise LeftOut(NOT_AN_IMAGE)
+            return data, name
     Image.init()
     try:
         # MAX_PIXELS decides, so Pillow's warning, which comes as an error where warnings are
@@ -115,9 +178,6 @@ def image_format(data: bytes) -> tuple[bytes, str]:
             raise LeftOut(TOO_LARGE)
         try:
             image.load()
-            for head, name in IMAGE_HEADS:
-                if data.startswith(head):
-                    return data, name
             turned = ImageOps.exif_transpose(image)
             png = io.BytesIO()
             try:
