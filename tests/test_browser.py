@@ -3194,13 +3194,14 @@ def test_a_figure_narrower_than_its_column_stands_in_its_middle(tmp_path: Path) 
 
     Image.new("RGB", (363, 484), (200, 210, 230)).save(tmp_path / "page.png")
     drawing = '<svg viewBox="0 0 200 120" width="200"><rect x="5" y="5" width="190" height="110" fill="none" stroke="#888"/></svg>'
+    named = drawing.replace("<svg", '<svg id="drawing"')
     content = tmp_path / "content.html"
     content.write_text(
         '<!doctype html>\n<meta charset="utf-8">\n<title>Figures</title>\n<body data-author="A" data-meta="B">\n'
         '<section data-title="Alone"><div class="two"><img id="alone" src="page.png" alt="A page"><ul><li>One</li></ul></div></section>\n'
         '<section data-title="In a div"><div class="two"><div><img id="wrapped" src="page.png" alt="A page"></div>'
         f'<div><ul><li>One</li></ul></div></div></section>\n'
-        f'<section data-title="Drawing"><div class="two">{drawing.replace("<svg", '<svg id="drawing"')}<ul><li>One</li></ul></div></section>\n'
+        f'<section data-title="Drawing"><div class="two">{named}<ul><li>One</li></ul></div></section>\n'
         '<section data-title="Own wrapper"><div class="two"><div><div><img id="left" src="page.png" alt="A page"></div></div>'
         '<div><ul><li>One</li></ul></div></div></section>\n'
         f'<section data-title="Side by side"><div class="two"><div><div style="display: flex; gap: 20px">{drawing}{drawing}</div></div>'
