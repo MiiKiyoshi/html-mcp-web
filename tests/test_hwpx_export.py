@@ -1247,7 +1247,8 @@ def test_no_header_writes_none(tmp_path):
 
 def test_a_picture_in_a_header_or_footer_fits_its_area(tmp_path):
     """A header's area is the page's top margin less the header's distance from the edge, and
-    the same at the foot; a picture is scaled to it so it does not push the body down."""
+    the same at the foot. A picture alone is scaled to it; several paragraphs of pictures can
+    together be taller, as lines of text can."""
     tall = Run(picture=Picture(image("PNG"), 100, 100))
     wide = Run(picture=Picture(image("PNG"), 600, 10))
     w = written(tmp_path, DocumentModel(blocks=[P("Text")], page=PageSetup(bottom=30, footer=10),
@@ -1262,3 +1263,30 @@ def test_a_picture_in_a_header_or_footer_fits_its_area(tmp_path):
     assert [size(pic) for pic in pictures(story(w, "footer"))] == [(math.floor(footer * 100),) * 2]
     assert story(w, "footer").find(f"{{{HP}}}subList").get("textHeight") == str(round(20 / 25.4 * 7200))
     assert w.report["pictures"] == 3
+
+
+def test_a_picture_in_a_header_with_less_than_a_line_of_room_fits_the_body(tmp_path):
+    """An area that leaves less than one line of the body's text (none at all, or 1.4 mm) would
+    shrink a logo to nothing; its pictures fit the body's width and height instead."""
+    logo = Run(picture=Picture(image("PNG"), 80, 40))
+    wide = Run(picture=Picture(image("PNG"), 600, 10))
+    w = written(tmp_path, DocumentModel(blocks=[P("Text")], page=PageSetup(top=10, header=20, bottom=10, footer=8.6),
+                                        header=[Paragraph([logo])], footer=[Paragraph([logo]), Paragraph([wide])]))
+    width = math.floor((210 - 2 * 25.4) * 72 / 25.4 * 100)
+    assert [size(pic) for pic in pictures(story(w, "header"))] == [(8000, 4000)]
+    assert [size(pic) for pic in pictures(story(w, "footer"))] == [(8000, 4000), (width, round(1000 * width / 60000))]
+
+
+def test_a_page_number_alone_in_a_cell_or_a_link_is_written(tmp_path):
+    number = Run("", field="PAGE")
+    w = written(tmp_path, DocumentModel(blocks=[
+        Table(widths=[100], rows=1, cells=[Cell(0, 0, [Paragraph([number])])]),
+        Paragraph([Run("", link=URL, field="PAGE")])]))
+    (tbl,) = tables(w)
+    (run,) = [run for run in tbl.iter(f"{{{HP}}}run") if page_number(run)]
+    assert page_number(run) == "PAGE"
+    linked = w.body()[-1]
+    ((run,),) = _field_runs(w, linked)
+    assert page_number(run) == "PAGE"
+    assert len(list(linked.iter(f"{{{HP}}}autoNum"))) == 1
+    assert len(list(w.section.iter(f"{{{HP}}}autoNum"))) == 2

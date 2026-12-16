@@ -496,16 +496,17 @@ class _Writer:
                                        self.doc.styles.ensure_border_fill(sides=sides, fill_color=fill))
             target = table.cell(cell.row, cell.column)
             target.vertical_alignment = CELL_VALIGNS[cell.valign]
-            self.fill_cell(target, cell.paragraphs,
-                           (sum(widths[cell.column:cell.column + cell.colspan]) - inner.left - inner.right) / 100,
-                           body - _cell_frame(cell, margins))
+            # A cell without any paragraph holds an empty line in the body's shape.
+            self.fill_paragraphs(target, cell.paragraphs or [Paragraph([])], (
+                (sum(widths[cell.column:cell.column + cell.colspan]) - inner.left - inner.right) / 100,
+                body - _cell_frame(cell, margins)))
             covered.update((row, column) for row in range(cell.row, cell.row + cell.rowspan)
                            for column in range(cell.column, cell.column + cell.colspan))
         for row in range(model.rows):
             for column in range(len(model.widths)):
                 if (row, column) not in covered:
-                    self.fill_cell(table.cell(row, column), [], (widths[column] - inner.left - inner.right) / 100,
-                                   body)
+                    self.fill_paragraphs(table.cell(row, column), [Paragraph([])],
+                                         ((widths[column] - inner.left - inner.right) / 100, body))
         # The head is the rows above the lowest line under a head row that no cell crosses.
         head = model.header_rows
         while head and any(cell.row < head < cell.row + cell.rowspan for cell in model.cells):
@@ -516,34 +517,22 @@ class _Writer:
             table.treat_as_char = False
         return table
 
-    def fill_cell(self, cell, paragraphs: list[Paragraph], width: float, height: float) -> None:
-        """A cell's paragraphs, set as body paragraphs are in a column ``width`` points wide and
-        at most ``height`` high; a cell without any holds an empty line in the body's shape."""
-        for index, block in enumerate(paragraphs or [Paragraph([])]):
-            style = _style(block)
-            shape = self.paragraph_shape(block, style)
-            if index == 0:
-                paragraph = cell.paragraphs[0]
-                paragraph.style_id_ref = self.doc.styles.resolve(style).id
-                paragraph.para_pr_id_ref = shape
-            else:
-                paragraph = cell.add_paragraph("", style=style, para_pr_id_ref=shape)
-            self.fill(paragraph, block.runs, _picture_room(block, width, height))
-
-    def fill_story(self, story, paragraphs: list[Paragraph], height: float) -> None:
-        """A header's or footer's paragraphs, set as body paragraphs are in "머리말", their
-        pictures fitted to the body's width and the area's ``height`` points, so a picture does
-        not push the body."""
+    def fill_paragraphs(self, holder, paragraphs: list[Paragraph], room: tuple[float, float],
+                        style: str | None = None) -> None:
+        """``paragraphs`` set as body paragraphs are into a cell, a header or a footer python-hwpx
+        made, whose first paragraph it already holds; each in its own style, or in ``style``
+        when given, its pictures fitted to ``room`` (width, height) points as one paragraph
+        alone would take them."""
         for index, block in enumerate(paragraphs):
-            shape = self.paragraph_shape(block, "머리말")
+            name = style or _style(block)
+            shape = self.paragraph_shape(block, name)
             if index == 0:
-                paragraph = story.paragraphs[0]
-                # The style brings its own paragraph shape, so the block's comes after it.
-                paragraph.style = "머리말"
+                paragraph = holder.paragraphs[0]
+                paragraph.style_id_ref = self.doc.styles.resolve(name).id
                 paragraph.para_pr_id_ref = shape
             else:
-                paragraph = story.add_paragraph("", style="머리말", para_pr_id_ref=shape)
-            self.fill(paragraph, block.runs, _picture_room(block, self.width, height))
+                paragraph = holder.add_paragraph("", style=name, para_pr_id_ref=shape)
+            self.fill(paragraph, block.runs, _picture_room(block, *room))
 
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
@@ -729,13 +718,16 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # An empty body still has its one line in the body's shape.
         if not started:
             writer.add(Paragraph([]))
-        # Made once the page is set, so each area is the body's width and its own height. A page
+        # Made once the page is set, so each area is the body's width and its own height. A
+        # picture fits that height, unless it leaves less than a line of the body's text: then a
+        # logo would shrink to nothing, so it fits the body's height as a body picture does. A page
         # number is an hp:autoNum in its run; doc.page.set_page_number would add a second control.
         margins = page_margins(page)
-        if model.header:
-            writer.fill_story(doc.page.set_header(text=""), model.header, margins["header"] / 100)
-        if model.footer:
-            writer.fill_story(doc.page.set_footer(text=""), model.footer, margins["footer"] / 100)
+        for paragraphs, area, make in ((model.header, margins["header"] / 100, doc.page.set_header),
+                                       (model.footer, margins["footer"] / 100, doc.page.set_footer)):
+            if paragraphs:
+                height = area if area >= writer.base_run.size * 1.2 else writer.height
+                writer.fill_paragraphs(make(text=""), paragraphs, (writer.width, height), style="머리말")
         # python-hwpx's own check flows any table the writer's estimate kept in its line and that
         # its lower bound still finds taller than the page; a flowing table takes its alignment
         # from its own position, not its line's.
