@@ -58,8 +58,8 @@ def test_a_document_page_is_checked_on_its_one_column(tmp_path: Path) -> None:
 
 @needs_browser
 def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
-    """Export DOCX is in the menu of a document and Export PPTX in that of slides, each
-    hidden on the other kind; the download keeps the Hangul name its header carries."""
+    """Export DOCX and Export HWPX are in the menu of a document and Export PPTX in that of
+    slides, each hidden on the other kind; the download keeps the Hangul name its header carries."""
     from tests.documents import build_document
     from tests.html_chrome import READY_SEEN, launch
     from tests.test_browser import slides_html
@@ -90,21 +90,29 @@ def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
 
         def hidden():
             return browser.execute_script(
-                'return ["#download-docx-btn", "#download-pptx-btn"].map((id) => document.querySelector(id).hidden)')
+                'return ["#download-docx-btn", "#download-hwpx-btn", "#download-pptx-btn"]'
+                '.map((id) => document.querySelector(id)?.hidden)')
 
-        for name, expected in (("memo", [False, True]), ("talk", [True, False])):
+        for name, expected in (("memo", [False, False, True]), ("talk", [True, True, False])):
             browser.execute_script(
                 '[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.textContent === arguments[0]).click()',
                 [name])
             wait_until(lambda: hidden() == expected)
         button = browser.execute_script('return document.querySelector("#download-docx-btn").outerHTML')
         assert 'data-label="Export DOCX"' in button and 'role="menuitem"' in button
+        button = browser.execute_script('return document.querySelector("#download-hwpx-btn").outerHTML')
+        assert 'data-label="Export HWPX"' in button and 'role="menuitem"' in button
         header = "attachment; filename=\"document.docx\"; filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C.docx"
         names = browser.execute_script(
             'const { downloadName } = await import("/static/page/export.js");'
             'return [downloadName(arguments[0], "docx"), downloadName(\'attachment; filename="memo.docx"\', "docx"),'
             ' downloadName("", "docx")]', [header])
         assert names == ["보고서.docx", "memo.docx", "docx.docx"]
+        header = "attachment; filename=\"document.hwpx\"; filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C.hwpx"
+        name = browser.execute_script(
+            'const { downloadName } = await import("/static/page/export.js");'
+            'return downloadName(arguments[0], "hwpx")', [header])
+        assert name == "보고서.hwpx"
     finally:
         if browser is not None:
             browser.quit()

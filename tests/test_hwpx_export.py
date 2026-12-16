@@ -16,6 +16,8 @@ from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table)
 from html_mcp_web.hwpx_export import (  # noqa: E402
     COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
+from tests.documents import DOCUMENT_BODY, build_document, call, serve_project  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -1206,6 +1208,13 @@ def test_header_and_footer_carry_a_page_number(tmp_path):
     assert list(w.section.iter(f"{{{HP}}}pageNum")) == []
 
 
+def test_the_report_counts_the_body_paragraphs_beside_a_header_and_footer(tmp_path):
+    import json
+
+    w = written(tmp_path, DocumentModel(blocks=[P("One"), P("Two")], header=[P("Head")], footer=[P("Foot")]))
+    assert w.report["paragraphs"] == 2
+    json.dumps(w.report)
+
 def test_a_page_number_alone_in_a_story_stays(tmp_path):
     """The run made for the number is never the empty run python-hwpx starts a paragraph with,
     which goes once a run is written."""
@@ -1290,3 +1299,97 @@ def test_a_page_number_alone_in_a_cell_or_a_link_is_written(tmp_path):
     assert page_number(run) == "PAGE"
     assert len(list(linked.iter(f"{{{HP}}}autoNum"))) == 1
     assert len(list(w.section.iter(f"{{{HP}}}autoNum"))) == 2
+
+
+@needs_browser
+def test_export_hwpx_route_writes_inside_the_project(tmp_path):
+    import json
+    import shutil
+    import urllib.error
+
+    from tests.test_browser import slides_html
+
+    for folder in ("memo", "보고서", "talk"):
+        (tmp_path / folder).mkdir()
+    build_document(tmp_path / "memo", f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                      f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
+    shutil.copy(tmp_path / "memo" / "document.html", tmp_path / "보고서" / "document.html")
+    (tmp_path / "talk" / "talk.html").write_text(slides_html(), encoding="utf-8")
+    shared, port = serve_project(tmp_path, {
+        "memo": {"layout": "document", "main": "memo/document.html"},
+        "보고서": {"layout": "document", "main": "보고서/document.html"},
+        "talk": {"layout": "slides", "main": "talk/talk.html"}})
+    try:
+        base = f"http://127.0.0.1:{port}/artifacts"
+        with call(f"{base}/memo/export/hwpx", {"out": "export/memo.hwpx"}) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["path"] == str(tmp_path / "export" / "memo.hwpx")
+        with zipfile.ZipFile(tmp_path / "export" / "memo.hwpx") as archive:
+            section = etree.fromstring(archive.read("Contents/section0.xml"))
+        margin = section.find(f".//{{{HP}}}pagePr/{{{HP}}}margin")
+        assert (margin.get("left"), margin.get("header")) == ("7200", "3600")
+        for url, payload in ((f"{base}/memo/export/hwpx", {"out": "../x.hwpx"}),
+                             (f"{base}/talk/export/hwpx", {}), (f"{base}/memo/export/pptx", {})):
+            with pytest.raises(urllib.error.HTTPError) as error:
+                call(url, payload)
+            assert error.value.code == 400
+        assert not (tmp_path.parent / "x.hwpx").exists()
+        before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+        with call(f"{base}/memo/download/hwpx") as response:
+            assert response.headers["Content-Disposition"] == (
+                "attachment; filename=\"memo.hwpx\"; filename*=UTF-8''memo.hwpx")
+            assert response.headers["Content-Type"] == "application/hwp+zip"
+            document = hwpx.HwpxDocument.open(io.BytesIO(response.read()))
+            try:
+                assert document.paragraphs[0].text == "Memo"
+            finally:
+                document.close()
+        with call(f"{base}/%EB%B3%B4%EA%B3%A0%EC%84%9C/download/hwpx") as response:
+            assert response.headers["Content-Disposition"] == (
+                "attachment; filename=\"document.hwpx\"; "
+                "filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C.hwpx")
+        assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == before
+    finally:
+        shared.stop()
+
+
+def test_the_attachment_name_falls_back_by_its_extension():
+    from html_mcp_web.server import _attachment
+
+    assert _attachment("보고서.hwpx").startswith("attachment; filename=\"document.hwpx\"")
+
+
+@needs_browser
+def test_a_document_without_pages_fails_to_export_hwpx_and_writes_nothing(tmp_path):
+    import urllib.error
+
+    (tmp_path / "empty.html").write_text("<!doctype html><html><body></body></html>", encoding="utf-8")
+    shared, port = serve_project(tmp_path, {"empty": {"layout": "document", "main": "empty.html"}})
+    try:
+        with pytest.raises(urllib.error.HTTPError) as error:
+            call(f"http://127.0.0.1:{port}/artifacts/empty/export/hwpx", {})
+        assert error.value.code == 503
+        assert error.value.read().decode("utf-8").startswith("hwpx export failed: the artifact has no section.page")
+        assert not (tmp_path / "export").exists()
+    finally:
+        shared.stop()
+
+
+@needs_browser
+def test_the_export_hwpx_route_reports_a_picture_left_out(tmp_path):
+    import json
+
+    (tmp_path / "box.eps").write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 30 15\n")
+    build_document(tmp_path, "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n<body data-lang=\"en\">\n"
+                             "<footer><p>Page <span class=\"page-number\"></span></p></footer>\n"
+                             f"{DOCUMENT_BODY}<figure><img src=\"box.eps\" alt=\"box\"></figure>\n</body>\n")
+    shared, port = serve_project(tmp_path, {"memo": {"layout": "document", "main": "document.html"}})
+    try:
+        with call(f"http://127.0.0.1:{port}/artifacts/memo/export/hwpx", {}) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["path"] == str(tmp_path / "export" / "memo.hwpx")
+        # The heading, the paragraph and the figure's own paragraph, whose picture is left out.
+        assert result["paragraphs"] == 3
+        assert result["notes"] == ["1 picture was left out: not an image Hangul can show"]
+    finally:
+        shared.stop()

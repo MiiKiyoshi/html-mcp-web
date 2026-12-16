@@ -1,8 +1,8 @@
-// Export PDF, Export PPTX and Export DOCX in the ⋯ menu. The PDF, the pptx and the docx are built on the server while
-// their button shows it is busy and takes no second press; the file then downloads. A plain link
-// would leave the button silent for the seconds the export takes, and each further press would
-// start another export and download another copy. attachExport({ base }) wires the three buttons,
-// base() giving the route of the artifact's calls.
+// Export PDF, Export PPTX, Export DOCX and Export HWPX in the ⋯ menu. The PDF, the pptx, the docx
+// and the hwpx are built on the server while their button shows it is busy and takes no second
+// press; the file then downloads. A plain link would leave the button silent for the seconds the
+// export takes, and each further press would start another export and download another copy.
+// attachExport({ base }) wires the four buttons, base() giving the route of the artifact's calls.
 
 import { $, h } from "../shared/dom.js";
 
@@ -50,4 +50,5 @@ export function attachExport({ base }) {
   $("#download-pdf-btn").addEventListener("click", (event) => download(event.currentTarget, "pdf"));
   $("#download-pptx-btn").addEventListener("click", (event) => download(event.currentTarget, "pptx"));
   $("#download-docx-btn").addEventListener("click", (event) => download(event.currentTarget, "docx"));
+  $("#download-hwpx-btn").addEventListener("click", (event) => download(event.currentTarget, "hwpx"));
 }

@@ -61,6 +61,7 @@ from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
 from . import __version__
 from .docx_export import export_docx
+from .hwpx_export import export_hwpx
 from .pptx_export import export_pptx
 from .shared import accounts, shared_file
 from .shared.calls import Calls
@@ -96,9 +97,9 @@ STATUSES = ("open", "resolved", "archived")
 
 def _attachment(name: str) -> str:
     """A Content-Disposition for *name*: the plain filename when it is ASCII, its quotes and
-    backslashes as underscores, else document.docx, and the UTF-8 name in filename* for a
-    browser that reads it."""
-    plain = re.sub(r'["\\]', "_", name) if name.isascii() else "document.docx"
+    backslashes as underscores, else "document" with the name's extension (document.docx,
+    document.hwpx), and the UTF-8 name in filename* for a browser that reads it."""
+    plain = re.sub(r'["\\]', "_", name) if name.isascii() else f"document{Path(name).suffix}"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
@@ -954,6 +955,40 @@ class HtmlReviewServer:
             body = out.read_bytes()
         return web.Response(
             body=body, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+
+    async def _export_hwpx(self, runtime: ArtifactRuntime, out: Path) -> dict[str, Any]:
+        if runtime.config.layout != "document":
+            raise web.HTTPBadRequest(text="hwpx export applies to document artifacts")
+        url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
+        try:
+            async with self.pdf_lock:
+                return await asyncio.get_running_loop().run_in_executor(
+                    None, export_hwpx, url, out, self.project_dir)
+        except Exception as error:
+            raise web.HTTPServiceUnavailable(text=f"hwpx export failed: {error}") from error
+
+    def default_hwpx_path(self, runtime: ArtifactRuntime) -> Path:
+        return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.hwpx"
+
+    async def export_hwpx(self, request: web.Request) -> web.Response:
+        runtime = self.runtime(request)
+        data = await request.json()
+        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_hwpx_path(runtime)
+        if not out.is_relative_to(self.project_dir):
+            raise web.HTTPBadRequest(text="out must stay inside the project directory")
+        return web.json_response(await self._export_hwpx(runtime, out))
+
+    async def download_hwpx(self, request: web.Request) -> web.Response:
+        runtime = self.runtime(request)
+        name = f"{alias_file_name(runtime.alias)}.hwpx"
+        with tempfile.TemporaryDirectory(prefix="html_mcp_hwpx_") as folder:
+            out = Path(folder) / name
+            await self._export_hwpx(runtime, out)
+            body = out.read_bytes()
+        # The content type the package's own mimetype entry names.
+        return web.Response(
+            body=body, content_type="application/hwp+zip",
             headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
     @staticmethod
@@ -2130,6 +2165,8 @@ class HtmlReviewServer:
         app.router.add_get(f"{base}/download/pptx", self.download_pptx)
         app.router.add_post(f"{base}/export/docx", self.export_docx)
         app.router.add_get(f"{base}/download/docx", self.download_docx)
+        app.router.add_post(f"{base}/export/hwpx", self.export_hwpx)
+        app.router.add_get(f"{base}/download/hwpx", self.download_hwpx)
         app.router.add_get(f"{base}/render/page", self.render_page)
         app.router.add_get(f"{base}/render/pages", self.render_pages)
         app.router.add_get(f"{base}/render/figure", self.render_figure)

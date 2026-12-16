@@ -15,7 +15,9 @@ from html_mcp_web.docx_export import write_docx  # noqa: E402
 from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
 )
-from tests.documents import build_document  # noqa: E402
+from tests.documents import (  # noqa: E402
+    DOCUMENT_BODY, _png, _save_png, build_document, call, read_built, serve_project,
+)
 from tests.html_chrome import needs_browser  # noqa: E402
 
 
@@ -310,14 +312,6 @@ def test_characters_xml_forbids_are_left_out(tmp_path):
     assert document.core_properties.title == "Title"
 
 
-def _png() -> bytes:
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("RGB", (30, 15), (200, 30, 30)).save(buffer, format="PNG")
-    return buffer.getvalue()
-
-
 def _marks(rPr) -> tuple:
     fonts = rPr.find(qn("w:rFonts"))
     return (fonts.get(qn("w:ascii")), fonts.get(qn("w:eastAsia")), rPr.find(qn("w:sz")).get(qn("w:val")))
@@ -440,18 +434,6 @@ def test_a_body_ending_in_a_table_ends_in_an_empty_paragraph(tmp_path):
 
 SENTENCE = ("The runner builds every change the queue holds and keeps the logs of the last few, "
             "and the team reads them when a build fails, so a broken change is found the same day. ")
-
-
-def _save_png(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_png())
-    return path
-
-
-def read_built(tmp_path: Path, body: str, lang: str = "en"):
-    document = build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
-                                        f"<body data-lang=\"{lang}\">\n{body}\n</body>\n")
-    return document, read_document(document.as_uri(), tmp_path)
 
 
 @needs_browser
@@ -664,35 +646,6 @@ def test_cell_margins_are_written_in_twips(tmp_path):
     assert written(tmp_path, DocumentModel(blocks=[table(None)])).tables[0]._tbl.tblPr.find(qn("w:tblCellMar")) is None
 
 
-DOCUMENT_BODY = "<h1>Memo</h1>\n<p>One paragraph of the memo.</p>\n"
-
-
-def _serve(tmp_path: Path, artifacts: dict):
-    import yaml
-
-    from html_mcp_web.config import load_config
-    from html_mcp_web.project_server import SharedProjectServer
-    from tests.test_browser import available_port
-
-    port = available_port()
-    config_path = tmp_path / ".html-mcp-web.yaml"
-    config_path.write_text(yaml.safe_dump({"artifacts": artifacts, "watch": ["**/*.html"], "port": port},
-                                          sort_keys=False), encoding="utf-8")
-    shared = SharedProjectServer(load_config(config_path))
-    shared.ensure()
-    return shared, port
-
-
-def _call(url: str, payload: dict | None = None):
-    import json
-    import urllib.request
-
-    request = urllib.request.Request(url, method="GET" if payload is None else "POST",
-                                     data=None if payload is None else json.dumps(payload).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(request, timeout=120)
-
-
 @needs_browser
 def test_export_route_writes_inside_the_project(tmp_path):
     import json
@@ -707,13 +660,13 @@ def test_export_route_writes_inside_the_project(tmp_path):
                                       f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
     shutil.copy(tmp_path / "memo" / "document.html", tmp_path / "보고서" / "document.html")
     (tmp_path / "talk" / "talk.html").write_text(slides_html(), encoding="utf-8")
-    shared, port = _serve(tmp_path, {
+    shared, port = serve_project(tmp_path, {
         "memo": {"layout": "document", "main": "memo/document.html"},
         "보고서": {"layout": "document", "main": "보고서/document.html"},
         "talk": {"layout": "slides", "main": "talk/talk.html"}})
     try:
         base = f"http://127.0.0.1:{port}/artifacts"
-        with _call(f"{base}/memo/export/docx", {"out": "export/memo.docx"}) as response:
+        with call(f"{base}/memo/export/docx", {"out": "export/memo.docx"}) as response:
             result = json.loads(response.read().decode("utf-8"))
         assert result["path"] == str(tmp_path / "export" / "memo.docx")
         margins = docx.Document(str(tmp_path / "export" / "memo.docx")).sections[0]._sectPr.find(qn("w:pgMar"))
@@ -721,17 +674,17 @@ def test_export_route_writes_inside_the_project(tmp_path):
         for url, payload in ((f"{base}/memo/export/docx", {"out": "../x.docx"}),
                              (f"{base}/talk/export/docx", {}), (f"{base}/memo/export/pptx", {})):
             with pytest.raises(urllib.error.HTTPError) as error:
-                _call(url, payload)
+                call(url, payload)
             assert error.value.code == 400
         assert not (tmp_path.parent / "x.docx").exists()
         before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
-        with _call(f"{base}/memo/download/docx") as response:
+        with call(f"{base}/memo/download/docx") as response:
             assert response.headers["Content-Disposition"] == (
                 "attachment; filename=\"memo.docx\"; filename*=UTF-8''memo.docx")
             assert response.headers["Content-Type"] == (
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             assert docx.Document(io.BytesIO(response.read())).paragraphs[0].text == "Memo"
-        with _call(f"{base}/%EB%B3%B4%EA%B3%A0%EC%84%9C/download/docx") as response:
+        with call(f"{base}/%EB%B3%B4%EA%B3%A0%EC%84%9C/download/docx") as response:
             assert response.headers["Content-Disposition"] == (
                 "attachment; filename=\"document.docx\"; "
                 "filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C.docx")
@@ -752,10 +705,10 @@ def test_a_document_without_pages_fails_to_export_and_writes_nothing(tmp_path):
     import urllib.error
 
     (tmp_path / "empty.html").write_text("<!doctype html><html><body></body></html>", encoding="utf-8")
-    shared, port = _serve(tmp_path, {"empty": {"layout": "document", "main": "empty.html"}})
+    shared, port = serve_project(tmp_path, {"empty": {"layout": "document", "main": "empty.html"}})
     try:
         with pytest.raises(urllib.error.HTTPError) as error:
-            _call(f"http://127.0.0.1:{port}/artifacts/empty/export/docx", {})
+            call(f"http://127.0.0.1:{port}/artifacts/empty/export/docx", {})
         assert error.value.code == 503
         assert error.value.read().decode("utf-8").startswith("docx export failed: the artifact has no section.page")
         assert not (tmp_path / "export").exists()

@@ -75,6 +75,7 @@ export function createArtifactTabs({ project, select }) {
     document.title = fileName(artifact.main_file);
     $("#download-pptx-btn").hidden = artifact.layout !== "slides";
     $("#download-docx-btn").hidden = artifact.layout !== "document";
+    $("#download-hwpx-btn").hidden = artifact.layout !== "document";
   }
 
   return {

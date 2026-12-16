@@ -32,7 +32,9 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-from .document.model import DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table
+from .document.model import (
+    DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
+)
 from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
 
 # (the Latin face, the face of the other six scripts) by a run's face.
@@ -723,11 +725,11 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # logo would shrink to nothing, so it fits the body's height as a body picture does. A page
         # number is an hp:autoNum in its run; doc.page.set_page_number would add a second control.
         margins = page_margins(page)
-        for paragraphs, area, make in ((model.header, margins["header"] / 100, doc.page.set_header),
-                                       (model.footer, margins["footer"] / 100, doc.page.set_footer)):
-            if paragraphs:
+        for story, area, make in ((model.header, margins["header"] / 100, doc.page.set_header),
+                                  (model.footer, margins["footer"] / 100, doc.page.set_footer)):
+            if story:
                 height = area if area >= writer.base_run.size * 1.2 else writer.height
-                writer.fill_paragraphs(make(text=""), paragraphs, (writer.width, height), style="머리말")
+                writer.fill_paragraphs(make(text=""), story, (writer.width, height), style="머리말")
         # python-hwpx's own check flows any table the writer's estimate kept in its line and that
         # its lower bound still finds taller than the page; a flowing table takes its alignment
         # from its own position, not its line's.
@@ -760,3 +762,11 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         result["notes"] = [f"{count} {'picture was' if count == 1 else 'pictures were'} left out: {reason}"
                            for reason, count in writer.left_out.items()]
     return result
+
+
+def export_hwpx(html_url: str, out_path: Path, project_dir: Path) -> dict[str, Any]:
+    """The built document at *html_url* written as an hwpx at *out_path*. A page that cannot
+    be read, or a file that fails the check, raises before anything is written."""
+    model = read_document(html_url, project_dir)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    return write_hwpx(model, out_path)
