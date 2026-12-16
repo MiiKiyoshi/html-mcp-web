@@ -38,6 +38,7 @@ mcp = [
     "Pillow>=10.0",
     "python-pptx>=1.0",
     "python-docx>=1.1",
+    "python-hwpx>=7.3,<8",
     "lxml>=4.9",
 ]
 dev = [
@@ -47,6 +48,7 @@ dev = [
     "pytest-xdist>=3.0",
     "python-pptx>=1.0",
     "python-docx>=1.1",
+    "python-hwpx>=7.3,<8",
     "selenium>=4.11",
     "lxml>=4.9",
 ]
