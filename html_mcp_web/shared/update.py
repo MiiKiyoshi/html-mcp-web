@@ -5,7 +5,10 @@ A tool's page server runs inside the agent's MCP server, or apart from it as the
 server command, and an update changes the files on disk while the running process keeps the
 code it loaded. The page says so until the server starts again, by comparing what is on disk
 with what runs: an MCP server under the relay (relay.py) starts again by itself between the
-agent's calls, and otherwise the agent connects again or the server command is restarted.
+agent's calls, and otherwise the agent connects again or the server command is restarted. A
+new commit that leaves the Python files and the environment as the relay compares them, as one
+that changes only the files the page loads, which the server serves from disk, is what runs
+already: no server starts again for it, and the page has only to be loaded again.
 While an update runs it holds the lock relay.update_lock() names, so the relay waits for it.
 
 What is newer depends on whether the tool makes releases. A tool with a project on PyPI
@@ -77,6 +80,8 @@ class Update:
         # and what runs, read as the server starts.
         self._commit = self._read_commit()
         self.version = self._label(version)
+        # The Python files and the environment as they were when the server started.
+        self._files = relay.files_of(self.package)
         self._news: tuple[str | None, int | None] = (None, None)
         self._ask_again = 0.0
         self._updating = asyncio.Lock()
@@ -96,7 +101,10 @@ class Update:
             # A commit git cannot read at the moment is taken as the last one read: a passing
             # failure of git is no update.
             self._commit = self._read_commit() or self._commit
-        return self._label(found.group(1))
+        label = self._label(found.group(1))
+        if label != self.version and relay.files_of(self.package) == self._files:
+            self.version = label
+        return label
 
     def way(self) -> str | None:
         """How this install updates itself: "checkout" for a git clone with its own
