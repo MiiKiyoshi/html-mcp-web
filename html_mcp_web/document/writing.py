@@ -10,7 +10,7 @@ BULLETS = {"disc": "•", "circle": "◦", "square": "▪"}
 
 # What XML 1.0 forbids, and a carriage return: lxml refuses the first, and a run's line
 # breaks come as "\n" alone.
-FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff￾￿]")
+FORBIDDEN = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
 HEX = re.compile("[0-9A-Fa-f]{6}")
 # The circled digits 1 to 20, which the page reader writes for a callout.
 CIRCLED = re.compile("[①-⑳]")
