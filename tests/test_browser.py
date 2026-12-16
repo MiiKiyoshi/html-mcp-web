@@ -3182,6 +3182,70 @@ def test_a_callout_holds_its_number_in_the_middle_of_its_ring_in_text_and_in_a_f
 
 
 @needs_browser
+def test_a_figure_narrower_than_its_column_stands_in_its_middle(tmp_path: Path) -> None:
+    """A tall page in the wider column of two sat against the column's left edge, with a third
+    of the column empty beside it, and the layout check passed it. A figure set directly in
+    the body or in a column of two, alone or in the column's div, stands in the middle of
+    it, an image in the div no longer stretched past the page. One set against a side by
+    its own wrapper is reported, unless something else is drawn in the space beside it."""
+    import urllib.request
+    from PIL import Image
+    from html_mcp_web.slides import build
+
+    Image.new("RGB", (363, 484), (200, 210, 230)).save(tmp_path / "page.png")
+    drawing = '<svg viewBox="0 0 200 120" width="200"><rect x="5" y="5" width="190" height="110" fill="none" stroke="#888"/></svg>'
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Figures</title>\n<body data-author="A" data-meta="B">\n'
+        '<section data-title="Alone"><div class="two"><img id="alone" src="page.png" alt="A page"><ul><li>One</li></ul></div></section>\n'
+        '<section data-title="In a div"><div class="two"><div><img id="wrapped" src="page.png" alt="A page"></div>'
+        f'<div><ul><li>One</li></ul></div></div></section>\n'
+        f'<section data-title="Drawing"><div class="two">{drawing.replace("<svg", '<svg id="drawing"')}<ul><li>One</li></ul></div></section>\n'
+        '<section data-title="Own wrapper"><div class="two"><div><div><img id="left" src="page.png" alt="A page"></div></div>'
+        '<div><ul><li>One</li></ul></div></div></section>\n'
+        f'<section data-title="Side by side"><div class="two"><div><div style="display: flex; gap: 20px">{drawing}{drawing}</div></div>'
+        '<div><ul><li>One</li></ul></div></div></section>\n'
+        '</body>\n', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return [...document.images].every((image) => image.complete)"))
+        sides = browser.execute_script("""
+          return ["alone", "wrapped", "drawing"].map((id) => {
+            const figure = document.getElementById(id), grid = figure.closest(".two"), box = figure.getBoundingClientRect();
+            const track = parseFloat(getComputedStyle(grid).gridTemplateColumns.split(" ")[0]);
+            const left = grid.getBoundingClientRect().left;
+            return [box.left - left, left + track - box.right, box.height];
+          });""")
+    finally:
+        if browser is not None:
+            browser.quit()
+    for before, after, height in sides:
+        assert abs(before - after) < 1 and before > 100, sides
+    assert sides[1][2] == 484, sides
+
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({"artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+                                           "watch": ["*.html"], "port": port}, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    try:
+        shared.ensure()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/artifacts/slides/layout",
+                                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN) as response:
+            errors = json.loads(response.read())["errors"]
+    finally:
+        shared.stop()
+    columns = [error for error in errors if "of its column" in error]
+    assert len(columns) == 1 and columns[0].startswith(
+        "page 5 <img#left> stands against the left of its column with 257px empty on its right."), errors
+
+
+@needs_browser
 def test_a_bullet_citing_a_visual_from_another_column_is_reported_under_the_neutral_guideline(tmp_path: Path) -> None:
     """Bullets that read a table's numbers were placed under an equation in the next column,
     and the check passed them. Normal cases that look alike must pass: the table's own list

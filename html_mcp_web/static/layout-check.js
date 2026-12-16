@@ -736,6 +736,68 @@ export function createLayoutChecks(dependencies) {
         addError(`page ${index + 1} callout "${digits.nodeValue}" stands off the middle of its ring by `
           + `${across.toFixed(1)}px across and ${down.toFixed(1)}px down. Leave the callout's size, face and spacing to the kit`, ring);
       }
+      // A figure narrower than its column stands in the middle of it. One set against a side
+      // left the column's other part empty: a paper's first page against the left of the
+      // wider column of two left a third of it blank, and only the empty space inside a
+      // drawing was reported. The column is the deck body, or the track of a two in which
+      // the figure stands. A figure is reported when the space on one side exceeds the other
+      // by a quarter of the column, and nothing else on the page is drawn in that space
+      // beside it, as a second figure or words beside the first are.
+      for (const figure of state.artifact.layout === "slides" ? page.querySelectorAll(".body img, .body svg") : []) {
+        if (figure.parentElement.closest("svg") !== null || !seen(figure)) continue;
+        const holder = figure.closest(".two > *, .body > .rest, .body");
+        if (holder === null) continue;
+        const drawn = figure.getBoundingClientRect();
+        if (drawn.width === 0 || drawn.height === 0) continue;
+        let left;
+        let right;
+        if (holder.parentElement.matches(".two") && holder === figure) {
+          // A figure that is a column of a two by itself is as wide as itself; its column is
+          // the grid track it stands in.
+          const grid = holder.parentElement;
+          const gridBox = grid.getBoundingClientRect();
+          const style = frameWindow().getComputedStyle(grid);
+          const scale = gridBox.width / grid.offsetWidth;
+          const gap = (parseFloat(style.columnGap) || 0) * scale;
+          let start = gridBox.left + parseFloat(style.paddingLeft) * scale;
+          for (const track of style.gridTemplateColumns.split(" ").map((width) => parseFloat(width) * scale)) {
+            if ((drawn.left + drawn.right) / 2 <= start + track + gap / 2) {
+              left = start;
+              right = start + track;
+              break;
+            }
+            start += track + gap;
+          }
+          if (left === undefined) continue;
+        } else {
+          const box = holder.getBoundingClientRect();
+          const style = frameWindow().getComputedStyle(holder);
+          const scale = box.width / holder.offsetWidth;
+          left = box.left + (parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)) * scale;
+          right = box.right - (parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight)) * scale;
+        }
+        const before = drawn.left - left;
+        const after = right - drawn.right;
+        if (Math.abs(before - after) < (right - left) / 4) continue;
+        const empty = before > after
+          ? { left, right: drawn.left, top: drawn.top, bottom: drawn.bottom }
+          : { left: drawn.right, right, top: drawn.top, bottom: drawn.bottom };
+        // What is drawn there: another figure or table, or an element holding words of its own.
+        const filled = Array.from(page.querySelectorAll("*")).some((other) => {
+          if (other === figure || other.contains(figure) || figure.contains(other) || other.parentElement.closest("svg") !== null) return false;
+          const own = other.matches("img, svg, .svg-html, table")
+            || Array.from(other.childNodes).some((node) => node.nodeType === 3 && node.nodeValue.trim() !== "");
+          if (!own || !seen(other)) return false;
+          const box = other.getBoundingClientRect();
+          return box.width > 0 && box.left < empty.right - 1 && box.right > empty.left + 1
+            && box.top < empty.bottom - 1 && box.bottom > empty.top + 1;
+        });
+        if (filled) continue;
+        const side = before > after ? "left" : "right";
+        addError(`page ${index + 1} ${describeElement(figure)} stands against the ${side === "left" ? "right" : "left"} of its column `
+          + `with ${Math.round(Math.max(before, after))}px empty on its ${side}. `
+          + "Set it directly in the body or in a column of two, which centre it, or centre it in its own wrapper", figure);
+      }
       // An image drawn in another shape than its source's. Inside its box, object-fit fill
       // stretches the picture to the content box, and every other value keeps its
       // proportions, so letterboxing and a frame of padding or border are not stretching.
