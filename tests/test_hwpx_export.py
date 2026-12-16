@@ -13,10 +13,11 @@ hwpx = pytest.importorskip("hwpx")
 from lxml import etree  # noqa: E402
 
 from html_mcp_web.document.model import (  # noqa: E402
-    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table)
+    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document)
 from html_mcp_web.hwpx_export import (  # noqa: E402
-    COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
-from tests.documents import DOCUMENT_BODY, build_document, call, serve_project  # noqa: E402
+    COLUMN_FLOOR_EXTRA, FACES, NUMBER_FORMATS, border_mm, image_format, normalized_table, page_margins, write_hwpx)
+from tests.documents import (  # noqa: E402
+    DOCUMENT_BODY, _save_png, build_document, call, read_built, serve_project)
 from tests.html_chrome import needs_browser  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -1467,3 +1468,118 @@ def test_an_export_route_refuses_a_bad_body_a_folder_or_a_path_outside_for_eithe
         assert (project / "export" / "memo.hwpx").is_file()
     finally:
         shared.stop()
+
+
+def own_text(p) -> str:
+    """The text of p's own runs; the first paragraph also holds the header's and the footer's,
+    in the controls of its section run."""
+    return "".join("".join(t.itertext()) for t in p.findall(f"{{{HP}}}run/{{{HP}}}t"))
+
+
+def numbered(w: Written) -> list:
+    """The body's paragraphs Hangul numbers."""
+    return [p for p in w.body()
+            if w.para_pr(p).find(f"{{{HH}}}heading") is not None and w.heading(p)[0] == "NUMBER"]
+
+
+@needs_browser
+def test_the_example_document_exports_to_hwpx(tmp_path):
+    example = Path(__file__).resolve().parents[1] / "examples" / "neutral-document" / "content.html"
+    document = build_document(tmp_path, example.read_text(encoding="utf-8"))
+    model = read_document(document.as_uri(), tmp_path)
+    w = written(tmp_path, model)
+
+    headings = [block for block in model.blocks if isinstance(block, Paragraph) and block.heading]
+    outlined = [p for p in w.body() if w.style_name(p).startswith("개요")]
+    assert [own_text(p) for p in outlined] == ["".join(run.text for run in block.runs) for block in headings]
+
+    (tbl,) = tables(w)
+    spans = {span(tc) for tc in grid(tbl).values()}
+    assert {("2", "1"), ("1", "2")} <= spans
+
+    items = [block for block in model.blocks if isinstance(block, ListItem) and block.ordered]
+    listed = numbered(w)
+    assert [w.heading(p)[2] for p in listed] == [str(item.level) for item in items]
+    assert len({w.heading(p)[1] for p in listed}) == 2
+    (nested,) = {w.heading(p)[1] for p in listed if w.heading(p)[2] == "1"}
+    (fmt,) = {item.format for item in items if item.level == 1}
+    assert w.head(nested, 2).get("numFormat") == NUMBER_FORMATS[fmt]
+
+    assert len([p for p in w.body() if p.get("pageBreak") == "1"]) == 1
+    assert "PAGE" in [page_number(run) for run in story(w, "footer").iter(f"{{{HP}}}run")]
+    assert w.text(story(w, "header")) == "".join(run.text for p in model.header for run in p.runs)
+    with zipfile.ZipFile(w.path) as archive:
+        assert "<opf:title>Request for a second build runner</opf:title>" in archive.read(
+            "Contents/content.hpf").decode()
+
+
+@needs_browser
+def test_a_korean_document_exports_to_hwpx(tmp_path):
+    png = _save_png(tmp_path / "fig" / "box.png")
+    _, model = read_built(tmp_path, """
+<header><p>머리말</p></header>
+<footer><p>쪽 <span class="page-number"></span></p></footer>
+<h1>제목</h1>
+<p>이 문단은 <b>굵게</b> 쓴 말과 <a href="https://example.com/">링크</a>와 수식 $x^2$를 담는다.</p>
+<ol><li>하나</li><li>둘<ol><li>둘의 하나</li><li>둘의 둘</li></ol></li><li>셋</li></ol>
+<figure><img src="fig/box.png" alt="상자"><figcaption>상자 그림.</figcaption></figure>
+<table>
+<thead><tr><th>가</th><th>나</th><th>다</th></tr></thead>
+<tbody><tr><td rowspan="2">1</td><td colspan="2">2</td></tr><tr><td>3</td><td>4</td></tr></tbody>
+</table>
+<hr class="page-break">
+<p>마지막 문단.</p>""", lang="ko")
+    w = written(tmp_path, model)
+    body = w.body()
+
+    title = body[0]
+    assert w.style_name(title) == "개요 1"
+    assert w.faces(w.char_pr(run_of(w, title, "제목"))) == {
+        "latin": "Arial", **{s: "함초롬돋움" for s in SCRIPTS if s != "latin"}}
+
+    (paragraph,) = [p for p in body if "수식" in w.text(p)]
+    bold = w.char_pr(run_of(w, paragraph, "굵게"))
+    assert bold.find(f"{{{HH}}}bold") is not None
+    assert w.faces(bold)["hangul"] == "함초롬바탕"
+    (begin,) = paragraph.iter(f"{{{HP}}}fieldBegin")
+    assert begin.get("type") == "HYPERLINK"
+    assert begin.find(f"{{{HP}}}parameters/{{{HP}}}stringParam[@name='Path']").text == "https://example.com/"
+    ((link,),) = _field_runs(w, paragraph)
+    assert w.text(link) == "링크"
+    assert len(pictures(paragraph)) == 1
+
+    (nested,) = {w.heading(p)[1] for p in numbered(w) if w.heading(p)[2] == "1"}
+    assert w.head(nested, 2).get("numFormat") == "HANGUL_SYLLABLE"
+
+    (name,) = [name for name, data in bin_data(w).items() if data == png.read_bytes()]
+    (figure,) = [index for index, p in enumerate(body) if any(item_ref(pic) == Path(name).stem
+                                                              for pic in pictures(p))]
+    assert w.style_name(body[figure + 1]) == "캡션"
+
+    (tbl,) = tables(w)
+    cells = grid(tbl)
+    assert (span(cells[1, 0]), span(cells[1, 1])) == (("2", "1"), ("1", "2"))
+
+    assert (w.text(body[-1]), body[-1].get("pageBreak")) == ("마지막 문단.", "1")
+    assert "PAGE" in [page_number(run) for run in story(w, "footer").iter(f"{{{HP}}}run")]
+
+
+@needs_browser
+def test_a_long_table_and_a_long_list_survive_the_pour_in_hangul(tmp_path):
+    """The page pours both across pages; read back whole, the list is one numbering and the
+    table one table that flows in Hangul and repeats its head row on each page."""
+    items = "".join(f"<li>Item {index} of the list.</li>" for index in range(60))
+    rows = "".join(f"<tr><td>{index}</td><td>Row {index}</td></tr>" for index in range(1, 80))
+    head = "<thead><tr><th>#</th><th>Row</th></tr></thead>"
+    _, model = read_built(tmp_path, f"<ol>{items}</ol>\n<table>{head}<tbody>{rows}</tbody></table>")
+    w = written(tmp_path, model)
+
+    listed = numbered(w)
+    assert len(listed) == 60
+    assert len({w.heading(p)[1] for p in listed}) == 1
+
+    (tbl,) = tables(w)
+    assert (tbl.get("rowCnt"), len(tbl.findall(f"{{{HP}}}tr"))) == ("80", 80)
+    assert (tbl.get("pageBreak"), tbl.get("repeatHeader")) == ("CELL", "1")
+    assert tbl.find(f"{{{HP}}}pos").get("treatAsChar") == "0"
+    assert {at: tc.get("header") for at, tc in grid(tbl).items() if at[0] == 0} == {(0, 0): "1", (0, 1): "1"}
