@@ -10,7 +10,7 @@ hwpx = pytest.importorskip("hwpx")
 
 from lxml import etree  # noqa: E402
 
-from html_mcp_web.document.model import DocumentModel, PageBreak, PageSetup, Paragraph, Run  # noqa: E402
+from html_mcp_web.document.model import DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run  # noqa: E402
 from html_mcp_web.hwpx_export import FACES, page_margins, write_hwpx  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -57,6 +57,18 @@ class Written:
     def line_spacing(self, para_pr) -> tuple[str, int]:
         spacing = para_pr.find(f"{{{HP}}}switch/{{{HP}}}case/{{{HH}}}lineSpacing")
         return spacing.get("type"), int(spacing.get("value"))
+
+    def heading(self, p) -> tuple[str, str, str]:
+        """The type, idRef and level of p's paragraph shape's hh:heading."""
+        heading = self.para_pr(p).find(f"{{{HH}}}heading")
+        return heading.get("type"), heading.get("idRef"), heading.get("level")
+
+    def numbering(self, numbering_id: str):
+        return self.header.find(f".//{{{HH}}}numbering[@id='{numbering_id}']")
+
+    def head(self, numbering_id: str, level: int):
+        """The hh:paraHead of Hangul's level ``level`` (1 to 10) in a numbering."""
+        return self.numbering(numbering_id).find(f"{{{HH}}}paraHead[@level='{level}']")
 
 
 def written(tmp_path: Path, model: DocumentModel) -> Written:
@@ -357,3 +369,92 @@ def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
         write_hwpx(DocumentModel(blocks=[P("Text")]), path)
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == b"old"
+
+
+def item(text: str, list_id: int, level: int, ordered: bool, fmt: str, start: int = 1, **paragraph) -> ListItem:
+    return ListItem(Paragraph([Run(text)], **paragraph), list_id=list_id, level=level, ordered=ordered,
+                    format=fmt, start=start)
+
+
+@pytest.mark.parametrize("fmt, number_format", [
+    ("hangul", "HANGUL_SYLLABLE"), ("hangul-consonant", "HANGUL_JAMO"), ("lower-roman", "ROMAN_SMALL"),
+    ("upper-alpha", "LATIN_CAPITAL"), ("georgian", "DIGIT")])
+def test_lists_number_through_their_own_definitions(tmp_path, fmt, number_format):
+    model = DocumentModel(blocks=[
+        item("one", 7, 0, True, "decimal", start=3), item("가", 7, 1, True, fmt), item("나", 7, 1, True, fmt),
+        P("cut"), item("two", 7, 0, True, "decimal"), item("다시", 7, 1, True, fmt)])
+    assert write_hwpx(model, tmp_path / "count.hwpx")["lists"] == 1
+    w = written(tmp_path, model)
+    one, ga, na, _, two, again = w.body()
+    kind, x, level = w.heading(one)
+    assert (kind, level) == ("NUMBER", "0")
+    assert w.heading(two) == ("NUMBER", x, "0")
+    _, y, _ = w.heading(ga)
+    assert w.heading(ga) == w.heading(na) == ("NUMBER", y, "1")
+    kind, z, level = w.heading(again)
+    assert (kind, level) == ("NUMBER", "1")
+    assert len({x, y, z}) == 3
+    head = w.head(x, 1)
+    assert (head.get("numFormat"), head.text, head.get("start")) == ("DIGIT", "^1.", "3")
+    head = w.head(y, 2)
+    assert (head.get("numFormat"), head.text, head.get("start")) == (number_format, "^2.", "1")
+    assert all(len(w.numbering(n).findall(f"{{{HH}}}paraHead")) == 10 for n in (x, y, z))
+
+
+def test_bullets_are_hangul_bullets(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        item("disc", 1, 0, False, "disc"), P("cut"), item("circle", 2, 0, False, "circle"),
+        item("square", 3, 0, False, "square"), item("arrow", 4, 0, False, '"→ "'), P("cut"),
+        item("disc again", 5, 0, False, "disc"),
+        item("numbered", 6, 0, True, "decimal"), item("nested", 6, 1, False, "disc")]))
+    disc, _, circle, square, arrow, _, disc_again, _, nested = w.body()
+
+    def char(p) -> str:
+        kind, bullet, _ = w.heading(p)
+        assert kind == "BULLET"
+        return w.header.find(f".//{{{HH}}}bullet[@id='{bullet}']").get("char")
+
+    assert [char(p) for p in (disc, circle, square, arrow)] == ["•", "◦", "▪", "→"]
+    assert w.heading(disc_again) == w.heading(disc)
+    assert char(nested) == "•"
+    assert w.heading(nested)[2] == "1"
+
+
+def test_a_list_item_starts_where_the_page_draws_its_marker(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[item("x", 1, 0, True, "decimal", indent_left=36, first_line=-18)]))
+    (p,) = w.body()
+    para_pr = w.para_pr(p)
+    assert [w.margin(para_pr, side) for side in ("left", "intent")] == [1800, 0]
+    _, numbering, _ = w.heading(p)
+    assert w.head(numbering, 1).get("autoIndent") == "1"
+
+
+def test_an_item_numbered_by_a_callout_hangs_after_its_ring(tmp_path):
+    callout = ListItem(Paragraph([Run("①\t", color="C00000"), Run("text")], indent_left=18, first_line=-18),
+                       list_id=1, level=0, ordered=False, format="none")
+    w = written(tmp_path, DocumentModel(blocks=[callout]))
+    (p,) = w.body()
+    para_pr = w.para_pr(p)
+    assert w.heading(p)[0] == "NONE"
+    assert [w.margin(para_pr, side) for side in ("left", "intent")] == [0, -1800]
+    tab_pr = w.header.find(f".//{{{HH}}}tabPr[@id='{para_pr.get('tabPrIDRef')}']")
+    assert tab_pr.get("autoTabLeft") == "1"
+
+
+def test_the_outline_numbering_stays_blank_beside_lists(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("Head")], heading=1), item("one", 1, 0, True, "decimal")]))
+    _, listed = w.body()
+    outline = w.section.find(f".//{{{HP}}}secPr").get("outlineShapeIDRef")
+    heads = w.numbering(outline).findall(f"{{{HH}}}paraHead")
+    assert len(heads) == 10
+    assert all((head.text or "") == "" for head in heads)
+    kind, numbering, _ = w.heading(listed)
+    assert kind == "NUMBER" and numbering != outline
+
+
+def test_a_list_deeper_than_hangul_is_refused(tmp_path):
+    path = tmp_path / "out.hwpx"
+    with pytest.raises(ValueError, match="Hangul numbers levels 0 to 9"):
+        write_hwpx(DocumentModel(blocks=[item("deep", 1, 10, True, "decimal")]), path)
+    assert not path.exists()

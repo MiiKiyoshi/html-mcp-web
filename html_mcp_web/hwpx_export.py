@@ -4,13 +4,15 @@ The page model (html_mcp_web/document/model.py) holds what the built page draws;
 module sets it one block for one on python-hwpx's new document:
   - Paragraph          -> a paragraph; a heading takes "개요 N" with the outline's numbers
                           blanked, a caption "캡션", any other "바탕글"
-  - ListItem           -> its paragraph
+  - ListItem           -> its paragraph, numbered by an hh:numbering for each definition
+                          list_definitions groups the items into, or given an hh:bullet
   - PageBreak          -> the next block's paragraph starts a new page
   - a link             -> a Hangul hyperlink field around the link's runs
 Every run states its marks and its faces for all seven of Hangul's scripts, so a style of the
 template never shows through. Nothing is written unless the file passes python-hwpx's own
 validation and Hangul's open check.
 """
+import dataclasses
 import itertools
 import os
 import uuid
@@ -18,13 +20,18 @@ from pathlib import Path
 from typing import Any
 
 from .document.model import DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run, Table
-from .document.writing import base_run, check_hex, clean, list_definitions
+from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions
 
 # (the Latin face, the face of the other six scripts) by a run's face.
 FACES = {"serif": ("Times New Roman", "함초롬바탕"), "sans": ("Arial", "함초롬돋움"),
          "mono": ("Consolas", "함초롬돋움")}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+# Hangul's number format by an ordered list's CSS list-style-type; any other numbers in digits.
+NUMBER_FORMATS = {"decimal": "DIGIT", "decimal-leading-zero": "DIGIT", "lower-alpha": "LATIN_SMALL",
+                  "lower-latin": "LATIN_SMALL", "upper-alpha": "LATIN_CAPITAL", "upper-latin": "LATIN_CAPITAL",
+                  "lower-roman": "ROMAN_SMALL", "upper-roman": "ROMAN_CAPITAL", "hangul": "HANGUL_SYLLABLE",
+                  "hangul-consonant": "HANGUL_JAMO"}
 # Hangul's scripts besides Latin, which take a face's second name.
 SCRIPTS = ("hangul", "hanja", "japanese", "other", "symbol", "user")
 
@@ -75,7 +82,7 @@ class _Writer:
                 font_by_lang={"latin": latin, **dict.fromkeys(SCRIPTS, other)})
         return self.run_shapes[key]
 
-    def paragraph_shape(self, block: Paragraph, style: str) -> str:
+    def paragraph_shape(self, block: Paragraph, style: str, tab_pr: str | None = None) -> str:
         from hwpx.objects import LineSpacing, LineSpacingType
 
         if block.align not in ALIGNS:
@@ -88,20 +95,40 @@ class _Writer:
         spacing = (LineSpacingType.PERCENT, 120) if block.line_height is None else (
             LineSpacingType.AT_LEAST, _pt(block.line_height))
         keep = bool(block.heading)
-        key = (style, block.align, tuple(margins.values()), spacing, keep)
+        key = (style, block.align, tuple(margins.values()), spacing, keep, tab_pr)
         if key not in self.paragraph_shapes:
             self.paragraph_shapes[key] = self.doc.styles.ensure_paragraph_format(
                 base_para_pr_id_ref=self.doc.styles.resolve(style).para_pr_id_ref,
                 alignment=ALIGNS[block.align], margins=margins, line_spacing=LineSpacing(*spacing),
-                break_setting={"break_non_latin_word": "KEEP_WORD", "keep_with_next": keep})
+                break_setting={"break_non_latin_word": "KEEP_WORD", "keep_with_next": keep},
+                tab_pr_id_ref=tab_pr)
         return self.paragraph_shapes[key]
 
-    def add(self, block: Paragraph):
+    def add(self, block: Paragraph, tab_pr: str | None = None):
         """A new body paragraph holding ``block``. Only a paragraph made with its run takes the
         line holding the section settings when it is the first."""
         style = f"개요 {block.heading}" if block.heading else "캡션" if block.caption else "바탕글"
-        paragraph = self.doc.add_paragraph("", style=style, para_pr_id_ref=self.paragraph_shape(block, style))
+        paragraph = self.doc.add_paragraph("", style=style,
+                                           para_pr_id_ref=self.paragraph_shape(block, style, tab_pr))
         self.fill(paragraph, block.runs)
+        return paragraph
+
+    def add_item(self, item: ListItem, numbering):
+        """A list item's paragraph under its head: Hangul draws the number or bullet where the
+        page drew its marker and indents the text after it itself (the head's autoIndent). An
+        item with no head, as one numbered by a callout, hangs, and Hangul's automatic tab
+        takes the tab after its ring to the hanging indent."""
+        numbered = item.ordered and item.format != "none"
+        label = "" if item.ordered or item.format == "none" else bullet_label(item.format)
+        if not (numbered or label):
+            return self.add(item.paragraph, self.doc.styles.ensure_tab_definition(auto_tab_left=True))
+        block = item.paragraph
+        paragraph = self.add(dataclasses.replace(
+            block, indent_left=block.indent_left + block.first_line, first_line=0))
+        if numbered:
+            paragraph.set_numbering(numbering, level=item.level + 1)
+        else:
+            paragraph.set_bullet(self.doc.styles.ensure_bullet(label[0]), level=item.level + 1)
         return paragraph
 
     def fill(self, paragraph, runs: list[Run]) -> None:
@@ -154,6 +181,10 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
 
     page = model.page
     blocks = model.blocks
+    for block in blocks:
+        if isinstance(block, ListItem) and not 0 <= block.level <= 9:
+            raise ValueError(f"a list item at level {block.level}; Hangul numbers levels 0 to 9")
+    definitions, assigned, lists = list_definitions(blocks)
     # A break with nothing after it would leave Hangul an empty last page.
     end = len(blocks)
     while end and isinstance(blocks[end - 1], PageBreak):
@@ -169,11 +200,27 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             doc.styles.set_numbering_level(outline, level, text="")
         doc.parts.set_document_metadata(title=clean(model.title))
 
+        # One numbering for each definition an ordered item numbers by: Hangul counts on through
+        # the paragraphs of one numbering and starts each other at its own start.
+        numbered = {assigned[index] for index, block in enumerate(blocks)
+                    if isinstance(block, ListItem) and block.ordered and block.format != "none"}
+        numberings = {}
+        for index in sorted(numbered):
+            definition = definitions[index]
+            levels = []
+            for level in range(10):
+                source = level_source(definition, level)
+                levels.append({"text": f"^{level + 1}.",
+                               "number_format": NUMBER_FORMATS.get(source.format, "DIGIT") if source.ordered
+                               else "DIGIT",
+                               "start": definition.starts.get(level, 1)})
+            numberings[index] = doc.styles.add_numbering(levels)
+
         writer = _Writer(doc, base_run(blocks))
         paragraphs = 0
         started = False
         pending = False
-        for block in blocks[:end]:
+        for index, block in enumerate(blocks[:end]):
             if isinstance(block, PageBreak):
                 # A break before anything, or a second break in a row, has an empty page to
                 # start: an empty paragraph holds it.
@@ -184,7 +231,10 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 continue
             if isinstance(block, Table):
                 raise NotImplementedError("the hwpx export does not write tables yet")
-            paragraph = writer.add(block.paragraph if isinstance(block, ListItem) else block)
+            if isinstance(block, ListItem):
+                paragraph = writer.add_item(block, numberings.get(assigned[index]))
+            else:
+                paragraph = writer.add(block)
             if pending:
                 paragraph.page_break = True
             pending = False
@@ -203,7 +253,6 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     if report.blocking_package_errors or not report.reopen_ok:
         raise ValueError(f"the hwpx failed Hangul's open check: "
                          f"{report.blocking_package_errors or report.reopen_error}")
-    _, _, lists = list_definitions(blocks)
     # Written beside the target and moved over it, so a failed write leaves no partial file.
     # open() rather than mkstemp, so the file takes the umask's mode as write_bytes gave it.
     temporary = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
