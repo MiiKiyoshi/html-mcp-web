@@ -107,10 +107,11 @@ class _Writer:
         goes once a run is written, and in a paragraph left without one it takes the body's
         shape, so an empty line is as tall as the text around it."""
         empty = [run for run in paragraph.runs if run.text == "" and run.is_plain_text]
-        for link, group in itertools.groupby(runs, key=lambda run: run.link):
-            # A link to a place in the page has no file for Hangul to open; its runs stay plain.
-            if link is not None and not link.startswith("#"):
-                self.add_link(paragraph, clean(link), list(group))
+        for link, group in itertools.groupby(runs, key=lambda run: clean(run.link or "")):
+            # A link to a place in the page, or an empty one, has no file for Hangul to open;
+            # its runs stay plain.
+            if link and not link.startswith("#"):
+                self.add_link(paragraph, link, list(group))
             else:
                 for run in group:
                     self.add_run(paragraph, run)

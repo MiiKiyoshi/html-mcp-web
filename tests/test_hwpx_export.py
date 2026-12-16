@@ -247,6 +247,16 @@ def test_links_are_hangul_hyperlink_fields(tmp_path):
     assert w.text(run) == "tabin a link"
 
 
+def test_an_empty_link_is_written_as_plain_runs(tmp_path):
+    """href="" has no target for Hangul to open, nor has one that clean() empties; the runs
+    stay plain, as a link inside the page does."""
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("see "), Run("here", link="", underline=True), Run(" and there", link="\x01")])]))
+    (p,) = w.body()
+    assert list(p.iter(f"{{{HP}}}fieldBegin")) == []
+    assert w.text(p) == "see here and there"
+
+
 def _holds_something(run) -> bool:
     return any(child.tag != f"{{{HP}}}t" or len(child) or child.text for child in run)
 
