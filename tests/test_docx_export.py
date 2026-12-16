@@ -16,7 +16,7 @@ from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
 )
 from tests.documents import (  # noqa: E402
-    DOCUMENT_BODY, png_bytes, save_png, build_document, call, read_built, serve_project,
+    DOCUMENT_BODY, build_document, call, png_bytes, read_built, save_png, serve_project,
 )
 from tests.html_chrome import needs_browser  # noqa: E402
 

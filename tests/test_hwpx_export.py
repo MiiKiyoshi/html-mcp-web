@@ -17,7 +17,7 @@ from html_mcp_web.document.model import (  # noqa: E402
 from html_mcp_web.hwpx_export import (  # noqa: E402
     COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
 from tests.documents import (  # noqa: E402
-    DOCUMENT_BODY, save_png, build_document, call, read_built, serve_project)
+    DOCUMENT_BODY, build_document, call, read_built, save_png, serve_project)
 from tests.html_chrome import needs_browser  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -379,7 +379,8 @@ def test_a_name_as_long_as_a_file_name_may_be_is_written(tmp_path):
     from html_mcp_web.server import _written_whole
 
     path = tmp_path / ("가" * 80 + ".hwpx")
-    _written_whole(lambda url, out, project: write_hwpx(DocumentModel(blocks=[P("Text")]), out))("unused", path, tmp_path)
+    write = _written_whole(lambda url, out, project: write_hwpx(DocumentModel(blocks=[P("Text")]), out))
+    write("unused", path, tmp_path)
     assert path.is_file() and [entry.name for entry in tmp_path.iterdir()] == [path.name]
 
 
@@ -409,7 +410,6 @@ def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         _written_whole(write)("unused", path, tmp_path)
     assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == b"old"
-    assert path.read_bytes() == b"old"
 
 
 def item(text: str, list_id: int, level: int, ordered: bool, fmt: str, start: int = 1, **paragraph) -> ListItem:

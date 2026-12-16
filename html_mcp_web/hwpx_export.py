@@ -51,9 +51,9 @@ HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 IMAGE_HEADS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"),
                (b"BM", "bmp"))
 # The formats a browser draws, and TIFF, which Pillow decodes in-process, each read only as far
-# as its header until the export decodes it: Pillow would hand an EPS or a PDF to Ghostscript, which a
-# page's file can keep running forever, and decodes an ICO's whole picture as it opens it, before
-# its size can be checked.
+# as its header until the export decodes it: Pillow would hand an EPS or a PDF to Ghostscript,
+# which a page's file can keep running forever, and decodes an ICO's whole picture as it opens
+# it, before its size can be checked.
 READ_FORMATS = ("PNG", "JPEG", "GIF", "BMP", "WEBP", "AVIF", "TIFF")
 # The most pixels the export decodes to convert an image, well below Pillow's own limit against
 # decompression bombs; an image passed as it is is not decoded and has no limit.
@@ -513,7 +513,8 @@ class _Writer:
             head -= 1
         if head:
             table.set_header_rows(head)
-        if _table_height(model, [width / 100 for width in widths], padding, self.base_run, self.height) > self.height / 2:
+        height = _table_height(model, [width / 100 for width in widths], padding, self.base_run, self.height)
+        if height > self.height / 2:
             table.treat_as_char = False
         return table
 
