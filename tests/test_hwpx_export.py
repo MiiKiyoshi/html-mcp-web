@@ -17,13 +17,13 @@ from html_mcp_web.document.model import (  # noqa: E402
 from html_mcp_web.hwpx_export import (  # noqa: E402
     COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
 from tests.documents import (  # noqa: E402
-    DOCUMENT_BODY, _save_png, build_document, call, read_built, serve_project)
+    DOCUMENT_BODY, save_png, build_document, call, read_built, serve_project)
 from tests.html_chrome import needs_browser  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
 HC = "http://www.hancom.co.kr/hwpml/2011/core"
-SCRIPTS = ("hangul", "latin", "hanja", "japanese", "other", "symbol", "user")
+ALL_SCRIPTS = ("hangul", "latin", "hanja", "japanese", "other", "symbol", "user")
 URL = "https://example.com/a?b=1&c=2"
 
 
@@ -57,7 +57,7 @@ class Written:
         refs = char_pr.find(f"{{{HH}}}fontRef")
         return {script: self.header.find(
             f".//{{{HH}}}fontface[@lang='{script.upper()}']/{{{HH}}}font[@id='{refs.get(script)}']").get("face")
-            for script in SCRIPTS}
+            for script in ALL_SCRIPTS}
 
     def margin(self, para_pr, side: str) -> int:
         return int(para_pr.find(f"{{{HP}}}switch/{{{HP}}}case/{{{HH}}}margin/{{{HC}}}{side}").get("value"))
@@ -127,7 +127,7 @@ def test_headings_take_outline_styles_without_numbers(tmp_path):
     char_pr = w.char_pr(run_of(w, p, "Head"))
     assert char_pr.get("height") == "1400"
     assert char_pr.find(f"{{{HH}}}bold") is not None
-    assert w.faces(char_pr) == {"latin": "Arial", **{s: "함초롬돋움" for s in SCRIPTS if s != "latin"}}
+    assert w.faces(char_pr) == {"latin": "Arial", **{s: "함초롬돋움" for s in ALL_SCRIPTS if s != "latin"}}
     outline = w.section.find(f".//{{{HP}}}secPr").get("outlineShapeIDRef")
     heads = w.header.findall(f".//{{{HH}}}numbering[@id='{outline}']/{{{HH}}}paraHead")
     assert len(heads) == 10
@@ -196,7 +196,7 @@ def test_every_run_names_its_faces(tmp_path, face):
     (p,) = w.body()
     latin, other = FACES[face]
     assert w.faces(w.char_pr(run_of(w, p, "글자 text"))) == {
-        "latin": latin, **{s: other for s in SCRIPTS if s != "latin"}}
+        "latin": latin, **{s: other for s in ALL_SCRIPTS if s != "latin"}}
 
 
 def test_line_breaks_and_tabs_stay_in_the_text(tmp_path):
@@ -1567,7 +1567,7 @@ def test_the_example_document_exports_to_hwpx(tmp_path):
 
 @needs_browser
 def test_a_korean_document_exports_to_hwpx(tmp_path):
-    png = _save_png(tmp_path / "fig" / "box.png")
+    png = save_png(tmp_path / "fig" / "box.png")
     _, model = read_built(tmp_path, """
 <header><p>머리말</p></header>
 <footer><p>쪽 <span class="page-number"></span></p></footer>
@@ -1587,7 +1587,7 @@ def test_a_korean_document_exports_to_hwpx(tmp_path):
     title = body[0]
     assert w.style_name(title) == "개요 1"
     assert w.faces(w.char_pr(run_of(w, title, "제목"))) == {
-        "latin": "Arial", **{s: "함초롬돋움" for s in SCRIPTS if s != "latin"}}
+        "latin": "Arial", **{s: "함초롬돋움" for s in ALL_SCRIPTS if s != "latin"}}
 
     (paragraph,) = [p for p in body if "수식" in w.text(p)]
     bold = w.char_pr(run_of(w, paragraph, "굵게"))

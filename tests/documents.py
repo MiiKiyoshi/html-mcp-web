@@ -31,7 +31,7 @@ def read_built(tmp_path: Path, body: str, lang: str = "en"):
     return document, read_document(document.as_uri(), tmp_path)
 
 
-def _png() -> bytes:
+def png_bytes() -> bytes:
     from PIL import Image
 
     buffer = io.BytesIO()
@@ -39,9 +39,9 @@ def _png() -> bytes:
     return buffer.getvalue()
 
 
-def _save_png(path: Path) -> Path:
+def save_png(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_png())
+    path.write_bytes(png_bytes())
     return path
 
 

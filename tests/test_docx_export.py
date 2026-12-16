@@ -16,7 +16,7 @@ from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
 )
 from tests.documents import (  # noqa: E402
-    DOCUMENT_BODY, _png, _save_png, build_document, call, read_built, serve_project,
+    DOCUMENT_BODY, png_bytes, save_png, build_document, call, read_built, serve_project,
 )
 from tests.html_chrome import needs_browser  # noqa: E402
 
@@ -399,7 +399,7 @@ def test_a_list_deeper_than_word_is_refused(tmp_path):
 
 def test_picture_ids_are_unique_across_header_body_and_footer(tmp_path):
     def picture():
-        return Paragraph([Run(picture=Picture(_png(), 36, 18))])
+        return Paragraph([Run(picture=Picture(png_bytes(), 36, 18))])
 
     out = tmp_path / "out.docx"
     write_docx(DocumentModel(blocks=[picture(), picture()], header=[picture()], footer=[picture()]), out)
@@ -438,7 +438,7 @@ SENTENCE = ("The runner builds every change the queue holds and keeps the logs o
 
 @needs_browser
 def test_the_built_page_reads_back_as_its_blocks(tmp_path):
-    png = _save_png(tmp_path / "fig" / "box.png")
+    png = save_png(tmp_path / "fig" / "box.png")
     document, model = read_built(tmp_path, """
 <header><p>머리말</p></header>
 <footer><p>쪽 <span class="page-number"></span></p></footer>
@@ -567,7 +567,7 @@ def test_an_image_outside_the_project_or_missing_stops_the_read(tmp_path, where,
         if "svg" in where:
             (tmp_path.parent / name).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
         else:
-            _save_png(tmp_path.parent / name)
+            save_png(tmp_path.parent / name)
         src = f"../{name}"
     else:
         src = "fig/missing.svg" if where == "missing svg" else "fig/missing.png"
