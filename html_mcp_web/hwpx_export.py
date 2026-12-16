@@ -86,10 +86,13 @@ def image_format(data: bytes) -> tuple[bytes, str]:
             for head, name in IMAGE_HEADS:
                 if data.startswith(head):
                     return data, name
-            # PNG holds these modes; any other (CMYK) is drawn in RGBA.
-            converted = image if image.mode in ("1", "L", "LA", "I", "P", "RGB", "RGBA") else image.convert("RGBA")
             png = io.BytesIO()
-            converted.save(png, format="PNG")
+            try:
+                image.save(png, format="PNG")
+            except OSError:
+                # A mode PNG does not hold (CMYK, floats) is drawn in RGBA.
+                png = io.BytesIO()
+                image.convert("RGBA").save(png, format="PNG")
             return png.getvalue(), "png"
     except Exception as error:
         raise ValueError("a picture of the document is not an image Hangul can show") from error
@@ -108,6 +111,12 @@ def picture_size(picture: Picture, width: float) -> tuple[int, int]:
 def _line_width(block: Paragraph, width: float) -> float:
     """The width in points of ``block``'s lines in a column ``width`` points wide."""
     return max(width - block.indent_left - block.indent_right, 1)
+
+
+def _picture_width(block: Paragraph, width: float) -> float:
+    """The width in points a picture of ``block`` fits in a column ``width`` points wide: its
+    narrowest line, which is the first when that is indented."""
+    return max(_line_width(block, width) - max(block.first_line, 0), 1)
 
 
 def border_mm(points: float) -> float:
@@ -171,13 +180,14 @@ def _paragraph_height(block: Paragraph, width: float, base: Run) -> float:
     full em for a wide (CJK) character, a picture as wide and tall as it is drawn, and a new line
     at each line break."""
     runs = [run for run in block.runs if clean(run.text) or run.picture is not None] or [base]
+    fit = _picture_width(block, width)
     width = _line_width(block, width)
-    pitch = max([block.line_height or 0] + [picture_size(run.picture, width)[1] / 100 if run.picture
+    pitch = max([block.line_height or 0] + [picture_size(run.picture, fit)[1] / 100 if run.picture
                                             else run.size * 1.2 for run in runs])
     lines = [0.0]
     for run in runs:
         if run.picture is not None:
-            lines[-1] += picture_size(run.picture, width)[0] / 100
+            lines[-1] += picture_size(run.picture, fit)[0] / 100
         for char in clean(run.text):
             if char == "\n":
                 lines.append(0.0)
@@ -270,13 +280,15 @@ class _Writer:
                 tab_pr_id_ref=tab_pr, heading=heading)
         return self.paragraph_shapes[key]
 
-    def add(self, block: Paragraph, tab_pr: str | None = None, heading: dict[str, str] | None = None):
-        """A new body paragraph holding ``block``. Only a paragraph made with its run takes the
-        line holding the section settings when it is the first."""
+    def add(self, block: Paragraph, tab_pr: str | None = None, heading: dict[str, str] | None = None,
+            fit: float | None = None):
+        """A new body paragraph holding ``block``, whose pictures fit ``fit`` points (by default
+        its own lines). Only a paragraph made with its run takes the line holding the section
+        settings when it is the first."""
         style = _style(block)
         paragraph = self.doc.add_paragraph("", style=style,
                                            para_pr_id_ref=self.paragraph_shape(block, style, tab_pr, heading))
-        self.fill(paragraph, block.runs, _line_width(block, self.width))
+        self.fill(paragraph, block.runs, _picture_width(block, self.width) if fit is None else fit)
         return paragraph
 
     def add_table(self, model: Table, body: float):
@@ -367,7 +379,7 @@ class _Writer:
                 paragraph.para_pr_id_ref = shape
             else:
                 paragraph = cell.add_paragraph("", style=style, para_pr_id_ref=shape)
-            self.fill(paragraph, block.runs, _line_width(block, width))
+            self.fill(paragraph, block.runs, _picture_width(block, width))
 
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
@@ -388,8 +400,9 @@ class _Writer:
                     block = dataclasses.replace(block, runs=[marker, *block.runs])
                 return self.add(block, tab_pr=self.doc.styles.ensure_tab_definition(auto_tab_left=True))
             heading = {"type": "BULLET", "idRef": self.doc.styles.ensure_bullet(label), "level": str(item.level)}
+        # The text, and a picture in it, starts after the head, where the page starts it.
         return self.add(dataclasses.replace(block, indent_left=block.indent_left + block.first_line, first_line=0),
-                        heading=heading)
+                        heading=heading, fit=_picture_width(block, self.width))
 
     def image(self, data: bytes):
         """The binary item showing ``data``, embedded once for the same bytes; None when Hangul
@@ -404,8 +417,8 @@ class _Writer:
         return self.images[data]
 
     def fill(self, paragraph, runs: list[Run], width: float) -> None:
-        """Write ``runs`` into a paragraph python-hwpx made, whose lines are ``width`` points
-        wide. It starts every paragraph it makes (in the body, a cell, a header or a footer)
+        """Write ``runs`` into a paragraph python-hwpx made, its pictures no wider than ``width``
+        points. It starts every paragraph it makes (in the body, a cell, a header or a footer)
         with an empty run in 바탕글's shape: that run goes once a run is written, and in a
         paragraph left without one it takes the body's shape, so an empty line is as tall as the
         text around it."""
@@ -438,7 +451,7 @@ class _Writer:
 
     def add_run(self, paragraph, run: Run, width: float):
         """The hp:run element written at the end of ``paragraph`` for ``run``: its text, or its
-        picture set in the line as a character, no wider than the line's ``width`` points."""
+        picture set in the line as a character, no wider than ``width`` points."""
         if run.picture is not None:
             picture_width, picture_height = picture_size(run.picture, width)
             picture = paragraph.add_picture(self.image(run.picture.data), width=picture_width, height=picture_height,

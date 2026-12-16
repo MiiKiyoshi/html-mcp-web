@@ -882,7 +882,7 @@ def test_pictures_keep_their_format_or_become_png(tmp_path):
     assert entry(jpeg) == (".jpg", jpeg)
     assert entry(gif) == (".gif", gif)
     assert entry(bmp) == (".bmp", bmp)
-    for converted in (image("WEBP"), image("TIFF", mode="CMYK")):
+    for converted in (image("WEBP"), image("TIFF", mode="CMYK"), image("TIFF", mode="I")):
         suffix, stored = entry(converted)
         assert suffix == ".png"
         with Image.open(io.BytesIO(stored)) as picture:
@@ -904,12 +904,18 @@ BODY = (210 - 2 * 25.4) * 72 / 25.4
 
 
 def test_a_picture_wider_than_the_page_is_scaled_to_its_line(tmp_path):
-    png = image("PNG")
-    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(png, 1000, 500))]),
-                                                Paragraph([Run(picture=Picture(png, 1000, 500))], indent_left=36)]))
-    whole, indented = (size(pic) for pic in pictures(w.section))
-    assert whole == (math.floor(BODY * 100), round(50000 * math.floor(BODY * 100) / 100000))
-    assert indented == (math.floor((BODY - 36) * 100), round(50000 * math.floor((BODY - 36) * 100) / 100000))
+    wide = Run(picture=Picture(image("PNG"), 1000, 500))
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([wide]), Paragraph([wide], indent_left=36), Paragraph([wide], first_line=20),
+        # A numbered item's text, and a picture in it, starts after its number, 36 pt in.
+        ListItem(Paragraph([wide], indent_left=36, first_line=-18), list_id=1, level=0, ordered=True,
+                 format="decimal")]))
+
+    def fitted(line: float) -> tuple[int, int]:
+        return math.floor(line * 100), round(50000 * math.floor(line * 100) / 100000)
+
+    assert [size(pic) for pic in pictures(w.section)] == [
+        fitted(BODY), fitted(BODY - 36), fitted(BODY - 20), fitted(BODY - 36)]
 
 
 def test_a_picture_wider_than_its_cell_is_scaled_to_fit(tmp_path):
