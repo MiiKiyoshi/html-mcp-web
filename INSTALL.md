@@ -38,12 +38,12 @@ Registration is user-level, available in every folder. Do not ask about scope. A
 When Chrome is offered, give both outcomes so the user can choose:
 
 - Install: `layout()` and `image()`, with which the agent checks the pages it edits, PDF,
-  PPTX and DOCX export, and building a report or a document, whose pages are set in
+  PPTX, DOCX and HWPX export, and building a report or a document, whose pages are set in
   Chrome, work. On Debian or Ubuntu, Chrome is installed for the whole system from Google's
   package, which needs administrator rights and adds Google's package repository to the
   system's sources.
 - Decline: the review page, comments, editing and building a deck work. `layout()`,
-  `image()`, PDF, PPTX and DOCX export and building a report or a document do not, since all
+  `image()`, PDF, PPTX, DOCX and HWPX export and building a report or a document do not, since all
   of them render the pages in a headless Chrome, until it is installed.
 
 ## 3. Install
@@ -60,8 +60,8 @@ its file.
     "$DIR/.venv/bin/python" -m pip install -e "${DIR}[mcp]"
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
 
-The `[mcp]` extra brings python-pptx, which writes the PPTX export, and python-docx, which
-writes the DOCX export.
+The `[mcp]` extra brings python-pptx, which writes the PPTX export, python-docx, which
+writes the DOCX export, and python-hwpx, which writes the HWPX export.
 
 Chrome, when the user chose to install it:
 

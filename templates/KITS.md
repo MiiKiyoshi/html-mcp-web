@@ -107,7 +107,7 @@ Short definitions may share an item, with the middle dot outside the math delimi
 
 8.2 **PowerPoint export keeps slide content editable.** PowerPoint export makes each slide's text, tables and shapes editable at their places. A highlight becomes the run's highlight in its colour. A callout in text becomes the circled digit of its number in its colour, as wide as its ring, and one that opens a list item is followed by a tab to where the item's later lines start. An SVG figure stays a vector and the HTML over it becomes a picture over the vector. A paragraph, list item or table that holds math becomes one picture of itself, so its text is not editable. A report is printed, not exported to PowerPoint.
 
-8.3 **Word export makes a document editable.** Export DOCX makes an editable Word file of a document, as 12.4 says. A deck and a report have no Word export.
+8.3 **Word and Hangul export make a document editable.** Export DOCX makes an editable Word file of a document, as 12.4 says, and Export HWPX an editable Hangul file, as 12.5 says. A deck and a report have neither.
 
 ## Article 9. Decks
 
@@ -244,3 +244,15 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 - A callout becomes the circled digit of its number in its colour, at the size of the text around it. A list item it opens has no label in Word, and a tab takes its words to the item's hanging indent.
 - The header and the footer are Word's, and a page number in either is a `PAGE` field.
 - A serif run is set in Times New Roman with Batang for East Asian text, a sans run in Arial with Malgun Gothic, and code in Consolas with Malgun Gothic (`FACES` in `html_mcp_web/docx_export.py`). The East Asian face is set on every run.
+
+12.5 **Export HWPX keeps each part editable in Hangul.** Export HWPX writes the same blocks as 12.4, with these differences.
+- A heading becomes 개요 1 to 6, with no outline number of its own, and a caption becomes 캡션.
+- A list is numbered by Hangul's paragraph numbering, one definition for each list and each list nested in it. `hangul` is numbered 가, 나, 다 and `hangul-consonant` ㄱ, ㄴ, ㄷ, and a bullet is Hangul's bullet of the same character.
+- A list item starts where the page draws its marker, and its lines align after the label as Hangul aligns them.
+- A table stands in its line as a character and moves whole, as on the page, unless the writer's estimate of its height is more than half the page body. Then it flows and splits between cells, repeating its head rows. python-hwpx's own check flows a table the estimate kept whole that is still taller than a page.
+- A border takes the nearest line width Hangul offers.
+- An image of PNG, JPEG, GIF or BMP is embedded as it is, and one of WebP, AVIF or TIFF is converted to PNG, turned as its EXIF orientation says, up to 40 million pixels. Any other image, a broken or cut file, or a converted one over that limit is left out, and the export's report names it in `notes`. A picture is scaled to fit its line, list item, cell or the page body, keeping its shape. A picture in a header or footer fits its area, or the body when the area is under one line.
+- A link is Hangul's hyperlink field.
+- The page number is Hangul's own.
+- A serif run is set in Times New Roman with 함초롬바탕, a sans run in Arial with 함초롬돋움, and code in Consolas with 함초롬돋움 (`FACES` in `html_mcp_web/hwpx_export.py`).
+- The file is written whole, and only after python-hwpx's validation and open check pass.

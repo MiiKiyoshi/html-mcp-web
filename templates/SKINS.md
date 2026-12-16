@@ -83,6 +83,6 @@ names the faces and colours of the page, `fonts/` holds the `.woff2` files it de
 its `build.py` calls `html_mcp_web.document.build` with the folder. The frame and the
 measures come from `html_mcp_web/document/skeleton.css`, and the pour is the report's, one
 column a page, which `skin.css` follows: a skin can restate a measure, but the builder adds
-no text of its own under any skin (KITS 12.3). Export DOCX reads the page as the skin draws
-it, so a skin sets its look in `skin.css` alone and needs nothing for Word, whose faces are
-those of KITS 12.4.
+no text of its own under any skin (KITS 12.3). Export DOCX and Export HWPX read the page as
+the skin draws it, so a skin sets its look in `skin.css` alone and needs nothing for Word or
+Hangul, whose faces are those of KITS 12.4 and 12.5.
