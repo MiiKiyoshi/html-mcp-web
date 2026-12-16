@@ -1,3 +1,5 @@
+import io
+import math
 import os
 import types
 import zipfile
@@ -11,9 +13,9 @@ hwpx = pytest.importorskip("hwpx")
 from lxml import etree  # noqa: E402
 
 from html_mcp_web.document.model import (  # noqa: E402
-    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run, Table)
+    Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table)
 from html_mcp_web.hwpx_export import (  # noqa: E402
-    COLUMN_FLOOR_EXTRA, FACES, border_mm, normalized_table, page_margins, write_hwpx)
+    COLUMN_FLOOR_EXTRA, FACES, border_mm, image_format, normalized_table, page_margins, write_hwpx)
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -24,13 +26,14 @@ URL = "https://example.com/a?b=1&c=2"
 
 @dataclass
 class Written:
-    """A written hwpx: its path, the lxml roots of its header and first section, and its
-    zip's entry names."""
+    """A written hwpx: its path, the lxml roots of its header and first section, its zip's
+    entry names and the writer's report."""
 
     path: Path
     header: etree._Element
     section: etree._Element
     names: list[str]
+    report: dict
 
     def body(self) -> list:
         return self.section.findall(f"{{{HP}}}p")
@@ -75,7 +78,7 @@ class Written:
 
 def written(tmp_path: Path, model: DocumentModel) -> Written:
     path = tmp_path / "out.hwpx"
-    write_hwpx(model, path)
+    result = write_hwpx(model, path)
     report = hwpx.validate_editor_open_safety(path.read_bytes())
     assert not report.blocking_package_errors
     assert report.reopen_ok
@@ -86,7 +89,7 @@ def written(tmp_path: Path, model: DocumentModel) -> Written:
         document.close()
     with zipfile.ZipFile(path) as archive:
         return Written(path, etree.fromstring(archive.read("Contents/header.xml")),
-                       etree.fromstring(archive.read("Contents/section0.xml")), archive.namelist())
+                       etree.fromstring(archive.read("Contents/section0.xml")), archive.namelist(), result)
 
 
 def P(text: str) -> Paragraph:
@@ -807,3 +810,150 @@ def test_a_table_of_no_width_still_opens(tmp_path):
     (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
     widths = [int(tc.find(f"{{{HP}}}cellSz").get("width")) for tc in grid(tbl).values()]
     assert widths == [283, 283]
+
+
+def image(fmt: str, size=(30, 15), mode="RGB") -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new(mode, size, 200).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+def pictures(element) -> list:
+    return list(element.iter(f"{{{HP}}}pic"))
+
+
+def size(pic) -> tuple[int, int]:
+    current = pic.find(f"{{{HP}}}curSz")
+    return int(current.get("width")), int(current.get("height"))
+
+
+def bin_data(w: Written) -> dict[str, bytes]:
+    with zipfile.ZipFile(w.path) as archive:
+        return {name: archive.read(name) for name in w.names if name.startswith("BinData/")}
+
+
+def item_ref(pic) -> str:
+    return pic.find(f"{{{HC}}}img").get("binaryItemIDRef")
+
+
+def test_pictures_are_embedded_at_their_drawn_size(tmp_path):
+    png = image("PNG")
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(png, 72, 36))], align="center")]))
+    (p,) = w.body()
+    (pic,) = pictures(p)
+    assert pic.find(f"{{{HP}}}pos").get("treatAsChar") == "1"
+    assert size(pic) == (7200, 3600)
+    assert w.para_pr(p).find(f"{{{HH}}}align").get("horizontal") == "CENTER"
+    ((name, data),) = bin_data(w).items()
+    assert name.endswith(".png") and data == png
+    assert w.report["pictures"] == 1
+    assert "notes" not in w.report
+
+
+def test_inline_math_sits_in_its_line(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("앞 "), Run(picture=Picture(image("PNG"), 20, 10)), Run(" 뒤")])]))
+    (p,) = w.body()
+    runs = [run for run in p.findall(f"{{{HP}}}run") if run.find(f"{{{HP}}}secPr") is None]
+    assert [("pic" if run.find(f"{{{HP}}}pic") is not None else w.text(run)) for run in runs] == ["앞 ", "pic", " 뒤"]
+
+
+def test_the_same_picture_is_embedded_once(tmp_path):
+    png = image("PNG")
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(png, 30, 15))]),
+                                                Paragraph([Run(picture=Picture(png, 60, 30))])]))
+    (name,) = bin_data(w)
+    first, second = pictures(w.section)
+    assert item_ref(first) == item_ref(second) == Path(name).stem
+    assert w.report["pictures"] == 2
+
+
+def test_pictures_keep_their_format_or_become_png(tmp_path):
+    from PIL import Image
+
+    def entry(data: bytes) -> tuple[str, bytes]:
+        w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(data, 30, 15))])]))
+        ((name, stored),) = bin_data(w).items()
+        return Path(name).suffix, stored
+
+    jpeg, gif, bmp = image("JPEG"), image("GIF"), image("BMP")
+    assert entry(jpeg) == (".jpg", jpeg)
+    assert entry(gif) == (".gif", gif)
+    assert entry(bmp) == (".bmp", bmp)
+    for converted in (image("WEBP"), image("TIFF", mode="CMYK")):
+        suffix, stored = entry(converted)
+        assert suffix == ".png"
+        with Image.open(io.BytesIO(stored)) as picture:
+            assert (picture.format, picture.size) == ("PNG", (30, 15))
+    for broken in (b"not an image", image("PNG")[:40]):
+        with pytest.raises(ValueError, match="not an image Hangul can show"):
+            image_format(broken)
+
+
+def test_a_picture_in_a_cell_is_embedded(tmp_path):
+    table = Table(widths=[144], rows=1, cells=[Cell(0, 0, [Paragraph([Run(picture=Picture(image("PNG"), 72, 36))])])])
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+    (tc,) = grid(tbl).values()
+    (pic,) = pictures(tc)
+    assert size(pic) == (7200, 3600)
+
+
+BODY = (210 - 2 * 25.4) * 72 / 25.4
+
+
+def test_a_picture_wider_than_the_page_is_scaled_to_its_line(tmp_path):
+    png = image("PNG")
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(png, 1000, 500))]),
+                                                Paragraph([Run(picture=Picture(png, 1000, 500))], indent_left=36)]))
+    whole, indented = (size(pic) for pic in pictures(w.section))
+    assert whole == (math.floor(BODY * 100), round(50000 * math.floor(BODY * 100) / 100000))
+    assert indented == (math.floor((BODY - 36) * 100), round(50000 * math.floor((BODY - 36) * 100) / 100000))
+
+
+def test_a_picture_wider_than_its_cell_is_scaled_to_fit(tmp_path):
+    table = Table(widths=[144], rows=1, cell_margins=(0, 9, 0, 9),
+                  cells=[Cell(0, 0, [Paragraph([Run(picture=Picture(image("PNG"), 300, 150))])])])
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+    (pic,) = pictures(tbl)
+    assert size(pic) == (12600, 6300)
+
+
+@pytest.mark.parametrize("width, height, rows, flows", [
+    # Ten rows of pictures 100 pt tall are taller than half the page's body.
+    (50, 100, 10, True),
+    # A picture 1500 pt tall but far wider than its cell is drawn 63 pt tall.
+    (3000, 1500, 1, False),
+])
+def test_pictures_in_cells_count_in_a_tables_height(tmp_path, width, height, rows, flows):
+    picture = Picture(image("PNG"), width, height)
+    table = Table(widths=[144], rows=rows, cell_margins=(0, 9, 0, 9),
+                  cells=[Cell(row, 0, [Paragraph([Run(picture=picture)])]) for row in range(rows)])
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+    assert inline(tbl) is not flows
+
+
+def test_a_picture_in_a_link_stays_in_its_run(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("see "), Run(picture=Picture(image("PNG"), 30, 15), link=URL)])]))
+    (p,) = w.body()
+    ((run,),) = _field_runs(w, p)
+    assert run.find(f"{{{HP}}}pic") is not None
+
+
+def test_a_picture_hangul_cannot_show_is_left_out_with_a_note(tmp_path):
+    broken = image("PNG")[:40]
+    w = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([Run("a"), Run(picture=Picture(broken, 30, 15)), Run("b")]),
+        Paragraph([Run(picture=Picture(b"not an image", 30, 15))]),
+        Paragraph([Run("see "), Run(picture=Picture(broken, 30, 15), link=URL)]),
+        Paragraph([Run(picture=Picture(image("PNG"), 30, 15))]),
+    ]))
+    around, alone, linked, shown = w.body()
+    assert w.text(around) == "ab"
+    assert [run for run in alone.findall(f"{{{HP}}}run") if _holds_something(run)] == []
+    assert list(linked.iter(f"{{{HP}}}fieldBegin")) == []
+    assert pictures(w.section) == pictures(shown) and len(bin_data(w)) == 1
+    assert w.report["pictures"] == 1
+    assert w.report["notes"] == ["3 pictures were left out: not an image Hangul can show"]
