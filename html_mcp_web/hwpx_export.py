@@ -7,8 +7,8 @@ module sets it one block for one on python-hwpx's new document:
   - ListItem           -> its paragraph, numbered by an hh:numbering for each definition
                           list_definitions groups the items into, or given an hh:bullet
   - Table              -> a table with the page's column widths, merges, borders, fills and head
-                          rows, set in its line as a character, or flowing across pages when it is
-                          taller than one
+                          rows, set in its line as a character, or flowing across pages when it may
+                          be taller than half a page
   - PageBreak          -> the next block's paragraph starts a new page
   - a link             -> a Hangul hyperlink field around the link's runs
 Every run states its marks and its faces for all seven of Hangul's scripts, so a style of the
@@ -17,7 +17,9 @@ validation and Hangul's open check.
 """
 import dataclasses
 import itertools
+import math
 import os
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,9 @@ ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUST
 BORDER_WIDTHS = (0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
 CELL_VALIGNS = {"top": "TOP", "middle": "CENTER", "bottom": "BOTTOM"}
 TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
+# Hangul draws a table column at least its cells' side margins and this wide (HWPUNIT), as
+# python-hwpx's COLUMN_FLOOR_EXTRA says; a test holds the two equal.
+COLUMN_FLOOR_EXTRA = 283
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 # Hangul's number format by an ordered list's CSS list-style-type; any other numbers in digits.
 NUMBER_FORMATS = {"decimal": "DIGIT", "decimal-leading-zero": "DIGIT", "lower-alpha": "LATIN_SMALL",
@@ -118,6 +123,39 @@ def _fitted_widths(widths: list[int], floor: int) -> list[int]:
     return widths
 
 
+def _paragraph_height(block: Paragraph, width: float, base: Run) -> float:
+    """About how tall, in points, Hangul draws ``block`` at ``width`` points: its space before and
+    its lines at the pitch the writer sets, the text wrapped at an average advance of 0.55 em, a
+    full em for a wide (CJK) character, and a new line at each line break."""
+    runs = [run for run in block.runs if clean(run.text) or run.picture is not None] or [base]
+    pitch = max([block.line_height or 0] + [run.picture.height if run.picture else run.size * 1.2 for run in runs])
+    width = max(width - block.indent_left - block.indent_right, 1)
+    lines = [0.0]
+    for run in runs:
+        for char in clean(run.text):
+            if char == "\n":
+                lines.append(0.0)
+            else:
+                lines[-1] += run.size * (1.0 if unicodedata.east_asian_width(char) in "WF" else 0.55)
+    return block.space_before + pitch * sum(max(1, math.ceil(line / width)) for line in lines)
+
+
+def table_height(model: Table, widths: list[float], margins, base: Run) -> float:
+    """About how tall, in points, Hangul draws ``model`` with its columns ``widths`` points wide
+    and its cells' ``margins`` (left, right, top, bottom) in points: each row as tall as its
+    tallest cell, a cell spanning rows shared out over them, and the space before the table."""
+    left, right, top, bottom = margins
+    rows = [0.0] * model.rows
+    for cell in model.cells:
+        width = sum(widths[cell.column:cell.column + cell.colspan]) - left - right
+        lines = sum(border.width for side in ("top", "bottom") for border in [cell.borders.get(side)] if border)
+        height = top + bottom + lines + sum(_paragraph_height(block, width, base)
+                                            for block in cell.paragraphs or [Paragraph([])])
+        for row in range(cell.row, cell.row + cell.rowspan):
+            rows[row] = max(rows[row], height / cell.rowspan)
+    return model.space_before + sum(rows)
+
+
 def page_margins(page: PageSetup) -> dict[str, int]:
     """The page's margins in HWPUNIT. Hangul starts the body at top + header (python-hwpx
     layout/pages.py:_page), so the page's top margin is cut at the header's distance from the
@@ -137,6 +175,7 @@ class _Writer:
         self.run_shapes: dict[tuple, str] = {}
         self.paragraph_shapes: dict[tuple, str] = {}
         # The body's face, colour and size, for a paragraph that has no runs of its own.
+        self.base_run = base
         self.base = self.run_shape(base)
 
     def run_shape(self, run: Run) -> str:
@@ -187,9 +226,11 @@ class _Writer:
         self.fill(paragraph, block.runs)
         return paragraph
 
-    def add_table(self, model: Table):
-        """A table in a paragraph of its own, set in its line as a character; None for a table
-        with no cells."""
+    def add_table(self, model: Table, body: float):
+        """A table in a paragraph of its own; None for a table with no cells. It is set in its
+        line as a character, unless it may be taller than half the page's body (``body``
+        points high): then it flows across pages, split between cells, since Hangul cuts off a
+        table set as a character that is taller than the page."""
         from hwpx.objects import CellMargins, LineSpacing, LineSpacingType
 
         if model.align not in TABLE_ALIGNS:
@@ -212,22 +253,21 @@ class _Writer:
             margins = CellMargins(left=left, right=right, top=top, bottom=bottom)
         # The table and every grid position the model leaves empty draw no line.
         none = self.doc.styles.ensure_border_fill(sides=dict.fromkeys(("top", "right", "bottom", "left")))
-        table = self.doc.add_table(model.rows, len(model.widths), width=sum(_pt(w) for w in model.widths),
+        widths = [_pt(width) for width in model.widths]
+        table = self.doc.add_table(model.rows, len(widths), width=max(sum(widths), COLUMN_FLOOR_EXTRA * len(widths)),
                                    treat_as_char=True, page_split="CELL", border_fill_id_ref=none,
                                    para_pr_id_ref=self.paragraph_shapes[key], char_pr_id_ref=self.base,
                                    in_margins=margins)
         # Hangul draws a column no narrower than its cells' side margins and 283. A narrower one
         # is widened from the widest; when all of them cannot be, the side margins come down.
-        from hwpx.oxml.table_sizes import COLUMN_FLOOR_EXTRA
-
-        widths = [_pt(width) for width in model.widths]
         inner = table.in_margins
-        sides = inner.left + inner.right
-        if sides and (sides + COLUMN_FLOOR_EXTRA) * len(widths) > sum(widths):
+        side_margins = inner.left + inner.right
+        if side_margins and (side_margins + COLUMN_FLOOR_EXTRA) * len(widths) > sum(widths):
             room = max(sum(widths) // len(widths) - COLUMN_FLOOR_EXTRA, 0)
-            table.set_in_margins(left=inner.left * room // sides, right=inner.right * room // sides)
+            table.set_in_margins(left=inner.left * room // side_margins, right=inner.right * room // side_margins)
             inner = table.in_margins
-        for column, width in enumerate(_fitted_widths(widths, inner.left + inner.right + COLUMN_FLOOR_EXTRA)):
+        widths = _fitted_widths(widths, inner.left + inner.right + COLUMN_FLOOR_EXTRA)
+        for column, width in enumerate(widths):
             table.set_column_width(column, width)
         for cell in model.cells:
             if cell.rowspan > 1 or cell.colspan > 1:
@@ -256,6 +296,9 @@ class _Writer:
             head -= 1
         if head:
             table.set_header_rows(head)
+        margins = (inner.left / 100, inner.right / 100, inner.top / 100, inner.bottom / 100)
+        if table_height(model, [width / 100 for width in widths], margins, self.base_run) > body / 2:
+            table.treat_as_char = False
         return table
 
     def fill_cell(self, cell, paragraphs: list[Paragraph]) -> None:
@@ -380,6 +423,8 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             numberings[index] = doc.styles.add_numbering(levels)
 
         writer = _Writer(doc, base_run(blocks))
+        # The page's body in points, which the page's top and bottom margins bound.
+        body = (page.height - page.top - page.bottom) * 72 / 25.4
         paragraphs = 0
         tables = []
         started = False
@@ -394,7 +439,7 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 pending = True
                 continue
             if isinstance(block, Table):
-                table = writer.add_table(block)
+                table = writer.add_table(block, body)
                 if table is None:
                     continue
                 if not started:
@@ -416,8 +461,9 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # An empty body still has its one line in the body's shape.
         if not started:
             writer.add(Paragraph([]))
-        # A table taller than the page body flows across pages, split between cells; a flowing
-        # table takes its alignment from its own position, not its line's.
+        # python-hwpx's own check flows any table the writer's estimate kept in its line and that
+        # its lower bound still finds taller than the page; a flowing table takes its alignment
+        # from its own position, not its line's.
         doc.tables.fix_page_overflow()
         for table, block in tables:
             table.alignment = TABLE_ALIGNS[block.align]

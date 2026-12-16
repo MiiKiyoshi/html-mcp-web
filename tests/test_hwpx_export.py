@@ -12,7 +12,8 @@ from lxml import etree  # noqa: E402
 
 from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run, Table)
-from html_mcp_web.hwpx_export import FACES, border_mm, normalized_table, page_margins, write_hwpx  # noqa: E402
+from html_mcp_web.hwpx_export import (  # noqa: E402
+    COLUMN_FLOOR_EXTRA, FACES, border_mm, normalized_table, page_margins, write_hwpx)
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -709,6 +710,7 @@ def test_a_page_break_before_a_table_moves_the_table(tmp_path):
         (tbl,) = tables(w)
         assert [p.get("pageBreak") for p in w.body()] == ["0", "1"]
         assert holder(tbl).get("pageBreak") == "1"
+        assert tbl.find(f"{{{HP}}}pos").get("treatAsChar") == ("0" if table.rows == 80 else "1")
 
 
 def test_lists_in_a_cell_are_paragraphs_with_their_markers(tmp_path):
@@ -745,3 +747,63 @@ def test_a_column_narrower_than_hangul_draws_is_widened_from_the_widest(tmp_path
     assert (total, columns) == (2000, [1000, 1000])
     assert (lowered["top"], lowered["bottom"]) == (400, 400)
     assert 0 < lowered["left"] == lowered["right"] and lowered["left"] + lowered["right"] + 283 <= 1000
+
+
+def inline(tbl) -> bool:
+    return tbl.find(f"{{{HP}}}pos").get("treatAsChar") == "1"
+
+
+WORDS = " ".join(["several"] * 60)
+
+
+@pytest.mark.parametrize("table", [
+    # Taller than the page only through their line spacing, their mixed shapes or their padding.
+    Table(widths=[451], rows=30, cells=[Cell(r, 0, [Paragraph([Run(f"row {r}")], line_height=30)])
+                                        for r in range(30)], cell_margins=(4, 5, 4, 5)),
+    Table(widths=[451], rows=30, cells=[Cell(r, 0, [Paragraph([Run("Bold:", bold=True), Run(" " + WORDS)])])
+                                        for r in range(30)]),
+    table_of(50),
+])
+def test_a_table_the_writer_finds_tall_flows(tmp_path, table):
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+    assert not inline(tbl)
+    assert tbl.get("pageBreak") == "CELL"
+
+
+def test_a_short_table_stays_in_its_line(tmp_path):
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table_of(5)])))
+    assert inline(tbl)
+
+
+@pytest.mark.parametrize("align, horizontal", [("left", "LEFT"), ("right", "RIGHT")])
+def test_a_flowing_table_keeps_its_alignment(tmp_path, align, horizontal):
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table_of(80, align=align)])))
+    position = tbl.find(f"{{{HP}}}pos")
+    assert (position.get("treatAsChar"), position.get("horzAlign")) == ("0", horizontal)
+
+
+def test_a_link_in_a_cell_is_a_hyperlink_field(tmp_path):
+    table = Table(widths=[144], rows=1, cells=[Cell(0, 0, [
+        Paragraph([Run("x", link=URL), Run(" y\tz")]), Paragraph([Run("see "), Run("there", link=URL)])])])
+    w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+    (tbl,) = tables(w)
+    first, second = tbl.findall(f".//{{{HP}}}subList/{{{HP}}}p")
+    assert [[w.text(run) for run in field] for field in _field_runs(w, first) + _field_runs(w, second)] == [
+        ["x"], ["there"]]
+    (begin, _) = tbl.iter(f"{{{HP}}}fieldBegin")
+    assert begin.find(f"{{{HP}}}parameters/{{{HP}}}stringParam[@name='Path']").text == URL
+    assert (w.text(first), w.text(second)) == ("x yz", "see there")
+    assert first.find(f".//{{{HP}}}tab") is not None
+
+
+def test_the_column_floor_is_python_hwpxs():
+    from hwpx.oxml.table_sizes import COLUMN_FLOOR_EXTRA as python_hwpx
+
+    assert COLUMN_FLOOR_EXTRA == python_hwpx
+
+
+def test_a_table_of_no_width_still_opens(tmp_path):
+    table = Table(widths=[0, 0], rows=1, cells=[Cell(0, 0, [P("a")]), Cell(0, 1, [P("b")])])
+    (tbl,) = tables(written(tmp_path, DocumentModel(blocks=[P("before"), table])))
+    widths = [int(tc.find(f"{{{HP}}}cellSz").get("width")) for tc in grid(tbl).values()]
+    assert widths == [283, 283]
