@@ -9,11 +9,11 @@
 //                         white-space is pre-wrap. Math shows as written until KaTeX has
 //                         loaded, which happens once, the first time a text has math, and
 //                         stays as written where KaTeX cannot read it.
-//   markdownToText(text)  the same words without their marks, line by line, for a one-glance
-//                         preview: a bullet as •, a numbered item with its number, math as
-//                         written
+//   renderWords(text)     the same words without their marks, line by line, for a one-glance
+//                         preview: a bullet as •, a numbered item with its number, and math
+//                         drawn in the line, a formula set apart too
 //
-// Text with no markdown in it comes back as it was, as one text node or the same string.
+// Text with no markdown in it comes back as it was, as one text node.
 //
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
@@ -60,14 +60,33 @@ export function renderMarkdown(text) {
   });
   const fragment = document.createDocumentFragment();
   fragment.append(...joined(parts));
-  const math = Array.from(fragment.querySelectorAll("span.math"));
-  if (math.length) typeset(math);
-  return fragment;
+  return typeset(fragment);
 }
 
-// The formulas drawn by KaTeX, now if it has loaded, or once it has. A formula KaTeX cannot
-// read stays as written.
-function typeset(spans) {
+export function renderWords(text) {
+  const fragment = document.createDocumentFragment();
+  blocksOf(text).flatMap((block) => {
+    if (block.line !== undefined) return [SUGGESTED.test(block.line) ? [block.line] : wordsOf(block.line)];
+    if (block.code) return block.code.map((line) => [line]);
+    if (block.heading !== undefined) return [wordsOf(block.heading)];
+    return listWords(block);
+  }).forEach((line, index) => {
+    if (index > 0) fragment.append("\n");
+    fragment.append(...line);
+  });
+  fragment.normalize();
+  return typeset(fragment);
+}
+
+// The formulas in *root* drawn by KaTeX, now if it has loaded, or once it has. A formula KaTeX
+// cannot read stays as written. Returns root.
+function typeset(root) {
+  const spans = Array.from(root.querySelectorAll("span.math"));
+  if (spans.length) draw(spans);
+  return root;
+}
+
+function draw(spans) {
   if (katex === null) {
     katexLoading ??= new Promise((resolve, reject) => {
       document.head.append(h("link", { rel: "stylesheet", href: new URL("katex.min.css", KATEX).href }));
@@ -76,7 +95,7 @@ function typeset(spans) {
       script.addEventListener("error", reject);
       document.head.append(script);
     });
-    katexLoading.then(() => typeset(spans), () => {});
+    katexLoading.then(() => draw(spans), () => {});
     return;
   }
   for (const span of spans) {
@@ -92,14 +111,6 @@ function typeset(spans) {
   }
 }
 
-export function markdownToText(text) {
-  return blocksOf(text).flatMap((block) => {
-    if (block.line !== undefined) return [SUGGESTED.test(block.line) ? block.line : textOf(block.line)];
-    if (block.code) return block.code;
-    if (block.heading !== undefined) return [textOf(block.heading)];
-    return listText(block);
-  }).join("\n");
-}
 
 // The text's blocks in order: { line } for a line drawn as written, { code: lines },
 // { heading }, and lists, { tag: "ul" or "ol", items }.
@@ -160,11 +171,12 @@ function drawList(list) {
       ...item.lists.map(drawList))));
 }
 
-function listText(list) {
+// A list's lines of words, each line its strings and its math.
+function listWords(list) {
   return list.items.flatMap((item) => [
-    `${item.indent}${list.tag === "ul" ? "•" : item.marker} ${textOf(item.lines[0])}`,
-    ...item.lines.slice(1).map((line) => `${item.indent}  ${textOf(line)}`),
-    ...item.lists.flatMap(listText),
+    [`${item.indent}${list.tag === "ul" ? "•" : item.marker} `, ...wordsOf(item.lines[0])],
+    ...item.lines.slice(1).map((line) => [`${item.indent}  `, ...wordsOf(line)]),
+    ...item.lists.flatMap(listWords),
   ]);
 }
 
@@ -254,6 +266,16 @@ function joined(parts) {
   return out;
 }
 
-function textOf(line) {
-  return inline(line).map((part) => (typeof part === "string" ? part : part.textContent)).join("");
+// One line's words without their marks: its strings, and its math, set in the line.
+function wordsOf(line) {
+  const words = (part) => {
+    if (typeof part === "string") return [part];
+    if (part.nodeType === Node.TEXT_NODE) return [part.data];
+    if (part.matches("span.math")) {
+      part.classList.remove("display");
+      return [part];
+    }
+    return Array.from(part.childNodes).flatMap(words);
+  };
+  return inline(line).flatMap(words);
 }

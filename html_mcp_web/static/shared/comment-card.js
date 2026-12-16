@@ -17,7 +17,7 @@
 
 import { mayChangeEntry } from "./share.js";
 import { $, h } from "./dom.js";
-import { renderMarkdown, markdownToText } from "./markdown.js";
+import { renderMarkdown, renderWords } from "./markdown.js";
 
 // When something was written, on this browser's clock, as MM-DD HH:MM: the clock that after:
 // and before: in the search name their days and minutes on. "" for a time that cannot be read.
@@ -41,7 +41,7 @@ function drawnWords(entry) {
 }
 
 function plainWords(entry) {
-  return entry.applied || entry.rejected ? entry.text : markdownToText(entry.text);
+  return entry.applied || entry.rejected ? entry.text : renderWords(entry.text);
 }
 
 export function createCommentCard({
@@ -97,8 +97,7 @@ export function createCommentCard({
       // since it may be anyone.
       const first = comment.thread[0];
       const opener = first.name ?? first.account;
-      children.push(h("div", { class: "cmt-preview",
-                               text: opener !== undefined ? `${opener}  ${plainWords(first)}` : plainWords(first) }));
+      children.push(h("div", { class: "cmt-preview" }, opener !== undefined ? `${opener}  ` : "", plainWords(first)));
       // The request, then whatever was last said about it: a thread someone has answered
       // must not read like one nobody has touched, and who answered has to be visible.
       // A long answer is cut to three lines here and opens in full on a click, so nothing
@@ -107,8 +106,7 @@ export function createCommentCard({
       if (comment.thread.length > 1) {
         children.push(h("div", { class: `cmt-latest author-${latest.author}`,
                                  title: "Expand thread",
-                                 onclick: toggle,
-                                 text: `${writer(latest)}  ${plainWords(latest)}` }));
+                                 onclick: toggle }, `${writer(latest)}  `, plainWords(latest)));
       }
     }
     if (expanded) {

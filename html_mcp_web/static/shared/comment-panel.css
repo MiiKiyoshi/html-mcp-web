@@ -374,11 +374,11 @@
 .thread-text :not(pre) > code { padding: 0 0.25em; }
 .thread-text pre { margin: 0; padding: 0.25rem 0.45rem; white-space: pre-wrap; }
 .thread-text a { color: var(--accent); overflow-wrap: anywhere; }
-/* Math (markdown.js) at the size of the words around it, which KaTeX would set a fifth
-   larger. A formula set apart fills its line, and scrolls across where the card is too
+/* Math (markdown.js), in an entry and in a closed card's words, at the size of the words
+   around it, which KaTeX would set a fifth larger. A formula set apart fills its line, and scrolls across where the card is too
    narrow for it; it stays in the line, so the line break written after it ends that line and
    leaves no empty one. */
-.thread-text .math .katex { font-size: 1.05em; }
+:is(.thread-text, .cmt-preview, .cmt-latest) .math .katex { font-size: 1.05em; }
 .thread-text .math.display { display: inline-block; width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: top; }
 .thread-text .math.display .katex-display { margin: 0.15em 0; }
 .thread-edits {
