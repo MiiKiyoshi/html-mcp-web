@@ -458,3 +458,63 @@ def test_a_list_deeper_than_hangul_is_refused(tmp_path):
     with pytest.raises(ValueError, match="Hangul numbers levels 0 to 9"):
         write_hwpx(DocumentModel(blocks=[item("deep", 1, 10, True, "decimal")]), path)
     assert not path.exists()
+
+
+def test_a_marker_longer_than_one_character_hangs_before_its_text(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        item("text", 1, 0, False, '"-- "', indent_left=18, first_line=-18),
+        item("arrow", 2, 0, False, '"→ "', indent_left=18, first_line=-18)]))
+    long, short = w.body()
+    para_pr = w.para_pr(long)
+    assert w.heading(long)[0] == "NONE"
+    assert [w.margin(para_pr, side) for side in ("left", "intent")] == [0, -1800]
+    tab_pr = w.header.find(f".//{{{HH}}}tabPr[@id='{para_pr.get('tabPrIDRef')}']")
+    assert tab_pr.get("autoTabLeft") == "1"
+    marker = run_of(w, long, "--")
+    assert marker.find(f"{{{HP}}}t/{{{HP}}}tab") is not None
+    assert w.text(long) == "--text"
+    assert w.heading(short)[0] == "BULLET"
+    assert w.text(short) == "arrow"
+
+
+def test_an_empty_bullet_label_hangs_without_a_head(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[item("text", 1, 0, False, '""', indent_left=18, first_line=-18)]))
+    (p,) = w.body()
+    para_pr = w.para_pr(p)
+    assert w.heading(p)[0] == "NONE"
+    assert [w.margin(para_pr, side) for side in ("left", "intent")] == [0, -1800]
+    assert w.header.find(f".//{{{HH}}}tabPr[@id='{para_pr.get('tabPrIDRef')}']").get("autoTabLeft") == "1"
+    assert w.text(p) == "text"
+
+
+def test_an_ordered_item_without_a_marker_has_no_head(tmp_path):
+    def numberings(w: Written) -> int:
+        return len(w.header.findall(f".//{{{HH}}}numbering"))
+
+    plain = numberings(written(tmp_path, DocumentModel(blocks=[P("text")])))
+    w = written(tmp_path, DocumentModel(blocks=[item("aside", 1, 0, True, "none")]))
+    (p,) = w.body()
+    assert w.heading(p)[0] == "NONE"
+    assert numberings(w) == plain
+    w = written(tmp_path, DocumentModel(blocks=[
+        item("one", 1, 0, True, "decimal"), item("aside", 1, 0, True, "none"), item("two", 1, 0, True, "decimal")]))
+    one, aside, two = w.body()
+    kind, numbering, _ = w.heading(one)
+    assert kind == "NUMBER"
+    assert w.heading(two) == w.heading(one)
+    assert w.heading(aside)[0] == "NONE"
+    assert numberings(w) == plain + 1
+
+
+def test_every_paragraph_shape_is_used(tmp_path):
+    w = written(tmp_path, DocumentModel(blocks=[
+        P("text"), Paragraph([Run("Head")], heading=1),
+        item("one", 1, 0, True, "decimal", indent_left=36, first_line=-18),
+        item("가", 1, 1, True, "hangul", indent_left=54, first_line=-18),
+        item("dot", 1, 1, False, "disc", indent_left=54, first_line=-18), item("two", 1, 0, True, "decimal"),
+        item("dash", 2, 0, False, '"-- "', indent_left=18, first_line=-18),
+        ListItem(Paragraph([Run("①\t"), Run("callout")], indent_left=18, first_line=-18),
+                 list_id=3, level=0, ordered=False, format="none")]))
+    used = {element.get("paraPrIDRef") for root in (w.header, w.section)
+            for element in root.iter() if element.get("paraPrIDRef") is not None}
+    assert {para_pr.get("id") for para_pr in w.header.iter(f"{{{HH}}}paraPr")} <= used

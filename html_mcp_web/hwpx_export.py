@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .document.model import DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Run, Table
-from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions
+from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
 
 # (the Latin face, the face of the other six scripts) by a run's face.
 FACES = {"serif": ("Times New Roman", "함초롬바탕"), "sans": ("Arial", "함초롬돋움"),
@@ -44,6 +44,11 @@ def _mm(value: float) -> int:
 def _pt(value: float) -> int:
     """A length in points as HWPUNIT."""
     return round(value * 100)
+
+
+def _numbered(item: ListItem) -> bool:
+    """Whether Hangul numbers ``item``: an ordered item the page draws a marker for."""
+    return item.ordered and item.format != "none"
 
 
 def page_margins(page: PageSetup) -> dict[str, int]:
@@ -82,7 +87,8 @@ class _Writer:
                 font_by_lang={"latin": latin, **dict.fromkeys(SCRIPTS, other)})
         return self.run_shapes[key]
 
-    def paragraph_shape(self, block: Paragraph, style: str, tab_pr: str | None = None) -> str:
+    def paragraph_shape(self, block: Paragraph, style: str, tab_pr: str | None = None,
+                        heading: dict[str, str] | None = None) -> str:
         from hwpx.objects import LineSpacing, LineSpacingType
 
         if block.align not in ALIGNS:
@@ -95,41 +101,46 @@ class _Writer:
         spacing = (LineSpacingType.PERCENT, 120) if block.line_height is None else (
             LineSpacingType.AT_LEAST, _pt(block.line_height))
         keep = bool(block.heading)
-        key = (style, block.align, tuple(margins.values()), spacing, keep, tab_pr)
+        key = (style, block.align, tuple(margins.values()), spacing, keep, tab_pr,
+               tuple(heading.values()) if heading else None)
         if key not in self.paragraph_shapes:
             self.paragraph_shapes[key] = self.doc.styles.ensure_paragraph_format(
                 base_para_pr_id_ref=self.doc.styles.resolve(style).para_pr_id_ref,
                 alignment=ALIGNS[block.align], margins=margins, line_spacing=LineSpacing(*spacing),
                 break_setting={"break_non_latin_word": "KEEP_WORD", "keep_with_next": keep},
-                tab_pr_id_ref=tab_pr)
+                tab_pr_id_ref=tab_pr, heading=heading)
         return self.paragraph_shapes[key]
 
-    def add(self, block: Paragraph, tab_pr: str | None = None):
+    def add(self, block: Paragraph, tab_pr: str | None = None, heading: dict[str, str] | None = None):
         """A new body paragraph holding ``block``. Only a paragraph made with its run takes the
         line holding the section settings when it is the first."""
         style = f"개요 {block.heading}" if block.heading else "캡션" if block.caption else "바탕글"
         paragraph = self.doc.add_paragraph("", style=style,
-                                           para_pr_id_ref=self.paragraph_shape(block, style, tab_pr))
+                                           para_pr_id_ref=self.paragraph_shape(block, style, tab_pr, heading))
         self.fill(paragraph, block.runs)
         return paragraph
 
     def add_item(self, item: ListItem, numbering):
         """A list item's paragraph under its head: Hangul draws the number or bullet where the
         page drew its marker and indents the text after it itself (the head's autoIndent). An
-        item with no head, as one numbered by a callout, hangs, and Hangul's automatic tab
-        takes the tab after its ring to the hanging indent."""
-        numbered = item.ordered and item.format != "none"
-        label = "" if item.ordered or item.format == "none" else bullet_label(item.format)
-        if not (numbered or label):
-            return self.add(item.paragraph, self.doc.styles.ensure_tab_definition(auto_tab_left=True))
+        item with no head hangs, and Hangul's automatic tab takes the tab after its marker to
+        the hanging indent: one numbered by a callout, whose ring and tab open its runs, and a
+        bullet whose marker is more than the one character an hh:bullet draws, written before
+        its text in the text's shape."""
         block = item.paragraph
-        paragraph = self.add(dataclasses.replace(
-            block, indent_left=block.indent_left + block.first_line, first_line=0))
-        if numbered:
-            paragraph.set_numbering(numbering, level=item.level + 1)
+        if _numbered(item):
+            heading = {"type": "NUMBER", "idRef": numbering.id, "level": str(item.level)}
         else:
-            paragraph.set_bullet(self.doc.styles.ensure_bullet(label[0]), level=item.level + 1)
-        return paragraph
+            label = "" if item.format == "none" else bullet_label(item.format)
+            if len(label) != 1:
+                if label:
+                    marker = dataclasses.replace(text_run(block.runs, Run()), text=label + "\t", link=None,
+                                                 field=None, picture=None)
+                    block = dataclasses.replace(block, runs=[marker, *block.runs])
+                return self.add(block, tab_pr=self.doc.styles.ensure_tab_definition(auto_tab_left=True))
+            heading = {"type": "BULLET", "idRef": self.doc.styles.ensure_bullet(label), "level": str(item.level)}
+        return self.add(dataclasses.replace(block, indent_left=block.indent_left + block.first_line, first_line=0),
+                        heading=heading)
 
     def fill(self, paragraph, runs: list[Run]) -> None:
         """Write ``runs`` into a paragraph python-hwpx made. It starts every paragraph it makes
@@ -203,7 +214,7 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         # One numbering for each definition an ordered item numbers by: Hangul counts on through
         # the paragraphs of one numbering and starts each other at its own start.
         numbered = {assigned[index] for index, block in enumerate(blocks)
-                    if isinstance(block, ListItem) and block.ordered and block.format != "none"}
+                    if isinstance(block, ListItem) and _numbered(block)}
         numberings = {}
         for index in sorted(numbered):
             definition = definitions[index]
