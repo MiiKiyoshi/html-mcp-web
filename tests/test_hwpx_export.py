@@ -1110,3 +1110,63 @@ def test_a_cut_off_picture_passed_as_it_is_is_left_out(tmp_path, data):
         image_format(data)
     w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("a"), Run(picture=Picture(data, 30, 15))])]))
     assert w.report["notes"] == ["1 picture was left out: not an image Hangul can show"]
+
+
+def test_an_icon_is_left_out_without_being_read(tmp_path, monkeypatch):
+    """Pillow decodes an ICO's whole picture as it opens it, whatever size its directory says."""
+    from PIL import IcoImagePlugin
+
+    opened = []
+    monkeypatch.setattr(IcoImagePlugin.IcoImageFile, "_open", lambda self: opened.append(self))
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("a"), Run(picture=Picture(image("ICO"), 16, 16))])]))
+    assert opened == []
+    assert w.report["notes"] == ["1 picture was left out: not an image Hangul can show"]
+
+
+def test_a_picture_with_broken_exif_is_converted_as_it_is():
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (30, 15), 200).save(buffer, format="WEBP", exif=b"Exif\x00\x00garbage")
+    png, name = image_format(buffer.getvalue())
+    with Image.open(io.BytesIO(png)) as picture:
+        assert (name, picture.size) == ("png", (30, 15))
+
+
+def jpegs() -> dict[str, bytes]:
+    """JPEGs as cameras and editors write them: progressive, with restart markers, with a JPEG
+    thumbnail inside a segment, and with stray bytes before a marker."""
+    from PIL import Image
+
+    noise = Image.effect_noise((120, 80), 60).convert("RGB")
+
+    def jpeg(picture=noise, **options) -> bytes:
+        buffer = io.BytesIO()
+        picture.save(buffer, format="JPEG", **options)
+        return buffer.getvalue()
+
+    plain = jpeg()
+    stray = plain.index(b"\xff\xdb")
+    return {"progressive": jpeg(progressive=True), "restart": jpeg(restart_marker_rows=1),
+            "thumbnail": jpeg(exif=b"Exif\x00\x00" + jpeg(noise.resize((30, 20)))),
+            "stray-bytes": plain[:stray] + b"\x00\x00" + plain[stray:]}
+
+
+@pytest.mark.parametrize("kind", ["progressive", "restart", "thumbnail", "stray-bytes"])
+def test_jpegs_as_cameras_write_them_are_kept_whole_and_refused_cut(kind):
+    data = jpegs()[kind]
+    assert image_format(data) == (data, "jpg")
+    for cut in (data[:-2], data[:len(data) // 2], data[:-300]):
+        with pytest.raises(ValueError, match="not an image Hangul can show"):
+            image_format(cut)
+
+
+def test_a_gif_is_kept_with_bytes_after_its_trailer_and_refused_cut():
+    gif = image("GIF")
+    for tail in (b"\x00", b"\n"):
+        assert image_format(gif + tail) == (gif + tail, "gif")
+    # Cut inside its picture's data, the last byte left the trailer's value, it is still cut.
+    cut = gif[:-3] + b";"
+    for data in (gif[:-1], gif[:len(gif) // 2], cut):
+        with pytest.raises(ValueError, match="not an image Hangul can show"):
+            image_format(data)

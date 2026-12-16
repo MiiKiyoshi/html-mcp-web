@@ -48,9 +48,11 @@ HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 # The images that go into the hwpx as they are, by their first bytes, as python-hwpx tells them.
 IMAGE_HEADS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"),
                (b"BM", "bmp"))
-# The formats a browser draws that Pillow reads in its own process; it would hand an EPS or a PDF to
-# Ghostscript, which a page's file can keep running forever.
-READ_FORMATS = ("PNG", "JPEG", "GIF", "BMP", "WEBP", "ICO", "AVIF", "TIFF")
+# The formats a browser draws that Pillow reads in its own process, each only as far as its
+# header until the export decodes it: Pillow would hand an EPS or a PDF to Ghostscript, which a
+# page's file can keep running forever, and decodes an ICO's whole picture as it opens it, before
+# its size can be checked.
+READ_FORMATS = ("PNG", "JPEG", "GIF", "BMP", "WEBP", "AVIF", "TIFF")
 # The most pixels the export decodes to convert an image, well below Pillow's own limit against
 # decompression bombs; an image passed as it is is not decoded and has no limit.
 MAX_PIXELS = 40_000_000
@@ -96,11 +98,13 @@ class LeftOut(ValueError):
 def _jpeg_whole(data: bytes) -> bool:
     """Whether a JPEG's markers run from its start to its end marker (EOI): each segment skipped
     by its length, and the coded data after a scan's header up to the next marker that is
-    neither a stuffed byte nor a restart. Nothing is decoded; a thumbnail inside a segment does
-    not count, nor anything after the end (a phone's video)."""
+    neither a stuffed byte nor a restart. Stray bytes before a marker are passed over, as libjpeg
+    passes them. Nothing is decoded; a thumbnail inside a segment does not count, nor anything
+    after the end (a phone's video)."""
     at = 2
-    while at + 2 <= len(data):
-        if data[at] != 0xFF:
+    while True:
+        at = data.find(b"\xff", at)
+        if at < 0 or at + 1 >= len(data):
             return False
         marker = data[at + 1]
         if marker == 0xD9:
@@ -108,7 +112,7 @@ def _jpeg_whole(data: bytes) -> bool:
         if marker == 0xFF:
             at += 1
             continue
-        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+        if 0xD0 <= marker <= 0xD7 or marker in (0x00, 0x01):
             at += 2
             continue
         if at + 4 > len(data):
@@ -122,13 +126,40 @@ def _jpeg_whole(data: bytes) -> bool:
                 if data[at + 1] != 0 and not 0xD0 <= data[at + 1] <= 0xD7:
                     break
                 at += 2
+
+
+def _gif_whole(data: bytes) -> bool:
+    """Whether a GIF's blocks run from its header to its trailer (";"): the colour tables skipped
+    by the sizes their flags give, and each extension's and picture's data by its sub-blocks'
+    lengths up to the empty one. Bytes after the trailer do not matter."""
+    def tables(flags: int) -> int:
+        return 3 << ((flags & 7) + 1) if flags & 0x80 else 0
+
+    if len(data) < 13:
+        return False
+    at = 13 + tables(data[10])
+    while at < len(data):
+        block = data[at]
+        if block == 0x3B:
+            return True
+        if block == 0x21:
+            at += 2
+        elif block == 0x2C:
+            if at + 10 > len(data):
+                return False
+            at += 10 + tables(data[at + 9]) + 1
+        else:
+            return False
+        while at < len(data) and data[at]:
+            at += 1 + data[at]
+        at += 1
     return False
 
 
 def _passed_whole(data: bytes, name: str) -> bool:
     """Whether an image passed as it is holds all its bytes, checked without decoding its pixels:
     a PNG by Pillow's verify (its chunks and their checksums to IEND), a JPEG by its markers to
-    its EOI, a GIF by its trailer (";") and a BMP by its length against its header's file size.
+    its EOI, a GIF by its blocks to its trailer (";") and a BMP by its length against its header's file size.
     Each format's own Pillow reader takes the header, without Pillow's limit on pixels, which
     are not decoded here."""
     from PIL import BmpImagePlugin, GifImagePlugin, JpegImagePlugin, PngImagePlugin
@@ -142,7 +173,7 @@ def _passed_whole(data: bytes, name: str) -> bool:
     if name == "jpg":
         return _jpeg_whole(data)
     if name == "gif":
-        return data.endswith(b";")
+        return _gif_whole(data)
     return len(data) >= int.from_bytes(data[2:6], "little")
 
 
@@ -178,7 +209,11 @@ def image_format(data: bytes) -> tuple[bytes, str]:
             raise LeftOut(TOO_LARGE)
         try:
             image.load()
-            turned = ImageOps.exif_transpose(image)
+            try:
+                turned = ImageOps.exif_transpose(image)
+            except Exception:
+                # EXIF Pillow cannot read turns nothing, as the browser draws it.
+                turned = image
             png = io.BytesIO()
             try:
                 turned.save(png, format="PNG")
