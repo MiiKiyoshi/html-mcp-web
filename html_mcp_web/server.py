@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,7 @@ from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
 from . import __version__
 from .docx_export import export_docx
+from .hwpx_export import export_hwpx
 from .pptx_export import export_pptx
 from .shared import accounts, shared_file
 from .shared.calls import Calls
@@ -96,10 +98,54 @@ STATUSES = ("open", "resolved", "archived")
 
 def _attachment(name: str) -> str:
     """A Content-Disposition for *name*: the plain filename when it is ASCII, its quotes and
-    backslashes as underscores, else document.docx, and the UTF-8 name in filename* for a
-    browser that reads it."""
-    plain = re.sub(r'["\\]', "_", name) if name.isascii() else "document.docx"
+    backslashes as underscores, else "document" with the name's extension (document.docx,
+    document.hwpx), and the UTF-8 name in filename* for a browser that reads it."""
+    plain = re.sub(r'["\\]', "_", name) if name.isascii() else f"document{Path(name).suffix}"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+# How long an export waits for a program that holds the old file open (on Windows, Word or Hangul).
+REPLACE_SECONDS = 1.0
+
+
+def _replace(source: Path, target: Path) -> None:
+    """``os.replace(source, target)``, tried again for REPLACE_SECONDS when the system refuses
+    with PermissionError, as Windows does while another program holds *target* open; then an
+    error that names the file."""
+    deadline = time.monotonic() + REPLACE_SECONDS
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as error:
+            if time.monotonic() >= deadline:
+                raise PermissionError(
+                    f"{target.name} is in use by another program; close it and export again") from error
+            time.sleep(0.02)
+
+
+def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callable[[str, Path, Path], dict[str, Any]]:
+    """*write* (url, out, project_dir) made to write beside *out* and move the file over it, so
+    a reader opening *out* during an export finds the old file or the new one, whole. A failed
+    write leaves neither the file beside it nor a folder made for it."""
+    def written(url: str, out: Path, project_dir: Path) -> dict[str, Any]:
+        # Deepest first, so each is empty once the one inside it is gone.
+        made = [folder for folder in (out.parent, *out.parent.parents) if not folder.exists()]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        temporary = out.with_name(f".{uuid.uuid4().hex}.tmp")
+        try:
+            report = write(url, temporary, project_dir)
+            _replace(temporary, out)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            for folder in made:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+            raise
+        return {**report, "path": str(out)}
+    return written
 
 
 def comment_json(comment: Comment) -> dict[str, Any]:
@@ -923,38 +969,71 @@ class HtmlReviewServer:
             body=body, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             headers={"Content-Disposition": f'attachment; filename="{out.name}"', "Cache-Control": "no-store"})
 
-    async def _export_docx(self, runtime: ArtifactRuntime, out: Path) -> dict[str, Any]:
+    async def _export_document(self, runtime: ArtifactRuntime, kind: str, write, out: Path) -> dict[str, Any]:
+        """A document artifact written as *kind* by *write* at *out*, under pdf_lock, from the
+        screen URL; a failure is a 503 naming the format."""
         if runtime.config.layout != "document":
-            raise web.HTTPBadRequest(text="docx export applies to document artifacts")
+            raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
         try:
             async with self.pdf_lock:
-                return await asyncio.get_running_loop().run_in_executor(
-                    None, export_docx, url, out, self.project_dir)
+                return await asyncio.get_running_loop().run_in_executor(None, write, url, out, self.project_dir)
         except Exception as error:
-            raise web.HTTPServiceUnavailable(text=f"docx export failed: {error}") from error
+            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from error
 
-    def default_docx_path(self, runtime: ArtifactRuntime) -> Path:
-        return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.docx"
-
-    async def export_docx(self, request: web.Request) -> web.Response:
+    async def _export_document_to(self, request: web.Request, kind: str, write) -> web.Response:
+        """POST export/<kind>: the file goes to the body's out, a path in the project, or to
+        export/<alias>.<kind>. The body is a JSON object, and an empty body is {}. Either path
+        is resolved, so a link cannot lead it out of the project, and it must not name a folder."""
         runtime = self.runtime(request)
-        data = await request.json()
-        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_docx_path(runtime)
+        body = await request.read()
+        try:
+            data = json.loads(body.decode("utf-8")) if body.strip() else {}
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="the body must be a JSON object")
+        out = data.get("out", f"export/{alias_file_name(runtime.alias)}.{kind}")
+        # No file name holds a NUL, and the file system calls refuse one.
+        if not isinstance(out, str) or "\x00" in out:
+            raise web.HTTPBadRequest(text="out must be a path, as a string")
+        out = (self.project_dir / out).resolve()
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
-        return web.json_response(await self._export_docx(runtime, out))
+        if out.is_dir():
+            raise web.HTTPBadRequest(text="out must name a file, not a folder")
+        return web.json_response(await self._export_document(runtime, kind, write, out))
+
+    async def _download_document(self, request: web.Request, kind: str, write, content_type: str) -> web.Response:
+        runtime = self.runtime(request)
+        name = f"{alias_file_name(runtime.alias)}.{kind}"
+        # Built in a folder removed once it is read, so a download leaves no copy in the project.
+        with tempfile.TemporaryDirectory(prefix=f"html_mcp_{kind}_") as folder:
+            out = Path(folder) / name
+            report = await self._export_document(runtime, kind, write, out)
+            body = out.read_bytes()
+        headers = {"Content-Disposition": _attachment(name), "Cache-Control": "no-store"}
+        # What the export left out reaches the menu in a header, as the file itself is the body.
+        if report.get("notes"):
+            headers["X-Export-Notes"] = quote(json.dumps(report["notes"], ensure_ascii=False), safe="")
+        return web.Response(body=body, content_type=content_type, headers=headers)
+
+    async def export_docx(self, request: web.Request) -> web.Response:
+        # Written beside its target and moved over it, as the hwpx route is.
+        return await self._export_document_to(request, "docx", _written_whole(export_docx))
 
     async def download_docx(self, request: web.Request) -> web.Response:
-        runtime = self.runtime(request)
-        name = f"{alias_file_name(runtime.alias)}.docx"
-        with tempfile.TemporaryDirectory(prefix="html_mcp_docx_") as folder:
-            out = Path(folder) / name
-            await self._export_docx(runtime, out)
-            body = out.read_bytes()
-        return web.Response(
-            body=body, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+        return await self._download_document(
+            request, "docx", _written_whole(export_docx),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+    async def export_hwpx(self, request: web.Request) -> web.Response:
+        return await self._export_document_to(request, "hwpx", _written_whole(export_hwpx))
+
+    async def download_hwpx(self, request: web.Request) -> web.Response:
+        # The content type the package's own mimetype entry names.
+        return await self._download_document(
+            request, "hwpx", _written_whole(export_hwpx), "application/hwp+zip")
 
     @staticmethod
     def _render_options(request: web.Request) -> tuple[int, bool]:
@@ -2130,6 +2209,8 @@ class HtmlReviewServer:
         app.router.add_get(f"{base}/download/pptx", self.download_pptx)
         app.router.add_post(f"{base}/export/docx", self.export_docx)
         app.router.add_get(f"{base}/download/docx", self.download_docx)
+        app.router.add_post(f"{base}/export/hwpx", self.export_hwpx)
+        app.router.add_get(f"{base}/download/hwpx", self.download_hwpx)
         app.router.add_get(f"{base}/render/page", self.render_page)
         app.router.add_get(f"{base}/render/pages", self.render_pages)
         app.router.add_get(f"{base}/render/figure", self.render_figure)

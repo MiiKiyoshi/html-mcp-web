@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -15,7 +16,9 @@ from html_mcp_web.docx_export import write_docx  # noqa: E402
 from html_mcp_web.document.model import (  # noqa: E402
     Border, Cell, DocumentModel, ListItem, PageBreak, PageSetup, Paragraph, Picture, Run, Table, read_document,
 )
-from tests.documents import build_document  # noqa: E402
+from tests.documents import (  # noqa: E402
+    DOCUMENT_BODY, build_document, call, png_bytes, read_built, save_png, serve_project,
+)
 from tests.html_chrome import needs_browser  # noqa: E402
 
 
@@ -310,14 +313,6 @@ def test_characters_xml_forbids_are_left_out(tmp_path):
     assert document.core_properties.title == "Title"
 
 
-def _png() -> bytes:
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("RGB", (30, 15), (200, 30, 30)).save(buffer, format="PNG")
-    return buffer.getvalue()
-
-
 def _marks(rPr) -> tuple:
     fonts = rPr.find(qn("w:rFonts"))
     return (fonts.get(qn("w:ascii")), fonts.get(qn("w:eastAsia")), rPr.find(qn("w:sz")).get(qn("w:val")))
@@ -405,7 +400,7 @@ def test_a_list_deeper_than_word_is_refused(tmp_path):
 
 def test_picture_ids_are_unique_across_header_body_and_footer(tmp_path):
     def picture():
-        return Paragraph([Run(picture=Picture(_png(), 36, 18))])
+        return Paragraph([Run(picture=Picture(png_bytes(), 36, 18))])
 
     out = tmp_path / "out.docx"
     write_docx(DocumentModel(blocks=[picture(), picture()], header=[picture()], footer=[picture()]), out)
@@ -442,21 +437,9 @@ SENTENCE = ("The runner builds every change the queue holds and keeps the logs o
             "and the team reads them when a build fails, so a broken change is found the same day. ")
 
 
-def _save_png(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_png())
-    return path
-
-
-def read_built(tmp_path: Path, body: str, lang: str = "en"):
-    document = build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
-                                        f"<body data-lang=\"{lang}\">\n{body}\n</body>\n")
-    return document, read_document(document.as_uri(), tmp_path)
-
-
 @needs_browser
 def test_the_built_page_reads_back_as_its_blocks(tmp_path):
-    png = _save_png(tmp_path / "fig" / "box.png")
+    png = save_png(tmp_path / "fig" / "box.png")
     document, model = read_built(tmp_path, """
 <header><p>머리말</p></header>
 <footer><p>쪽 <span class="page-number"></span></p></footer>
@@ -585,7 +568,7 @@ def test_an_image_outside_the_project_or_missing_stops_the_read(tmp_path, where,
         if "svg" in where:
             (tmp_path.parent / name).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
         else:
-            _save_png(tmp_path.parent / name)
+            save_png(tmp_path.parent / name)
         src = f"../{name}"
     else:
         src = "fig/missing.svg" if where == "missing svg" else "fig/missing.png"
@@ -664,35 +647,6 @@ def test_cell_margins_are_written_in_twips(tmp_path):
     assert written(tmp_path, DocumentModel(blocks=[table(None)])).tables[0]._tbl.tblPr.find(qn("w:tblCellMar")) is None
 
 
-DOCUMENT_BODY = "<h1>Memo</h1>\n<p>One paragraph of the memo.</p>\n"
-
-
-def _serve(tmp_path: Path, artifacts: dict):
-    import yaml
-
-    from html_mcp_web.config import load_config
-    from html_mcp_web.project_server import SharedProjectServer
-    from tests.test_browser import available_port
-
-    port = available_port()
-    config_path = tmp_path / ".html-mcp-web.yaml"
-    config_path.write_text(yaml.safe_dump({"artifacts": artifacts, "watch": ["**/*.html"], "port": port},
-                                          sort_keys=False), encoding="utf-8")
-    shared = SharedProjectServer(load_config(config_path))
-    shared.ensure()
-    return shared, port
-
-
-def _call(url: str, payload: dict | None = None):
-    import json
-    import urllib.request
-
-    request = urllib.request.Request(url, method="GET" if payload is None else "POST",
-                                     data=None if payload is None else json.dumps(payload).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(request, timeout=120)
-
-
 @needs_browser
 def test_export_route_writes_inside_the_project(tmp_path):
     import json
@@ -707,13 +661,13 @@ def test_export_route_writes_inside_the_project(tmp_path):
                                       f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
     shutil.copy(tmp_path / "memo" / "document.html", tmp_path / "보고서" / "document.html")
     (tmp_path / "talk" / "talk.html").write_text(slides_html(), encoding="utf-8")
-    shared, port = _serve(tmp_path, {
+    shared, port = serve_project(tmp_path, {
         "memo": {"layout": "document", "main": "memo/document.html"},
         "보고서": {"layout": "document", "main": "보고서/document.html"},
         "talk": {"layout": "slides", "main": "talk/talk.html"}})
     try:
         base = f"http://127.0.0.1:{port}/artifacts"
-        with _call(f"{base}/memo/export/docx", {"out": "export/memo.docx"}) as response:
+        with call(f"{base}/memo/export/docx", {"out": "export/memo.docx"}) as response:
             result = json.loads(response.read().decode("utf-8"))
         assert result["path"] == str(tmp_path / "export" / "memo.docx")
         margins = docx.Document(str(tmp_path / "export" / "memo.docx")).sections[0]._sectPr.find(qn("w:pgMar"))
@@ -721,17 +675,17 @@ def test_export_route_writes_inside_the_project(tmp_path):
         for url, payload in ((f"{base}/memo/export/docx", {"out": "../x.docx"}),
                              (f"{base}/talk/export/docx", {}), (f"{base}/memo/export/pptx", {})):
             with pytest.raises(urllib.error.HTTPError) as error:
-                _call(url, payload)
+                call(url, payload)
             assert error.value.code == 400
         assert not (tmp_path.parent / "x.docx").exists()
         before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
-        with _call(f"{base}/memo/download/docx") as response:
+        with call(f"{base}/memo/download/docx") as response:
             assert response.headers["Content-Disposition"] == (
                 "attachment; filename=\"memo.docx\"; filename*=UTF-8''memo.docx")
             assert response.headers["Content-Type"] == (
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             assert docx.Document(io.BytesIO(response.read())).paragraphs[0].text == "Memo"
-        with _call(f"{base}/%EB%B3%B4%EA%B3%A0%EC%84%9C/download/docx") as response:
+        with call(f"{base}/%EB%B3%B4%EA%B3%A0%EC%84%9C/download/docx") as response:
             assert response.headers["Content-Disposition"] == (
                 "attachment; filename=\"document.docx\"; "
                 "filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C.docx")
@@ -752,15 +706,124 @@ def test_a_document_without_pages_fails_to_export_and_writes_nothing(tmp_path):
     import urllib.error
 
     (tmp_path / "empty.html").write_text("<!doctype html><html><body></body></html>", encoding="utf-8")
-    shared, port = _serve(tmp_path, {"empty": {"layout": "document", "main": "empty.html"}})
+    shared, port = serve_project(tmp_path, {"empty": {"layout": "document", "main": "empty.html"}})
     try:
         with pytest.raises(urllib.error.HTTPError) as error:
-            _call(f"http://127.0.0.1:{port}/artifacts/empty/export/docx", {})
+            call(f"http://127.0.0.1:{port}/artifacts/empty/export/docx", {})
         assert error.value.code == 503
         assert error.value.read().decode("utf-8").startswith("docx export failed: the artifact has no section.page")
         assert not (tmp_path / "export").exists()
     finally:
         shared.stop()
+
+
+@needs_browser
+def test_a_reader_never_opens_a_half_written_docx(tmp_path):
+    """The route writes the docx beside its target and moves it over it, so a reader opening
+    the file while it is exported again finds the old file or the new one, whole."""
+    import threading
+    import time
+    import urllib.error
+
+    build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                             f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
+    shared, port = serve_project(tmp_path, {"memo": {"layout": "document", "main": "document.html"}})
+    url = f"http://127.0.0.1:{port}/artifacts/memo/export/docx"
+    path = tmp_path / "export" / "memo.docx"
+    broken = []
+    reads = 0
+    done = threading.Event()
+
+    def read():
+        nonlocal reads
+        while not done.is_set():
+            try:
+                with zipfile.ZipFile(path) as package:
+                    package.read("word/document.xml")
+            except PermissionError:
+                # Windows refuses to open a file while it is being replaced: not a half file.
+                continue
+            except (zipfile.BadZipFile, KeyError, EOFError, OSError) as error:
+                broken.append(repr(error))
+            reads += 1
+
+    try:
+        call(url, {}).close()
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            deadline = time.monotonic() + 4
+            exported = 0
+            while time.monotonic() < deadline:
+                try:
+                    call(url, {}).close()
+                    exported += 1
+                except urllib.error.HTTPError as error:
+                    # Windows: the reader held the old file past the export's wait.
+                    if error.code != 503 or "in use by another program" not in error.read().decode("utf-8"):
+                        raise
+        finally:
+            done.set()
+            reader.join()
+        assert reads > 0 and exported > 0 and broken == []
+        assert sorted(entry.name for entry in path.parent.iterdir()) == ["memo.docx"]
+    finally:
+        shared.stop()
+
+
+def _writes_a_file(url, out, project_dir):
+    out.write_bytes(b"new")
+    return {"paragraphs": 1}
+
+
+def test_a_file_held_open_for_a_moment_does_not_fail_the_export(tmp_path, monkeypatch):
+    """On Windows a reader that holds the old file open (Word, Hangul) makes os.replace raise
+    PermissionError; the export waits a moment for it. Simulated here on any system."""
+    import html_mcp_web.server as server
+
+    real, calls = os.replace, []
+
+    def held_twice(source, target):
+        calls.append(source)
+        if len(calls) <= 2:
+            raise PermissionError("sharing violation")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", held_twice)
+    target = tmp_path / "export" / "memo.docx"
+    report = server._written_whole(_writes_a_file)("unused", target, tmp_path)
+    assert len(calls) == 3 and report["path"] == str(target) and target.read_bytes() == b"new"
+    assert [entry.name for entry in target.parent.iterdir()] == ["memo.docx"]
+
+
+def test_a_file_that_stays_held_open_is_named_in_the_error_and_leaves_nothing(tmp_path, monkeypatch):
+    import html_mcp_web.server as server
+
+    def held(source, target):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(os, "replace", held)
+    monkeypatch.setattr(server, "REPLACE_SECONDS", 0.1, raising=False)
+    target = tmp_path / "export" / "memo.docx"
+    with pytest.raises(PermissionError, match=r"memo\.docx is in use by another program"):
+        server._written_whole(_writes_a_file)("unused", target, tmp_path)
+    assert list(tmp_path.rglob("*")) == []
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_docx_write_leaves_no_file_beside_it_and_no_folder_it_made(tmp_path, existing):
+    from html_mcp_web.server import _written_whole
+
+    def fails(url, out, project_dir):
+        out.write_bytes(b"PK half a file")
+        raise ValueError("the write failed")
+
+    if existing:
+        (tmp_path / "export").mkdir()
+    with pytest.raises(ValueError, match="the write failed"):
+        _written_whole(fails)("unused", tmp_path / "export" / "deep" / "memo.docx", tmp_path)
+    assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == (
+        [Path("export")] if existing else [])
 
 
 @needs_browser

@@ -1,8 +1,10 @@
-// Export PDF, Export PPTX and Export DOCX in the ⋯ menu. The PDF, the pptx and the docx are built on the server while
-// their button shows it is busy and takes no second press; the file then downloads. A plain link
-// would leave the button silent for the seconds the export takes, and each further press would
-// start another export and download another copy. attachExport({ base }) wires the three buttons,
-// base() giving the route of the artifact's calls.
+// Export PDF, Export PPTX, Export DOCX and Export HWPX in the ⋯ menu. The PDF, the pptx, the docx
+// and the hwpx are built on the server while their button shows it is busy and takes no second
+// press; the file then downloads. A plain link would leave the button silent for the seconds the
+// export takes, and each further press would start another export and download another copy.
+// What a document export left out (the X-Export-Notes header, a percent-encoded JSON list) is
+// shown under the buttons. attachExport({ base }) wires the four buttons, base() giving the
+// route of the artifact's calls.
 
 import { $, h } from "../shared/dom.js";
 
@@ -16,11 +18,23 @@ export function downloadName(disposition, format) {
   return /filename="([^"]+)"/.exec(disposition)?.[1] || `${format}.${format}`;
 }
 
+// The notes an export response carries, as a list of strings; none when it has no such header.
+export function exportNotes(header) {
+  if (!header) return [];
+  try {
+    const notes = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(notes) ? notes.map(String) : [];
+  } catch { return []; }
+}
+
 export function attachExport({ base }) {
   async function download(button, format) {
     if (button.disabled) return;
     const label = button.dataset.label;
     const title = button.dataset.title ??= button.title;
+    const keepsMenu = format === "docx" || format === "hwpx";
+    const notice = $("#export-notes");
+    notice.replaceChildren();
     button.disabled = true;
     button.classList.add("busy");
     button.textContent = `${label}…`;
@@ -30,11 +44,16 @@ export function attachExport({ base }) {
       const blob = await response.blob();
       const name = downloadName(response.headers.get("Content-Disposition") || "", format);
       const url = URL.createObjectURL(blob);
+      // The click of a document export's link is not the reviewer's: its menu stays open to show
+      // the notes. The other exports close the menu as their link's click reaches the page.
       const link = h("a", { href: url, download: name });
+      if (keepsMenu) link.addEventListener("click", (event) => event.stopPropagation());
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const notes = exportNotes(response.headers.get("X-Export-Notes"));
+      notice.replaceChildren(...notes.map((note) => h("span", {}, note)));
       button.textContent = label;
     } catch (error) {
       // A 404 on an export means the review server predates it: restart the MCP process.
@@ -44,10 +63,14 @@ export function attachExport({ base }) {
     } finally {
       button.disabled = false;
       button.classList.remove("busy");
+      // The menu stays open after a document export, so the button that was busy takes the
+      // focus it lost, unless the reviewer moved the focus elsewhere meanwhile.
+      if (keepsMenu && [document.body, button].includes(document.activeElement)) button.focus();
     }
   }
 
   $("#download-pdf-btn").addEventListener("click", (event) => download(event.currentTarget, "pdf"));
   $("#download-pptx-btn").addEventListener("click", (event) => download(event.currentTarget, "pptx"));
   $("#download-docx-btn").addEventListener("click", (event) => download(event.currentTarget, "docx"));
+  $("#download-hwpx-btn").addEventListener("click", (event) => download(event.currentTarget, "hwpx"));
 }

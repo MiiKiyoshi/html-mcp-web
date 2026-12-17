@@ -2,7 +2,7 @@
 
 A one-column document on A4, set the way a word processor sets one by default: margins of
 25.4 mm on every side, a header and a footer 12.7 mm from the page's edges, 11 pt serif
-text and sans heads. It exports to DOCX.
+text and sans heads. It exports to Word and Hangul.
 
 ```bash
 python3 build.py <content.html> <document.html>
@@ -34,4 +34,5 @@ common symbols, under the SIL Open Font License in `fonts/LICENSE`. Hangul is no
 a Korean document is set in the Noto CJK KR faces the builder embeds.
 
 Export DOCX names Times New Roman and Batang for serif text, Arial and Malgun Gothic for
-sans, and Consolas for code.
+sans, and Consolas for code. Export HWPX names Times New Roman and 함초롬바탕 for serif text,
+Arial and 함초롬돋움 for sans, and Consolas and 함초롬돋움 for code.

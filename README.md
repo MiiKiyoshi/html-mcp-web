@@ -2,7 +2,7 @@
 
 # html-mcp-web
 
-Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word file.
+Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word or Hancom Hangul (한/글) file.
 
 > ⭐ **If this helps your reviews, please give it a star.** It helps others find the project.
 
@@ -182,12 +182,12 @@ it a column of its own, or onto another box to stack the two, and the page lays 
 same way. Drag the dividers between the panes to resize them. **Reset** brings back the usual
 layout, and the browser keeps the arrangement.
 
-## Export to PowerPoint, Word, PDF and PNG
+## Export to PowerPoint, Word, Hangul, PDF and PNG
 
-**Export PPTX** in the ⋯ menu makes an editable PowerPoint deck of the slides, **Export DOCX**,
-shown for a document, makes an editable Word file of it, and **Export PDF** prints every page.
-[`templates/KITS.md`](templates/KITS.md) Article 12 says what each part of a document becomes in
-Word.
+**Export PPTX** in the ⋯ menu makes an editable PowerPoint deck of the slides, **Export DOCX**
+and **Export HWPX**, shown for a document, make an editable Word file and an editable Hangul file
+of it, and **Export PDF** prints every page. [`templates/KITS.md`](templates/KITS.md) 12.4 and 12.5
+say what each part of a document becomes in Word and in Hangul.
 
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
 saves each page as `p1.png`, `p2.png` and on:

@@ -1,6 +1,8 @@
 // The ⋯ menu of the top bar, and Settings, which the bar and the menu both open. A choice in the
-// menu closes it, but for an export, which shows its progress there. attachMenu({ openSettings })
-// wires them.
+// menu closes it, but for an export, which shows its progress there; a document's Export DOCX
+// and Export HWPX also show what they left out there, so the click of the link that saves their
+// file does not close it, while that of the other exports does. A click outside the menu closes it.
+// attachMenu({ openSettings }) wires them.
 
 import { $ } from "../shared/dom.js";
 

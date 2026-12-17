@@ -58,7 +58,9 @@ class Paragraph:
 
 @dataclass
 class ListItem:
-    """``format`` is the CSS list-style-type at that level."""
+    """``format`` is the CSS list-style-type at that level; ``instance`` names the ``ul`` or
+    ``ol`` element the item stands in, so two sub-lists one after the other in an item are two
+    lists (0 when unknown)."""
 
     paragraph: Paragraph
     list_id: int
@@ -66,6 +68,7 @@ class ListItem:
     ordered: bool
     format: str
     start: int = 1
+    instance: int = 0
 
 
 @dataclass
@@ -313,8 +316,10 @@ const marker = (type, n) => ({disc: '•', circle: '◦', square: '▪', none: '
   ?? ({'lower-alpha': ALPHA(n), 'lower-latin': ALPHA(n), 'upper-alpha': ALPHA(n).toUpperCase(),
       'upper-latin': ALPHA(n).toUpperCase(), 'lower-roman': ROMAN(n), 'upper-roman': ROMAN(n).toUpperCase(),
       hangul: HANGUL[(n - 1) % HANGUL.length]}[type] ?? String(n)) + '.');
+let instances = 0;
 const listOf = (list, level, out, place, id, inCell) => {
   const ordered = list.tagName === 'OL';
+  const instance = ++instances;
   const indent = parseFloat(cs(list).paddingLeft) || 0;
   let number = ordered ? list.start : 1;
   for (const li of list.children) {
@@ -338,7 +343,7 @@ const listOf = (list, level, out, place, id, inCell) => {
         // callout, starts its first line where its own indent puts it.
         para.first_line = pt((parseFloat(s.textIndent) || 0) - (s.listStyleType === 'none' ? 0 : indent));
         out.push({kind: 'li', paragraph: para, list_id: id, level: Math.min(level, 8), ordered,
-                  format: s.listStyleType, start: ordered ? list.start : 1});
+                  format: s.listStyleType, start: ordered ? list.start : 1, instance});
       }
     }
     number += 1;
@@ -566,7 +571,8 @@ def _block(data: dict[str, Any], shots: list[bytes], project_dir: Path):
         return _paragraph(data, shots, project_dir)
     if data["kind"] == "li":
         return ListItem(_paragraph(data["paragraph"], shots, project_dir), list_id=data["list_id"],
-                        level=data["level"], ordered=data["ordered"], format=data["format"], start=data["start"])
+                        level=data["level"], ordered=data["ordered"], format=data["format"], start=data["start"],
+                        instance=data["instance"])
     if data["kind"] == "table":
         cells = [Cell(cell["row"], cell["column"], [_paragraph(p, shots, project_dir) for p in cell["paragraphs"]],
                       rowspan=cell["rowspan"], colspan=cell["colspan"], fill=cell["fill"], valign=cell["valign"],
