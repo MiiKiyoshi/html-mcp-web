@@ -60,7 +60,8 @@ def list_definitions(blocks: list) -> tuple[list[ListDefinition], dict[int, int]
     """A definition for each list_id, which its top items share, and one for each list nested
     in it: a sub-list takes its own format and starts at its own first number, and the top
     list's count goes on through it. A sub-list opens where an item steps down from a
-    shallower one, or where an item's kind differs from the sub-list's.
+    shallower one, where an item's kind differs from the sub-list's, or where its list
+    element (``instance``) is another than the open sub-list's.
     Returns the definitions in order, the index of each ListItem's definition by its index
     in blocks, and the number of list_ids."""
     items: dict[int, list[tuple[int, ListItem]]] = {}
@@ -75,7 +76,8 @@ def list_definitions(blocks: list) -> tuple[list[ListDefinition], dict[int, int]
             seen.setdefault(item.level, item)
         definitions.append(ListDefinition(seen, {level: item.start for level, item in seen.items()}))
         top = len(definitions) - 1
-        # The sub-list open at each level, by its definition and first item.
+        # The sub-list open at each level, by its definition and first item. Another list element
+        # at the level, such as a second sub-list in the same item, is a list of its own.
         open_lists: dict[int, tuple[int, ListItem]] = {}
         for index, item in listed:
             for level in [k for k in open_lists if k > item.level]:
@@ -88,7 +90,8 @@ def list_definitions(blocks: list) -> tuple[list[ListDefinition], dict[int, int]
                 assigned[index] = top
                 continue
             current = open_lists.get(item.level)
-            if current is None or (current[1].ordered, current[1].format) != (item.ordered, item.format):
+            if (current is None or (current[1].ordered, current[1].format) != (item.ordered, item.format)
+                    or current[1].instance != item.instance):
                 definitions.append(ListDefinition({**seen, item.level: item}, {item.level: item.start}))
                 current = (len(definitions) - 1, item)
                 open_lists[item.level] = current

@@ -38,6 +38,8 @@ from .document.writing import base_run, bullet_label, check_hex, clean, level_so
 # (the Latin face, the face of the other six scripts) by a run's face.
 FACES = {"serif": ("Times New Roman", "함초롬바탕"), "sans": ("Arial", "함초롬돋움"),
          "mono": ("Consolas", "함초롬돋움")}
+# The face Hangul draws a Latin face in where it has none, which Hangul for Mac lacks for Consolas.
+SUBSTITUTES = {"Consolas": "Courier New"}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
 # The line widths in mm Hangul offers; python-hwpx refuses any other.
 BORDER_WIDTHS = (0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
@@ -179,6 +181,36 @@ def _passed_whole(data: bytes, name: str) -> bool:
     return len(data) >= int.from_bytes(data[2:6], "little")
 
 
+def _turned(data: bytes, name: str) -> tuple[bytes, str]:
+    """``data``, a PNG or a JPEG, as it is when it carries no EXIF orientation or orientation 1,
+    else turned by it and written again in its format without the tag: Hangul ignores the tag and
+    would stretch the stored pixels into the frame the page drew. Turning decodes the picture,
+    so MAX_PIXELS applies to it."""
+    from PIL import ImageOps, JpegImagePlugin, PngImagePlugin
+
+    # The format's own reader, as _passed_whole uses, which does not stop at Pillow's limit.
+    reader = PngImagePlugin.PngImageFile if name == "png" else JpegImagePlugin.JpegImageFile
+    try:
+        with reader(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                # Nothing over the limit is decoded: a PNG's tag can come after its pixels, so a
+                # big PNG is embedded as it is, and a big JPEG when its tag (before its pixels)
+                # asks for no turn.
+                if name == "jpg" and image.getexif().get(0x0112, 1) in range(2, 9):
+                    raise LeftOut(TOO_LARGE)
+                return data, name
+            if image.getexif().get(0x0112, 1) not in range(2, 9):
+                return data, name
+            image.load()
+            out = io.BytesIO()
+            ImageOps.exif_transpose(image).save(out, format="PNG" if name == "png" else "JPEG", quality=95)
+            return out.getvalue(), name
+    except LeftOut:
+        raise
+    except Exception as error:
+        raise LeftOut(NOT_AN_IMAGE) from error
+
+
 def image_format(data: bytes) -> tuple[bytes, str]:
     """``data`` as an image Hangul shows, with its format: PNG, JPEG, GIF and BMP as they are once
     found whole, any other image of READ_FORMATS as PNG, turned as its EXIF orientation says, as
@@ -194,7 +226,7 @@ def image_format(data: bytes) -> tuple[bytes, str]:
                 raise LeftOut(NOT_AN_IMAGE) from error
             if not whole:
                 raise LeftOut(NOT_AN_IMAGE)
-            return data, name
+            return _turned(data, name) if name in ("jpg", "png") else (data, name)
     Image.init()
     try:
         # MAX_PIXELS decides, so Pillow's warning, which comes as an error where warnings are
@@ -339,11 +371,11 @@ def _paragraph_height(block: Paragraph, width: float, base: Run, height: float) 
     return block.space_before + pitch * sum(max(1, math.ceil(line / width)) for line in lines)
 
 
-def _table_height(model: Table, widths: list[float], margins, base: Run, body: float) -> float:
-    """About how tall, in points, Hangul draws ``model`` with its columns ``widths`` points wide
-    and its cells' ``margins`` (left, right, top, bottom) in points on a page whose body is
-    ``body`` points high: each row as tall as its tallest cell, a cell spanning rows shared out
-    over them, and the space before the table."""
+def _row_heights(model: Table, widths: list[float], margins, base: Run, body: float) -> list[float]:
+    """About how tall, in points, Hangul draws each row of ``model`` with its columns ``widths``
+    points wide and its cells' ``margins`` (left, right, top, bottom) in points on a page whose
+    body is ``body`` points high: each row as tall as its tallest cell, a cell spanning rows
+    shared out over them."""
     left, right = margins[:2]
     rows = [0.0] * model.rows
     for cell in model.cells:
@@ -353,7 +385,7 @@ def _table_height(model: Table, widths: list[float], margins, base: Run, body: f
                              for block in cell.paragraphs or [Paragraph([])])
         for row in range(cell.row, cell.row + cell.rowspan):
             rows[row] = max(rows[row], height / cell.rowspan)
-    return model.space_before + sum(rows)
+    return rows
 
 
 def page_margins(page: PageSetup) -> dict[str, int]:
@@ -395,6 +427,8 @@ class _Writer:
         key = (run.bold, run.italic, run.underline, color, run.size, run.face, run.sup, run.sub)
         if key not in self.run_shapes:
             latin, other = FACES[run.face]
+            if latin in SUBSTITUTES:
+                self.doc.styles.ensure_font(latin, lang="LATIN", subst_face=SUBSTITUTES[latin], subst_type="TTF")
             self.run_shapes[key] = self.doc.styles.ensure_run(
                 bold=run.bold, italic=run.italic, underline=run.underline, color=color,
                 size=round(run.size * 2) / 2, script="sup" if run.sup else "sub" if run.sub else None,
@@ -417,13 +451,14 @@ class _Writer:
         spacing = (LineSpacingType.PERCENT, 120) if block.line_height is None else (
             LineSpacingType.AT_LEAST, _pt(block.line_height))
         keep = bool(block.heading)
+        # Hangul's word (어절) unit is breakNonLatinWord="BREAK_WORD"; "KEEP_WORD" is its character unit.
         key = (style, block.align, tuple(margins.values()), spacing, keep, tab_pr,
                tuple(heading.values()) if heading else None)
         if key not in self.paragraph_shapes:
             self.paragraph_shapes[key] = self.doc.styles.ensure_paragraph_format(
                 base_para_pr_id_ref=self.doc.styles.resolve(style).para_pr_id_ref,
                 alignment=ALIGNS[block.align], margins=margins, line_spacing=LineSpacing(*spacing),
-                break_setting={"break_non_latin_word": "KEEP_WORD", "keep_with_next": keep},
+                break_setting={"break_non_latin_word": "BREAK_WORD", "keep_with_next": keep},
                 tab_pr_id_ref=tab_pr, heading=heading)
         return self.paragraph_shapes[key]
 
@@ -511,10 +546,15 @@ class _Writer:
         head = model.header_rows
         while head and any(cell.row < head < cell.row + cell.rowspan for cell in model.cells):
             head -= 1
+        rows = _row_heights(model, [width / 100 for width in widths], padding, self.base_run, self.height)
+        # Hangul cannot split a table whose head covers every row, or whose head and first body
+        # row do not fit a page: it moves the table whole and cuts off its foot. Such a head is
+        # not repeated, and its rows are not marked.
+        if head and (head >= model.rows or sum(rows[:head + 1]) > self.height):
+            head = 0
         if head:
             table.set_header_rows(head)
-        height = _table_height(model, [width / 100 for width in widths], padding, self.base_run, self.height)
-        if height > self.height / 2:
+        if model.space_before + sum(rows) > self.height / 2:
             table.treat_as_char = False
         return table
 
@@ -658,11 +698,11 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
         doc.page.set_size(width=_mm(page.width), height=_mm(page.height))
         edges = page_margins(page)
         doc.page.set_margins(**edges)
-        # Headings carry only the numbers the page wrote into their text.
+        # Headings carry only the numbers the page wrote into their text, and no room for one.
         doc.styles.ensure_outline_styles()
         outline = doc.sections[0].properties.outline_shape_id_ref
         for level in range(1, 11):
-            doc.styles.set_numbering_level(outline, level, text="")
+            doc.styles.set_numbering_level(outline, level, text="", text_offset=0)
         doc.parts.set_document_metadata(title=clean(model.title))
 
         # One numbering for each definition an ordered item numbers by: Hangul counts on through
@@ -702,10 +742,14 @@ def write_hwpx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 if table is None:
                     continue
                 if not started:
-                    # The table goes after the line holding the section settings, which Hangul
-                    # hides when it is empty. python-hwpx writes "true"; Hangul writes "1".
-                    doc.page.set_visibility(hide_first_empty_line=True)
-                    doc.sections[0].properties.element.find(f"{{{HP}}}visibility").set("hideFirstEmptyLine", "1")
+                    # Hangul ignores hideFirstEmptyLine, so the table stands in the paragraph
+                    # that holds the section settings, as Hangul writes it, not after an empty one.
+                    line = table.paragraph.element
+                    first = line.getparent().find(f"{{{HP}}}p")
+                    first.append(table.element.getparent())
+                    for name in ("paraPrIDRef", "styleIDRef"):
+                        first.set(name, line.get(name))
+                    line.getparent().remove(line)
                 tables.append((table, block))
                 paragraph = table.paragraph
             elif isinstance(block, ListItem):

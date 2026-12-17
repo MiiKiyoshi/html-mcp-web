@@ -104,6 +104,45 @@ def run_of(w: Written, p, text: str):
     return next(run for run in p.findall(f"{{{HP}}}run") if w.text(run) == text)
 
 
+def test_every_paragraph_with_text_breaks_korean_between_words(tmp_path):
+    """Hangul reads breakNonLatinWord="BREAK_WORD" as the word (어절) unit of its line break
+    setting and "KEEP_WORD" as the character unit, the reverse of what the names say (python-hwpx's
+    hwp5 conversion maps the binary 어절 bit to BREAK_WORD). Body text, headings, list items,
+    table cells, header and footer all take the word unit."""
+    item = ListItem(Paragraph([Run("항목")]), list_id=1, level=0, ordered=True, format="decimal")
+    w = written(tmp_path, DocumentModel(
+        blocks=[Paragraph([Run("제목")], heading=1), P("본문"), item,
+                Table(widths=[100], rows=1, cells=[Cell(0, 0, [P("칸")])])],
+        header=[P("머리말")], footer=[P("꼬리말")]))
+    texted = [p for p in w.section.iter(f"{{{HP}}}p") if w.text(p) and not p.getparent().tag.endswith("run")]
+    assert len(texted) >= 6
+    assert {w.para_pr(p).find(f"{{{HH}}}breakSetting").get("breakNonLatinWord") for p in texted} == {"BREAK_WORD"}
+
+
+def test_the_outline_numbering_adds_no_text_offset_to_a_heading(tmp_path):
+    """A heading has no number, and Hangul would still set its text off by the number's 50 %
+    gap: the outline numbering's levels all have textOffset 0, so headings stand at the margin."""
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("Head")], heading=1), P("Text")]))
+    outline = w.section.find(f".//{{{HP}}}secPr").get("outlineShapeIDRef")
+    heads = w.numbering(outline).findall(f"{{{HH}}}paraHead")
+    assert len(heads) == 10
+    assert {(head.text, head.get("textOffset")) for head in heads} == {(None, "0")}
+
+
+def test_code_names_a_monospace_substitute_for_a_machine_without_consolas(tmp_path):
+    """Hangul for Mac has no Consolas and drew code in the proportional 함초롬돋움: the font names
+    Courier New, which macOS has, as its hh:substFont. The other Latin faces name none."""
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("code", face="mono"), Run("a", face="sans"),
+                                                            Run("b")])]))
+    fonts = {font.get("face"): font.find(f"{{{HH}}}substFont")
+             for font in w.header.find(f".//{{{HH}}}fontface[@lang='LATIN']")}
+    assert (fonts["Consolas"].get("face"), fonts["Consolas"].get("type")) == ("Courier New", "TTF")
+    assert fonts["Arial"] is None and fonts["Times New Roman"] is None
+    # The code run still points at Consolas.
+    run = run_of(w, w.body()[0], "code")
+    assert w.faces(w.char_pr(run))["latin"] == "Consolas"
+
+
 def test_the_page_is_a4_with_its_header_and_footer_areas(tmp_path):
     w = written(tmp_path, DocumentModel(blocks=[P("Text")]))
     page = w.section.find(f".//{{{HP}}}pagePr")
@@ -145,7 +184,7 @@ def test_a_paragraph_keeps_its_alignment_spacing_and_line_height(tmp_path):
     assert para_pr.find(f"{{{HH}}}align").get("horizontal") == "JUSTIFY"
     assert w.line_spacing(para_pr) == ("AT_LEAST", 1650)
     assert (w.margin(para_pr, "prev"), w.margin(para_pr, "next")) == (600, 0)
-    assert para_pr.find(f"{{{HH}}}breakSetting").get("breakNonLatinWord") == "KEEP_WORD"
+    assert para_pr.find(f"{{{HH}}}breakSetting").get("breakNonLatinWord") == "BREAK_WORD"
     assert w.line_spacing(w.para_pr(free)) == ("PERCENT", 120)
     assert w.style_name(free) == "바탕글"
     assert w.style_name(caption) == "캡션"
@@ -442,6 +481,29 @@ def test_lists_number_through_their_own_definitions(tmp_path, fmt, number_format
     assert all(len(w.numbering(n).findall(f"{{{HH}}}paraHead")) == 10 for n in (x, y, z))
 
 
+@needs_browser
+def test_two_sublists_in_one_item_each_restart_their_numbering(tmp_path):
+    """The second <ol> of an item is a list of its own: Hangul's numbering of the first would
+    count on (다, 라), so each sub-list has a numbering and starts at its own start, while the
+    outer list counts on through both."""
+    _, model = read_built(tmp_path, """
+<ol>
+<li>one
+<ol style="list-style-type: hangul"><li>a</li><li>b</li></ol>
+<ol style="list-style-type: hangul"><li>c</li><li>d</li></ol>
+</li>
+<li>two</li>
+</ol>
+<p>interruption</p>
+<ol start="3"><li>three</li></ol>""")
+    w = written(tmp_path, model)
+    one, a, b, c, d, two, _, three = w.body()
+    assert w.heading(a)[1] == w.heading(b)[1] != w.heading(c)[1] == w.heading(d)[1]
+    assert w.heading(one)[1] == w.heading(two)[1] not in {w.heading(a)[1], w.heading(c)[1]}
+    assert w.head(w.heading(a)[1], 2).get("start") == w.head(w.heading(c)[1], 2).get("start") == "1"
+    assert w.head(w.heading(three)[1], 1).get("start") == "3"
+
+
 def test_bullets_are_hangul_bullets(tmp_path):
     w = written(tmp_path, DocumentModel(blocks=[
         item("disc", 1, 0, False, "disc"), P("cut"), item("circle", 2, 0, False, "circle"),
@@ -683,6 +745,23 @@ def test_a_table_taller_than_a_page_flows_and_repeats_its_head(tmp_path):
     assert short.find(f"{{{HP}}}pos").get("treatAsChar") == "1"
 
 
+def test_a_head_that_cannot_repeat_is_not_marked(tmp_path):
+    """Hangul cannot split a table whose header run covers every row, or one whose header run
+    and a first body row do not fit a page: it moved such a table whole to a page and lost its
+    foot. Those tables repeat no head: no repeatHeader and no header cell marks. A head that
+    does repeat keeps both."""
+    def marks(table):
+        w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
+        (tbl,) = tables(w)
+        assert tbl.get("pageBreak") == "CELL" and tbl.find(f"{{{HP}}}pos").get("treatAsChar") == "0"
+        return tbl.get("repeatHeader"), {tc.get("header") for tc in grid(tbl).values()}
+
+    assert marks(table_of(90, header_rows=90)) == ("0", {"0"})
+    assert marks(table_of(90, header_rows=1)) == ("1", {"0", "1"})
+    tall = [Cell(r, c, [Paragraph([Run("x")], line_height=300)]) for r in range(3) for c in range(2)]
+    assert marks(Table(widths=[144, 144], rows=3, header_rows=2, cells=tall)) == ("0", {"0"})
+
+
 def test_a_row_no_cell_starts_in_is_dropped_before_merging(tmp_path):
     table = Table(widths=[72, 72], rows=2, cells=[Cell(0, 0, [P("a")], rowspan=2), Cell(0, 1, [P("b")], rowspan=2)])
     w = written(tmp_path, DocumentModel(blocks=[P("before"), table]))
@@ -734,13 +813,23 @@ def test_cells_that_overlap_are_refused(tmp_path, cells, message):
     assert not (tmp_path / "out.hwpx").exists()
 
 
-def test_a_document_opening_with_a_table_hides_the_empty_first_line(tmp_path):
-    def hidden(blocks) -> str:
-        w = written(tmp_path, DocumentModel(blocks=blocks))
-        return w.section.find(f".//{{{HP}}}visibility").get("hideFirstEmptyLine")
-
-    assert hidden([table_of(1), P("after")]) == "1"
-    assert hidden([P("first"), table_of(1)]) == "0"
+def test_a_document_opening_with_a_table_puts_it_in_the_first_paragraph(tmp_path):
+    """Hangul does not hide an empty first line (hideFirstEmptyLine is not honoured), so the
+    table stands in the paragraph that holds the section settings, as Hangul writes it, and no
+    empty line comes before it. The header and footer, which that paragraph holds, stay."""
+    w = written(tmp_path, DocumentModel(blocks=[table_of(1), P("after")], header=[P("Head")], footer=[P("Foot")]))
+    first, after = w.body()
+    (tbl,) = tables(w)
+    assert holder(tbl) is first
+    assert first.find(f".//{{{HP}}}secPr") is not None
+    assert w.text(after) == "after"
+    assert w.text(story(w, "header")) == "Head" and w.text(story(w, "footer")) == "Foot"
+    assert w.section.find(f".//{{{HP}}}visibility").get("hideFirstEmptyLine") == "0"
+    # The paragraph takes the table's line shape: no gap above it and its alignment.
+    assert w.margin(w.para_pr(first), "prev") == 0
+    # Tables after other blocks stand in their own paragraphs, and a break before one is kept.
+    w = written(tmp_path, DocumentModel(blocks=[P("first"), table_of(1)]))
+    assert [holder(tbl) is p for tbl in tables(w) for p in w.body()] == [False, True]
 
 
 def test_a_page_break_before_a_table_moves_the_table(tmp_path):
@@ -1057,6 +1146,76 @@ def test_pictures_too_large_are_left_out_with_their_own_note(tmp_path):
     assert pictures(w.section) == []
     assert w.report["notes"] == ["3 pictures were left out: larger than 40 million pixels",
                                  "1 picture was left out: not an image Hangul can show"]
+
+
+def _halves(fmt: str, orientation: int | None, mode: str = "RGB") -> bytes:
+    """A 30 x 15 picture, left half dark and right half light, with an EXIF orientation."""
+    from PIL import Image
+
+    picture = Image.new(mode, (30, 15), 30 if mode in ("L", "CMYK") else (30, 30, 30))
+    picture.paste(230 if mode in ("L", "CMYK") else (230, 230, 230), (15, 0, 30, 15))
+    exif = Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    buffer = io.BytesIO()
+    kind = {"jpg": "JPEG", "png": "PNG"}[fmt]
+    picture.save(buffer, format=kind, **({"exif": exif.tobytes()} if orientation else {}))
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["jpg", "png"])
+def test_a_picture_with_an_exif_orientation_is_turned_before_it_is_embedded(fmt):
+    """Hangul ignores EXIF orientation and would stretch the stored pixels into the frame the page
+    drew, so a picture that carries one is turned by it and re-encoded without the tag, in the
+    same format; one without it, or with orientation 1, is embedded as it is."""
+    from PIL import Image
+
+    for plain in (_halves(fmt, None), _halves(fmt, 1)):
+        assert image_format(plain) == (plain, fmt)
+    data, name = image_format(_halves(fmt, 6))
+    assert name == fmt
+    with Image.open(io.BytesIO(data)) as turned:
+        assert turned.size == (15, 30) and turned.getexif().get(0x0112) is None
+        top, bottom = turned.convert("L").getpixel((7, 2)), turned.convert("L").getpixel((7, 27))
+    # Orientation 6 shows the stored picture turned a quarter clockwise: its left half is on top.
+    assert top < 100 < 160 < bottom
+
+
+def test_a_cmyk_jpeg_with_an_orientation_stays_cmyk_when_turned():
+    from PIL import Image
+
+    data, name = image_format(_halves("jpg", 6, mode="CMYK"))
+    with Image.open(io.BytesIO(data)) as turned:
+        assert (name, turned.mode, turned.size) == ("jpg", "CMYK", (15, 30))
+
+
+def test_the_frame_and_the_embedded_pixels_of_a_turned_picture_agree(tmp_path):
+    from PIL import Image
+
+    w = written(tmp_path, DocumentModel(blocks=[Paragraph([Run(picture=Picture(_halves("jpg", 6), 15, 30))])]))
+    (data,) = bin_data(w).values()
+    with Image.open(io.BytesIO(data)) as embedded:
+        assert embedded.size == (15, 30)
+    (pic,) = pictures(w.section)
+    assert size(pic) == (1500, 3000)
+    assert (pic.find(f"{{{HP}}}orgSz").get("width"), pic.find(f"{{{HP}}}orgSz").get("height")) == ("1500", "3000")
+
+
+def test_a_turned_picture_over_the_pixel_limit_is_left_out():
+    """Turning decodes the picture, so the limit on decoded pixels applies."""
+    from PIL import Image
+
+    huge = Image.new("L", (7000, 6000))  # 42 million pixels
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    huge.save(buffer, format="JPEG", exif=exif.tobytes())
+    with pytest.raises(ValueError, match="larger than 40 million pixels"):
+        image_format(buffer.getvalue())
+    # Without a tag the same picture is embedded as it is, as a 48 MP photo is.
+    plain = io.BytesIO()
+    huge.save(plain, format="JPEG")
+    assert image_format(plain.getvalue()) == (plain.getvalue(), "jpg")
 
 
 def test_a_converted_picture_shares_the_bytes_it_became(tmp_path):
