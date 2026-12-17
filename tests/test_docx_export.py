@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -722,6 +723,7 @@ def test_a_reader_never_opens_a_half_written_docx(tmp_path):
     the file while it is exported again finds the old file or the new one, whole."""
     import threading
     import time
+    import urllib.error
 
     build_document(tmp_path, f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
                              f"<body data-lang=\"en\">\n{DOCUMENT_BODY}</body>\n")
@@ -738,6 +740,9 @@ def test_a_reader_never_opens_a_half_written_docx(tmp_path):
             try:
                 with zipfile.ZipFile(path) as package:
                     package.read("word/document.xml")
+            except PermissionError:
+                # Windows refuses to open a file while it is being replaced: not a half file.
+                continue
             except (zipfile.BadZipFile, KeyError, EOFError, OSError) as error:
                 broken.append(repr(error))
             reads += 1
@@ -748,15 +753,61 @@ def test_a_reader_never_opens_a_half_written_docx(tmp_path):
         reader.start()
         try:
             deadline = time.monotonic() + 4
+            exported = 0
             while time.monotonic() < deadline:
-                call(url, {}).close()
+                try:
+                    call(url, {}).close()
+                    exported += 1
+                except urllib.error.HTTPError as error:
+                    # Windows: the reader held the old file past the export's wait.
+                    if error.code != 503 or "in use by another program" not in error.read().decode("utf-8"):
+                        raise
         finally:
             done.set()
             reader.join()
-        assert reads > 0 and broken == []
+        assert reads > 0 and exported > 0 and broken == []
         assert sorted(entry.name for entry in path.parent.iterdir()) == ["memo.docx"]
     finally:
         shared.stop()
+
+
+def _writes_a_file(url, out, project_dir):
+    out.write_bytes(b"new")
+    return {"paragraphs": 1}
+
+
+def test_a_file_held_open_for_a_moment_does_not_fail_the_export(tmp_path, monkeypatch):
+    """On Windows a reader that holds the old file open (Word, Hangul) makes os.replace raise
+    PermissionError; the export waits a moment for it. Simulated here on any system."""
+    import html_mcp_web.server as server
+
+    real, calls = os.replace, []
+
+    def held_twice(source, target):
+        calls.append(source)
+        if len(calls) <= 2:
+            raise PermissionError("sharing violation")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", held_twice)
+    target = tmp_path / "export" / "memo.docx"
+    report = server._written_whole(_writes_a_file)("unused", target, tmp_path)
+    assert len(calls) == 3 and report["path"] == str(target) and target.read_bytes() == b"new"
+    assert [entry.name for entry in target.parent.iterdir()] == ["memo.docx"]
+
+
+def test_a_file_that_stays_held_open_is_named_in_the_error_and_leaves_nothing(tmp_path, monkeypatch):
+    import html_mcp_web.server as server
+
+    def held(source, target):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(os, "replace", held)
+    monkeypatch.setattr(server, "REPLACE_SECONDS", 0.1, raising=False)
+    target = tmp_path / "export" / "memo.docx"
+    with pytest.raises(PermissionError, match=r"memo\.docx is in use by another program"):
+        server._written_whole(_writes_a_file)("unused", target, tmp_path)
+    assert list(tmp_path.rglob("*")) == []
 
 
 @pytest.mark.parametrize("existing", [False, True])

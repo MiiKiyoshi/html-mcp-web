@@ -104,6 +104,26 @@ def _attachment(name: str) -> str:
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
+# How long an export waits for a program that holds the old file open (on Windows, Word or Hangul).
+REPLACE_SECONDS = 1.0
+
+
+def _replace(source: Path, target: Path) -> None:
+    """``os.replace(source, target)``, tried again for REPLACE_SECONDS when the system refuses
+    with PermissionError, as Windows does while another program holds *target* open; then an
+    error that names the file."""
+    deadline = time.monotonic() + REPLACE_SECONDS
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as error:
+            if time.monotonic() >= deadline:
+                raise PermissionError(
+                    f"{target.name} is in use by another program; close it and export again") from error
+            time.sleep(0.02)
+
+
 def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callable[[str, Path, Path], dict[str, Any]]:
     """*write* (url, out, project_dir) made to write beside *out* and move the file over it, so
     a reader opening *out* during an export finds the old file or the new one, whole. A failed
@@ -115,7 +135,7 @@ def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callab
         temporary = out.with_name(f".{uuid.uuid4().hex}.tmp")
         try:
             report = write(url, temporary, project_dir)
-            os.replace(temporary, out)
+            _replace(temporary, out)
         except BaseException:
             temporary.unlink(missing_ok=True)
             for folder in made:

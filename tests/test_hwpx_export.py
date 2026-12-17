@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import sys
 import types
 import zipfile
 from dataclasses import dataclass
@@ -1239,12 +1240,38 @@ def test_the_frame_and_the_embedded_pixels_of_a_turned_picture_agree(tmp_path):
     assert (pic.find(f"{{{HP}}}orgSz").get("width"), pic.find(f"{{{HP}}}orgSz").get("height")) == ("1500", "3000")
 
 
-def test_an_oriented_jpeg_too_big_for_any_reduced_decode_is_refused_before_it_is_decoded():
+def _jpeg_claiming(width: int, height: int, orientation: int = 6) -> bytes:
+    """A 64 x 64 JPEG whose header claims ``width`` x ``height`` pixels."""
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(buffer, "JPEG", exif=exif.tobytes())
+    data = bytearray(buffer.getvalue())
+    at = data.find(b"\xff\xc0")
+    data[at + 5:at + 9] = height.to_bytes(2, "big") + width.to_bytes(2, "big")
+    return bytes(data)
+
+
+def test_an_oriented_jpeg_too_big_for_any_reduced_decode_is_never_loaded(monkeypatch):
     """A header that claims 60000 x 60000 pixels with orientation 6 fits no reduced scale: the
-    picture is refused with the size note, without decoding it (a full decode would take ten
-    gigabytes). Run in a process whose memory is capped, so a decode fails the test cheaply."""
+    picture is refused with the size note before a pixel is decoded (the decode would take ten
+    gigabytes). The same on every system: no call of load() is allowed."""
+    from PIL import JpegImagePlugin
+
+    def load(self):
+        raise AssertionError("the picture was decoded")
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", load)
+    with pytest.raises(ValueError, match="larger than 40 million pixels"):
+        image_format(_jpeg_claiming(60000, 60000))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS and ru_maxrss in kilobytes are Linux's")
+def test_an_oriented_jpeg_too_big_for_any_reduced_decode_stays_small_in_memory():
+    """The same picture, in a process whose memory is capped at 2 GB, stays under 300 MB."""
     import subprocess
-    import sys
     import textwrap
 
     script = textwrap.dedent("""
