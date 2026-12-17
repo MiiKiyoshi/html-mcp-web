@@ -205,9 +205,13 @@ def _turned(data: bytes, name: str) -> tuple[bytes, str]:
                     if (width // scale) * (height // scale) <= MAX_PIXELS:
                         image.draft(image.mode, (width // scale, height // scale))
                         break
+                else:
+                    # No reduced scale fits: refused before any pixel is decoded.
+                    raise LeftOut(TOO_LARGE)
+                # The draft sets the size the decode will have.
+                if image.width * image.height > MAX_PIXELS:
+                    raise LeftOut(TOO_LARGE)
             image.load()
-            if image.width * image.height > MAX_PIXELS:
-                raise LeftOut(TOO_LARGE)
             out = io.BytesIO()
             ImageOps.exif_transpose(image).save(out, format="PNG" if name == "png" else "JPEG", quality=95,
                                                 icc_profile=image.info.get("icc_profile"))

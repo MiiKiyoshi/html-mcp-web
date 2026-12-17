@@ -1239,6 +1239,38 @@ def test_the_frame_and_the_embedded_pixels_of_a_turned_picture_agree(tmp_path):
     assert (pic.find(f"{{{HP}}}orgSz").get("width"), pic.find(f"{{{HP}}}orgSz").get("height")) == ("1500", "3000")
 
 
+def test_an_oriented_jpeg_too_big_for_any_reduced_decode_is_refused_before_it_is_decoded():
+    """A header that claims 60000 x 60000 pixels with orientation 6 fits no reduced scale: the
+    picture is refused with the size note, without decoding it (a full decode would take ten
+    gigabytes). Run in a process whose memory is capped, so a decode fails the test cheaply."""
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent("""
+        import io, resource, sys
+        resource.setrlimit(resource.RLIMIT_AS, (2 * 1024 ** 3, 2 * 1024 ** 3))
+        from PIL import Image
+        from html_mcp_web.hwpx_export import LeftOut, image_format
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64)).save(buffer, "JPEG", exif=exif.tobytes())
+        data = bytearray(buffer.getvalue())
+        at = data.find(b"\\xff\\xc0")
+        data[at + 5:at + 9] = (60000).to_bytes(2, "big") * 2
+        try:
+            image_format(bytes(data))
+            print("kept")
+        except LeftOut as error:
+            print(error.reason, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+    """)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                            cwd=Path(__file__).resolve().parents[1])
+    reason, megabytes = result.stdout.rsplit(" ", 1)
+    assert (reason, int(megabytes) < 300) == ("larger than 40 million pixels", True), result
+
+
 def test_a_picture_over_the_pixel_limit_without_a_tag_is_embedded_as_it_is():
     from PIL import Image
 
