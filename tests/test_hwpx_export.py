@@ -1189,6 +1189,44 @@ def test_a_cmyk_jpeg_with_an_orientation_stays_cmyk_when_turned():
         assert (name, turned.mode, turned.size) == ("jpg", "CMYK", (15, 30))
 
 
+@pytest.mark.parametrize("fmt, mode", [("jpg", "RGB"), ("jpg", "CMYK"), ("png", "RGB")])
+def test_a_turned_picture_keeps_its_colour_profile(fmt, mode):
+    """Writing the pixels again must not drop the ICC profile: a Display P3 photo or a CMYK one
+    with its own profile would change colour."""
+    from PIL import Image, ImageCms
+
+    profile = (ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes() if mode == "RGB"
+               else b"not-a-real-cmyk-profile" * 200)
+    exif = Image.Exif()
+    exif[0x0112] = 8
+    buffer = io.BytesIO()
+    Image.new(mode, (30, 15), 100 if mode == "CMYK" else (30, 60, 90)).save(
+        buffer, format="JPEG" if fmt == "jpg" else "PNG", exif=exif.tobytes(), icc_profile=profile)
+    data, _ = image_format(buffer.getvalue())
+    with Image.open(io.BytesIO(data)) as turned:
+        assert turned.size == (15, 30) and turned.info.get("icc_profile") == profile
+
+
+def test_an_oriented_photo_over_the_pixel_limit_is_turned_from_a_reduced_decode():
+    """A 48 MP phone photo carries orientation 6; it is kept, drawn at a reduced scale so the
+    decode stays under MAX_PIXELS, and turned."""
+    from PIL import Image
+
+    photo = Image.new("L", (8000, 6000), 40)
+    photo.paste(220, (4000, 0, 8000, 6000))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG", exif=exif.tobytes())
+    data, name = image_format(buffer.getvalue())
+    with Image.open(io.BytesIO(data)) as turned:
+        assert name == "jpg" and turned.getexif().get(0x0112) is None
+        assert turned.width < turned.height and turned.width * turned.height <= 40_000_000
+        # The aspect is kept (6000 : 8000), and the stored left half is on top.
+        assert abs(turned.width / turned.height - 0.75) < 0.01
+        assert turned.getpixel((turned.width // 2, 5)) < 100 < 160 < turned.getpixel((turned.width // 2, turned.height - 5))
+
+
 def test_the_frame_and_the_embedded_pixels_of_a_turned_picture_agree(tmp_path):
     from PIL import Image
 
@@ -1201,20 +1239,11 @@ def test_the_frame_and_the_embedded_pixels_of_a_turned_picture_agree(tmp_path):
     assert (pic.find(f"{{{HP}}}orgSz").get("width"), pic.find(f"{{{HP}}}orgSz").get("height")) == ("1500", "3000")
 
 
-def test_a_turned_picture_over_the_pixel_limit_is_left_out():
-    """Turning decodes the picture, so the limit on decoded pixels applies."""
+def test_a_picture_over_the_pixel_limit_without_a_tag_is_embedded_as_it_is():
     from PIL import Image
 
-    huge = Image.new("L", (7000, 6000))  # 42 million pixels
-    exif = Image.Exif()
-    exif[0x0112] = 6
-    buffer = io.BytesIO()
-    huge.save(buffer, format="JPEG", exif=exif.tobytes())
-    with pytest.raises(ValueError, match="larger than 40 million pixels"):
-        image_format(buffer.getvalue())
-    # Without a tag the same picture is embedded as it is, as a 48 MP photo is.
     plain = io.BytesIO()
-    huge.save(plain, format="JPEG")
+    Image.new("L", (7000, 6000)).save(plain, format="JPEG")  # 42 million pixels
     assert image_format(plain.getvalue()) == (plain.getvalue(), "jpg")
 
 

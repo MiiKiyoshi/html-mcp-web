@@ -183,27 +183,34 @@ def _passed_whole(data: bytes, name: str) -> bool:
 
 def _turned(data: bytes, name: str) -> tuple[bytes, str]:
     """``data``, a PNG or a JPEG, as it is when it carries no EXIF orientation or orientation 1,
-    else turned by it and written again in its format without the tag: Hangul ignores the tag and
-    would stretch the stored pixels into the frame the page drew. Turning decodes the picture,
-    so MAX_PIXELS applies to it."""
+    else turned by it and written again in its format, with its colour profile and without the
+    tag: Hangul ignores the tag and would stretch the stored pixels into the frame the page
+    drew. A JPEG of more than MAX_PIXELS is decoded at a reduced scale (1/2, 1/4 or 1/8) so that
+    what is decoded stays under the limit. A PNG over it is embedded as it is, since its tag can
+    come after its pixels."""
     from PIL import ImageOps, JpegImagePlugin, PngImagePlugin
 
     # The format's own reader, as _passed_whole uses, which does not stop at Pillow's limit.
     reader = PngImagePlugin.PngImageFile if name == "png" else JpegImagePlugin.JpegImageFile
     try:
         with reader(io.BytesIO(data)) as image:
-            if image.width * image.height > MAX_PIXELS:
-                # Nothing over the limit is decoded: a PNG's tag can come after its pixels, so a
-                # big PNG is embedded as it is, and a big JPEG when its tag (before its pixels)
-                # asks for no turn.
-                if name == "jpg" and image.getexif().get(0x0112, 1) in range(2, 9):
-                    raise LeftOut(TOO_LARGE)
+            big = image.width * image.height > MAX_PIXELS
+            if big and name == "png":
                 return data, name
             if image.getexif().get(0x0112, 1) not in range(2, 9):
                 return data, name
+            if big:
+                width, height = image.size
+                for scale in (2, 4, 8):
+                    if (width // scale) * (height // scale) <= MAX_PIXELS:
+                        image.draft(image.mode, (width // scale, height // scale))
+                        break
             image.load()
+            if image.width * image.height > MAX_PIXELS:
+                raise LeftOut(TOO_LARGE)
             out = io.BytesIO()
-            ImageOps.exif_transpose(image).save(out, format="PNG" if name == "png" else "JPEG", quality=95)
+            ImageOps.exif_transpose(image).save(out, format="PNG" if name == "png" else "JPEG", quality=95,
+                                                icc_profile=image.info.get("icc_profile"))
             return out.getvalue(), name
     except LeftOut:
         raise
