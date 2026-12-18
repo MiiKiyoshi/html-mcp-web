@@ -29,7 +29,7 @@ Consult references in `consult`, including [KITS.md](KITS.md), only by the artic
 </body>
 ```
 
-A deck makes a cover and then one page per section, and a report sets the sections as a two-column paper whose text runs on across columns and pages. A document sets blocks in the order the content gives them, in one column on A4, and exports to Word. [neutral-document/README.md](neutral-document/README.md) describes its content file, and KITS Article 12 says what it becomes. [KITS.md](KITS.md) gives what every part of this file becomes, and in Articles 9 and 10 what only a deck or only a report has, such as the takeaway and the speaker script of a deck.
+A deck makes a cover and then one page per section, and a report sets the sections as a two-column paper whose text runs on across columns and pages. A document sets blocks in the order the content gives them, in one column on A4, and exports to Word and Hangul. [neutral-document/README.md](neutral-document/README.md) describes its content file, and KITS Article 12 says what it becomes. [KITS.md](KITS.md) gives what every part of this file becomes, and in Articles 9 and 10 what only a deck or only a report has, such as the takeaway and the speaker script of a deck.
 
 Image paths are relative to the project directory containing `.html-mcp-web.yaml`, not the content file.
 

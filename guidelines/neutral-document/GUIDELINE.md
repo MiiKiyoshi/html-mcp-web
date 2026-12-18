@@ -31,4 +31,4 @@ This guideline is for a document set as one column on A4: a proposal, an applica
 
 6.5 **Clear layout errors by rewriting sentences.** The layout check's errors on text, a short last line, a word space or Korean letters opened too wide, and a head left at a page's foot, are the author's to clear by rewriting the sentences around them, with no meaning lost: cut redundancy, reorder, or choose another established word. Leave approved wording (1.5) unchanged, and report an error that only a change to it would clear.
 
-6.6 **Text the receiver must edit in Word stays text.** A drawing or a formula reaches Word as a picture, so write as text whatever the receiver must edit there.
+6.6 **Text the receiver must edit in Word or Hangul stays text.** A drawing or a formula reaches Word or Hangul as a picture, so write as text whatever the receiver must edit there.
