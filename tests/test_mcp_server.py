@@ -170,9 +170,47 @@ async def test_stdio_mcp_serves_existing_project_at_startup(tmp_path: Path) -> N
     async with stdio_client(server, errlog=sys.stderr) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            with urllib.request.urlopen(f"http://127.0.0.1:{config.port}/state") as response:
-                state = json.loads(response.read().decode("utf-8"))
+            # The project's server starts beside the handshake, with no tool call.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{config.port}/state", timeout=2) as response:
+                        state = json.loads(response.read().decode("utf-8"))
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "the project's server never answered"
+                    await asyncio.sleep(0.2)
             assert state["config_path"] == str(config.config_path)
+
+
+@pytest.mark.asyncio
+async def test_stdio_mcp_answers_the_handshake_while_the_project_server_is_slow_to_start(tmp_path: Path) -> None:
+    """A project server slow to start, as on a disk busy with other work, does not hold up
+    the client's handshake, which its client gives up on after some seconds: here another
+    process holds the project's lock and serves nothing, which this process waits out for
+    SharedProjectServer.START_TIMEOUT before it says so."""
+    from html_mcp_web.project_server import SharedProjectServer
+    from html_mcp_web.shared import filelock
+
+    project(tmp_path)
+    (tmp_path / ".html-mcp-web").mkdir()
+    held = (tmp_path / ".html-mcp-web" / "server.lock").open("a+", encoding="utf-8")
+    filelock.lock(held, wait=False)
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", "from html_mcp_web.cli import main_mcp; raise SystemExit(main_mcp())"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+             "XDG_CACHE_HOME": str(tmp_path / "cache")},
+    )
+    try:
+        async with stdio_client(server, errlog=sys.stderr) as (read, write):
+            async with ClientSession(read, write) as session:
+                started = time.monotonic()
+                await session.initialize()
+                assert time.monotonic() - started < SharedProjectServer.START_TIMEOUT / 2
+    finally:
+        held.close()
 
 
 def test_mcp_connects_after_config_is_created_without_restarting(tmp_path: Path) -> None:

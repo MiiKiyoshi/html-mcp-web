@@ -638,14 +638,22 @@ def _stop_on_sigterm(binding: ProjectBinding, number: int, frame) -> None:
     threading.Thread(target=stop, name="html-mcp-sigterm").start()
 
 
-def main(start_dir: Path) -> None:
-    _check_dependencies()
-    binding = ProjectBinding(start_dir, on_serve=_listen_in_background)
-    signal.signal(signal.SIGTERM, functools.partial(_stop_on_sigterm, binding))
+def _connect_in_background(binding: "ProjectBinding") -> None:
     try:
         binding.connect()
     except ProjectSetupError as error:
         print(f"html-mcp project is not ready: {error}", file=sys.stderr)
+
+
+def main(start_dir: Path) -> None:
+    _check_dependencies()
+    binding = ProjectBinding(start_dir, on_serve=_listen_in_background)
+    signal.signal(signal.SIGTERM, functools.partial(_stop_on_sigterm, binding))
+    # A project gets its review page without waiting for a tool call. Its server starts in
+    # moments against a warm disk and may take many seconds against a busy one, so it starts
+    # beside the client's handshake rather than in front of it, which lost the connection to
+    # the client's timeout. A tool call made meanwhile waits for it.
+    threading.Thread(target=_connect_in_background, args=(binding,), daemon=True).start()
     threading.Thread(target=binding.keep, daemon=True).start()
     relay.hold_while(binding.busy)
     server = create_server(binding)
