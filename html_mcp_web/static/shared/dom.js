@@ -7,6 +7,35 @@
 export const $ = (selector) => document.querySelector(selector);
 export const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
+// *element* brought into view by the box that scrolls around it, in its own document, alone:
+// block "start", "center" or "nearest" and inline "nearest" or none, as scrollIntoView takes
+// them. scrollIntoView scrolls
+// every box around the element up to the browser's window, the review page's own among them,
+// which lets no one scroll it but a script may: in Safari the whole page moved up, its bars
+// out of sight and an empty band under it.
+export function reveal(element, { block = "start", inline = null, behavior = "auto" } = {}) {
+  const page = element.ownerDocument;
+  const view = page.defaultView;
+  let box = element.parentElement;
+  while (box !== null && box !== page.scrollingElement
+         && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(view.getComputedStyle(box).overflowY))) {
+    box = box.parentElement;
+  }
+  box ??= page.scrollingElement;
+  let [top, left, height, width] = [0, 0, view.innerHeight, view.innerWidth];
+  if (box !== page.scrollingElement) {
+    const area = box.getBoundingClientRect();
+    [top, left, height, width] = [area.top + box.clientTop, area.left + box.clientLeft, box.clientHeight, box.clientWidth];
+  }
+  const shown = element.getBoundingClientRect();
+  const nearest = (from, to, start, size) => (from < start ? from - start : Math.max(0, to - (start + size)));
+  let down = shown.top - top;
+  if (block === "center") down = (shown.top + shown.bottom) / 2 - (top + height / 2);
+  else if (block === "nearest") down = nearest(shown.top, shown.bottom, top, height);
+  const across = inline === "nearest" ? nearest(shown.left, shown.right, left, width) : 0;
+  if (down !== 0 || across !== 0) box.scrollBy({ top: down, left: across, behavior });
+}
+
 export function h(tag, props = {}, ...children) {
   const element = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {

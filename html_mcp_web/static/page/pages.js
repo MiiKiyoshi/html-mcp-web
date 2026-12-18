@@ -9,7 +9,7 @@
 // again from the window; schedule(), update() at the frame's next frame; and changed(listener),
 // which hands in a function called when the page read from the window changes.
 
-import { $, h, clear } from "../shared/dom.js";
+import { $, h, clear, reveal } from "../shared/dom.js";
 import { deckPages, frameWindow, pageTitle } from "./deck-dom.js";
 import { createListeners } from "../shared/listeners.js";
 
@@ -38,7 +38,8 @@ export function createPages({ showing, commentOn }) {
   }
 
   function jumpTo(number) {
-    deckPages()[number - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const page = deckPages()[number - 1];
+    if (page) reveal(page, { behavior: "smooth", block: "start" });
   }
 
   function render() {

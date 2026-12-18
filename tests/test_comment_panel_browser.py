@@ -988,6 +988,32 @@ def test_the_ring_holds_a_third_of_the_way_down_and_an_opened_card_shows_its_end
 
 @not_in_safari("a page's full screen cannot be taken away")
 @needs_browser
+def test_a_comments_place_scrolls_the_deck_and_leaves_the_review_page_where_it_is(tmp_path: Path) -> None:
+    """A comment shown from the list scrolls the deck to its page and moves nothing around the
+    deck, though a script could scroll the review page: scrollIntoView did, and in Safari the
+    whole review page moved up when a comment was shown, its bars out of sight."""
+    deck = ('<!doctype html><html><head><meta charset="utf-8"><title>Slides</title></head><body><main class="pages">'
+            + "".join(f'<section class="page" style="height: 900px"><h1>Page {n}</h1></section>' for n in range(1, 7))
+            + '</main></body></html>')
+    CommentStore(store_of(tmp_path, "slides")).add(PageAnchor(number=4, title="Page 4"), "Shorten the last page.")
+    with review_page(tmp_path, deck=deck) as (browser, base):
+        script = lambda code: browser.execute_script(code, sandbox=None)
+        frame = 'document.querySelector("#artifact-frame")'
+        wait_until(lambda: len(listed(browser)) == 1
+                   and script(f'return {frame}.contentDocument.querySelectorAll("main.pages > section.page").length') == 6)
+        # Room under the review page, which lets no one scroll it but a script may.
+        script('const room = document.createElement("div"); room.style.height = "2000px"; document.body.append(room);')
+        script("document.activeElement.blur()")
+        press(browser, "j", " ")
+        page = f'{frame}.contentDocument.querySelectorAll("main.pages > section.page")[3]'
+        wait_until(lambda: script(f'return Math.abs({page}.getBoundingClientRect().top) < 1'))
+        moved = script(f'''const moved = [];
+          for (let box = {frame}; box !== null; box = box.parentElement) if (box.scrollTop !== 0 || box.scrollLeft !== 0) moved.push(box.tagName + "#" + box.id);
+          return moved;''')
+        assert moved == []
+
+
+@needs_browser
 def test_the_slides_and_their_previews_keep_their_keys(tmp_path: Path) -> None:
     """The slide show takes its keys on the page itself as in the artifact, where the comment
     keys rest until it ends: Space, the arrows, n, Home and End move the slides and leave the

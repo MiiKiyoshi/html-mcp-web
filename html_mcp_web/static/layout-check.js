@@ -1,4 +1,5 @@
 import { measureArtifactSpace, groupLines, sameLine, elementRef } from "./space-measure.js";
+import { reveal } from "./shared/dom.js";
 
 // Set only in the browser the server opens for its own layout check.
 const checkToken = new URLSearchParams(location.search).get("check");
@@ -1827,7 +1828,7 @@ export function createLayoutChecks(dependencies) {
   function revealProblem(text) {
     const target = errorTarget(text);
     if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    reveal(target, { behavior: "smooth", block: "center" });
     const previous = target.style.outline;
     target.style.outline = "3px solid #e0955a";
     target.style.outlineOffset = "2px";

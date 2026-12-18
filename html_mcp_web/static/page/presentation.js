@@ -18,7 +18,7 @@
 // the show or the page it shows changes, once the page shown is marked; and ended(listener), once
 // the show has ended.
 
-import { $ } from "../shared/dom.js";
+import { $, reveal } from "../shared/dom.js";
 import { deckPages, frameDocument, frameWindow } from "./deck-dom.js";
 import { createListeners } from "../shared/listeners.js";
 
@@ -104,7 +104,8 @@ export function createPresentation({ pages, layout }) {
       // first page.
       leftSlideShowAt = number;
       frameWindow().requestAnimationFrame(() => {
-        deckPages()[number - 1]?.scrollIntoView({ block: "start" });
+        const page = deckPages()[number - 1];
+        if (page) reveal(page, { block: "start" });
         leftSlideShowAt = null;
       });
     }

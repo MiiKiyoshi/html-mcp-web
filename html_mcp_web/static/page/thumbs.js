@@ -9,7 +9,7 @@
 // the column shown or hidden; restore(), shown as the reader left it; follow(), the column brought to the artifact shown; mark(), the page
 // being read marked and kept in view; and attach().
 
-import { $ } from "../shared/dom.js";
+import { $, reveal } from "../shared/dom.js";
 import { PAGE, deckPages, scrollToRepaint, showInFrame } from "./deck-dom.js";
 import { changePages, updateFrame } from "./frame-update.js";
 
@@ -163,7 +163,8 @@ export function createThumbs({ project, pages, searchKey }) {
       const number = thumbPages().indexOf(page) + 1;
       pages.setCurrent(number);
       mark();
-      deckPages()[number - 1]?.scrollIntoView({ behavior: "instant", block: "start" });
+      const shown = deckPages()[number - 1];
+      if (shown) reveal(shown, { behavior: "instant", block: "start" });
     });
     doc.addEventListener("keydown", handleKey);
     doc.addEventListener("keydown", searchKey, true);
@@ -197,7 +198,7 @@ export function createThumbs({ project, pages, searchKey }) {
     } else return;
     event.preventDefault();
     thumbKey = { page, time: performance.now() };
-    deckPages()[page - 1].scrollIntoView({ behavior: "instant", block: "start" });
+    reveal(deckPages()[page - 1], { behavior: "instant", block: "start" });
   }
 
   function shift(distance) {

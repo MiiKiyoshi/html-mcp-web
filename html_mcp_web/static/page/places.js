@@ -14,7 +14,7 @@
 // number on a page; takeComment(id), a comment opened from the editor with the keys taken to the
 // list; showInSource(place); and showWherePrinted(shown).
 
-import { $ } from "../shared/dom.js";
+import { $, reveal } from "../shared/dom.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
 import { deckPages, frameDocument } from "./deck-dom.js";
 
@@ -34,10 +34,11 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
     if (comment.anchor.kind === "source") {
       await openSourceLocation(comment.anchor, false);
     } else if (comment.anchor.kind === "page") {
-      deckPages()[comment.anchor.number - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const page = deckPages()[comment.anchor.number - 1];
+      if (page) reveal(page, { behavior: "smooth", block: "start" });
     } else if (comment.anchor.kind === "area") {
-      frameDocument().querySelector(`.html-mcp-area[data-comment-id="${CSS.escape(id)}"]`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const area = frameDocument().querySelector(`.html-mcp-area[data-comment-id="${CSS.escape(id)}"]`);
+      if (area) reveal(area, { behavior: "smooth", block: "center" });
       marks.flash(id);
     } else if (comment.anchor.kind === "text") {
       const range = anchors.resolveAnchor(comment.anchor);
@@ -48,7 +49,7 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
         : (range.startContainer.nodeType === Node.ELEMENT_NODE
           ? range.startContainer
           : range.startContainer.parentElement);
-      element?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (element) reveal(element, { behavior: "smooth", block: "center" });
       marks.flash(id);
     }
     // The keys come back to the list, unless a box in it took them while the jump went on, as r
@@ -111,8 +112,8 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
       const node = found.startContainer;
       // At once: a smooth scroll in Safari came late, or stopped short, when one place followed
       // another.
-      (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
-        ?.scrollIntoView({ behavior: "instant", block: "center" });
+      const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (element) reveal(element, { behavior: "instant", block: "center" });
       marks.showRange(found);
     },
   };
