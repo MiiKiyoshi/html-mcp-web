@@ -24,7 +24,7 @@ Artifact Kits are what every artifact is built from, whatever its template, skin
 
 ## Article 3. Text
 
-3.1 **p carries prose, p.note a note.** `p` carries prose. `p.note` carries one explanatory note and `ul.notes` several, one per `li`. `p.lead` is an optional introduction whose inclusion and wording the configured content guideline governs.
+3.1 **p carries prose, p.note a note.** `p` carries prose. `p.note` carries one explanatory note and `ul.notes` several, one per `li`. `p.lead` is an optional introduction whose inclusion and wording the configured content guideline governs. In a deck, `p.footnote` carries a note on marked words, set apart from them (9.15).
 
 3.2 **pos and neg mark improvement and regression.** `pos` and `neg` mark an improvement and a regression. `nw` keeps a short label or status on one line.
 
@@ -183,6 +183,22 @@ A list with subitems and at least two outer items stays in one column while it f
 Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>` at the end of a part, after its own text, holds smaller unmarked subitems. `data-current` names the part about to begin by its own text, without its subitems, and that part is drawn in the skin's `--outline-current`. Without `data-current` no part is marked, as on an outline before the first part. An outline page that holds nothing repeats the list of the outline page before it, so the parts are written once. A name that matches no part, or a first outline page without its list, stops the build.
 
 9.14 **A closing page ends the talk as the cover began it.** `<section data-layout="closing">` is drawn as the cover: its line stands in the band where the cover has the title and subtitle, and the author and meta lines of `<body>` stand under it. The line is "Thank you!", or what one `p.label` holds, as in `<section data-layout="closing"><p class="label">Questions?</p></section>`. It counts in the footer as the cover does. A deck has at most one closing page, as the last page before any appendix (9.4), and one anywhere else stops the build.
+
+9.15 **A footnote stands at the foot of its column or body.** A mark `<sup class="fn">*</sup>` after words points to a footnote that opens with the same mark:
+
+```html
+<div class="two">
+  <div>
+    <ul class="notes">
+      <li>Proof until the dough doubles.<sup class="fn">*</sup></li>
+    </ul>
+    <p class="footnote"><sup class="fn">*</sup> Strictly $V = V_0(1 + r)$, with $r$ the rise per hour.</p>
+  </div>
+  <div>…</div>
+</div>
+```
+
+The mark is any text, such as `*`, `†` or `1`. The footnote is the last block of a column of `two` or of the body, before any takeaway, and stands at that box's bottom right in the references' small type, as wide as its words up to the box's width, its lines aligned left. The box spreads its other blocks as before, with the same room above the footnote as between them. A footnote may hold inline math. A mark may stand anywhere on its page, the lead and the takeaway included. Each mark on a page has one footnote on that page and each footnote a mark there, or the build stops, naming the page; a footnote that is not the last block of a column or of the body, does not open with its mark, or shares its mark with another on the page also stops the build, as does a mark or a footnote in a script or on a cover, contents, divider, outline or closing page.
 
 ## Article 10. Reports
 

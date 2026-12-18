@@ -572,6 +572,15 @@ if (refs) for (const line of refs.children) {
   const item = items.find((it) => it.kind === 'text' && String(it.i) === marked);
   if (item) item.rect[2] = pr.width - item.rect[0] - 6;
 }
+// A footnote ends at the right edge of the body or of its column, as wide as its words, and is
+// widened by up to 24px into the room at its right, the body's margin or the 36px between the
+// columns of two, where a footnote in the left column stops 6px short of the right column's
+// text boxes. It never reaches past the slide.
+if (body) for (const note of body.querySelectorAll('.footnote')) {
+  const marked = note.getAttribute('data-pptx-index');
+  const item = items.find((it) => it.kind === 'text' && String(it.i) === marked);
+  if (item) item.rect[2] += Math.max(0, Math.min(24, pr.width - 6 - item.rect[0] - item.rect[2]));
+}
 // On a full-bleed page a line of text goes where its letters are drawn and does not wrap: a
 // number centred in a ring by the ring's own layout came out at the ring's left edge, and
 // PowerPoint's letters, a little wider, broke a label in two. Its alignment is read from

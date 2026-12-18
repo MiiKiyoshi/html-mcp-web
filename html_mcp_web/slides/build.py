@@ -408,6 +408,57 @@ def cover_page(skin: "Skin", classes: str, heading: str, subtitle_html: str, aut
     </section>{script}'''
 
 
+def classes_of(node: Element) -> list[str]:
+    return node.attributes.get("class", "").split()
+
+
+FOOTNOTE_CLASS = re.compile(r'class="[^"]*\b(?:footnote|fn)\b')
+FOOTNOTE_MARK = re.compile(r'<sup class="(?:[^"]* )?fn(?: [^"]*)?"[^>]*>(.*?)</sup>', re.S)
+
+
+def mark_of(inner_html: str) -> str:
+    """A footnote mark as the reader sees it, whatever markup and entities spell it."""
+    return html.unescape(re.sub(r"<[^>]+>", "", inner_html)).strip()
+
+
+def check_footnotes(root: Element, left_out: set[int], page_html: str, title: str) -> None:
+    """A body page's footnotes against their marks. A footnote is a p.footnote that opens with
+    its mark, a sup.fn, and stands as the last block of the body or of a column of two; the
+    same sup.fn marks the words it is about, anywhere on the page. Each mark has one footnote
+    and each footnote a mark, or the build stops, naming the page. *root* is the page's
+    content under its lead, *left_out* the blocks taken out of it, its takeaway, and
+    *page_html* the page's content whole."""
+    page = f'on the page "{title}"'
+    notes: list[str] = []
+
+    def walk(node: Element, parent: Element | None) -> None:
+        children = [child for child in node.children if isinstance(child, Element) and id(child) not in left_out]
+        for child in children:
+            if child.tag == "p" and "footnote" in classes_of(child):
+                in_column = node.tag == "div" and parent is not None and "two" in classes_of(parent)
+                if not (node is root or in_column) or child is not children[-1]:
+                    raise ValueError(f"a p.footnote is the last block of the body or of a column of two, {page}")
+                opening = next((part for part in child.children if not (isinstance(part, str) and part.strip() == "")), None)
+                if not isinstance(opening, Element) or opening.tag != "sup" or "fn" not in classes_of(opening):
+                    raise ValueError(f'a p.footnote opens with its mark, as <sup class="fn">*</sup>, {page}')
+                notes.append(mark_of(opening.inner_html()))
+            else:
+                walk(child, node)
+
+    walk(root, None)
+    marks = [mark_of(found) for found in FOOTNOTE_MARK.findall(page_html)]
+    for note in notes:
+        marks.remove(note)
+    if len(set(notes)) != len(notes):
+        raise ValueError(f"two footnotes share a mark {page}")
+    if set(notes) != set(marks):
+        lone = sorted(set(marks) - set(notes))
+        unmarked = sorted(set(notes) - set(marks))
+        said = ([f"the mark {', '.join(lone)} has no footnote"] if lone else []) + (
+            [f"the footnote {', '.join(unmarked)} marks nothing"] if unmarked else [])
+        raise ValueError(f"{' and '.join(said)} {page}")
+
+
 def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     content = parse_template_content(content_path)
     skin = Skin(skin_dir)
@@ -437,11 +488,16 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     # A citation is numbered on the page that shows it and listed in that page's line.
     numbers: dict[str, int] = {}
     misplaced = "a <cite> belongs in the content of a body page, not in a script or another page kind"
+    stray = "a footnote and its mark belong in the content of a body page, not in a script or another page kind"
+    if FOOTNOTE_CLASS.search(content.cover_script_html):
+        raise ValueError(stray)
     if "<cite" in content.cover_script_html:
         raise ValueError(misplaced)
     for page_number, section in enumerate(content.sections, 2):
         if "<cite" in section.script_html or (section.layout != "body" and "<cite" in section.body_html):
             raise ValueError(misplaced)
+        if FOOTNOTE_CLASS.search(section.script_html) or (section.layout != "body" and FOOTNOTE_CLASS.search(section.body_html)):
+            raise ValueError(stray)
         check_svg_math(section.body_html)
         script = script_block(section.script_html)
         in_appendix = appendix_at is not None and page_number - 2 >= appendix_at
@@ -533,6 +589,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
             closing.attributes["class"] = " ".join(classes)
             takeaway = closing.to_html()
             rest = body.root.inner_html({id(closing)})
+        check_footnotes(body.root, {id(takeaways[0])} if takeaways else set(), content_html, section.title)
         refs = ""
         if cited:
             entries = "".join(f"<span>[{numbers[key]}] {content.references[key]}</span>" for key in cited)

@@ -477,6 +477,36 @@ def test_the_page_is_carried_over_as_it_is_laid_out(tmp_path: Path) -> None:
 
 
 @needs_browser
+def test_a_footnote_box_reaches_into_the_room_at_its_right(tmp_path: Path) -> None:
+    """A footnote is as wide as its words in the html, and PowerPoint, setting the same face a
+    little wider, would break its last word onto a line of its own. Its box reaches 24px into
+    the room at its right, the body's margin or the gap between the columns of two, and a
+    footnote in the left column stays clear of the right column's words."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text('''<!doctype html>
+<meta charset="utf-8"><title>Footnote width</title>
+<body data-author="A" data-meta="B">
+<section data-title="Bread"><div class="two">
+<div><p>Rest the dough.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> For an hour.</p></div>
+<div><p>Bake it hot.<sup class="fn">†</sup></p><p class="footnote"><sup class="fn">†</sup> As hot as the oven goes.</p></div>
+</div></section></body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    slide = pptx.Presentation(str(out)).slides[1]
+    right = {shape.text[0]: (shape.left + shape.width) / 9525 for shape in slide.shapes
+             if shape.has_text_frame and shape.text[:1] in "*†"}
+    # The body ends 1244px from the slide's left.
+    column = next(shape.left / 9525 for shape in slide.shapes if shape.has_text_frame and shape.text.startswith("Bake"))
+    assert abs(right["†"] - (1244 + 24)) < 1, right
+    assert abs(right["*"] - (column - 6)) < 1, (right, column)
+
+
+@needs_browser
 def test_takeaway_pptx_textbox_uses_the_body_width(tmp_path: Path) -> None:
     """PowerPoint text metrics differ slightly, so a tight takeaway box wraps a line that
     fits in HTML. The exported box keeps the body's available width as breathing room."""

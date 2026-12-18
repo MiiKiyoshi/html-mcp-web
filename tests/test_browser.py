@@ -1281,6 +1281,88 @@ return {gaps: boxes.slice(1).map((box, at) => box.top - boxes[at].bottom),
 
 
 @needs_browser
+def test_a_footnote_stands_at_the_bottom_right_of_its_column_or_body(tmp_path: Path) -> None:
+    """A footnote, the last block of a column of two or of the body, stands at that box's
+    bottom right, and the box spreads its other blocks as it did without one: the same room
+    above the first block, between the blocks and above the footnote. A notes list in the box
+    still takes the room first, up to a line between its items, from what is left above the
+    footnote."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Footnotes</title>\n'
+        '<body data-author="A" data-meta="B">\n'
+        '<section data-title="Column"><div class="two">'
+        '<div id="column"><h3>Dough</h3><p>Rest it.<sup class="fn">*</sup></p>'
+        '<p class="footnote" id="column-note"><sup class="fn">*</sup> For an hour.</p></div>'
+        '<div style="height: 420px; background: #eee"></div>'
+        '</div></section>\n'
+        '<section data-title="Body"><ul class="notes" id="body-notes"><li>Weigh it.<sup class="fn">*</sup></li>'
+        '<li>Fold it.</li><li>Shape it.</li></ul>'
+        '<p class="footnote" id="body-note"><sup class="fn">*</sup> Cups vary between kitchens.</p></section>\n'
+        '<section data-title="Tight"><div id="filler" style="height: 100px"></div>'
+        '<ul class="notes" id="tight-notes"><li>Weigh it.<sup class="fn">*</sup></li><li>Fold it.</li><li>Shape it.</li></ul>'
+        '<p class="footnote" id="tight-note"><sup class="fn">*</sup> Cups vary between kitchens.</p></section>\n'
+        "</body>\n", encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return !!document.querySelector('#body-note')"))
+        placed = browser.execute_script("""
+const box = (el) => el.getBoundingClientRect();
+const place = (note) => {
+  const holder = box(note.parentElement), own = box(note);
+  return [Math.round(holder.right - own.right), Math.round(holder.bottom - own.bottom)];
+};
+const column = document.getElementById('column');
+const [heading, words, note] = Array.from(column.children).map(box);
+const list = document.getElementById('body-notes');
+const items = Array.from(list.children).map(box);
+return {column: place(document.getElementById('column-note')), body: place(document.getElementById('body-note')),
+        gaps: [heading.top - box(column).top, words.top - heading.bottom, note.top - words.bottom],
+        items: items.slice(1).map((item, at) => item.top - items[at].bottom),
+        line: parseFloat(getComputedStyle(list).lineHeight)};
+""")
+        assert placed["column"] == [0, 0] and placed["body"] == [0, 0], placed
+        # The heading and the words keep their own margins, which the room is added to.
+        margins = browser.execute_script("""
+const [heading, words, note] = document.getElementById('column').children;
+const m = (el, side) => parseFloat(getComputedStyle(el)[side]);
+return [m(heading, 'marginTop'), m(heading, 'marginBottom') + m(words, 'marginTop'), m(words, 'marginBottom') + m(note, 'marginTop')];
+""")
+        room = [gap - margin for gap, margin in zip(placed["gaps"], margins)]
+        assert min(room) > 60 and max(room) - min(room) < 2, (placed, margins)
+        assert all(abs(gap - (3 + placed["line"])) < 1 for gap in placed["items"]), placed
+        # With less than a line of room above the footnote, the items share that room and no
+        # more, and the footnote stays at the body's foot.
+        browser.execute_script('''
+const filler = document.getElementById('filler'), rest = filler.parentElement;
+const list = document.getElementById('tight-notes'), note = document.getElementById('tight-note');
+const items = Array.from(list.children);
+const packed = items.reduce((sum, item) => sum + item.getBoundingClientRect().height + 3, 0)
+  + parseFloat(getComputedStyle(list).marginTop) + note.getBoundingClientRect().height + parseFloat(getComputedStyle(note).marginTop);
+filler.style.height = `${rest.clientHeight - packed - 8}px`;
+''')
+        time.sleep(0.3)
+        tight = browser.execute_script('''
+const rest = document.getElementById('filler').parentElement;
+const items = Array.from(document.getElementById('tight-notes').children).map((item) => item.getBoundingClientRect());
+return {gaps: items.slice(1).map((item, at) => item.top - items[at].bottom), over: rest.scrollHeight - rest.clientHeight,
+        below: rest.getBoundingClientRect().bottom - document.getElementById('tight-note').getBoundingClientRect().bottom};
+''')
+        assert tight["over"] <= 0 and abs(tight["below"]) < 1, tight
+        assert all(abs(gap - 7) < 1 for gap in tight["gaps"]), tight
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_korean_deck_breaks_lines_only_between_words(tmp_path: Path) -> None:
     """A Korean list item wrapped inside a word and left one syllable on its last line;
     content declared Korean breaks its body text only at the spaces between words."""

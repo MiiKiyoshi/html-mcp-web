@@ -331,6 +331,22 @@ ul.notes li { margin-bottom: 3px; }
    whole line pitch of a notes item, so lines of math within one item touched. An item holding
    math takes a pitch that leaves the math the gap text has. */
 ul.notes li:has(.katex) { line-height: 1.8; }
+/* A footnote, the last block of the body or of a column of two, stands at that box's bottom
+   right in the references' type. The box spreads its other blocks as before: an empty first
+   item and space between leave the same room above the first block, between the blocks and
+   above the footnote, and none under it. */
+:is(.body > .rest, .two > div):has(> .footnote:last-child) { justify-content: space-between; }
+:is(.body > .rest, .two > div):has(> .footnote:last-child)::before { content: ""; }
+.footnote {
+  flex: none;
+  align-self: flex-end;
+  max-width: 100%;
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+}
 .units { margin: 0 0 4px; color: var(--muted); font-size: 13px; text-align: right; }
 /* A slide table's heading: the name of the set its rows belong to, at the table's top left. */
 .table-head { margin: 0 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; text-align: left; }

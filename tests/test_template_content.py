@@ -343,6 +343,68 @@ def test_takeaway_is_outside_the_spread_and_uses_skin_lead_style(tmp_path: Path,
     assert "Evidence." in rest.text_content()
 
 
+def test_a_footnote_mark_may_stand_anywhere_on_its_page(tmp_path: Path) -> None:
+    """A mark counts wherever it stands on its page: one in the lead finds its footnote at the
+    foot of the body and one in a column finds its own, written with an entity, at the foot of
+    the column, while one in the takeaway without a footnote stops the build."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<title>Deck</title><body data-author="R" data-meta="Date">'
+        '<section data-title="Bread"><p class="lead">Which loaf rose most?<sup class="fn">*</sup></p>'
+        '<div class="two"><div><p>Proof it twice.<sup class="fn">&dagger;</sup></p>'
+        '<p class="footnote"><sup class="fn">†</sup> Once in the bowl, once in the tin.</p></div>'
+        '<div><p>Bake it hot.</p></div></div>'
+        '<p class="footnote"><sup class="fn">*</sup> By height, at the middle.</p>'
+        '<p class="takeaway">Proof longer.<sup class="fn">‡</sup></p></section></body>', encoding="utf-8")
+    with pytest.raises(ValueError, match='the mark ‡ has no footnote on the page "Bread"'):
+        build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
+    content.write_text(content.read_text(encoding="utf-8").replace(
+        '<p class="takeaway">Proof longer.<sup class="fn">‡</sup></p>', '<p class="takeaway">Proof longer.</p>'),
+        encoding="utf-8")
+    build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
+    built = (tmp_path / "slides.html").read_text(encoding="utf-8")
+    assert built.count('class="footnote"') == 2
+
+
+@pytest.mark.parametrize(("content_html", "message"), [
+    ('<p>Rest it.<sup class="fn">*</sup></p>', 'the mark \\* has no footnote on the page "Bread"'),
+    ('<p>Rest it.</p><p class="footnote"><sup class="fn">*</sup> An hour.</p>',
+     'the footnote \\* marks nothing on the page "Bread"'),
+    ('<p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p><p>Bake it.</p>',
+     "a p.footnote is the last block of the body or of a column of two"),
+    ('<div class="card"><p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p></div>',
+     "a p.footnote is the last block of the body or of a column of two"),
+    ('<p>Rest it.<sup class="fn">*</sup></p><p class="footnote">* An hour.</p>',
+     'a p.footnote opens with its mark, as <sup class="fn">'),
+    ('<div class="two"><div><p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p></div>'
+     '<div><p>Bake it.</p><p class="footnote"><sup class="fn">*</sup> Hot.</p></div></div>',
+     "two footnotes share a mark"),
+])
+def test_a_footnote_and_its_mark_go_together(tmp_path: Path, content_html: str, message: str) -> None:
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<title>Deck</title><body data-author="R" data-meta="Date">'
+                       f'<section data-title="Bread">{content_html}</section></body>', encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
+
+
+@pytest.mark.parametrize("section", [
+    '<section data-title="Bread"><p>Rest it.</p><aside class="script"><p>See <sup class="fn">*</sup>.</p></aside></section>',
+    '<section data-layout="divider" data-no="01"><p class="label">Bread<sup class="fn">*</sup></p></section>',
+])
+def test_a_footnote_belongs_to_the_content_of_a_body_page(tmp_path: Path, section: str) -> None:
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<title>Deck</title><body data-author="R" data-meta="Date">{section}</body>', encoding="utf-8")
+    with pytest.raises(ValueError, match="a footnote and its mark belong in the content of a body page"):
+        build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
+
+
 @pytest.mark.parametrize("content_html", [
     '<p class="takeaway">Conclusion.</p><p>Later body.</p>',
     '<p class="takeaway">One.</p><p class="takeaway">Two.</p>',
