@@ -98,7 +98,7 @@
    same: a paper's first page in the wider column sat against its left edge with a third
    of the column empty beside it, and an image wrapped in a column's div was stretched to
    the column's width and ran below the page. */
-:is(.body, .body > .rest, .two > div) > :is(img, svg) { align-self: center; max-width: 100%; }
+:is(.body, .body > .rest, .two > div, figure) > :is(img, svg) { align-self: center; max-width: 100%; }
 .two > :is(img, svg) { justify-self: center; max-width: 100%; }
 /* A drawing whose HTML the builder lifted keeps its wrapper the width of its place, since a
    drawing with no width of its own takes that width, and stands in the middle of it. */
@@ -347,6 +347,11 @@ ul.notes li:has(.katex) { line-height: 1.8; }
   line-height: 1.35;
   text-align: left;
 }
+/* A figure takes the width of its place, as a drawing with no width of its own does, and its
+   picture stands in the middle of it (above). The caption stands under the picture in small
+   type, centred on the same middle. */
+figure { display: flex; flex-direction: column; margin: 0; }
+figcaption { margin-top: 8px; font-size: 14px; line-height: 1.35; text-align: center; }
 .units { margin: 0 0 4px; color: var(--muted); font-size: 13px; text-align: right; }
 /* A slide table's heading: the name of the set its rows belong to, at the table's top left. */
 .table-head { margin: 0 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; text-align: left; }

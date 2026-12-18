@@ -795,6 +795,11 @@ def _add_text(slide, item: dict[str, Any], font: str) -> None:
         # slide moves: "9 / 20" become "10 / 20" wrapped in a box made for one digit. It
         # keeps its centre and gains room on both sides, and does not wrap.
         x, w = x - w, 3 * w
+    # The box is 6px wider than the words' box on the page, room for PowerPoint's slightly wider
+    # letters. Centred lines take that room half on each side, so their middle stays where the
+    # page has it: taken at the right alone, a caption stood 3px right of its picture.
+    if all(para["align"] == "center" for para in item["paras"]):
+        x -= 3
     box = slide.shapes.add_textbox(_px(x), _px(y), _px(w + 6), _px(h))
     frame = box.text_frame
     frame.word_wrap = not (item.get("pageno") or item.get("nowrap"))

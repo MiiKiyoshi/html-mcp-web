@@ -1363,6 +1363,65 @@ return {gaps: items.slice(1).map((item, at) => item.top - items[at].bottom), ove
 
 
 @needs_browser
+def test_a_caption_stands_under_its_picture_centred_in_small_type(tmp_path: Path) -> None:
+    """A figure's caption stands under its picture, its words centred on the picture's middle
+    and set smaller than the body's text: under an image in the body, under a drawing in a
+    column's div, and under a drawing whose formula the builder lifted, alone in a column of
+    two. Its words are the content's own, with no number or label added."""
+    from PIL import Image
+
+    from html_mcp_web.slides import build
+
+    Image.new("RGB", (400, 300), "#c96").save(tmp_path / "loaf.png")
+    drawing = '<svg viewBox="0 0 400 200" style="max-height: 200px"><rect width="400" height="200" fill="#ddd"/>'
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Captions</title>\n'
+        '<body data-author="A" data-meta="B">\n'
+        '<section data-title="Body"><figure><img src="loaf.png" alt="" style="max-height: 300px">'
+        '<figcaption>Fig. 4(a) The loaf after an hour.</figcaption></figure></section>\n'
+        '<section data-title="Column"><div class="two"><div><p>Bake it hot.</p><figure>' + drawing + '</svg>'
+        '<figcaption>The oven from the door to the back wall, with the stone on the lowest shelf.</figcaption>'
+        '</figure></div><div><p>Rest it.</p></div></div></section>\n'
+        '<section data-title="Lifted"><div class="two"><p>Proof it.</p><figure>' + drawing +
+        '<foreignObject x="100" y="70" width="200" height="60"><div style="font-size: 18px">$t_p = 2t_f$</div>'
+        '</foreignObject></svg><figcaption>Proof time against fold time.</figcaption></figure></div></section>\n'
+        "</body>\n", encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.querySelectorAll('figcaption').length === 3"))
+        placed = browser.execute_script("""
+return Array.from(document.querySelectorAll('figure')).map((figure) => {
+  const picture = figure.querySelector('img, svg').getBoundingClientRect();
+  const caption = figure.querySelector('figcaption');
+  const words = document.createRange();
+  words.selectNodeContents(caption);
+  const lines = words.getBoundingClientRect();
+  const body = getComputedStyle(figure.closest('.body').querySelector('p') || figure);
+  return {picture: [picture.left + picture.width / 2, picture.width], words: lines.left + lines.width / 2,
+          gap: caption.getBoundingClientRect().top - picture.bottom, text: caption.textContent,
+          size: parseFloat(getComputedStyle(caption).fontSize), body: parseFloat(body.fontSize)};
+});
+""")
+        assert [figure["text"] for figure in placed] == [
+            "Fig. 4(a) The loaf after an hour.",
+            "The oven from the door to the back wall, with the stone on the lowest shelf.",
+            "Proof time against fold time."], placed
+        for figure in placed:
+            assert figure["picture"][1] > 100 and abs(figure["words"] - figure["picture"][0]) < 1, placed
+            assert 0 <= figure["gap"] < 12 and figure["size"] < 16, placed
+        assert placed[1]["body"] > 18, placed
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_korean_deck_breaks_lines_only_between_words(tmp_path: Path) -> None:
     """A Korean list item wrapped inside a word and left one syllable on its last line;
     content declared Korean breaks its body text only at the spaces between words."""

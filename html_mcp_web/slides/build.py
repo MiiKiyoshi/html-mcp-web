@@ -459,6 +459,29 @@ def check_footnotes(root: Element, left_out: set[int], page_html: str, title: st
         raise ValueError(f"{' and '.join(said)} {page}")
 
 
+
+def check_figures(root: Element, title: str) -> None:
+    """A body page's captioned figures. A figure holds one picture, an img or an svg, with its
+    figcaption after it, and a figcaption stands nowhere else, or the build stops, naming the
+    page. An svg whose HTML the builder lifted stands in its wrapper, div.svg-html."""
+    page = f'on the page "{title}"'
+
+    def walk(node: Element) -> None:
+        for child in node.children:
+            if not isinstance(child, Element):
+                continue
+            if child.tag == "figcaption" and node.tag != "figure":
+                raise ValueError(f"a figcaption stands in a figure, under its picture, {page}")
+            if child.tag == "figure":
+                held = [part for part in child.children if isinstance(part, Element)]
+                picture = len(held) == 2 and (held[0].tag in ("img", "svg") or "svg-html" in classes_of(held[0]))
+                if not (picture and held[1].tag == "figcaption"):
+                    raise ValueError(f"a figure holds one img or svg and then its figcaption, {page}")
+                continue
+            walk(child)
+
+    walk(root)
+
 def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     content = parse_template_content(content_path)
     skin = Skin(skin_dir)
@@ -590,6 +613,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
             takeaway = closing.to_html()
             rest = body.root.inner_html({id(closing)})
         check_footnotes(body.root, {id(takeaways[0])} if takeaways else set(), content_html, section.title)
+        check_figures(body.root, section.title)
         refs = ""
         if cited:
             entries = "".join(f"<span>[{numbers[key]}] {content.references[key]}</span>" for key in cited)

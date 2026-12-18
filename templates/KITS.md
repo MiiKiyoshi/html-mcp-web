@@ -70,7 +70,7 @@ Artifact Kits are what every artifact is built from, whatever its template, skin
 
 5.4 **data-fit picks the largest fitting font size.** `data-fit="<width>x<height>"` gives a label a whole box instead, and `data-fit-range="<smallest> <largest>"` its font sizes, 8 to the document's own size by default. The largest size in half-pixel steps whose lines fit the height is chosen, and the smallest is drawn when none fits. `data-fit-stretch` sets when lines are reported loose, 2 by default: under `justify` a space may widen to that multiple of a natural space, otherwise a line may fall to the width divided by it. 1.5 suits a row of cards that must read evenly.
 
-5.5 **Raster figures go in img.** `<img>` carries a raster figure. Production clause 2.4 governs `max-height`, proportions and readability.
+5.5 **Raster figures go in img.** `<img>` carries a raster figure. Production clause 2.4 governs `max-height`, proportions and readability. In a deck, a `figure` gives a picture its caption (9.16).
 
 5.6 **data-center centres a label on its shape.** `data-center` on a `<text>` sets the middle of its letters at `x` and `y`, so a label set on a shape takes the shape's middle there, as in `<text x="150" y="120" data-center>+</text>` on `<circle cx="150" cy="120" r="10"/>`. The letters' extent is measured in the label's own face, italic overhang included, and the label is moved by `dx` and `dy`. Its `dominant-baseline` is replaced. `data-center="x"` centres across only and keeps the baseline at `y`, and `data-center="y"` centres down only and keeps `text-anchor`. A centred label is one line of plain text, and the build stops on one holding markup or with `data-wrap` or `data-fit`. On a `<foreignObject>`, `data-center` sets the middle of its HTML's letters, a fraction's rule and a root's sign included, at the middle of the `<foreignObject>`, with the same `"x"` and `"y"`. A report keeps the positions measured when its pages were set (10.13), and a deck measures them when it opens.
 
@@ -199,6 +199,17 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 ```
 
 The mark is any text, such as `*`, `†` or `1`. The footnote is the last block of a column of `two` or of the body, before any takeaway, and stands at that box's bottom right in the references' small type, as wide as its words up to the box's width, its lines aligned left. The box spreads its other blocks as before, with the same room above the footnote as between them. A footnote may hold inline math. A mark may stand anywhere on its page, the lead and the takeaway included. Each mark on a page has one footnote on that page and each footnote a mark there, or the build stops, naming the page; a footnote that is not the last block of a column or of the body, does not open with its mark, or shares its mark with another on the page also stops the build, as does a mark or a footnote in a script or on a cover, contents, divider, outline or closing page.
+
+9.16 **A caption stands under its picture.** A `figure` holds one picture, an `img` or an `svg`, and its `figcaption` after it:
+
+```html
+<figure>
+  <img src="figures/loaf.png" alt="" style="max-height: 320px">
+  <figcaption>Fig. 4(a) Height of the loaf through the bake.</figcaption>
+</figure>
+```
+
+The figure stands where a picture alone may, directly in the body, as a column of `two` or in a column's `div`, takes the width of that place and moves as one block when the blocks are spread (9.5). Its picture stands in the middle of that width, as a picture alone does (9.8), and the caption stands under the picture in small type, its lines centred on the same middle and wrapping at the place's width. The picture's `max-height` leaves room for the caption. The caption's words are the content's own, and the deck adds no number, label or punctuation: a figure reused from a source writes the source's number if the page needs it, with a caption shortened from the source's own (neutral-slides clause 8.4 *Whose work it is*). A caption may hold inline math. A `figcaption` outside a figure, or a figure that holds anything but one picture and its caption after it, stops the build, naming the page.
 
 ## Article 10. Reports
 

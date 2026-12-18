@@ -507,6 +507,34 @@ def test_a_footnote_box_reaches_into_the_room_at_its_right(tmp_path: Path) -> No
 
 
 @needs_browser
+def test_a_caption_keeps_its_middle_under_its_picture(tmp_path: Path) -> None:
+    """A text box is 6px wider than its words' box, room for PowerPoint's wider letters. A
+    centred caption takes that room half on each side and keeps its middle under its picture."""
+    from PIL import Image
+
+    from html_mcp_web.slides import build
+
+    Image.new("RGB", (400, 300), "#c96").save(tmp_path / "loaf.png")
+    content = tmp_path / "content.html"
+    content.write_text('''<!doctype html>
+<meta charset="utf-8"><title>Caption</title>
+<body data-author="A" data-meta="B">
+<section data-title="Bread"><div class="two"><figure><img src="loaf.png" alt="" style="max-height: 300px">
+<figcaption>The loaf after an hour.</figcaption></figure><p>Bake it hot.</p></div></section></body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    slide = pptx.Presentation(str(out)).slides[1]
+    middle = lambda shape: (shape.left + shape.width / 2) / 9525  # noqa: E731
+    picture = next(shape for shape in slide.shapes if shape.shape_type == 13 and shape.width < 500 * 9525)
+    caption = next(shape for shape in slide.shapes if shape.has_text_frame and shape.text.startswith("The loaf"))
+    assert caption.text_frame.paragraphs[0].alignment == 2
+    assert abs(middle(caption) - middle(picture)) < 1, (middle(caption), middle(picture))
+
+
+@needs_browser
 def test_takeaway_pptx_textbox_uses_the_body_width(tmp_path: Path) -> None:
     """PowerPoint text metrics differ slightly, so a tight takeaway box wraps a line that
     fits in HTML. The exported box keeps the body's available width as breathing room."""

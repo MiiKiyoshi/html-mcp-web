@@ -405,6 +405,26 @@ def test_a_footnote_belongs_to_the_content_of_a_body_page(tmp_path: Path, sectio
         build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
 
 
+@pytest.mark.parametrize(("content_html", "message"), [
+    ('<p>Rest it.</p><figcaption>The dough.</figcaption>', "a figcaption stands in a figure, under its picture"),
+    ('<figure><figcaption>The dough.</figcaption><img src="dough.png" alt=""></figure>',
+     "a figure holds one img or svg and then its figcaption"),
+    ('<figure><img src="dough.png" alt=""></figure>', "a figure holds one img or svg and then its figcaption"),
+    ('<figure><img src="dough.png" alt=""><img src="loaf.png" alt=""><figcaption>Both.</figcaption></figure>',
+     "a figure holds one img or svg and then its figcaption"),
+    ('<figure><table><tr><td>1</td></tr></table><figcaption>Weights.</figcaption></figure>',
+     "a figure holds one img or svg and then its figcaption"),
+])
+def test_a_figure_holds_one_picture_and_its_caption(tmp_path: Path, content_html: str, message: str) -> None:
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<title>Deck</title><body data-author="R" data-meta="Date">'
+                       f'<section data-title="Bread">{content_html}</section></body>', encoding="utf-8")
+    with pytest.raises(ValueError, match=f'{message}, on the page "Bread"'):
+        build(content, tmp_path / "slides.html", REPO / "templates" / "neutral-slides")
+
+
 @pytest.mark.parametrize("content_html", [
     '<p class="takeaway">Conclusion.</p><p>Later body.</p>',
     '<p class="takeaway">One.</p><p class="takeaway">Two.</p>',
