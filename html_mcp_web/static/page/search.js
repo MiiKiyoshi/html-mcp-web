@@ -10,7 +10,7 @@
 // gives attachControls(); handleKeydown(event), Cmd+F or Ctrl+F in a document; and refresh(),
 // the matches found again in a document that changed.
 
-import { $, reveal } from "../shared/dom.js";
+import { $, scrollToShow } from "../shared/dom.js";
 import { deckPages, frameDocument, frameOf, frameWindow } from "./deck-dom.js";
 import { selectionRects } from "./selection-rects.js";
 
@@ -183,7 +183,7 @@ export function createSearch({ showing, current: shownPage, movePage }) {
     const win = frameWindow();
     const box = match.marks[0].getBoundingClientRect();
     if (box.top < 0 || box.bottom > win.innerHeight || box.left < 0 || box.right > win.innerWidth) {
-      reveal(match.marks[0], { block: "center", inline: "nearest", behavior: "instant" });
+      scrollToShow(match.marks[0], { block: "center", inline: "nearest", behavior: "instant" });
     }
   }
 

@@ -1,5 +1,5 @@
 import { measureArtifactSpace, groupLines, sameLine, elementRef } from "./space-measure.js";
-import { reveal } from "./shared/dom.js";
+import { scrollToShow } from "./shared/dom.js";
 
 // Set only in the browser the server opens for its own layout check.
 const checkToken = new URLSearchParams(location.search).get("check");
@@ -85,7 +85,7 @@ export function createLayoutChecks(dependencies) {
   }
   
   // Maps each layout error text to the element that produced it, so a click on
-  // the Problems tab can reveal the spot. Rebuilt on every local layout check;
+  // the Problems tab can scrollToShow the spot. Rebuilt on every local layout check;
   // errors checked by another browser fall back to page-number parsing.
   
   // Runs read() with the page zoom lifted and puts it back before returning, so a
@@ -1828,7 +1828,7 @@ export function createLayoutChecks(dependencies) {
   function revealProblem(text) {
     const target = errorTarget(text);
     if (!target) return;
-    reveal(target, { behavior: "smooth", block: "center" });
+    scrollToShow(target, { behavior: "smooth", block: "center" });
     const previous = target.style.outline;
     target.style.outline = "3px solid #e0955a";
     target.style.outlineOffset = "2px";

@@ -16,7 +16,7 @@
 // it to the others. A copy is never edited by hand.
 
 import { mayChangeEntry } from "./share.js";
-import { $, h, reveal } from "./dom.js";
+import { $, h, scrollToShow } from "./dom.js";
 import { renderMarkdown, renderWords } from "./markdown.js";
 
 // When something was written, on this browser's clock, as MM-DD HH:MM: the clock that after:
@@ -303,7 +303,7 @@ export function createCommentCard({
     );
     const input = commentNode?.querySelector(".cmt-form.mode-reply .cmt-form-input");
     if (!input) return;
-    reveal(input.closest(".cmt-form"), { block: "nearest", behavior: "smooth" });
+    scrollToShow(input.closest(".cmt-form"), { block: "nearest", behavior: "smooth" });
     input.focus({ preventScroll: true });
   }
 

@@ -6,7 +6,7 @@
 // it to the others. A copy is never edited by hand.
 
 import { viewer } from "./share.js";
-import { $, h, reveal } from "./dom.js";
+import { $, h, scrollToShow } from "./dom.js";
 
 // The fields a search knows.
 const FIELDS = ["from", "file", "after", "before"];
@@ -151,7 +151,7 @@ export function createCommentSearch({ refresh, tabComments, page }) {
       class: "search-choice", role: "option", "aria-selected": String(index === choiceAt), text: choice,
       onclick: () => takeChoice(choice) })));
     pick.hidden = shown.length === 0;
-    if (pick.children[choiceAt]) reveal(pick.children[choiceAt], { block: "nearest" });
+    if (pick.children[choiceAt]) scrollToShow(pick.children[choiceAt], { block: "nearest" });
   }
 
   function closeChoices() {

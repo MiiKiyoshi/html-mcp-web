@@ -16,7 +16,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
-import { $, reveal } from "./dom.js";
+import { $, scrollToShow } from "./dom.js";
 import { meetsSearch, createCommentSearch } from "./comment-search.js";
 import { createCommentKeys } from "./comment-keys.js";
 import { createCommentApi } from "./comment-api.js";
@@ -72,7 +72,7 @@ const DEFAULTS = {
   // A card opened by showComment, the comment shown from its mark, brought into view: scrolled
   // to the middle of the list, smoothly, and flashed.
   bringIntoView: (id, card) => {
-    reveal(card, { behavior: "smooth", block: "center" });
+    scrollToShow(card, { behavior: "smooth", block: "center" });
     card.classList.add("cmt-flash");
     setTimeout(() => card.classList.remove("cmt-flash"), 1600);
   },

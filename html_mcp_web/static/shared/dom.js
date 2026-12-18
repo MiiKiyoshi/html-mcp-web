@@ -9,11 +9,10 @@ export const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
 // *element* brought into view by the box that scrolls around it, in its own document, alone:
 // block "start", "center" or "nearest" and inline "nearest" or none, as scrollIntoView takes
-// them. scrollIntoView scrolls
-// every box around the element up to the browser's window, the review page's own among them,
-// which lets no one scroll it but a script may: in Safari the whole page moved up, its bars
-// out of sight and an empty band under it.
-export function reveal(element, { block = "start", inline = null, behavior = "auto" } = {}) {
+// them. scrollIntoView scrolls every box around the element up to the browser's window, the
+// review page's own among them, which lets no one scroll it but a script may: in Safari the
+// whole page moved up, its bars out of sight and an empty band under it.
+export function scrollToShow(element, { block = "start", inline = null, behavior = "auto" } = {}) {
   const page = element.ownerDocument;
   const view = page.defaultView;
   let box = element.parentElement;

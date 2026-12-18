@@ -14,7 +14,7 @@
 // number on a page; takeComment(id), a comment opened from the editor with the keys taken to the
 // list; showInSource(place); and showWherePrinted(shown).
 
-import { $, reveal } from "../shared/dom.js";
+import { $, scrollToShow } from "../shared/dom.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
 import { deckPages, frameDocument } from "./deck-dom.js";
 
@@ -35,10 +35,10 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
       await openSourceLocation(comment.anchor, false);
     } else if (comment.anchor.kind === "page") {
       const page = deckPages()[comment.anchor.number - 1];
-      if (page) reveal(page, { behavior: "smooth", block: "start" });
+      if (page) scrollToShow(page, { behavior: "smooth", block: "start" });
     } else if (comment.anchor.kind === "area") {
       const area = frameDocument().querySelector(`.html-mcp-area[data-comment-id="${CSS.escape(id)}"]`);
-      if (area) reveal(area, { behavior: "smooth", block: "center" });
+      if (area) scrollToShow(area, { behavior: "smooth", block: "center" });
       marks.flash(id);
     } else if (comment.anchor.kind === "text") {
       const range = anchors.resolveAnchor(comment.anchor);
@@ -49,7 +49,7 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
         : (range.startContainer.nodeType === Node.ELEMENT_NODE
           ? range.startContainer
           : range.startContainer.parentElement);
-      if (element) reveal(element, { behavior: "smooth", block: "center" });
+      if (element) scrollToShow(element, { behavior: "smooth", block: "center" });
       marks.flash(id);
     }
     // The keys come back to the list, unless a box in it took them while the jump went on, as r
@@ -113,7 +113,7 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
       // At once: a smooth scroll in Safari came late, or stopped short, when one place followed
       // another.
       const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-      if (element) reveal(element, { behavior: "instant", block: "center" });
+      if (element) scrollToShow(element, { behavior: "instant", block: "center" });
       marks.showRange(found);
     },
   };
