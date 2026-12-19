@@ -237,7 +237,9 @@ def oracle(package: Package, content) -> None:
 def covered(package: Package, result: Imported) -> None:
     """Each paragraph's items, read from the HTML in order (empty spans too), cover its element
     children after w:pPr once each, without a gap or overlap."""
-    for src, inner in re.findall(r'<p data-src="([^"]*)"[^>]*>(.*?)</p>', result.html):
+    for src, attributes, inner in re.findall(r'<p data-src="([^"]*)"([^>]*)>(.*?)</p>', result.html):
+        if "data-locked" in attributes:
+            continue  # a paragraph locked whole is compared whole and covers itself
         src = html.unescape(src)
         paragraph = resolve(package, src)[0]
         children = [child for child in paragraph if isinstance(child.tag, str)]
@@ -1216,17 +1218,19 @@ def test_legacy_form_fields_become_fields():
     ("<w:sizeAuto/>", False),
     ('<w:sizeAuto/><w:default w:val="0"/><w:checked/>', True),
     ('<w:sizeAuto/><w:default w:val="1"/><w:checked w:val="false"/>', False),
-    ('<w:sizeAuto/><w:default w:val="0"/><w:checked w:val="off"/>', True),
+    ('<w:sizeAuto/><w:default w:val="0"/><w:checked w:val="off"/>', False),
+    ('<w:sizeAuto/><w:default w:val="off"/>', False),
+    ('<w:sizeAuto/><w:default w:val="0"/><w:checked w:val="on"/>', True),
 ])
 def test_a_form_checkbox_is_checked_by_checked_else_default(box, checked):
-    """Catches: w:checked with no value read as unchecked; a value other than 0 or false (the
-    brief's rule, so "off" too) read as unchecked; w:default ignored when w:checked is absent."""
+    """Catches: w:checked with no value read as unchecked; an on/off value read other than as
+    _on reads it (fix round 1: "off" is off); w:default ignored when w:checked is absent."""
     _, result = imported(word_docx(f"<w:p>{form_field(f'<w:checkBox>{box}</w:checkBox>', 'FORMCHECKBOX')}</w:p>"))
     assert [(f.kind, f.value) for f in fields(result)] == [("checkbox", checked)]
 
 
 @pytest.mark.parametrize("checked, value", [('w14:val="1"', True), ('w14:val="true"', True), ('w14:val="0"', False),
-                                            ('w14:val="false"', False), ("", False)])
+                                            ('w14:val="false"', False), ("", False), ('w14:val="on"', False)])
 def test_a_checkbox_control_is_checked_by_one_or_true(checked, value):
     """Catches: a checkbox control's w14:checked read as on when 0, false or absent."""
     properties = f"<w14:checkbox>{f'<w14:checked {checked}/>' if checked else ''}{CHECKBOX_STATES}</w14:checkbox>"
@@ -1251,10 +1255,17 @@ def test_a_block_content_control_is_a_container():
     "<w:picture/>", "<w:citation/>", "<w:bibliography/>", "<w:group/>", "<w15:repeatingSection/>",
     "<w:equation/>", '<w:docPartList><w:docPartGallery w:val="x"/></w:docPartList>',
     '<w:text/><w:unknownProperty/>',
+    '<w:text/><w:dataBinding w:xpath="/a/b" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>',
+    '<w15:dataBinding w:xpath="/a/b" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>',
+    f'<w14:checkbox>{CHECKBOX_STATES}</w14:checkbox><w:dataBinding w:xpath="/a" w:storeItemID="{{1}}"/>',
+    '<w:lock w:val="contentLocked"/><w:text/>', '<w:lock w:val="sdtContentLocked"/>',
+    f'<w:lock w:val="contentLocked"/><w14:checkbox>{CHECKBOX_STATES}</w14:checkbox>',
 ])
 def test_an_unknown_control_is_locked(properties):
     """Catches: a control of a kind the export cannot fill (the brief's list, and any type
-    element it does not name) shown as a field or its runs shown as editable spans."""
+    element it does not name) shown as a field or its runs shown as editable spans; a data-bound
+    control made a field (Word reloads it from its custom XML, so the fill would be lost); a
+    control whose content the author locked made a field."""
     body = f'<w:p>{control(properties, "<w:r><w:t>page 3</w:t></w:r>")}</w:p>'
     _, result = imported(word_docx(body))
     assert paragraphs(result) == ['<p data-src="/0/0"><span data-src="/0/0/0" data-locked="field">page 3</span></p>']
@@ -1278,7 +1289,13 @@ def test_nested_and_odd_controls_fall_back_to_a_locked_field():
     spelled = control("<w:richText/>", '<w:proofErr w:type="spellStart"/><w:r><w:t>speling</w:t></w:r>'
                                        '<w:proofErr w:type="spellEnd"/>')
     empty = control('<w:tag w:val="empty"/>', "")
-    body = f"<w:p>{nested}{nested_box}{link}{page}{marked}{spelled}{empty}</w:p>"
+    states = f"<w14:checkbox>{CHECKBOX_STATES}</w14:checkbox>"
+    agree = control(states, '<w:r><w:t>\u2610</w:t></w:r><w:r><w:t xml:space="preserve"> I agree</w:t></w:r>')
+    noted = control(states, '<w:r><w:t>\u2610</w:t><w:footnoteReference w:id="1"/></w:r>')
+    two = control(states, "<w:r><w:t>\u2610\u2610</w:t></w:r>")
+    bare = control(states, "")
+    unlocked = control('<w:lock w:val="sdtLocked"/><w:showingPlcHdr w:val="0"/><w:text/>', "<w:r><w:t>kept</w:t></w:r>")
+    body = f"<w:p>{nested}{nested_box}{link}{page}{marked}{spelled}{empty}{agree}{noted}{two}{bare}{unlocked}</w:p>"
     _, result = imported(word_docx(body))
     assert paragraphs(result) == [
         '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="field">a inner</span>'
@@ -1287,7 +1304,37 @@ def test_nested_and_odd_controls_fall_back_to_a_locked_field():
         '<span data-src="/0/0/3" data-locked="field">4</span>'
         '<span data-src="/0/0/4" data-locked="field">kept</span>'
         '<span data-src="/0/0/5" data-field="text">speling</span>'
-        '<span data-src="/0/0/6" data-field="text" data-name="empty"></span></p>']
+        '<span data-src="/0/0/6" data-field="text" data-name="empty"></span>'
+        '<span data-src="/0/0/7" data-locked="field">\u2610 I agree</span>'
+        '<span data-src="/0/0/8" data-locked="field">\u26101</span>'
+        '<span data-src="/0/0/9" data-locked="field">\u2610\u2610</span>'
+        '<span data-src="/0/0/10" data-locked="field"></span>'
+        '<span data-src="/0/0/11" data-field="text">kept</span></p>']
+
+
+def test_a_combo_box_is_free_text():
+    """Catches: a combo box given data-choices, so an export that holds a value to its choices
+    refuses the free text a combo box takes."""
+    combo = control('<w:comboBox><w:listItem w:displayText="가" w:value="a"/></w:comboBox>', "<w:r><w:t>free</w:t></w:r>")
+    _, result = imported(word_docx(f"<w:p>{combo}</w:p>"))
+    assert [(f.kind, f.value, f.choices) for f in fields(result)] == [("text", "free", None)]
+
+
+def test_a_bound_or_placeholder_block_control_has_its_paragraphs_locked():
+    """Catches: a block control that is data-bound (Word reloads it) or showing its placeholder
+    (Word keeps treating the text as the prompt) imported as editable paragraphs, a table inside
+    one left editable, and a placeholder flag turned off still locking."""
+    bound = control('<w:dataBinding w:xpath="/a" w:storeItemID="{1}"/>', '<w:p><w:r><w:t>bound</w:t></w:r></w:p>'
+                    + table([cell("in table")], 1))
+    prompt = control("<w:showingPlcHdr/>", '<w:p><w:r><w:t>Click here</w:t></w:r><w:r><w:footnoteReference '
+                                          'w:id="1"/></w:r></w:p>')
+    shown_off = control('<w:showingPlcHdr w:val="0"/>', "<w:p><w:r><w:t>typed</w:t></w:r></w:p>")
+    _, result = imported(word_docx(bound + prompt + shown_off + "<w:p/>"))
+    assert re.findall(r"<p [^>]*>.*?</p>", result.html) == [
+        '<p data-src="/0/0/1/0" data-locked="field">bound</p>',
+        '<p data-src="/0/0/1/1/2/0/1" data-locked="field">in table</p>',
+        '<p data-src="/0/1/1/0" data-locked="field">Click here1</p>',
+        '<p data-src="/0/2/1/0"><span data-run="/0/2/1/0/0">typed</span></p>', '<p data-src="/0/3"></p>']
 
 
 def test_a_form_field_inside_a_link_or_tracked_change_stays_in_it():
@@ -1343,12 +1390,21 @@ def test_an_unclosed_form_field_is_shown_as_its_runs():
     ('<w:ddList><w:result w:val="x"/><w:listEntry w:val="가"/></w:ddList>', "FORMDROPDOWN", None),
     ("<w:ddList/>", "FORMDROPDOWN", None),
     ("<w:name w:val='n'/>", "FORMTEXT", "<w:r><w:t>a</w:t></w:r>"),
+    ('<w:textInput><w:type w:val="calculated"/></w:textInput>', "FORMTEXT", "<w:r><w:t>3</w:t></w:r>"),
+    ('<w:textInput><w:type w:val="currentDate"/></w:textInput>', "FORMTEXT", "<w:r><w:t>d</w:t></w:r>"),
+    ('<w:textInput><w:type w:val="currentTime"/></w:textInput>', "FORMTEXT", "<w:r><w:t>t</w:t></w:r>"),
+    ('<w:enabled w:val="0"/><w:textInput/>', "FORMTEXT", "<w:r><w:t>a</w:t></w:r>"),
+    ('<w:enabled w:val="false"/><w:checkBox><w:sizeAuto/></w:checkBox>', "FORMCHECKBOX", None),
+    ("<w:checkBox><w:sizeAuto/></w:checkBox>", "FORMCHECKBOX", "<w:r><w:t>shown</w:t></w:r>"),
+    ('<w:ddList><w:listEntry w:val="가"/></w:ddList>', "FORMDROPDOWN", "<w:r><w:t>가</w:t></w:r>"),
 ], ids=["a footnote in the result", "a bookmark in the result", "no result", "an entry past the list",
-        "an entry not a number", "no entries", "no kind"])
+        "an entry not a number", "no entries", "no kind", "calculated", "current date", "current time",
+        "a disabled text", "a disabled checkbox", "a checkbox with a result", "a dropdown with a result"])
 def test_a_form_field_the_export_cannot_fill_is_a_locked_field(data, instruction, result):
     """Catches: a form field made a field when its result holds what one run cannot write, a
-    FORMTEXT with no result, or a dropdown whose w:result names no entry (raising, or valued by
-    an entry it does not name)."""
+    FORMTEXT with no result, a dropdown whose w:result names no entry (raising, or valued by an
+    entry it does not name), a field Word computes (calculated, current date or time) or the
+    author disabled, and a checkbox or dropdown holding result runs the page would not show."""
     _, imported_result = imported(word_docx(f"<w:p>{form_field(data, instruction, result)}</w:p>"))
     assert fields(imported_result) == []
     assert re.findall(r'data-locked="([^"]*)"', imported_result.html) == ["field"]
@@ -1385,8 +1441,8 @@ def test_field_attributes_read_back_whatever_they_hold():
     """Catches: a name, placeholder or choice holding quotes, <, & or a line break written so the
     page does not read it back, or read back as a control character the reader refuses."""
     odd = "a&quot;b&apos;c&lt;d&amp;e&#10;f&#9;g"
-    dropdown = control(f'<w:alias w:val="{odd}"/><w:comboBox><w:listItem w:displayText="{odd}" w:value="1"/>'
-                       '<w:listItem w:value="only value"/></w:comboBox>', "<w:r><w:t>x</w:t><w:br/><w:t>y</w:t></w:r>")
+    dropdown = control(f'<w:alias w:val="{odd}"/><w:dropDownList><w:listItem w:displayText="{odd}" w:value="1"/>'
+                       '<w:listItem w:value="only value"/></w:dropDownList>', "<w:r><w:t>x</w:t><w:br/><w:t>y</w:t></w:r>")
     placeholder = control("<w:showingPlcHdr/>", '<w:r><w:t>line</w:t><w:br/><w:t xml:space="preserve">&lt;two&gt;\t</w:t></w:r>')
     ddlist = form_field(f'<w:name w:val="{odd}"/><w:ddList><w:listEntry w:val="{odd}"/></w:ddList>', "FORMDROPDOWN")
     _, result = imported(word_docx(f"<w:p>{dropdown}{placeholder}{ddlist}</w:p>"))
@@ -1409,6 +1465,19 @@ def test_field_writers_are_counted_before_they_write(monkeypatch):
             import_docx(Package.open(word_docx(body)), "t")
         monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 64 * 1024 * 1024)
         imported(word_docx(body))
+
+
+def test_form_fields_are_counted_as_they_are_written(monkeypatch):
+    """Important 1. Catches: a form field's HTML not counted against the limit, so each field
+    passes the check alone and any number of them write past it."""
+    from html_mcp_web.received import docx_import
+
+    one = form_field('<w:name w:val="' + "n" * 2000 + '"/><w:checkBox><w:sizeAuto/></w:checkBox>', "FORMCHECKBOX")
+    single = len(import_docx(Package.open(word_docx(f"<w:p>{one}</w:p>")), "t").html.encode())
+    monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", single + 1000)
+    import_docx(Package.open(word_docx(f"<w:p>{one}</w:p>")), "t")
+    with pytest.raises(ReceivedFileError, match="passes 0 MiB at /0/0/3-5;"):
+        import_docx(Package.open(word_docx(f"<w:p>{one}{one}</w:p>")), "t")
 
 
 def test_the_field_size_check_counts_what_the_writers_write():

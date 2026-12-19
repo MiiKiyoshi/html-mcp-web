@@ -244,6 +244,15 @@ def errors(content: str) -> str:
     (document(p3=P3.replace('data-run="/0/2/1"', 'data-run="/0/1/9"')), "run /0/1/9 is not a run of this paragraph"),
     (document(p3=P3 + '<p><span data-run="/0/2/1">New</span></p>'), "run /0/2/1 stands in a new paragraph"),
     (document(p2=P2.replace("</p>", "")), "closing tag|unclosed"),
+    (document(table=TABLE.replace('data-field="text" data-name="name" data-placeholder="Your name">Kim',
+                                  'data-locked="field">Kim')),
+     'paragraph /0/3/2/0/1 "Name: Kim": its field /0/3/2/0/1/2 "Kim" became a locked item'),
+    (document(p1=P1.replace('data-locked="bookmark"></span>', 'data-field="text"></span>')),
+     'paragraph /0/0 "First paragraph, plain tail1": its locked bookmark /0/0/2 became a field'),
+    (document(table=TABLE.replace('<input type="checkbox" data-src="/0/3/2/1/1/1" data-field="checkbox" '
+                                  'data-name="agree" checked>',
+                                  '<span data-src="/0/3/2/1/1/1" data-locked="mark"></span>')),
+     "its checkbox /0/3/2/1/1/1 became a locked item"),
 ])
 def test_what_cannot_be_written_back_is_an_error(content, message):
     """Catches: any edit the export cannot write being let through (a silent loss), and a

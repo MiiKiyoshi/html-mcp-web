@@ -447,7 +447,10 @@ class _Compare:
             was = received[src]
             holder = holders[src]
             where = label("paragraph", holder.src, holder.text)
-            if isinstance(item, Locked):
+            if isinstance(item, Locked) != isinstance(was, Locked):
+                self.error(f"{where}: its {_item_name(was)} became {'a locked item' if isinstance(item, Locked) else 'a field'}"
+                           "; an imported document keeps each locked item and field as received: undo the change")
+            elif isinstance(item, Locked):
                 if item.html != was.html:
                     self.diff.locked_edited.add(src)
                     self.diff.locked_errors.append(f"{where}: its {_item_name(was)} was edited; undo the edit: the "

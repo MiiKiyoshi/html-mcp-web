@@ -72,9 +72,15 @@ _MAX_SPAN = 9999
 #: A content control's w:sdtPr children that are its settings, not its kind; any other child is
 #: a kind of control the export cannot fill, and the control is locked.
 _CONTROL_SETTINGS = {f"{{{W}}}{name}" for name in (
-    "rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "dataBinding", "label",
-    "tabIndex")} | {f"{{{W15}}}{name}" for name in ("color", "appearance", "dataBinding", "webExtensionLinked",
-                                                     "webExtensionCreated")}
+    "rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "label", "tabIndex")} | {
+    f"{{{W15}}}{name}" for name in ("color", "appearance", "webExtensionLinked", "webExtensionCreated")}
+#: A data-bound control: Word refills it from its custom XML part when the file opens, so what
+#: the export writes into its content would be lost.
+_BINDINGS = (f"{{{W}}}dataBinding", f"{{{W15}}}dataBinding")
+#: w:lock values that keep the owner from editing a control's content.
+_CONTENT_LOCKS = ("contentLocked", "sdtContentLocked")
+#: FORMTEXT types whose result Word computes.
+_COMPUTED = ("calculated", "currentDate", "currentTime")
 #: Kinds of content control that are fill-in fields; w:richText is the kind a control with no
 #: kind element has, written out.
 _TEXT_CONTROLS = {f"{{{W}}}{name}" for name in ("text", "date", "comboBox", "dropDownList", "richText")}
@@ -316,6 +322,15 @@ def _plain_child(child) -> bool:
 
 def _plain(run) -> bool:
     return all(_plain_child(child) for child in element_children(run))
+
+
+def _prompting_or_bound(sdt) -> bool:
+    """Whether a content control is data-bound or showing its placeholder."""
+    properties = sdt.find(f"{{{W}}}sdtPr")
+    if properties is None:
+        return False
+    showing = properties.find(f"{{{W}}}showingPlcHdr")
+    return any(properties.find(tag) is not None for tag in _BINDINGS) or showing is not None and _on(showing)
 
 
 def _field_char(run, kind: str):
@@ -618,25 +633,28 @@ class _Importer:
             self.unknown_names.add(name)
         self.not_shown[name] += 1
 
-    def blocks(self, container, path: tuple[int, ...], part: str) -> list[str]:
+    def blocks(self, container, path: tuple[int, ...], part: str, locked: bool = False) -> list[str]:
+        """The container's blocks; with *locked* (inside a block control that is data-bound or
+        showing its placeholder) every paragraph is locked whole."""
         out = []
         for index, child in enumerate(element_children(container)):
             at = (*path, index)
             if child.tag == f"{{{W}}}p":
-                out.append(self.paragraph(child, at, part))
+                out.append(self.locked_paragraph(child, at, part) if locked else self.paragraph(child, at, part))
             elif child.tag == f"{{{W}}}tbl":
-                out.append(self.table(child, at, part))
+                out.append(self.table(child, at, part, locked))
             elif child.tag == f"{{{W}}}sdt":
+                inner_locked = locked or _prompting_or_bound(child)
                 for inner_index, inner in enumerate(element_children(child)):
                     if inner.tag == f"{{{W}}}sdtContent":
-                        out.extend(self.blocks(inner, (*at, inner_index), part))
+                        out.extend(self.blocks(inner, (*at, inner_index), part, inner_locked))
             elif child.tag == f"{{{W}}}customXml":
-                out.extend(self.blocks(child, at, part))
+                out.extend(self.blocks(child, at, part, locked))
             else:
                 self.skip(child)
         return out
 
-    def table(self, table, path: tuple[int, ...], part: str) -> str:
+    def table(self, table, path: tuple[int, ...], part: str, locked: bool = False) -> str:
         self.counts["table"] += 1
         rows = list(self.flatten(table, (), f"{{{W}}}tr"))
         # Each row's cells as [tc, path, grid column, span, merge], merge None, "restart" or "continue".
@@ -685,7 +703,7 @@ class _Importer:
                     attributes += f' colspan="{span}"'
                 if rowspans.get((row_index, cell_index), 1) > 1:
                     attributes += f' rowspan="{rowspans[row_index, cell_index]}"'
-                tds.append(self.wrote(f"<td{attributes}>", src) + "\n".join(self.blocks(cell, at, part)) + "</td>")
+                tds.append(self.wrote(f"<td{attributes}>", src) + "\n".join(self.blocks(cell, at, part, locked)) + "</td>")
             src = self.address(part, (*path, *row_path))
             out.append(self.wrote(f'<tr data-src="{html.escape(src, quote=True)}">', src) + "".join(tds) + "</tr>")
         src = self.address(part, path)
@@ -729,7 +747,7 @@ class _Importer:
             if child.tag == f"{{{W}}}pPr":
                 index += 1
             elif form is not None:
-                items.append(form[0])
+                items.append(self.wrote(form[0], self.address(part, (*path, index), form[1])))
                 index = form[1] + 1
             elif self.depth or self.opens_field(child):
                 index = self.field(children, index, path, part, items)
@@ -783,7 +801,11 @@ class _Importer:
         for setting in ("alias", "tag"):
             found = properties.find(f"{{{W}}}{setting}") if properties is not None else None
             name = name or (found.get(f"{{{W}}}val", "") if found is not None else "")
-        if len(kinds) == 1 and kinds[0].tag == f"{{{W14}}}checkbox":
+        lock = properties.find(f"{{{W}}}lock") if properties is not None else None
+        if lock is not None and lock.get(f"{{{W}}}val") in _CONTENT_LOCKS:
+            kinds.append(lock)  # the author locked its content: not a field
+        if (len(kinds) == 1 and kinds[0].tag == f"{{{W14}}}checkbox" and len(inner) == 1
+                and inner[0].tag == f"{{{W}}}r" and _plain(inner[0]) and len(_run_text(inner[0])) == 1):
             checked = kinds[0].find(f"{{{W14}}}checked")
             return self.checkbox(src, checked is not None and checked.get(f"{{{W14}}}val") in ("1", "true"), name)
         if (len(kinds) <= 1 and all(kind.tag in _TEXT_CONTROLS for kind in kinds)
@@ -791,7 +813,7 @@ class _Importer:
             text = "".join(_run_text(child) for child in inner if child.tag == f"{{{W}}}r")
             showing = properties.find(f"{{{W}}}showingPlcHdr") if properties is not None else None
             choices = None
-            if kinds and kinds[0].tag in (f"{{{W}}}comboBox", f"{{{W}}}dropDownList"):
+            if kinds and kinds[0].tag == f"{{{W}}}dropDownList":  # a combo box takes free text
                 choices = [item.get(f"{{{W}}}displayText", item.get(f"{{{W}}}value", ""))
                            for item in kinds[0].findall(f"{{{W}}}listItem")]
             if showing is not None and _on(showing):
@@ -822,28 +844,42 @@ class _Importer:
                 return None
         kind = next((child for child in element_children(data)
                      if child.tag in (f"{{{W}}}textInput", f"{{{W}}}checkBox", f"{{{W}}}ddList")), None)
-        if end is None or kind is None:
+        enabled = data.find(f"{{{W}}}enabled")
+        if end is None or kind is None or enabled is not None and not _on(enabled):
             return None
         found = data.find(f"{{{W}}}name")
         name = found.get(f"{{{W}}}val", "") if found is not None else ""
         src = self.address(part, (*path, start), end)
         if kind.tag == f"{{{W}}}textInput":
-            if separate is None:
+            computed = kind.find(f"{{{W}}}type")
+            if separate is None or computed is not None and computed.get(f"{{{W}}}val") in _COMPUTED:
                 return None
             text = "".join(_run_text(child) for child in children[separate + 1:end] if child.tag == f"{{{W}}}r")
             return self.text_field(src, text, name), end
+        if separate is not None:
+            return None  # a checkbox or dropdown shows no result; one holding result runs is odd
         if kind.tag == f"{{{W}}}checkBox":
             checked = kind.find(f"{{{W}}}checked")
             if checked is None:
                 checked = kind.find(f"{{{W}}}default")
-            on = checked is not None and checked.get(f"{{{W}}}val", "1").strip().lower() not in ("0", "false")
-            return self.checkbox(src, on, name), end
+            return self.checkbox(src, checked is not None and _on(checked), name), end
         entries = [entry.get(f"{{{W}}}val", "") for entry in kind.findall(f"{{{W}}}listEntry")]
         result = kind.find(f"{{{W}}}result")
         chosen = 0 if result is None else _integer(result.get(f"{{{W}}}val"))
         if chosen is None or not 0 <= chosen < len(entries):
             return None
         return self.text_field(src, _ATTRIBUTE_CONTROL.sub(" ", entries[chosen]), name, "", entries), end
+
+    def locked_paragraph(self, paragraph, path: tuple[int, ...], part: str) -> str:
+        """A paragraph locked whole as a field, showing what it holds; the fields begun or ended
+        in it still step the story's field state."""
+        self.counts["paragraph"] += 1
+        src = self.address(part, path)
+        for char in paragraph.iter(f"{{{W}}}fldChar"):
+            self.field_char(char)
+        span = self.locked(src, "field", self.shown(paragraph, part))
+        # The same attributes and inner HTML as the locked item, on <p>.
+        return self.wrote(f"<p{span[len('<span'):-len('</span>')]}</p>", src)
 
     def opens_field(self, element) -> bool:
         """Whether a complex field begun in *element* is still open at its end."""
