@@ -110,14 +110,17 @@ def _received_diff(content_path: Path):
 
 
 def _mark_received(content: DocumentContent, diff) -> None:
-    """Mark each block left as received data-received, which the layout check leaves alone,
-    and each edited locked item data-locked-edited, which it reports."""
+    """Mark data-received what is left as received, which the layout check leaves alone: each
+    block, locked item and field, and in a paragraph the agent changed each run the edit did
+    not reach, so a filled field or typed text is judged alone, never the sender's sentences
+    around it. Each edited locked item is marked data-locked-edited, which the check reports."""
     for part in [*content.blocks, content.header, content.footer]:
         if part is None:
             continue
         for node in [part, *descendants(part)]:
             src = node.attributes.get("data-src")
-            if src in diff.unchanged:
+            if (src in diff.unchanged or src in diff.kept_items
+                    or node.attributes.get("data-run") in diff.received_runs):
                 node.attributes["data-received"] = ""
             if src in diff.locked_edited and "data-locked" in node.attributes:
                 node.attributes["data-locked-edited"] = ""

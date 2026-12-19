@@ -25,7 +25,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from html_mcp_web.received.markup import (
-    Content, Field, Locked, Para, Row, Story, TableBlock, block_text, frame, label, locked_text, read_content)
+    Content, Field, Locked, Para, Piece, Row, Story, TableBlock, block_text, frame, label, locked_text, read_content)
 from html_mcp_web.received.package import ReceivedFileError, shown
 
 MOVED = ("{where}: {label} moved; an imported document keeps its blocks in their received order: delete it and "
@@ -53,11 +53,17 @@ class Change:
 
 @dataclass
 class Diff:
+    """unchanged holds the blocks, rows, cells and stories left as received, kept_items the
+    locked items and fields, and received_runs the runs left as received in a paragraph that
+    changed; the last two mark the page only, and a comparison of diffs leaves them out."""
+
     changes: list[Change]
     unchanged: set[str]
     locked_edited: set[str]
     errors: list[str]
     locked_errors: list[str] = field(default_factory=list)
+    kept_items: set[str] = field(default_factory=set, compare=False)
+    received_runs: set[str] = field(default_factory=set, compare=False)
 
 
 def compare(content_html: str, imported_html: str) -> Diff:
@@ -125,6 +131,15 @@ def _paragraphs(blocks) -> list[Para]:
                 for cell in row.cells:
                     found.extend(_paragraphs(cell.blocks))
     return found
+
+
+def _runs(para: Para) -> dict[str, list[Piece]]:
+    """The paragraph's pieces by the run they stand in."""
+    runs: dict[str, list[Piece]] = {}
+    for item in para.items:
+        if isinstance(item, Piece) and item.run is not None:
+            runs.setdefault(item.run, []).append(item)
+    return runs
 
 
 def _stories(content: Content) -> list[Story]:
@@ -365,10 +380,14 @@ class Compare:
                                "removed; the export keeps the received numbering: restore "
                                f"<span data-label>{shown(received.label, 40)}</span>")
                 return False
-            if frame(block) != frame(received):
+            changed = frame(block) != frame(received)
+            if changed:
                 self.diff.changes.append(Change("changed", "paragraph", block.src, None, block.text, key))
-                return False
-            same = block.canonical == received.canonical
+            same = not changed and block.canonical == received.canonical
+            if not same:
+                # The runs the edit left alone hold the sender's text, which the page's checks leave alone.
+                runs = _runs(received)
+                self.diff.received_runs.update(run for run, pieces in _runs(block).items() if runs.get(run) == pieces)
         elif isinstance(block, Locked):
             same = block.html == received.html
             if not same:
@@ -458,6 +477,8 @@ class Compare:
                     self.diff.locked_edited.add(src)
                     self.diff.locked_errors.append(f"{where}: its {_item_name(was)} was edited; undo the edit: the "
                                                    "export keeps it as received")
+                else:
+                    self.diff.kept_items.add(src)
             elif (item.kind, item.name, item.placeholder, item.choices) != (was.kind, was.name, was.placeholder,
                                                                              was.choices):
                 self.error(f"{where}: its {_item_name(was)} changed its name, placeholder or choices; an imported "
@@ -466,3 +487,5 @@ class Compare:
                 text = ("checked" if item.value else "unchecked") if item.kind == "checkbox" else item.value
                 what = "checkbox" if item.kind == "checkbox" else "field"
                 self.diff.changes.append(Change("changed", what, src, None, text))
+            else:
+                self.diff.kept_items.add(src)

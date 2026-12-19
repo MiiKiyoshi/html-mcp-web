@@ -37,7 +37,7 @@ This guideline is for a document set as one column on A4: a proposal, an applica
 
 10.1 **An imported document follows KITS 12.6 and 12.7.** Edit a document made from a received Word or Hangul file only as KITS 12.6 allows. Its export writes back only what changed, in the received format (12.7).
 
-10.2 **The received layout is the sender's.** The received file's layout is Word's or Hangul's, and the layout check judges only the blocks you changed or added. Do not reword received text to clear a layout finding; clear one on a changed block under 6.5.
+10.2 **The received layout is the sender's.** The received file's layout is Word's or Hangul's, and the layout check judges only the blocks you changed or added, and in a received paragraph you changed only the text you wrote there. Do not reword received text to clear a layout finding, in a changed block either; clear one on your own text under 6.5.
 
 10.3 **The received parts stay as they are.** Keep the received parts, their order, the header and the footer, and a form's own numbering, labels and blanks; 6.1 and 6.3 do not apply. Write answers into the form's fields and into the paragraphs and cells it leaves blank for them.
 

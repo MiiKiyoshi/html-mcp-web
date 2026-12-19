@@ -34,13 +34,14 @@ export function createLayoutChecks(dependencies) {
 
   // The words a line of a block shows: the characters whose boxes sit on it. KaTeX's
   // hidden MathML copy is on no line the reader sees.
-  function lineText(block, line) {
+  // The text of `block` on `line`; with `keep`, of the text nodes it keeps alone.
+  function lineText(block, line, keep = () => true) {
     const doc = block.ownerDocument;
     const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     const range = doc.createRange();
     let text = "";
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (node.parentElement.closest(".katex-mathml") !== null) continue;
+      if (node.parentElement.closest(".katex-mathml") !== null || !keep(node)) continue;
       for (let offset = 0; offset < node.length; offset += 1) {
         range.setStart(node, offset);
         range.setEnd(node, offset + 1);
@@ -288,10 +289,11 @@ export function createLayoutChecks(dependencies) {
     };
     // A block of an imported document the agent left as received (data-received) is laid out
     // as the sender set it, and nothing the agent can do there would be written back: the
-    // check judges only what the agent changed.
+    // check judges only what the agent changed. In a paragraph the agent changed, the runs it
+    // left alone are marked so too, and a field the agent filled is not, though it stands in one.
     const received = (element) => {
       const host = element?.nodeType === Node.ELEMENT_NODE ? element : element?.parentElement;
-      return host?.closest("[data-received]") != null;
+      return host?.closest("[data-received], [data-field]")?.hasAttribute("data-received") === true;
     };
     const addError = (message, element) => { if (!received(element)) errors.push(withRef(message, element)); };
     const addWarning = (message, element) => { if (!received(element)) warnings.push(withRef(message, element)); };
@@ -478,7 +480,10 @@ export function createLayoutChecks(dependencies) {
         // A tail is wasteful when it is tiny in absolute terms (a few characters)
         // or tiny relative to the block's own line width (a wide block whose
         // last line carries a fraction of what the lines above carry).
-        if (last <= Math.max(fontSize * 6, widest * 0.25)) {
+        // In a paragraph of an imported document the agent changed, a last line holding only
+        // the sender's text is the sender's.
+        if (last <= Math.max(fontSize * 6, widest * 0.25)
+            && lineText(block, lines[lines.length - 1], (node) => !received(node)) !== "") {
           const label = readableText(block).slice(0, 24);
           // The tail's own width is the room to make or fill: fitting it took a
           // fix-rebuild-inspect round before, just to learn how far off it was.
@@ -543,7 +548,7 @@ export function createLayoutChecks(dependencies) {
           const lines = [];
           const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            if (node.parentElement.closest('[lang="en"], .katex, code') !== null) continue;
+            if (node.parentElement.closest('[lang="en"], .katex, code') !== null || received(node)) continue;
             for (let offset = 0; offset < node.length; offset += 1) {
               if (!/[\uac00-\ud7a3]/.test(node.data[offset])) continue;
               const range = doc.createRange();
@@ -577,7 +582,7 @@ export function createLayoutChecks(dependencies) {
           let widest = null;
           const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            if (node.parentElement.closest(".katex, code, pre") !== null) continue;
+            if (node.parentElement.closest(".katex, code, pre") !== null || received(node)) continue;
             for (let offset = node.data.indexOf(" "); offset !== -1; offset = node.data.indexOf(" ", offset + 1)) {
               const range = doc.createRange();
               range.setStart(node, offset);

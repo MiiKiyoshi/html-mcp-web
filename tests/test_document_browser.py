@@ -1,3 +1,4 @@
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -347,6 +348,28 @@ def test_the_layout_check_judges_only_what_the_agent_changed(tmp_path: Path) -> 
 
 
 @needs_browser
+def test_in_a_changed_paragraph_the_line_checks_judge_only_the_agents_text(tmp_path: Path) -> None:
+    """In a received paragraph the agent changed, a word space opened in a run left as received
+    and a last line holding only received text are the sender's, and pass; the same word
+    space in text the agent typed, or a short last line the agent typed, is reported.
+    Mutations caught: the word space or last line judged on the whole changed paragraph."""
+    words = "Every column of the paper carries text that runs on to the next column, "
+    justify = 'style="text-align: justify"'
+    spaced = 'style="word-spacing: 14px"'
+    check = checked_document(tmp_path, one_column(
+        f'<p data-src="/0/0">Typed. <span data-run="/0/0/0" data-received>{words * 2}<br>ok.</span></p>'
+        f'<p data-src="/0/1"><span data-run="/0/1/0" data-received>{words * 2}</span><br>fine.</p>'
+        f'<p data-src="/0/2" {justify}><span data-run="/0/2/0" data-received {spaced}>{words * 3}</span>Typed.</p>'
+        f'<p data-src="/0/3" {justify}><span {spaced}>{words * 3}</span></p>'))
+
+    errors = check["errors"]
+    tails = [error for error in errors if "wastes its last line" in error]
+    assert len(tails) == 1 and '"fine."' in tails[0], errors
+    spaces = [error for error in errors if "opens a word space" in error]
+    assert len(spaces) == 1 and spaces[0].endswith("[p1:0.3]"), errors
+
+
+@needs_browser
 def test_an_edit_inside_a_locked_box_fails_the_layout_check(tmp_path: Path) -> None:
     """An edited locked item is an error naming its page, kind and text, once however many
     pages its block runs over, even inside a paragraph otherwise left as received; a locked
@@ -387,16 +410,22 @@ def letter_docx(first: str = "") -> bytes:
                      styles=WORD_DEFAULTS)
 
 
-def build_and_check(tmp_path: Path, data: bytes, name: str, edit=lambda content: content):
+def build_and_check(tmp_path: Path, data: bytes, name: str, edit=lambda content: content,
+                    guideline: str | None = None):
     """Import *data* as *name* through import_file, pass its content through *edit*, build it and
-    serve it through the import's own config. Returns the artifact's state once its layout
-    check is done, the server and the alias; the caller stops the server."""
+    serve it through the import's own config, under *guideline* when given. Returns the
+    artifact's state once its layout check is done, the server and the alias; the caller stops
+    the server."""
     from html_mcp_web.document.build import build
     from html_mcp_web.received.importer import import_file
 
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
     result = import_file(tmp_path, config_path, data, name, port=port)
+    if guideline is not None:
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["guideline"] = guideline
+        config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     folder = tmp_path / result["folder"]
     content = folder / "content.html"
     content.write_text(edit(content.read_text(encoding="utf-8")), encoding="utf-8")
@@ -565,6 +594,37 @@ def test_the_semicolon_and_stretched_text_findings_count_only_the_agents_text(tm
     assert len(semicolons) == 1 and 'uses 1 semicolon, first in "Added; second."' in semicolons[0], errors
     transformed = [error for error in errors if "stretched by a CSS transform" in error]
     assert len(transformed) == 1 and "text in 1 place" in transformed[0], errors
+
+
+@needs_browser
+@pytest.mark.parametrize("typed", ["", "Bring two copies; sign both. "])
+def test_a_filled_field_leaves_the_senders_sentences_out_of_the_writing_checks(tmp_path: Path, typed: str) -> None:
+    """In a received paragraph the agent changed, the writing checks judge only what the edit
+    wrote: filling a field beside the sender's two semicolons reports nothing, while a
+    semicolon sentence the agent typed there is still reported, counted alone. Mutation
+    caught: a changed received paragraph judged whole (the build marking only unchanged
+    blocks), or a filled field judged as received."""
+    from tests.received import word_docx
+
+    data = word_docx('<w:p><w:r><w:t xml:space="preserve">Applicants must sign below; the office keeps one copy; '
+                     'name: </w:t></w:r><w:sdt><w:sdtPr><w:tag w:val="name"/></w:sdtPr><w:sdtContent><w:r><w:t>'
+                     '</w:t></w:r></w:sdtContent></w:sdt></w:p>')
+
+    def fill(content: str) -> str:
+        filled = re.sub(r'(data-field="text" data-name="name">)(</span>)', r"\1Kim Minji\2", content)
+        assert filled != content, content
+        return filled.replace("</p>", f"{typed}</p>", 1) if typed else filled
+
+    artifact, shared, _, _ = build_and_check(tmp_path, data, "form.docx", fill, guideline="neutral-document")
+    try:
+        assert artifact.get("build_error") is None, artifact["build_error"]
+        semicolons = [error for error in artifact["layout_check"]["errors"] if "semicolon" in error]
+        if typed:
+            assert len(semicolons) == 1 and 'uses 1 semicolon, first in "Bring two copies; sign both."' in semicolons[0], semicolons
+        else:
+            assert semicolons == [], semicolons
+    finally:
+        shared.stop()
 
 
 @needs_browser
