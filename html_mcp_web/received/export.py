@@ -4,7 +4,8 @@ The content is compared with the HTML the import wrote; any error refuses the ex
 With no change the received bytes are written as they are. Otherwise the format's patcher
 returns the parts the edits reach, the package is written again with every other entry's
 bytes and ZipInfo kept, read back, and checked by python-hwpx's mutation report to have kept
-every untouched part's payload. Only then is the file written, atomically.
+every untouched part's payload; a Hangul file must also pass python-hwpx's open check, as Export
+HWPX's must. Only then is the file written, atomically.
 """
 from __future__ import annotations
 
@@ -73,12 +74,12 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
         raise ReceivedFileError("\n".join(errors))
     replacements: dict[str, bytes] = {}
     if diff.changes:
-        if record.format != "docx":
-            raise ReceivedFileError("an edited Hangul file cannot be exported yet; undo the edits to export it as "
-                                    "received")
-        from html_mcp_web.received.docx_patch import Patch
+        if record.format == "docx":
+            from html_mcp_web.received.docx_patch import Patch
+        else:
+            from html_mcp_web.received.hwpx_patch import Patch
 
-        # patch_docx in two steps, so the content models go before the parts are written.
+        # patch_docx or patch_hwpx in two steps, so the content models go before the parts are written.
         patch = Patch(Package.open(received)).plan(edited, imported, diff)
         del edited, imported
         record.content = ""
@@ -90,6 +91,14 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
         for name in sorted(replacements):
             written.xml(name)
         del written
+        if record.format == "hwpx":
+            # As Export HWPX checks the file it writes; looked up at call time, so a test can stand in for it.
+            import hwpx
+
+            check = hwpx.validate_editor_open_safety(data)
+            if check.blocking_package_errors or not check.reopen_ok:
+                raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
+                                        f"{check.blocking_package_errors or check.reopen_error}")
     report = project_byte_splice(data=data, changed_part_names=sorted(replacements), byte_identical=not replacements,
                                  open_safety=None, source=received)
     if report.preservation.untouched_part_payloads.changed != 0:

@@ -128,20 +128,20 @@ def _t_parts(t) -> list:
     return [part for part in out if part != ""]
 
 
-def _plain_t(element) -> bool:
+def plain_t(element) -> bool:
     return element.tag == T and all(child.tag in _TEXT_MARKS for child in element_children(element))
 
 
-def _pure_t(element) -> bool:
+def pure_t(element) -> bool:
     """An hp:t a 누름틀's value can be written back as: text and no-break spaces only."""
     return element.tag == T and all(child.tag == f"{{{HP}}}nbSpace" for child in element_children(element))
 
 
-def _t_text(element) -> str:
+def t_text(element) -> str:
     return "".join(part for part in _t_parts(element) if isinstance(part, str))
 
 
-def _only(element, name: str):
+def ctrl_only(element, name: str):
     """The one child of an hp:ctrl when it is hp:<name>, else None."""
     if element.tag != CTRL:
         return None
@@ -149,10 +149,27 @@ def _only(element, name: str):
     return inner[0] if len(inner) == 1 and inner[0].tag == f"{{{HP}}}{name}" else None
 
 
-def _story_ctrl(element) -> bool:
+def story_ctrl(element) -> bool:
     """An hp:ctrl holding only headers and footers: shown as the page's own, or counted."""
     inner = element_children(element) if element.tag == CTRL else []
     return bool(inner) and all(child.tag in (f"{{{HP}}}header", f"{{{HP}}}footer") for child in inner)
+
+
+def char_marks(shape) -> Marks:
+    """How text in the character shape *shape* (an hh:charPr) looks; the export reads a shape it
+    writes with the same function."""
+    underline = shape.find(f"{{{HH}}}underline")
+    color = shape.get("textColor", "")
+    height = _integer(shape.get("height"))
+    script = ("super" if shape.find(f"{{{HH}}}supscript") is not None
+              else "sub" if shape.find(f"{{{HH}}}subscript") is not None else None)
+    return Marks(
+        bold=shape.find(f"{{{HH}}}bold") is not None,
+        italic=shape.find(f"{{{HH}}}italic") is not None,
+        underline=underline is not None and underline.get("type", "NONE").upper() != "NONE",
+        color=color[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", color) else "000000",
+        size=10.0 if height is None else max(100, min(409_600, height)) / 100,
+        script=script)
 
 
 def _span(value: str | None) -> int:
@@ -308,7 +325,7 @@ class _Importer(HtmlBudget):
                 if run.tag != RUN:
                     continue
                 for c_index, ctrl in enumerate(element_children(run)):
-                    if not _story_ctrl(ctrl):
+                    if not story_ctrl(ctrl):
                         continue
                     for s_index, element in enumerate(element_children(ctrl)):
                         if element.tag == f"{{{HP}}}{name}":
@@ -354,20 +371,7 @@ class _Importer(HtmlBudget):
             return self.marks_cache[ref]
         place = _place(ref)
         shape = self.char_shapes[place] if place is not None and place < len(self.char_shapes) else None
-        marks = Marks()
-        if shape is not None:
-            underline = shape.find(f"{{{HH}}}underline")
-            color = shape.get("textColor", "")
-            height = _integer(shape.get("height"))
-            script = ("super" if shape.find(f"{{{HH}}}supscript") is not None
-                      else "sub" if shape.find(f"{{{HH}}}subscript") is not None else None)
-            marks = Marks(
-                bold=shape.find(f"{{{HH}}}bold") is not None,
-                italic=shape.find(f"{{{HH}}}italic") is not None,
-                underline=underline is not None and underline.get("type", "NONE").upper() != "NONE",
-                color=color[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", color) else "000000",
-                size=10.0 if height is None else max(100, min(409_600, height)) / 100,
-                script=script)
+        marks = Marks() if shape is None else char_marks(shape)
         self.marks_cache[ref] = marks
         return marks
 
@@ -585,14 +589,14 @@ class _Importer(HtmlBudget):
         impure = [0]
         ends: dict[str | None, list[int]] = {}
         for at, element in enumerate(slots):
-            impure.append(impure[-1] + (0 if _pure_t(element) else 1))
-            end = _only(element, "fieldEnd")
+            impure.append(impure[-1] + (0 if pure_t(element) else 1))
+            end = ctrl_only(element, "fieldEnd")
             if end is not None:
                 ends.setdefault(end.get("beginIDRef"), []).append(at)
         fields: dict[int, int] = {}
         consumed: set[int] = set()
         for at, element in enumerate(slots):
-            begin = _only(element, "fieldBegin")
+            begin = ctrl_only(element, "fieldBegin")
             if begin is None or begin.get("type") != "CLICK_HERE" or at in consumed:
                 continue
             found = ends.get(begin.get("id"), [])
@@ -600,7 +604,7 @@ class _Importer(HtmlBudget):
             if k < len(found) and impure[found[k]] - impure[at + 1] == 0:
                 fields[at] = found[k]
                 consumed.update(range(at + 1, found[k] + 1))
-        plain = {index: all(_plain_t(slots[at]) and at not in consumed for at in run_slots[index])
+        plain = {index: all(plain_t(slots[at]) and at not in consumed for at in run_slots[index])
                  for index in run_slots}
 
         items: list[str] = []
@@ -618,7 +622,7 @@ class _Importer(HtmlBudget):
                     while (last + 1 < len(children) and children[last + 1].tag == RUN and plain[last + 1]
                            and children[last + 1].get("charPrIDRef") == child.get("charPrIDRef")):
                         last += 1
-                    text = "".join(_t_text(t) for run in children[index:last + 1] for t in element_children(run))
+                    text = "".join(t_text(t) for run in children[index:last + 1] for t in element_children(run))
                     src = self.address(part, (*path, index), last if last > index else None)
                     self.fits([text], src)
                     items.append(self.wrote(run_html(src, self.marks(child.get("charPrIDRef")), text_html(text),
@@ -676,8 +680,8 @@ class _Importer(HtmlBudget):
                     parts = [_MARK_SHOWS[name]] if name in _MARK_SHOWS else self.shown(mark)
                     add(self.locked(mark_src, "mark", parts), mark_src)
             elif at in fields:
-                begin = _only(element, "fieldBegin")
-                value = "".join(_t_text(slots[between]) for between in range(at + 1, fields[at]))
+                begin = ctrl_only(element, "fieldBegin")
+                value = "".join(t_text(slots[between]) for between in range(at + 1, fields[at]))
                 if begin.get("editable") == "0":
                     # Not fillable in a protected form, as Word's content-locked control.
                     add(self.locked(here_src, "field", [value]), here_src)
@@ -694,7 +698,7 @@ class _Importer(HtmlBudget):
                 inner.append(self.wrote(locked_parts_html(here_src, "table", []), here_src))
                 tables.append((element, here))
             elif element.tag == CTRL:
-                if _story_ctrl(element):
+                if story_ctrl(element):
                     continue
                 add(self.locked(here_src, self.ctrl_kind(element, part), self.ctrl_parts(element)), here_src)
             elif element.tag == f"{{{HP}}}checkBtn":
