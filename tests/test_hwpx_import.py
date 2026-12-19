@@ -541,6 +541,26 @@ def test_runs_take_their_look_from_the_place_their_id_names():
         'vertical-align: super">x</span><span data-run="/0/5">?</span></p>')
 
 
+def struck_char_pr(id: int, strike: str = "SOLID", shade: str = "#FFFF00") -> str:
+    """A charPr as Hangul writes a struck and shaded one."""
+    return (_char_pr(id, "#000000", False).replace('shadeColor="none"', f'shadeColor="{shade}"')
+            .replace('<hh:strikeout shape="NONE"', f'<hh:strikeout shape="{strike}"'))
+
+
+def test_struck_and_shaded_runs_show_as_hangul_draws_them():
+    """Task 14b. Catches: hh:strikeout read as plain text, or its NONE shape read as struck; the
+    shadeColor not drawn as the run's ground, or its "none" drawn as one."""
+    header = header_with(_char_pr(0, "#000000", False) + struck_char_pr(1) + struck_char_pr(2, "DOT", "none")
+                         + struck_char_pr(3, "NONE", "#D9E2F3"), 4)
+    _, result = imported(hangul_hwpx(p(r(t("보통"), "0"), r(t("취소"), "1"), r(t("점선"), "2"), r(t("음영"), "3")),
+                                     header=header))
+    assert result.html == (
+        '<p data-src="/0"><span data-run="/0/0">보통</span>'
+        '<span data-run="/0/1" style="text-decoration: line-through; background-color: #FFFF00">취소</span>'
+        '<span data-run="/0/2" style="text-decoration: line-through">점선</span>'
+        '<span data-run="/0/3" style="background-color: #D9E2F3">음영</span></p>')
+
+
 def test_text_controls_and_escapes():
     """Catches: hp:t read without its children's tails, a line break, tab or no-break space lost
     or made a locked item, text not escaped, a fixed-width space dropped or shown as text the

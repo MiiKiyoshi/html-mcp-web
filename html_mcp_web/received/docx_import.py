@@ -4,9 +4,10 @@ Each paragraph, table, row and cell is written with its address in the received 
 or group of equal-looking runs (Word splits a sentence by editing session) as a span showing
 its look, a content control or legacy form field the export can fill as a fill-in field or a
 checkbox, and everything the export cannot write from the HTML (bookmarks, comments, other
-fields, notes, tracked changes, drawings, equations) as a locked item in its place. The walk follows
-element children and threads each one's path, so an address is where the element is, and a
-paragraph inside a text box or a cell continuing a vertical merge is never shown as a block.
+fields, notes, tracked changes, drawings, equations, and a run Word hides, which shows nothing)
+as a locked item in its place. The walk follows element children and threads each one's path,
+so an address is where the element is, and a paragraph inside a text box or a cell continuing a
+vertical merge is never shown as a block.
 
 Nothing outside the zip is read: a picture's bytes come from the package, its file name is its
 hash and its format is sniffed from the bytes; a linked picture is only named. Every cost is
@@ -134,7 +135,7 @@ class Styles:
         self.default_paragraph: str | None = None
         self.run_defaults = None
         self.paragraph_defaults = None
-        self.marks: dict[tuple[str | None, bytes], Marks] = {}
+        self.values: dict[tuple[str | None, bytes], dict] = {}
         self.run_bases: dict[tuple[str | None, str | None], dict] = {}
         self.paragraph_bases: dict[str | None, tuple] = {}
         # The default face's single line as a ratio of its size; look() reads the face.
@@ -171,25 +172,33 @@ class Styles:
         style = paragraph.find(f"{{{W}}}pPr/{{{W}}}pStyle")
         return style.get(f"{{{W}}}val") if style is not None else self.default_paragraph
 
-    def run_marks(self, paragraph_style: str | None, run, key: bytes) -> Marks:
-        if (paragraph_style, key) in self.marks:
-            return self.marks[paragraph_style, key]
+    def run_values(self, paragraph_style: str | None, run, key: bytes) -> dict:
+        """What a run (or a paragraph's mark, given its w:pPr) of *paragraph_style* shows: its
+        style chains, then its own w:rPr, whose canonical bytes are *key*."""
+        if (paragraph_style, key) in self.values:
+            return self.values[paragraph_style, key]
         own = run.find(f"{{{W}}}rPr")
         run_style = own.find(f"{{{W}}}rStyle") if own is not None else None
         character = run_style.get(f"{{{W}}}val") if run_style is not None else None
         values = dict(self.run_base(paragraph_style, character))
         if own is not None:
             _apply_run(own, values)
-        marks = Marks(**values)
-        self.marks[paragraph_style, key] = marks
-        return marks
+        self.values[paragraph_style, key] = values
+        return values
+
+    def run_marks(self, paragraph_style: str | None, run, key: bytes) -> Marks:
+        return marks_of(self.run_values(paragraph_style, run, key))
+
+    def hidden(self, paragraph_style: str | None, run, key: bytes) -> bool:
+        """Whether Word hides the run (w:vanish or w:specVanish)."""
+        values = self.run_values(paragraph_style, run, key)
+        return values["vanish"] or values["specVanish"]
 
     def run_base(self, paragraph_style: str | None, character: str | None) -> dict:
         """The marks a run of *character* style in a paragraph of *paragraph_style* has before its
         own properties."""
         if (paragraph_style, character) not in self.run_bases:
-            values = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0,
-                      "script": None}
+            values = dict(_RUN_VALUES)
             layers = [self.run_defaults]
             layers += [style.find(f"{{{W}}}rPr") for style in self.chain("paragraph", paragraph_style)]
             if character is not None:
@@ -313,6 +322,31 @@ def _on_default(style) -> bool:
     return style.get(f"{{{W}}}default", "0").strip().lower() in ("1", "true", "on")
 
 
+#: What a run shows before any layer: Marks' fields, and the toggles and grounds marks_of reads.
+_RUN_VALUES = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0, "script": None,
+               "strike": False, "dstrike": False, "highlight": None, "shading": None, "vanish": False,
+               "specVanish": False}
+#: Word's highlight colours (ST_HighlightColor) as RRGGBB.
+HIGHLIGHTS = {"black": "000000", "blue": "0000FF", "cyan": "00FFFF", "green": "00FF00", "magenta": "FF00FF",
+              "red": "FF0000", "yellow": "FFFF00", "white": "FFFFFF", "darkBlue": "000080", "darkCyan": "008080",
+              "darkGreen": "008000", "darkMagenta": "800080", "darkRed": "800000", "darkYellow": "808000",
+              "darkGray": "808080", "lightGray": "C0C0C0"}
+
+
+def marks_of(values: dict) -> Marks:
+    """The marks a run of resolved *values* shows: struck by either strike, its ground the
+    highlight, else the shading."""
+    return Marks(bold=values["bold"], italic=values["italic"], underline=values["underline"], color=values["color"],
+                 size=values["size"], script=values["script"], strike=values["strike"] or values["dstrike"],
+                 highlight=values["highlight"] or values["shading"])
+
+
+def _hex(value: str | None) -> str | None:
+    if value is not None and len(value) == 6 and all(c in "0123456789abcdefABCDEF" for c in value):
+        return value.upper()
+    return None
+
+
 def _apply_run(rpr, values: dict) -> None:
     for child in element_children(rpr):
         name = _local(child) if child.tag.startswith(f"{{{W}}}") else ""
@@ -321,6 +355,15 @@ def _apply_run(rpr, values: dict) -> None:
             values["bold"] = _on(child)
         elif name == "i":
             values["italic"] = _on(child)
+        elif name in ("strike", "dstrike", "vanish", "specVanish"):
+            values[name] = _on(child)
+        elif name == "highlight":
+            values["highlight"] = HIGHLIGHTS.get((value or "").strip())
+        elif name == "shd":
+            # A clear pattern shows its fill and a solid one its pattern colour; nil is none.
+            pattern = (value or "").strip()
+            fill = child.get(f"{{{W}}}color" if pattern == "solid" else f"{{{W}}}fill")
+            values["shading"] = None if pattern == "nil" else _hex(fill)
         elif name == "u":
             values["underline"] = (value or "single").strip().lower() != "none"
         elif name == "color" and value is not None:
@@ -715,8 +758,17 @@ class _Importer(HtmlBudget):
                 index = form[1] + 1
             elif self.depth or self.opens_field(child):
                 index = self.field(children, index, path, part, items)
+            elif child.tag == f"{{{W}}}r" and self.styles.hidden(style_id, child, keys[index] if plain[index]
+                                                                 else rpr_key(child)):
+                # Word hides it: kept as received, showing nothing; its notes still number.
+                for reference in child.iter(f"{{{W}}}footnoteReference", f"{{{W}}}endnoteReference"):
+                    self.note(reference)
+                src = self.address(part, (*path, index))
+                items.append(self.wrote(self.locked(src, "hidden text", []), src))
+                index += 1
             elif plain[index]:
                 last = index
+                # The same w:rPr in one paragraph: none of these runs is hidden.
                 while last + 1 < len(children) and plain[last + 1] and keys[last + 1] == keys[index]:
                     last += 1
                 text = "".join(_run_text(run) for run in children[index:last + 1])

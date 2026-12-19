@@ -36,7 +36,7 @@ from html_mcp_web.received.splice import element_spans  # noqa: E402
 from tests.received import HEADER, SECT_PR, _char_pr, entries, hangul_hwpx  # noqa: E402
 from tests.test_docx_patch import ADDRESS, kept_entries, shape  # noqa: E402
 from tests.test_hwpx_import import (  # noqa: E402
-    COLPR, LINESEG, cell, click_here, field_end, r, story, t, tbl)
+    COLPR, LINESEG, cell, click_here, field_end, r, story, struck_char_pr, t, tbl)
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -740,7 +740,8 @@ def seeded_edit(html: str, rng: random.Random, kind: str) -> tuple[str, tuple[st
             new = words()
         else:
             cut = rng.randint(1, len(text) - 1)
-            tag = rng.choice(["b", "i", "u", "sup", 'span style="color: #3366FF"', 'span style="font-size: 15pt"'])
+            tag = rng.choice(["b", "i", "u", "sup", 'span style="color: #3366FF"', 'span style="font-size: 15pt"',
+                              'span style="text-decoration: line-through"', 'span style="background-color: #FFFF00"'])
             new = f"{text[:cut]}<{tag}>{text[cut:]}</{tag.split()[0]}>"
             if "&" in text:  # an entity cut in two is no longer one
                 new = f"<{tag}>{text}</{tag.split()[0]}>"
@@ -1055,6 +1056,60 @@ def test_recoloured_underlined_text_takes_its_line_in_the_new_colour(tmp_path):
     assert new.get("textColor") == "#3366FF"
     assert new.find(f"{{{HH}}}underline").attrib == {"type": "BOTTOM", "shape": "SOLID", "color": "#3366FF"}
     round_trips(folder, out)
+
+
+def test_typed_text_takes_no_strike_shade_or_effect_from_its_neighbour(tmp_path):
+    """Task 14b. Catches: text typed beside a struck, shaded, embossed and outlined run copying
+    its hh:strikeout, shadeColor, hh:emboss, hh:outline, hh:shadow or symMark, so Hangul strikes,
+    shades or embosses what the page shows plain; the stripped copy appended again when the
+    header already holds that shape (charPr 0 here)."""
+    fancy = (struck_char_pr(2).replace('symMark="NONE"', 'symMark="DOT_ABOVE"')
+             .replace('<hh:outline type="NONE"/>', '<hh:outline type="SOLID"/>')
+             .replace('<hh:shadow type="NONE"', '<hh:shadow type="DROP"')
+             .replace("</hh:charPr>", "<hh:emboss/></hh:charPr>"))
+    header = HEADER.replace(_char_pr(2, "#FF0000", False), fancy)
+    data = hangul_hwpx(first(r(t("struck"), char="2"), id=1), header=header)
+    folder = received_folder(tmp_path, data)
+    assert ('<span data-run="/0/1" style="text-decoration: line-through; background-color: #FFFF00">struck</span>'
+            in content_of(folder))
+    edited(folder, (">struck</span>", ">struck</span> typed"))
+    out, result = exported(folder)
+    assert result["parts"] == [MAIN]
+    assert b'<hp:run charPrIDRef="2"><hp:t>struck</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t> typed</hp:t>' \
+        in part(out)
+    round_trips(folder, out)
+
+
+def test_restyling_adds_and_removes_strike_and_shade(tmp_path):
+    """Task 14b. Catches: line-through or background-color dropped on export; a strike line
+    drawn in another colour than the text, or left in the old colour when struck text is
+    recoloured, while the page draws it in the text's; a strike or shade taken off left on; the
+    text's own shape losing its effects (outline) when only a mark changes."""
+    struck = struck_char_pr(2).replace('<hh:outline type="NONE"/>', '<hh:outline type="SOLID"/>')
+    header = HEADER.replace(_char_pr(2, "#FF0000", False), struck)
+    data = hangul_hwpx(first(r(t("plain"), char="0"), r(t(" struck"), char="2"), r(t(" again"), char="0"),
+                             r(t(" recoloured"), char="2"), id=1), header=header)
+    folder = received_folder(tmp_path, data)
+    struck = ' style="text-decoration: line-through; background-color: #FFFF00">'
+    edited(folder, ('<span data-run="/0/1">plain', '<span data-run="/0/1" style="text-decoration: line-through; '
+                                                  'color: #3366FF; background-color: #FFFF00">plain'),
+           (struck + " struck", "> struck"),
+           (struck + " recoloured", ' style="text-decoration: line-through; color: #3366FF; '
+                                    'background-color: #FFFF00"> recoloured'))
+    out, _ = exported(folder)
+    shapes = charprs(out)
+    assert [shape.get("id") for shape in shapes] == ["0", "1", "2", "3", "4", "5"]
+    added, cleared, recoloured = shapes[3], shapes[4], shapes[5]
+    assert recoloured.find(f"{{{HH}}}strikeout").attrib == {"shape": "SOLID", "color": "#3366FF"}
+    assert recoloured.find(f"{{{HH}}}outline").get("type") == "SOLID"
+    assert added.find(f"{{{HH}}}strikeout").attrib == {"shape": "SOLID", "color": "#3366FF"}
+    assert (added.get("shadeColor"), added.get("textColor")) == ("#FFFF00", "#3366FF")
+    assert cleared.find(f"{{{HH}}}strikeout").get("shape") == "NONE" and cleared.get("shadeColor") == "none"
+    assert cleared.find(f"{{{HH}}}outline").get("type") == "SOLID"
+    assert b'<hp:run charPrIDRef="3"><hp:t>plain</hp:t></hp:run><hp:run charPrIDRef="4"><hp:t> struck</hp:t>' \
+        in part(out)
+    round_trips(folder, out)
+    opens_in_hangul(out)
 
 
 ZONES = '<hp:cellzoneList><hp:cellzone startRowAddr="1" startColAddr="0" endRowAddr="2" endColAddr="1" ' \

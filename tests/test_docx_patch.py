@@ -289,6 +289,133 @@ def test_restyled_text_sets_only_what_differs(tmp_path):
     round_trips(folder, out)
 
 
+#: A run in a face, caps, struck and highlighted at 14pt; a paragraph whose second run is hidden;
+#: a paragraph whose style hides it, its mark and its run.
+STRUCK_RUN = ('<w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:caps/><w:strike/><w:shadow/>'
+              '<w:sz w:val="28"/><w:highlight w:val="yellow"/><w:lang w:val="en-GB"/></w:rPr><w:t>old</w:t></w:r>')
+HIDDEN_RUN = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r>'
+HIDING_STYLES = ('<w:style w:type="paragraph" w:styleId="Hiding"><w:name w:val="Hiding"/><w:rPr><w:vanish/></w:rPr>'
+                 '</w:style>')
+STRUCK = (f'<w:p>{STRUCK_RUN}</w:p><w:p><w:pPr><w:rPr><w:caps/><w:vanish/></w:rPr></w:pPr>'
+          f'<w:r><w:t>Hello</w:t></w:r>{HIDDEN_RUN}</w:p>'
+          '<w:p><w:pPr><w:pStyle w:val="Hiding"/><w:rPr><w:vanish/></w:rPr></w:pPr>'
+          '<w:r><w:t>gone</w:t></w:r></w:p>')
+
+
+def run_texts(paragraph) -> list[str]:
+    return ["".join(run.itertext()) for run in paragraph.findall(f"{{{W}}}r")]
+
+
+def test_a_struck_run_imports_struck_and_round_trips(tmp_path):
+    """Task 14b. Catches: a struck or highlighted run imported as plain text, so the page and
+    Word disagree; text edited inside it written without its own w:strike and w:highlight."""
+    data = word_docx(STRUCK, styles=HIDING_STYLES)
+    folder = received_folder(tmp_path, data)
+    assert ('<span data-run="/0/0/0" style="text-decoration: line-through; font-size: 14pt; '
+            'background-color: #FFFF00">old</span>') in content_of(folder)
+    edited(folder, (">old<", ">older<"))
+    out, _ = exported(folder)
+    run = etree.fromstring(part(out))[0][0].find(f"{{{W}}}r")
+    assert rpr_names(run) == [
+        "rFonts", "caps", "strike", "shadow", "sz", "highlight", "lang"]
+    round_trips(folder, out)
+
+
+def test_typed_text_takes_only_the_undrawn_format_that_changes_nothing_shown(tmp_path):
+    """Task 14b. Catches: text typed beside a struck, caps, shadowed or highlighted run copying
+    its w:strike, w:caps, w:shadow or w:highlight, so Word strikes, capitalises or highlights
+    what the page shows plain; text typed beside a hidden run copying w:vanish from it, so Word
+    hides it; the face and language not carried (the new text would change face in Word); the
+    hidden run rewritten or dropped when its paragraph is."""
+    data = word_docx(STRUCK, styles=HIDING_STYLES)
+    folder = received_folder(tmp_path, data)
+    edited(folder, (">old</span>", ">old</span> typed"),
+           ('<span data-src="/0/1/2" data-locked="hidden text"></span>',
+            '<span data-src="/0/1/2" data-locked="hidden text"></span> after'))
+    out, _ = exported(folder)
+    body = etree.fromstring(part(out))[0]
+    first, second = body[0], body[1]
+    assert run_texts(first) == ["old", " typed"]
+    typed = first.findall(f"{{{W}}}r")[1]
+    assert rpr_names(typed) == ["rFonts", "sz", "lang"]
+    assert typed.find(f"{{{W}}}rPr/{{{W}}}sz").get(f"{{{W}}}val") == "20"
+    assert run_texts(second) == ["Hello", "secret", " after"]
+    assert rpr_names(second.findall(f"{{{W}}}r")[2]) == []
+    assert HIDDEN_RUN.encode() in part(out)
+    received_part = part(data)  # every byte outside the two edited paragraphs is as received
+    around(received_part, part(out), span(received_part, (0, 0)).start, span(received_part, (0, 1)).end)
+    round_trips(folder, out)
+
+
+def test_new_paragraphs_take_no_strike_caps_highlight_or_hiding(tmp_path):
+    """Task 14b. Catches: a paragraph added after a struck one cloning its run's w:strike, w:caps,
+    w:shadow or w:highlight; one added after a paragraph whose mark is hidden cloning the mark's
+    w:vanish or w:caps, so Word joins it to the next paragraph; one added after a hidden
+    paragraph taking the hiding from its style for its text and its mark (an explicit w:vanish
+    off is written)."""
+    data = word_docx(STRUCK, styles=HIDING_STYLES)
+    folder = received_folder(tmp_path, data)
+    edited(folder, (">old</span></p>", ">old</span></p><p>Added</p>"),
+           ('data-locked="hidden text"></span></p>\n<p data-src="/0/2">',
+            'data-locked="hidden text"></span></p><p>Joined</p>\n<p data-src="/0/2">'),
+           ('<span data-src="/0/2/1" data-locked="hidden text"></span></p>',
+            '<span data-src="/0/2/1" data-locked="hidden text"></span></p><p>Added after</p>'))
+    out, _ = exported(folder)
+    body = etree.fromstring(part(out))[0]
+    added, joined, after = body[1], body[3], body[5]
+    assert run_texts(added) == ["Added"] and run_texts(after) == ["Added after"]
+    assert run_texts(joined) == ["Joined"] and joined.find(f"{{{W}}}pPr") is not None
+    assert joined.find(f"{{{W}}}pPr/{{{W}}}rPr") is None and rpr_names(joined.find(f"{{{W}}}r")) == []
+    assert rpr_names(added.find(f"{{{W}}}r")) == ["rFonts", "sz", "lang"]
+    assert rpr_names(after.find(f"{{{W}}}r")) == ["vanish"]
+    assert after.find(f"{{{W}}}r/{{{W}}}rPr/{{{W}}}vanish").get(f"{{{W}}}val") == "0"
+    mark = after.find(f"{{{W}}}pPr/{{{W}}}rPr")
+    assert [etree.QName(child).localname for child in mark] == ["vanish"]
+    assert mark[0].get(f"{{{W}}}val") == "0"
+    round_trips(folder, out)
+
+
+STRIKES = ('<w:p><w:r><w:t>plain</w:t></w:r>'
+           '<w:r><w:rPr><w:strike/><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve"> marked</w:t></w:r>'
+           '<w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3" w:themeFill="accent1"/></w:rPr>'
+           '<w:t xml:space="preserve"> shaded</w:t></w:r>'
+           '<w:r><w:rPr><w:lang w:val="en-US"/></w:rPr><w:t xml:space="preserve"> tinted</w:t></w:r>'
+           '<w:r><w:rPr><w:dstrike/></w:rPr><w:t xml:space="preserve"> double</w:t></w:r>'
+           '<w:r><w:rPr><w:highlight w:val="red"/></w:rPr><w:t xml:space="preserve"> cyan</w:t></w:r></w:p>')
+
+
+def test_restyling_adds_and_removes_strike_and_highlight(tmp_path):
+    """Task 14b. Catches: line-through or background-color dropped on export; a highlight in a
+    colour w:highlight has not written as w:highlight instead of w:shd; a w:shd keeping its theme
+    fill, which wins over the new fill; a highlight taken off as a w:shd under the surviving
+    w:highlight; w:dstrike left on when the strike is taken off; a property put out of
+    RPR_ORDER."""
+    data = word_docx(STRIKES)
+    folder = received_folder(tmp_path, data)
+    edited(folder, ('<span data-run="/0/0/0">plain', '<span data-run="/0/0/0" style="text-decoration: '
+                                                    'line-through; background-color: #FFFF00">plain'),
+           (' style="text-decoration: line-through; background-color: #FFFF00"> marked', "> marked"),
+           (' style="background-color: #D9E2F3"> shaded', "> shaded"),
+           ('<span data-run="/0/0/3">', '<span data-run="/0/0/3" style="background-color: #3366FF">'),
+           (' style="text-decoration: line-through"> double', "> double"),
+           (' style="background-color: #FF0000"> cyan', ' style="background-color: #00FFFF"> cyan'))
+    out, _ = exported(folder)
+    runs = etree.fromstring(part(out))[0][0].findall(f"{{{W}}}r")
+    assert ["".join(run.itertext()) for run in runs] == ["plain", " marked", " shaded", " tinted", " double", " cyan"]
+
+    def values(run) -> list[tuple[str, dict]]:
+        return [(etree.QName(child).localname, {etree.QName(name).localname: value for name, value in child.items()})
+                for child in run.find(f"{{{W}}}rPr")]
+
+    assert values(runs[0]) == [("strike", {}), ("highlight", {"val": "yellow"})]
+    assert values(runs[1]) == [("strike", {"val": "0"}), ("highlight", {"val": "none"})]
+    assert values(runs[2]) == [("shd", {"val": "clear", "color": "auto", "fill": "auto"})]
+    assert values(runs[3]) == [("shd", {"val": "clear", "color": "auto", "fill": "3366FF"}), ("lang", {"val": "en-US"})]
+    assert values(runs[4]) == [("dstrike", {"val": "0"})]
+    assert values(runs[5]) == [("highlight", {"val": "cyan"})]
+    round_trips(folder, out)
+
+
 MARKS = (
     '<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:bookmarkStart w:id="0" w:name="mark"/>'
     '<w:r><w:t>marked</w:t></w:r><w:bookmarkEnd w:id="0"/><w:r><w:t xml:space="preserve"> and </w:t></w:r>'
@@ -667,8 +794,9 @@ def test_new_text_beside_a_revised_run_is_no_part_of_the_revision(tmp_path, type
     out, _ = exported(folder)
     text = part(out).decode()
     assert text.count("w:rPrChange") == 2  # the received run's start and end tags only
-    italic = "<w:i/>" if "<i>" in typed else '<w:i w:val="0"/>'
-    assert f'<w:r><w:rPr>{italic}</w:rPr><w:t xml:space="preserve"> more</w:t></w:r>' in text
+    # Task 14b: typed text takes no drawn mark from its neighbour, so plain text needs no w:i off.
+    italic = "<w:rPr><w:i/></w:rPr>" if "<i>" in typed else ""
+    assert f'<w:r>{italic}<w:t xml:space="preserve"> more</w:t></w:r>' in text
     round_trips(folder, out)
 
 
@@ -761,7 +889,10 @@ BASE = (
     '<w:t>d&#160;e</w:t></w:r></w:p>'
     + FIELDS
     + table([["Name", "Kim"], ["Age", "41"], ["Town", "Seoul"]])
-    + RESTYLE)
+    + RESTYLE
+    + '<w:p><w:r><w:rPr><w:caps/><w:strike/><w:highlight w:val="yellow"/></w:rPr><w:t>struck words</w:t></w:r>'
+    '<w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden words</w:t></w:r><w:r><w:t xml:space="preserve"> shown words</w:t>'
+    '</w:r></w:p>')
 #: Text a seeded edit writes: Latin, Hangul, escaped markup characters and a no-break space.
 WORDS = ["new", "words", "한글", "&lt;tag&gt;", "&amp;", "&quot;q&quot;", "a&#160;b", "x"]
 KINDS = ("text", "restyle", "add paragraph", "delete paragraph", "add row", "delete row", "fill field", "tick")
@@ -782,7 +913,8 @@ def seeded_edit(html: str, rng: random.Random, kind: str) -> tuple[str, str, tup
             new = words()
         else:
             cut = rng.randint(1, len(text) - 1)
-            tag = rng.choice(["b", "i", "u", "sup", 'span style="color: #3366FF"', 'span style="font-size: 15pt"'])
+            tag = rng.choice(["b", "i", "u", "sup", 'span style="color: #3366FF"', 'span style="font-size: 15pt"',
+                              'span style="text-decoration: line-through"', 'span style="background-color: #FFFF00"'])
             new = f"{text[:cut]}<{tag}>{text[cut:]}</{tag.split()[0]}>"
             if "&" in text:  # an entity cut in two is no longer one
                 new = f"<{tag}>{text}</{tag.split()[0]}>"

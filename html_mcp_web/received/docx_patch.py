@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING
 from html_mcp_web.document.writing import clean
 from html_mcp_web.received.address import element_children, parse_address
 from html_mcp_web.received.diff import Diff, increasing
-from html_mcp_web.received.docx_import import W, W14, field_char, prompting_or_bound, rpr_key, Styles
+from html_mcp_web.received.docx_import import (
+    HIGHLIGHTS, W, W14, Styles, field_char, marks_of, prompting_or_bound, rpr_key)
 from html_mcp_web.received.importing import ATTRIBUTE_CONTROL
 from html_mcp_web.received.labels import docx_labels
 from html_mcp_web.received.markup import (
@@ -54,6 +55,11 @@ _TRACKED = ("ins", "del", "moveFrom", "moveTo")
 _BLOCKS = {f"{{{W}}}{name}" for name in ("p", "tbl", "sdt", "customXml", "altChunk")}
 _CONTAINERS = {f"{{{W}}}{name}" for name in ("body", "tc", "hdr", "ftr", "tbl")}
 _SCRIPT = {"super": "superscript", "sub": "subscript", None: "baseline"}
+#: What text new to a run, or a new paragraph's mark, keeps of the w:rPr it is copied from: the
+#: format the page does not draw and that changes nothing the text says (face, size class,
+#: language, East Asian layout, glyph width, spacing and position). Strike, highlight, shading,
+#: caps, hiding, effects and a character style are left out; set_marks writes what the page draws.
+_TYPED_KEEPS = {"rFonts", "spacing", "w", "kern", "position", "sz", "szCs", "rtl", "cs", "lang", "eastAsianLayout"}
 _DATE_PARTS = {"yyyy": ("y", r"\d{4}"), "MM": ("m", r"\d{2}"), "M": ("m", r"\d{1,2}"), "dd": ("d", r"\d{2}"),
                "d": ("d", r"\d{1,2}")}
 
@@ -91,6 +97,13 @@ def _ends_in_paragraph(holder) -> bool:
             return True
         if node.tag not in (_q("sdt"), _q("customXml")):
             return False
+
+
+def _typed(properties) -> None:
+    """Keep in a copied w:rPr only what _TYPED_KEEPS names."""
+    for child in list(properties):
+        if not (isinstance(child.tag, str) and child.tag.startswith(f"{{{W}}}") and _local(child.tag) in _TYPED_KEEPS):
+            properties.remove(child)
 
 
 def _detached(element):
@@ -551,18 +564,21 @@ class Patch:
         own = source is not None and self.run_names.get(source) == pieces[0].run
         if properties is not None:
             properties = _detached(properties)
-            if not own:  # text new to this run is no part of the source run's format revision
-                for change in properties.findall(_q("rPrChange")):
-                    properties.remove(change)
-            run.append(properties)
-        have = (self.styles.run_marks(style_id, source, rpr_key(source)) if source is not None
-                else Marks(**self.styles.run_base(style_id, None)))
+            if not own:  # text new to this run takes only its undrawn, unmeaning format (no revision)
+                _typed(properties)
+            if len(properties) or own:
+                run.append(properties)
+            else:
+                properties = None
+        values = self.styles.run_values(style_id, run, rpr_key(run))
+        have = marks_of(values)
         want = pieces[0].marks
         if own and have != want and properties is not None and properties.find(_q("rPrChange")) is not None:
             raise ReceivedFileError(f"{where}: run {shown(self.run_names.get(source, '?'))}: its look cannot change: "
                                     "its formatting is another author's tracked change (w:rPrChange); accept or reject "
                                     "it in Word first")
-        self.set_marks(run, have, want, where)
+        self.set_marks(run, have, want, where, values)
+        self.unhide(run, style_id)
         for piece in pieces:
             item = piece.item
             if isinstance(item, Text):
@@ -588,7 +604,26 @@ class Patch:
                                     f'("{want.css()}"); give it a look a Word run can hold')
         return run
 
-    def set_marks(self, run, have: Marks, want: Marks, where: str) -> None:
+    def unhide(self, holder, style_id: str | None) -> None:
+        """Turn off the hiding *holder* (a new run, or a new paragraph's w:pPr for its mark) would
+        take from its paragraph's style."""
+        values = self.styles.run_values(style_id, holder, rpr_key(holder))
+        if not values["vanish"] and not values["specVanish"]:
+            return
+        properties = holder.find(_q("rPr"))
+        if properties is None:
+            properties = holder.makeelement(_q("rPr"), {})
+            if holder.tag == _q("r"):
+                holder.insert(0, properties)
+            else:
+                holder.append(properties)  # w:sectPr and w:pPrChange, which follow it, are gone
+        for name in ("vanish", "specVanish"):
+            if values[name]:
+                self.toggle(properties, name, False)
+
+    def set_marks(self, run, have: Marks, want: Marks, where: str, values: dict) -> None:
+        """Set on *run* each mark of *want* that differs from *have*; *values* are what the run
+        resolves to, to take off a strike or ground wherever it comes from."""
         def properties():
             found = run.find(_q("rPr"))
             if found is None:
@@ -619,6 +654,24 @@ class Patch:
                 twin.set(_q("val"), str(int(half)))
         if have.script != want.script:
             self.set_value(properties(), "vertAlign", _SCRIPT[want.script])
+        if have.strike != want.strike:
+            for name in ("strike",) if want.strike else ("strike", "dstrike"):
+                if want.strike or values[name]:
+                    self.toggle(properties(), name, want.strike)
+        if have.highlight != want.highlight:
+            # w:highlight, which wins over w:shd, holds Word's sixteen colours; any other is a fill.
+            named = next((name for name, rgb in HIGHLIGHTS.items() if rgb == want.highlight), None)
+            if named is not None:
+                self.set_value(properties(), "highlight", named)
+            else:
+                if values["highlight"] is not None:
+                    self.set_value(properties(), "highlight", "none")
+                if want.highlight is not None or values["shading"] is not None:
+                    shading = self.property(properties(), "shd")
+                    shading.attrib.clear()  # a theme fill would win over the fill
+                    shading.set(_q("val"), "clear")
+                    shading.set(_q("color"), "auto")
+                    shading.set(_q("fill"), want.highlight or "auto")
 
     @staticmethod
     def property(properties, name: str):
@@ -676,10 +729,12 @@ class Patch:
                 for found in properties.findall(_q(name)):
                     properties.remove(found)
             mark = properties.find(_q("rPr"))
-            for name in _TRACKED if mark is not None else ():
-                for found in mark.findall(_q(name)):
-                    mark.remove(found)
+            if mark is not None:  # the mark takes what typed text takes: no hiding, which joins paragraphs
+                _typed(mark)
+                if not len(mark):
+                    properties.remove(mark)
             paragraph.append(properties)
+            self.unhide(properties, self.styles.paragraph_style_id(paragraph))
         if not block.label and source.label:
             self.unnumber(paragraph)
         _, runs, _ = self.slots(source, clone)

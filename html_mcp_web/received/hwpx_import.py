@@ -159,7 +159,9 @@ def char_marks(shape) -> Marks:
     """How text in the character shape *shape* (an hh:charPr) looks; the export reads a shape it
     writes with the same function."""
     underline = shape.find(f"{{{HH}}}underline")
+    strikeout = shape.find(f"{{{HH}}}strikeout")
     color = shape.get("textColor", "")
+    shade = shape.get("shadeColor", "")
     height = _integer(shape.get("height"))
     script = ("super" if shape.find(f"{{{HH}}}supscript") is not None
               else "sub" if shape.find(f"{{{HH}}}subscript") is not None else None)
@@ -169,7 +171,11 @@ def char_marks(shape) -> Marks:
         underline=underline is not None and underline.get("type", "NONE").upper() != "NONE",
         color=color[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", color) else "000000",
         size=10.0 if height is None else max(100, min(409_600, height)) / 100,
-        script=script)
+        script=script,
+        # As python-hwpx reads them: struck when hh:strikeout has a shape other than NONE, and
+        # the shade colour the ground behind the text ("none" is no ground).
+        strike=strikeout is not None and (strikeout.get("shape") or "NONE").upper() != "NONE",
+        highlight=shade[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", shade) else None)
 
 
 def _span(value: str | None) -> int:

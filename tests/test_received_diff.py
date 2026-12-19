@@ -327,6 +327,41 @@ def test_marks_read_from_css_and_restyling_tags():
                      ("f", replace(base, color="00FF00")), ("g", replace(base, bold=True, italic=True))]
 
 
+def test_strike_and_highlight_are_drawn_marks():
+    """Task 14b. Catches: a struck or highlighted run written without its line or ground, so the
+    page shows plain text the file strikes; underline and strike written as two text-decoration
+    declarations (the browser keeps the last); background-color put before an existing property,
+    moving every received run's style; a nested span's text-decoration: none or underline taking
+    off a line the browser still draws from the run around it; a background-color the export
+    cannot write let through; a change of strike or highlight not seen by the diff."""
+    assert Marks(strike=True).css() == "text-decoration: line-through"
+    assert Marks(bold=True, underline=True, strike=True, highlight="FFFF00", script="sub").css() == (
+        "font-weight: 700; text-decoration: underline line-through; vertical-align: sub; background-color: #FFFF00")
+    base = Marks(size=11)
+    assert Marks.from_css("text-decoration: line-through underline; background-color: #ffff00", base) == replace(
+        base, underline=True, strike=True, highlight="FFFF00")
+    assert Marks.from_css("text-decoration: none", Marks(strike=True, underline=True)) == Marks(strike=True,
+                                                                                               underline=True)
+    assert Marks.from_css("text-decoration: underline", Marks(strike=True)) == Marks(strike=True, underline=True)
+    assert Marks.from_css("background-color: #00FF00", Marks(highlight="FFFF00")) == Marks(highlight="00FF00")
+    for style in ("background-color: transparent", "background-color: yellow", "text-decoration: overline",
+                  "text-decoration: underline underline"):
+        with pytest.raises(ReceivedFileError):
+            Marks.from_css(style, base)
+    inner = ('<span data-run="/0/0/1" style="text-decoration: line-through; background-color: #FFFF00">a'
+             '<span style="text-decoration: none">b</span><u>c</u></span>')
+    looks = [(piece.item.text, piece.marks) for piece in
+             read_content(HEAD + PAGE + paragraph_html("/0/0", {}, inner) + TAIL).body.blocks[0].items]
+    struck = Marks(strike=True, highlight="FFFF00")
+    assert looks == [("ab", struck), ("c", replace(struck, underline=True))]
+    struck_p3 = P3.replace('<span data-run="/0/2/1">', '<span data-run="/0/2/1" style="text-decoration: line-through">')
+    lit_p3 = P3.replace('<span data-run="/0/2/1">', '<span data-run="/0/2/1" style="background-color: #00FFFF">')
+    for edited in (struck_p3, lit_p3):
+        assert compare(document(p3=edited), IMPORTED).changes == [
+            Change("changed", "paragraph", "/0/2", None, "Third <one>")]
+        assert compare(document(p3=edited), document(p3=edited)).changes == []
+
+
 def test_comments_are_never_compared_and_labels_are_kept():
     """Catches: a comment taken for text, and a received list label removed without a word (the
     export keeps the received numbering, so the page would lose a label the file still has)."""

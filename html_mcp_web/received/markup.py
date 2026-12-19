@@ -8,9 +8,12 @@ this is the one place the vocabulary is defined:
   paragraph's space before as the received file's does) and line-height (a ratio of the size,
   or a length in pt for an exact or at-least line).
 - <span data-run="A" style="..."> a run or a group of runs (A may end /i-j); style holds only
-  font-weight, font-style, text-decoration, color, font-size and vertical-align. Inside it,
+  font-weight, font-style, text-decoration (underline, line-through or both), color, font-size,
+  vertical-align and background-color (a highlight or shading). Inside it,
   text, <br> (a line break) and <span data-tab></span> (a tab); b, strong, i, em, u, sup, sub
-  and a span holding only style may wrap text the agent restyles.
+  and a span holding only style may wrap text the agent restyles. As the browser draws them, a
+  wrapper's text-decoration adds its lines to the run's and its background-color covers the
+  run's: neither takes the run's off.
 - <span data-src="A" data-locked="KIND">shown text</span> a locked item (its text may hold the
   tab span, <br> and <img src style> pictures), <p data-src="A"
   data-locked="KIND"> a paragraph locked whole and <img data-src="A" data-locked="picture"> a
@@ -44,7 +47,7 @@ from html_mcp_web.template_content import VOID_ELEMENTS, ContentParser, Element,
 
 TAB = "<span data-tab></span>"
 PARAGRAPH_STYLE = ("text-align", "margin-left", "text-indent", "margin-top", "padding-bottom", "line-height")
-RUN_STYLE = ("font-weight", "font-style", "text-decoration", "color", "font-size", "vertical-align")
+RUN_STYLE = ("font-weight", "font-style", "text-decoration", "color", "font-size", "vertical-align", "background-color")
 #: Whitespace holding a newline, with the spaces and tabs around it.
 _SOFT = re.compile(r"[ \t\r]*\n[ \t\r\n]*")
 _BLANK = re.compile(r"[ \t\r\n]*")
@@ -75,6 +78,9 @@ class Marks:
     color: str = "000000"
     size: float = 10.0
     script: str | None = None
+    strike: bool = False
+    # The ground behind the text (a highlight or shading) as RRGGBB, None when there is none.
+    highlight: str | None = None
 
     def css(self, size: float = 10.0) -> str:
         """The run's style: each property whose value is not the default, in RUN_STYLE order;
@@ -84,20 +90,24 @@ class Marks:
             parts.append("font-weight: 700")
         if self.italic:
             parts.append("font-style: italic")
-        if self.underline:
-            parts.append("text-decoration: underline")
+        lines = [name for name, on in (("underline", self.underline), ("line-through", self.strike)) if on]
+        if lines:
+            parts.append(f"text-decoration: {' '.join(lines)}")
         if self.color != "000000":
             parts.append(f"color: #{self.color}")
         if self.size != size:
             parts.append(f"font-size: {_number(self.size)}pt")
         if self.script:
             parts.append(f"vertical-align: {self.script}")
+        if self.highlight is not None:
+            parts.append(f"background-color: #{self.highlight}")
         return "; ".join(parts)
 
     @staticmethod
     def from_css(style: str, base: Marks) -> Marks:
         """*base* with the properties of *style* set; any property or value the export cannot
-        write raises ReceivedFileError."""
+        write raises ReceivedFileError. text-decoration adds its lines to *base*'s, as the
+        browser draws a line of the run around it through the text inside."""
         marks = base
         for name, value in _declarations(style):
             lowered = value.lower()
@@ -105,25 +115,41 @@ class Marks:
                 marks = replace(marks, bold=lowered in ("700", "bold"))
             elif name == "font-style" and lowered in ("italic", "normal"):
                 marks = replace(marks, italic=lowered == "italic")
-            elif name == "text-decoration" and lowered in ("underline", "none"):
-                marks = replace(marks, underline=lowered == "underline")
+            elif name == "text-decoration" and _lines(lowered) is not None:
+                lines = _lines(lowered)
+                marks = replace(marks, underline=marks.underline or "underline" in lines,
+                                strike=marks.strike or "line-through" in lines)
             elif name == "color" and _COLOR.fullmatch(value):
                 marks = replace(marks, color=value[1:].upper())
             elif name == "font-size" and _SIZE.fullmatch(lowered):
                 marks = replace(marks, size=float(lowered[:-2]))
             elif name == "vertical-align" and lowered in ("super", "sub", "baseline"):
                 marks = replace(marks, script=None if lowered == "baseline" else lowered)
+            elif name == "background-color" and _COLOR.fullmatch(value):
+                marks = replace(marks, highlight=value[1:].upper())
             elif name in RUN_STYLE:
                 raise ReceivedFileError(
                     f'style "{shown(style, 80)}": {name}: {shown(value, 40)} cannot be written back; use '
-                    "font-weight 700 or 400, font-style italic or normal, text-decoration underline or none, "
-                    "color #RRGGBB, font-size in pt and vertical-align super, sub or baseline")
+                    "font-weight 700 or 400, font-style italic or normal, text-decoration underline, line-through, "
+                    "both or none, color #RRGGBB, font-size in pt, vertical-align super, sub or baseline and "
+                    "background-color #RRGGBB")
             else:
                 raise ReceivedFileError(
                     f'style "{shown(style, 80)}": {shown(name, 40)} cannot be written back; a run of an imported '
-                    "document takes only font-weight, font-style, text-decoration, color, font-size and "
-                    "vertical-align")
+                    "document takes only font-weight, font-style, text-decoration, color, font-size, "
+                    "vertical-align and background-color")
         return marks
+
+
+def _lines(value: str) -> set[str] | None:
+    """The lines a text-decoration value names: none, or underline and line-through each at most
+    once in either order; None for any other value."""
+    if value == "none":
+        return set()
+    words = value.split()
+    if words and len(set(words)) == len(words) and set(words) <= {"underline", "line-through"}:
+        return set(words)
+    return None
 
 
 def _declarations(style: str) -> list[tuple[str, str]]:

@@ -66,6 +66,29 @@ def _next_element(element):
     return sibling
 
 
+#: hh:charPr children drawing an effect the page does not draw, and their off value: a type of
+#: NONE, or no element at all.
+_EFFECTS = {"outline": "NONE", "shadow": "NONE", "emboss": None, "engrave": None}
+
+
+def _without_effects(shape) -> bool:
+    """Take off the character shape's outline, shadow, emboss, engrave and emphasis mark
+    (symMark), which change how text looks but nothing the page draws; whether any was on."""
+    changed = False
+    for name, off in _EFFECTS.items():
+        for found in shape.findall(f"{{{HH}}}{name}"):
+            if off is None:
+                shape.remove(found)
+                changed = True
+            elif (found.get("type") or off).upper() != off:
+                found.set("type", off)
+                changed = True
+    if (shape.get("symMark") or "NONE").upper() != "NONE":
+        shape.set("symMark", "NONE")
+        changed = True
+    return changed
+
+
 def _detached(element):
     """A deep copy of a received element, without the text after it."""
     found = copy.deepcopy(element)
@@ -299,21 +322,23 @@ class Patch:
         shape = self.char_shape(ref)
         return Marks() if shape is None else char_marks(shape)
 
-    def char_ref(self, ref: str | None, want: Marks, where: str, text: str) -> str:
-        """The charPrIDRef of text in *want* typed beside a run of *ref*: *ref* itself when it
-        looks so, else the place of a copy of its shape with the marks set."""
-        key = (ref, want)
+    def char_ref(self, ref: str | None, want: Marks, where: str, text: str, typed: bool = False) -> str:
+        """The charPrIDRef of text in *want* written in or beside a run of *ref*: *ref* itself
+        when it looks so, else the place of a copy of its shape with the marks set. Text *typed*
+        beside the run (not its own) takes none of the shape's effects the page does not draw."""
+        key = (ref, want, typed)
         if key in self.char_refs:
             return self.char_refs[key]
         have = self.marks_of(ref)
         shape = self.char_shape(ref)
-        if have == want:
+        new = _detached(shape) if shape is not None else None
+        plain = typed and new is not None and _without_effects(new)
+        if have == want and not plain:
             found = ref if ref is not None else "0"
-        elif shape is None:
+        elif new is None:
             raise ReceivedFileError(f'{where}: "{shown(text[:40], 200)}" cannot take its look: the received run\'s '
                                     "character shape is not in the header")
         else:
-            new = _detached(shape)
             self.set_marks(new, have, want, where)
             if char_marks(new) != want:
                 raise ReceivedFileError(f'{where}: "{shown(text[:40], 200)}" cannot be written back in its look '
@@ -335,9 +360,11 @@ class Patch:
             flag("italic", want.italic)
         if have.color != want.color:
             shape.set("textColor", f"#{want.color}")
-            underline = shape.find(_h("underline"))
-            if want.underline and have.underline and underline is not None:
-                underline.set("color", f"#{want.color}")  # the page draws the line in the text colour
+            for name, kept in (("underline", want.underline and have.underline),
+                               ("strikeout", want.strike and have.strike)):
+                line = shape.find(_h(name))
+                if kept and line is not None:
+                    line.set("color", f"#{want.color}")  # the page draws the line in the text colour
         if have.underline != want.underline:
             underline = self.property(shape, "underline")
             if want.underline:
@@ -356,6 +383,15 @@ class Patch:
         if have.script != want.script:
             flag("supscript", want.script == "super")
             flag("subscript", want.script == "sub")
+        if have.strike != want.strike:
+            strikeout = self.property(shape, "strikeout")
+            if want.strike:
+                strikeout.set("shape", "SOLID")
+                strikeout.set("color", f"#{want.color}")
+            else:
+                strikeout.set("shape", "NONE")
+        if have.highlight != want.highlight:
+            shape.set("shadeColor", f"#{want.highlight}" if want.highlight is not None else "none")
 
     @staticmethod
     def property(shape, name: str):
@@ -827,7 +863,7 @@ class Patch:
             end = at
             while end < len(plan) and plan[end][0] == "new":
                 end += 1
-            pieces = [(piece, source) for k in range(at, end) for piece, source in zip(plan[k][1], sources[k])]
+            pieces = [(piece, *source) for k in range(at, end) for piece, source in zip(plan[k][1], sources[k])]
             before = next((plan[k][1].atoms[-1] for k in range(at - 1, -1, -1) if plan[k][1].atoms), None)
             after = next((plan[k][1].atoms[0] for k in range(end, len(plan)) if plan[k][1].atoms), None)
             run_before, run_after = self.run_of(before, paragraph), self.run_of(after, paragraph)
@@ -886,11 +922,17 @@ class Patch:
             atom = atom.getparent()
         return atom
 
+    @staticmethod
+    def run_refs(found: _Layout) -> dict[str, str | None]:
+        """Each received run group's and run's charPrIDRef by its address."""
+        return {**{name: unit.atoms[0].get("charPrIDRef") for name, unit in found.groups.items()},
+                **{name: units[0].run.get("charPrIDRef") for name, units in found.stretches.items()}}
+
     def sources(self, plan: list[tuple], found: _Layout, received: Para) -> list[list]:
-        """For each step, the charPrIDRef each new piece starts from: its own run's, else the
-        nearest received run's before it in the paragraph, else after it, else the first run's."""
-        names = {**{name: unit.atoms[0].get("charPrIDRef") for name, unit in found.groups.items()},
-                 **{name: units[0].run.get("charPrIDRef") for name, units in found.stretches.items()}}
+        """For each step, (the charPrIDRef each new piece starts from, whether it is typed text):
+        its own run's, else (typed) the nearest received run's before it in the paragraph, else
+        after it, else the first run's."""
+        names = self.run_refs(found)
         flat: list[tuple] = []
         for k, step in enumerate(plan):
             pieces = step[1] if step[0] == "new" else step[1].pieces
@@ -905,8 +947,8 @@ class Patch:
                     refs[n] = names.get(flat[n][1]) or nearest
         first = found.runs[0].get("charPrIDRef") if found.runs else self.style_char(found.element)
         out: list[list] = [[] for _ in plan]
-        for (k, _), ref in zip(flat, refs):
-            out[k].append(ref if ref is not None else first)
+        for (k, run), ref in zip(flat, refs):
+            out[k].append((ref if ref is not None else first, run not in names))
         return out
 
     def style_char(self, paragraph) -> str:
@@ -915,13 +957,14 @@ class Patch:
         place = _place(paragraph.get("styleIDRef"))
         return (style[place].get("charPrIDRef") if place is not None and place < len(style) else None) or "0"
 
-    def new_runs(self, pieces: list[tuple[Piece, str]], factory, where: str) -> list:
+    def new_runs(self, pieces: list[tuple[Piece, str, bool]], factory, where: str) -> list:
         """One hp:run per stretch of pieces of one character shape, each holding one hp:t: text,
-        hp:tab, hp:lineBreak and U+00A0 as hp:nbSpace."""
+        hp:tab, hp:lineBreak and U+00A0 as hp:nbSpace. Each piece comes with the charPrIDRef it
+        starts from and whether it is typed beside that run rather than its own text."""
         groups: list[tuple[str, list[Piece]]] = []
-        for piece, source in pieces:
+        for piece, source, typed in pieces:
             text = piece.item.text if isinstance(piece.item, Text) else ""
-            ref = self.char_ref(source, piece.marks, where, text)
+            ref = self.char_ref(source, piece.marks, where, text, typed)
             if groups and groups[-1][0] == ref:
                 groups[-1][1].append(piece)
             else:
@@ -1041,15 +1084,14 @@ class Patch:
             else:
                 plan.append(("new", pieces))
         first = found.runs[0].get("charPrIDRef") if found.runs else self.style_char(clone)
-        names = {**{name: unit.atoms[0].get("charPrIDRef") for name, unit in found.groups.items()},
-                 **{name: units[0].run.get("charPrIDRef") for name, units in found.stretches.items()}}
+        names = self.run_refs(found)
         for step in plan:
             if step[0] == "copy":
                 for run in step[1].atoms:
                     paragraph.append(_detached(run))
             else:
-                for run in self.new_runs([(piece, names.get(piece.run, first)) for piece in step[1]], paragraph,
-                                         where):
+                for run in self.new_runs([(piece, names.get(piece.run, first), piece.run not in names)
+                                          for piece in step[1]], paragraph, where):
                     paragraph.append(run)
         if not any(child.tag == RUN for child in paragraph):
             run = paragraph.makeelement(RUN, {"charPrIDRef": first})

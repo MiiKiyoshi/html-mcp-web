@@ -574,6 +574,54 @@ def test_marks_come_from_defaults_styles_and_the_run():
         '<span data-run="/0/1/4" style="color: #00FF00; font-size: 3.5pt; vertical-align: sub">small</span></p>']
 
 
+def test_struck_highlighted_and_hidden_runs_show_as_word_draws_them():
+    """Task 14b. Catches: w:strike or w:dstrike read as plain text; a strike turned off by w:val
+    or by its twin left on; w:highlight or a w:shd fill not drawn as the run's ground; the
+    highlight not winning over the shading, or w:highlight none not letting the shading through;
+    a w:vanish or w:specVanish run (its own, or its character style's) shown as visible text
+    instead of a locked hidden-text item showing nothing; a hidden run grouped with a visible one
+    of the same look."""
+    styles = ('<w:style w:type="character" w:styleId="Gone"><w:name w:val="Gone"/><w:rPr><w:vanish/></w:rPr>'
+              '</w:style>'
+              '<w:style w:type="character" w:styleId="Struck"><w:name w:val="Struck"/><w:rPr><w:dstrike/></w:rPr>'
+              '</w:style>')
+    body = ('<w:p><w:r><w:rPr><w:strike/></w:rPr><w:t>one</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Struck"/></w:rPr><w:t>two</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Struck"/><w:dstrike w:val="0"/></w:rPr><w:t>three</w:t></w:r>'
+            '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>four</w:t></w:r>'
+            '<w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:rPr><w:t>five</w:t></w:r>'
+            '<w:r><w:rPr><w:highlight w:val="green"/><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:rPr>'
+            '<w:t>six</w:t></w:r>'
+            '<w:r><w:rPr><w:highlight w:val="none"/><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:rPr>'
+            '<w:t>seven</w:t></w:r>'
+            '<w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:rPr><w:t>eight</w:t></w:r>'
+            '<w:r><w:rPr><w:strike/><w:u w:val="single"/></w:rPr><w:t>nine</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>shown</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>'
+            '<w:r><w:rPr><w:vanish/></w:rPr><w:t>more</w:t></w:r>'
+            '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t> back</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Gone"/></w:rPr><w:t>styled</w:t></w:r>'
+            '<w:r><w:rPr><w:specVanish/></w:rPr><w:t>special</w:t></w:r><w:r><w:t> end</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body, styles=styles))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0" style="text-decoration: line-through">one</span>'
+        '<span data-run="/0/0/1" style="text-decoration: line-through">two</span>'
+        '<span data-run="/0/0/2">three</span>'
+        '<span data-run="/0/0/3" style="background-color: #FFFF00">four</span>'
+        '<span data-run="/0/0/4" style="background-color: #D9E2F3">five</span>'
+        '<span data-run="/0/0/5" style="background-color: #00FF00">six</span>'
+        '<span data-run="/0/0/6" style="background-color: #D9E2F3">seven</span>'
+        '<span data-run="/0/0/7">eight</span>'
+        '<span data-run="/0/0/8" style="text-decoration: underline line-through">nine</span></p>',
+        '<p data-src="/0/1"><span data-run="/0/1/0">shown</span>'
+        '<span data-src="/0/1/1" data-locked="hidden text"></span>'
+        '<span data-src="/0/1/2" data-locked="hidden text"></span>'
+        '<span data-run="/0/1/3"> back</span>'
+        '<span data-src="/0/1/4" data-locked="hidden text"></span>'
+        '<span data-src="/0/1/5" data-locked="hidden text"></span>'
+        '<span data-run="/0/1/6"> end</span></p>']
+    assert "4 hidden texts" in result.report[0]
+
+
 def test_values_out_of_range_still_read_back():
     """Catches: a huge w:sz, a gridSpan past four digits, a colour that is not hex or twips that
     are not numbers written as they are, so that read_content refuses the import's own HTML."""
@@ -1039,7 +1087,8 @@ def test_markers_between_rows_and_cells_are_counted():
 # Seeded documents: every one must pass `imported`'s checks.
 
 RPRS = ["", "<w:rPr><w:b/></w:rPr>", '<w:rPr><w:color w:val="C00000"/><w:sz w:val="28"/></w:rPr>',
-        '<w:rPr><w:i/><w:lang w:val="ko-KR"/></w:rPr>', "<w:rPr/>"]
+        '<w:rPr><w:i/><w:lang w:val="ko-KR"/></w:rPr>', "<w:rPr/>",
+        '<w:rPr><w:caps/><w:strike/><w:highlight w:val="yellow"/></w:rPr>', "<w:rPr><w:vanish/></w:rPr>"]
 TEXTS = ["plain", 'a&lt;b &amp; "c"', " lead", "trail ", "가나다", " nbsp", "x&#13;y", ""]
 MARKERS = ['<w:bookmarkStart w:id="9" w:name="b"/>', '<w:bookmarkEnd w:id="9"/>', '<w:proofErr w:type="gramStart"/>',
            '<w:commentRangeStart w:id="2"/>', '<w:r><w:commentReference w:id="2"/></w:r>',
