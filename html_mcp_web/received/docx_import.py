@@ -52,6 +52,10 @@ _NOT_BLOCKS = {f"{{{W}}}{name}" for name in (
 _SETTINGS = {f"{{{W}}}{name}" for name in ("sectPr", "tcPr", "sdtPr", "sdtEndPr", "tblPr", "tblGrid", "trPr",
                                             "tblPrEx")}
 _SHOWN_FORMATS = {"PNG": "png", "JPEG": "jpg", "GIF": "gif", "BMP": "bmp", "WEBP": "webp"}
+#: Formats Pillow names that a browser shows as one of the above: a phone's multi-picture JPEG.
+_SAME_FORMAT = {"MPO": "JPEG"}
+#: Distinct names of unknown block elements the report names; the rest are "other element".
+_NAMED_UNKNOWN = 8
 _ALIGN = {"center": "center", "right": "right", "end": "right", "both": "justify", "distribute": "justify"}
 #: Word's page when a section names none: Letter, one-inch margins, half-inch header and footer.
 _PAGE_DEFAULTS = {"w": 12240, "h": 15840, "top": 1440, "right": 1440, "bottom": 1440, "left": 1440,
@@ -120,8 +124,9 @@ def _image_format(data: bytes) -> str:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             with Image.open(io.BytesIO(data), formats=list(_SHOWN_FORMATS)) as image:
-                if image.format in _SHOWN_FORMATS:
-                    return image.format
+                found = _SAME_FORMAT.get(image.format, image.format)
+                if found in _SHOWN_FORMATS:
+                    return found
     except Exception:  # noqa: BLE001 - Pillow raises many kinds on a damaged or hostile header
         pass
     if data[40:44] == b" EMF":
@@ -294,6 +299,18 @@ def _shown_text(element) -> str:
     return "".join(out)
 
 
+_FIELD_PARTS = tuple(f"{{{W}}}{name}" for name in ("fldChar", "t", "delText", "tab", "br", "cr"))
+
+
+def _opens_field(element) -> bool:
+    """Whether a complex field begun in *element* is still open at its end."""
+    depth = 0
+    for char in element.iter(f"{{{W}}}fldChar"):
+        kind = char.get(f"{{{W}}}fldCharType")
+        depth = depth + 1 if kind == "begin" else max(0, depth - 1) if kind == "end" else depth
+    return depth > 0
+
+
 def _drawing_kind(drawing) -> str:
     if drawing.find(f"{{{WP}}}inline") is not None and next(drawing.iter(f"{{{PIC}}}pic"), None) is not None:
         return "picture"
@@ -342,23 +359,30 @@ class _Importer:
         self.main = package.main
         self.media_dir = media_dir.rstrip("/")
         self.media: dict[str, bytes] = {}
-        # Each picture's (file name, or None when not shown, and format) by part and rId.
-        self.pictures: dict[tuple[str, str], tuple[str | None, str]] = {}
+        # Each picture's (file name, or None when not shown, and format) by its part in the zip.
+        self.pictures: dict[str, tuple[str | None, str]] = {}
         self.counts: Counter[str] = Counter()
         self.locked_kinds: Counter[str] = Counter()
         self.not_shown: Counter[str] = Counter()
         self.notes = {"footnote": 0, "endnote": 0}
+        self.relationship_cache: dict[str, dict[str, tuple[str, str, bool]]] = {}
+        self.unknown_names: set[str] = set()
         # A complex field open across runs: its nesting depth, whether its outermost result
         # has begun and the result text so far.
         self.depth = 0
         self.separated = False
         self.result: list[str] = []
         styles = None
-        for kind, target, external in package.relationships(self.main).values():
+        for kind, target, external in self.relationships(self.main).values():
             if kind.endswith("/styles") and not external and target in package.names:
                 styles = package.xml(target)
                 break
         self.styles = _Styles(styles)
+
+    def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
+        if part not in self.relationship_cache:
+            self.relationship_cache[part] = self.package.relationships(part)
+        return self.relationship_cache[part]
 
     def address(self, part: str, path: tuple[int, ...], last: int | None = None) -> str:
         return format_address(Address(part, path, last), self.main)
@@ -413,12 +437,14 @@ class _Importer:
         return " ".join(format(round(values[name] / 1440 * 25.4, 1), "g") for name in order)
 
     def references(self, section, name: str) -> list[tuple[str, str]]:
-        """The section's header or footer references: (type, part), for parts the file holds."""
+        """The section's header or footer references: (type, part), for parts the file holds
+        whose names an address can carry (no "#")."""
         found = []
-        relationships = self.package.relationships(self.main)
+        relationships = self.relationships(self.main)
         for reference in section.findall(f"{{{W}}}{name}Reference") if section is not None else []:
             target = relationships.get(reference.get(f"{{{R}}}id", ""))
-            if target is None or target[2] or target[1] not in self.package.names or target[1] == self.main:
+            if (target is None or target[2] or target[1] not in self.package.names or target[1] == self.main
+                    or "#" in target[1]):
                 continue
             found.append((reference.get(f"{{{W}}}type", "default"), target[1]))
         return found
@@ -463,7 +489,12 @@ class _Importer:
             elif child.tag in _NOT_BLOCKS:
                 self.not_shown[_MARKERS.get(_local(child), "mark")] += 1
             else:
-                self.not_shown[_local(child) or "element"] += 1
+                name = shown(_local(child), 40)
+                if name not in self.unknown_names and len(self.unknown_names) >= _NAMED_UNKNOWN:
+                    name = "other element"
+                else:
+                    self.unknown_names.add(name)
+                self.not_shown[name] += 1
         return out
 
     def table(self, table, path: tuple[int, ...], part: str) -> str:
@@ -488,13 +519,14 @@ class _Importer:
         # starting in the same grid column; the restart's rowspan counts them.
         hidden: set[tuple[int, int]] = set()
         rowspans: dict[tuple[int, int], int] = {}
+        columns = [{cell[2]: k for k, cell in enumerate(cells)} for cells in grid]
         for row_index, cells in enumerate(grid):
             for cell_index, (_, _, column, _, merge) in enumerate(cells):
                 if merge != "restart":
                     continue
                 span, below = 1, row_index + 1
                 while below < len(grid):
-                    match = next((k for k, other in enumerate(grid[below]) if other[2] == column), None)
+                    match = columns[below].get(column)
                     if match is None or grid[below][match][4] != "continue":
                         break
                     hidden.add((below, match))
@@ -550,7 +582,7 @@ class _Importer:
             child = children[index]
             if child.tag == f"{{{W}}}pPr":
                 index += 1
-            elif self.depth or (child.tag == f"{{{W}}}r" and self.begins_field(child)):
+            elif self.depth or _opens_field(child):
                 index = self.field(children, index, path, part, items)
             elif child.tag == f"{{{W}}}r" and _plain(child):
                 key, last = _rpr_key(child), index
@@ -567,9 +599,6 @@ class _Importer:
                 index += 1
         return paragraph_html(self.address(part, path), self.styles.paragraph_css(paragraph, style_id), "".join(items))
 
-    def begins_field(self, run) -> bool:
-        return any(child.get(f"{{{W}}}fldCharType") == "begin" for child in run.iterchildren(f"{{{W}}}fldChar"))
-
     def field(self, children: list, start: int, path: tuple[int, ...], part: str, items: list[str]) -> int:
         """One locked field over the children from *start* to the run ending the field (or the
         paragraph's end, the field going on in the next paragraph); returns the index after it."""
@@ -577,21 +606,19 @@ class _Importer:
         while index < len(children):
             child = children[index]
             self.count_notes(child)
-            if child.tag == f"{{{W}}}r":
-                for item in element_children(child):
-                    kind = item.get(f"{{{W}}}fldCharType") if item.tag == f"{{{W}}}fldChar" else None
-                    if kind == "begin":
-                        self.depth += 1
-                        if self.depth == 1:
-                            self.separated, self.result = False, []
-                    elif kind == "separate" and self.depth == 1:
-                        self.separated = True
-                    elif kind == "end" and self.depth:
-                        self.depth -= 1
-                    elif self.separated and item.tag in (f"{{{W}}}t", f"{{{W}}}tab", f"{{{W}}}br", f"{{{W}}}cr"):
-                        self.result.append(_shown_text(item) if item.tag != f"{{{W}}}t" else item.text or "")
-            elif self.separated and child.tag != f"{{{W}}}pPr":
-                self.result.append(_shown_text(child))
+            # fldChar inside a tracked change or a hyperlink counts as well as in a direct run.
+            for item in child.iter(*_FIELD_PARTS):
+                kind = item.get(f"{{{W}}}fldCharType") if item.tag == f"{{{W}}}fldChar" else None
+                if kind == "begin":
+                    self.depth += 1
+                    if self.depth == 1:
+                        self.separated, self.result = False, []
+                elif kind == "separate" and self.depth == 1:
+                    self.separated = True
+                elif kind == "end" and self.depth:
+                    self.depth -= 1
+                elif kind is None and self.separated:
+                    self.result.append(_shown_text(item))
             index += 1
             if not self.depth:
                 break
@@ -651,7 +678,7 @@ class _Importer:
         if target is not None and target[2]:
             linked = True
         elif target is not None and target[1] in self.package.names:
-            key = (part, embed)
+            key = target[1]
             if key not in self.pictures:
                 data = self.package.read(target[1])
                 found = _image_format(data)

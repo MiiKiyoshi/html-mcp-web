@@ -2,12 +2,14 @@
 
 Every document here is checked by `imported`: its HTML reads back with read_content, compares
 as no change with itself, and an oracle written apart from the importer resolves each address
-to the element it names and finds every received paragraph, table, row and cell exactly once.
+to the element it names, finds every received paragraph, table, row and cell exactly once and
+every paragraph child after w:pPr in exactly one item.
 Each test names the mutation of docx_import.py it catches.
 """
 from __future__ import annotations
 
 import hashlib
+import html
 import io
 import random
 import re
@@ -120,6 +122,7 @@ def imported(data: bytes, media_dir: str = "media") -> tuple[Package, Imported]:
     diff = compare(document, document)
     assert (diff.changes, diff.errors, diff.locked_errors, diff.locked_edited) == ([], [], [], set())
     oracle(package, read_content(document))
+    covered(package, result)
     return package, result
 
 
@@ -222,6 +225,23 @@ def oracle(package: Package, content) -> None:
             if local(element) in ("p", "tbl", "tr", "tc"):
                 found.add(element)
     assert expected <= found <= expected | optional
+
+
+def covered(package: Package, result: Imported) -> None:
+    """Each paragraph's items, read from the HTML in order (empty spans too), cover its element
+    children after w:pPr once each, without a gap or overlap."""
+    for src, inner in re.findall(r'<p data-src="([^"]*)"[^>]*>(.*?)</p>', result.html):
+        src = html.unescape(src)
+        paragraph = resolve(package, src)[0]
+        children = [child for child in paragraph if isinstance(child.tag, str)]
+        expected = [index for index, child in enumerate(children) if local(child) != "pPr"]
+        seen_indices = []
+        for value in re.findall(r'data-(?:run|src)="([^"]*)"', inner):
+            address = parse_address(html.unescape(value), package.main)
+            parent = parse_address(src, package.main)
+            assert (address.part, address.path[:-1]) == (parent.part, parent.path), value
+            seen_indices.extend(range(address.path[-1], (address.last or address.path[-1]) + 1))
+        assert seen_indices == expected, f"paragraph {src} covers {seen_indices}, not {expected}"
 
 
 def continued(element) -> bool:
@@ -615,6 +635,79 @@ def test_a_strict_open_xml_file_is_refused_with_a_message():
             archive.writestr(info, document if name == MAIN else payload)
     with pytest.raises(ReceivedFileError, match="w:body"):
         import_docx(Package.open(buffer.getvalue()), "x")
+
+
+def test_a_field_ending_inside_a_tracked_change_or_link_closes():
+    """Catches: fldChar counted only in direct runs, so a field whose end (or begin) lies in a
+    w:ins or w:hyperlink locks the rest of the story."""
+    body = ('<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r>'
+            '<w:ins w:id="1" w:author="A"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:ins>'
+            '<w:r><w:t>after</w:t></w:r></w:p>'
+            '<w:p><w:hyperlink w:anchor="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            '<w:r><w:instrText>REF x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:t>ref</w:t></w:r></w:hyperlink><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+            '<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>next</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0-4" data-locked="field">3</span>'
+        '<span data-run="/0/0/5">after</span></p>',
+        '<p data-src="/0/1"><span data-src="/0/1/0-1" data-locked="field">ref</span>'
+        '<span data-run="/0/1/2"> tail</span></p>',
+        '<p data-src="/0/2"><span data-run="/0/2/0">next</span></p>']
+
+
+@pytest.mark.parametrize("target, extra", [
+    ('Target="https://example.com/h.xml" TargetMode="External"', {}),
+    ('Target="header9.xml"', {}),
+    ('Target="document.xml"', {}),
+    ('Target="styles.xml"', {}),
+    ('Target="head%23er.xml"', {"word/head#er.xml": word_part("w:hdr", "<w:p/>")}),
+    ('Target="head#er.xml"', {"word/head#er.xml": word_part("w:hdr", "<w:p/>")}),
+], ids=["external", "missing", "main part", "not a header", "escaped hash", "hash"])
+def test_a_default_header_that_cannot_be_shown_is_left_out(target, extra):
+    """Catches: an external, missing or main part followed as the header, a part of another kind
+    imported as one, a part name holding "#" written into addresses parse_address cannot read."""
+    section = ('<w:sectPr><w:headerReference w:type="default" r:id="rId40"/>'
+               '<w:pgSz w:w="11906" w:h="16838"/></w:sectPr>')
+    rels = f'<Relationship Id="rId40" Type="{HEADER}" {target}/>'
+    _, result = imported(with_entries(word_docx("<w:p/>", rels=rels, section=section), extra))
+    assert "<header" not in result.html
+    assert result.html == '<p data-src="/0/0"></p>'
+
+
+def test_each_shown_format_keeps_its_bytes():
+    """Catches: GIF, BMP or WebP not shown, a phone's multi-picture JPEG (Pillow's MPO) shown as
+    an unknown format, a picture read and hashed again for each reference to it."""
+    base = Image.new("RGB", (4, 4), (10, 20, 30))
+    pictures = {}
+    for kind in ("GIF", "BMP", "WEBP"):
+        buffer = io.BytesIO()
+        base.save(buffer, kind)
+        pictures[kind] = buffer.getvalue()
+    buffer = io.BytesIO()
+    base.save(buffer, "MPO", save_all=True, append_images=[Image.new("RGB", (4, 4))])
+    pictures["MPO"] = buffer.getvalue()
+    names = {"GIF": "a.gif", "BMP": "b.bmp", "WEBP": "c.webp", "MPO": "d.jpg"}
+    body = "<w:p>" + "".join(inline_picture(f"rId{10 + i}") for i in range(5)) + "</w:p>"
+    rels = "".join(rel(f"rId{10 + i}", IMAGE, f"media/{names[kind]}") for i, kind in enumerate(names))
+    rels += rel("rId14", IMAGE, "media/a.gif")
+    _, result = imported(word_docx(body, media={names[kind]: data for kind, data in pictures.items()}, rels=rels))
+    expected = [hashed(pictures[kind], extension) for kind, extension in
+                (("GIF", "gif"), ("BMP", "bmp"), ("WEBP", "webp"), ("MPO", "jpg"), ("GIF", "gif"))]
+    assert re.findall(r' src="media/([^"]*)"', result.html) == expected
+    assert result.media == {name: pictures[kind] for name, kind in zip(expected, ("GIF", "BMP", "WEBP", "MPO"))}
+    assert result.report[0] == "1 paragraph, 5 pictures"
+
+
+def test_unknown_block_names_in_the_report_are_few_and_escaped():
+    """Catches: every distinct unknown element named in the report, a received name written
+    there unescaped (XML names may hold U+200C, a format character)."""
+    odd = '<x:a\u200cb xmlns:x="urn:x"/>' + "".join(f"<w:odd{i}/>" for i in range(10))
+    _, result = imported(word_docx("<w:p/>" + odd))
+    assert result.report[1] == ("kept as received and not shown: 1 a\\u200cb, "
+                                + ", ".join(f"1 odd{i}" for i in range(7)) + ", 3 other elements")
 
 
 # Seeded documents: every one must pass `imported`'s checks.
