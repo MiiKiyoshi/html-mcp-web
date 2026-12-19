@@ -28,7 +28,7 @@ from typing import Any
 
 from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table, read_document
 from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
-from .hwpx_export import NOT_AN_IMAGE, LeftOut, _picture_room, _picture_size, image_format
+from .hwpx_export import MAX_PIXELS, NOT_AN_IMAGE, TOO_LARGE, LeftOut, _picture_room, _picture_size, image_format
 
 # (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
 FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
@@ -149,15 +149,40 @@ def _add_run(paragraph, container, model: Run, counts: dict[str, Any], room: tup
         counts["pictures"] += 1
 
 
+def _word_image(data: bytes) -> bytes:
+    """``data`` as image_format gives it when python-docx reads it, else written again as a PNG:
+    python-docx knows a JPEG only by a JFIF or Exif segment, and one with an Adobe segment alone,
+    as a CMYK JPEG has, it refuses."""
+    from docx.image.image import Image as WordImage
+    from PIL import Image
+
+    try:
+        WordImage.from_blob(data)
+        return data
+    except Exception:
+        pass
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                raise LeftOut(TOO_LARGE)
+            png = io.BytesIO()
+            image.convert("RGBA").save(png, format="PNG")
+            return png.getvalue()
+    except LeftOut:
+        raise
+    except Exception as error:
+        raise LeftOut(NOT_AN_IMAGE) from error
+
+
 def _shown(runs: list[Run], counts: dict[str, Any]) -> list[Run]:
     """``runs`` with each picture as an image Word shows (image_format: PNG, JPEG, GIF and BMP as
-    they are, any other converted to PNG); a run whose picture cannot be shown is left out, and
+    they are, any other converted to PNG; then _word_image); a run whose picture cannot be shown is left out, and
     counted by its reason."""
     kept = []
     for run in runs:
         if run.picture is not None:
             try:
-                data, _ = image_format(run.picture.data)
+                data = _word_image(image_format(run.picture.data)[0])
             except LeftOut as refused:
                 counts["left_out"][REASONS.get(refused.reason, refused.reason)] += 1
                 continue

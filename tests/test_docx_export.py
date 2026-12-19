@@ -277,6 +277,34 @@ def test_a_webp_picture_is_embedded_as_png(tmp_path):
     assert "notes" not in report
 
 
+def cmyk_jpeg() -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("CMYK", (30, 15), (0, 50, 100, 0)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def turned_jpeg() -> bytes:
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    Image.new("RGB", (30, 15), 200).save(buffer, format="JPEG", exif=exif.tobytes())
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("make", [lambda: image("JPEG"), cmyk_jpeg, turned_jpeg, lambda: image("GIF"),
+                                  lambda: image("BMP"), lambda: image("TIFF")],
+                         ids=["jpeg", "cmyk-jpeg", "turned-jpeg", "gif", "bmp", "tiff"])
+def test_every_picture_the_hwpx_export_keeps_reaches_word(tmp_path, make):
+    out = tmp_path / "out.docx"
+    report = write_docx(DocumentModel(blocks=[Paragraph([Run(picture=Picture(make(), 30, 15))])]), out)
+    assert report["pictures"] == 1 and "notes" not in report
+    assert len(embedded(docx.Document(str(out)))) == 1
+
+
 def test_a_picture_word_cannot_show_is_left_out_with_a_note(tmp_path):
     broken = image("PNG")[:40]
     out = tmp_path / "out.docx"
