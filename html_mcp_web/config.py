@@ -269,11 +269,13 @@ def create_config(
 _RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
 
 
-def _cannot_name_an_artifact(alias: str) -> bool:
+def cannot_name_an_artifact(alias: str) -> bool:
     """Whether alias, which becomes a folder name, is empty, `.` or `..`, holds a separator,
-    a control, format or line-separator character, ends in a dot or a space, or is a name
-    Windows reserves."""
-    return (not alias or alias in (".", "..") or any(c in alias for c in "/\\")
+    a character Windows refuses in a file name (`: * ? " < > |`), a control, format or
+    line-separator character, passes the 255 bytes a file name may hold, ends in a dot or a
+    space, or is a name Windows reserves."""
+    return (not alias or alias in (".", "..") or any(c in alias for c in '/\\:*?"<>|')
+            or len(alias_file_name(alias).encode("utf-8")) > 255
             or any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in alias)
             or alias[-1] in ". " or alias.split(".")[0].rstrip(" ").casefold() in _RESERVED_NAMES)
 
@@ -349,7 +351,7 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
     folder of its own: not the project folder, `artifacts/` itself or another artifact's
     folder, whatever the case of the name or the `..` in the path. An alias is a folder name.
     """
-    if _cannot_name_an_artifact(alias):
+    if cannot_name_an_artifact(alias):
         raise ValueError(f"{alias!r} cannot name an artifact; give a name")
     config_path = Path(config_path)
     text = None

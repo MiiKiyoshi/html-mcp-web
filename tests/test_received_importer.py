@@ -185,6 +185,27 @@ def test_a_failed_import_leaves_nothing(tmp_path: Path, monkeypatch) -> None:
     assert snapshot(tmp_path) == expected
 
 
+def test_a_failed_step_after_the_entry_takes_back_the_config_it_created(tmp_path: Path) -> None:
+    """In a project with no config, a failure in the build step, Ctrl-C included, removes the
+    config the import created, so a second try is not told the artifact exists."""
+    config = tmp_path / ".html-mcp-web.yaml"
+
+    def broken(result):
+        assert config.is_file()
+        raise ValueError("template build failed: no")
+
+    def interrupted(result):
+        assert config.is_file()
+        raise KeyboardInterrupt
+
+    with pytest.raises(ValueError, match="template build failed"):
+        import_file(tmp_path, config, letter(), "Letter.docx", then=broken)
+    assert snapshot(tmp_path) == {}
+    with pytest.raises(KeyboardInterrupt):
+        import_file(tmp_path, config, letter(), "Letter.docx", then=interrupted)
+    assert snapshot(tmp_path) == {}
+
+
 def test_an_existing_folder_or_alias_is_refused(tmp_path: Path) -> None:
     config = tmp_path / ".html-mcp-web.yaml"
     import_file(tmp_path, config, letter(), "Letter.docx")
@@ -204,12 +225,26 @@ def test_an_existing_folder_or_alias_is_refused(tmp_path: Path) -> None:
     before = snapshot(tmp_path)
     # A file name that cannot name an artifact, and a folder outside the project, its root or
     # artifacts/ itself.
-    for name in ("...docx", "..docx", ".docx", "a/b.docx", "a\\b.docx", "tab\tname.docx"):
+    # A name Windows cannot hold, and one past the 255 bytes a file name may have.
+    for name in ("...docx", "..docx", ".docx", "a/b.docx", "a\\b.docx", "tab\tname.docx",
+                 *(f"a{char}b.docx" for char in ':*?"<>|'), "x" * 256 + ".docx", "가" * 86 + ".docx"):
         with pytest.raises(ReceivedFileError, match="cannot name an artifact; give --name"):
             import_file(tmp_path, config, letter(), name)
     for folder in ("..", ".", "", "artifacts", "artifacts/..", "../elsewhere", str(tmp_path.parent / "out")):
         with pytest.raises(ReceivedFileError, match="folder of its own inside the project"):
             import_file(tmp_path, config, letter(), "Letter.docx", alias="Fresh", folder=folder)
+    with pytest.raises(ReceivedFileError, match="give another --folder"):
+        import_file(tmp_path, config, letter(), "Letter.docx", alias="Long", folder="artifacts/" + "x" * 300)
+    # A folder inside another artifact's folder, or around it, and a name that differs from
+    # another artifact's only in case.
+    for alias, folder in (("Inner", "artifacts/Letter/media/sub"), ("Outer", "artifacts"),
+                          ("Around", "."), ("letter", None), ("Upper", "ARTIFACTS/LETTER/x")):
+        with pytest.raises(ReceivedFileError) as refused:
+            import_file(tmp_path, config, letter(), "Letter.docx", alias=alias, folder=folder)
+        assert "--folder" in str(refused.value)
+    for alias, folder in (("Inner", "artifacts/Letter/media/sub"), ("letter", None)):
+        with pytest.raises(ReceivedFileError, match="'Letter'.*give another --name or --folder"):
+            import_file(tmp_path, config, letter(), "Letter.docx", alias=alias, folder=folder)
     assert snapshot(tmp_path) == before
     assert not (tmp_path.parent / "elsewhere").exists() and not (tmp_path.parent / "out").exists()
     # A folder given with a trailing slash or as an absolute path inside the project is named

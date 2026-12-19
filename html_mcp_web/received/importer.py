@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import html
+import os
 import re
 import shutil
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 import yaml
 
-from ..config import DEFAULT_PORT, _cannot_name_an_artifact, add_artifact, alias_file_name, write_bytes_atomically
+from ..config import DEFAULT_PORT, add_artifact, cannot_name_an_artifact, alias_file_name, write_bytes_atomically
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
 from .package import Package, ReceivedFileError, convert_hwp, sniff
@@ -44,13 +45,35 @@ def _stem(file_name: str) -> str:
     return stem if dot else file_name
 
 
-def _taken(config_path: Path, alias: str) -> bool:
-    """Whether the config already names an artifact *alias*; add_artifact judges a config it cannot read."""
+def _artifacts(config_path: Path) -> dict:
+    """The config's artifacts as written; empty when there is no config or it cannot be read,
+    which add_artifact then judges."""
     try:
         data = yaml.safe_load(config_path.read_bytes().decode("utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
-        return False
-    return isinstance(data, dict) and isinstance(data.get("artifacts"), dict) and alias in data["artifacts"]
+        return {}
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    return artifacts if isinstance(artifacts, dict) else {}
+
+
+def _folder_clash(project: Path, target: Path, artifacts: dict) -> tuple[str, str] | None:
+    """The alias and folder of an artifact whose folder is *target*, or holds it or lies in it,
+    whatever the case of the names; an artifact whose files sit in the project folder itself
+    holds none."""
+    mine = str(target).casefold()
+    for other, entry in artifacts.items():
+        if not isinstance(entry, dict):
+            continue
+        for name in (entry.get(key) for key in ("main", "content", "received")):
+            if not isinstance(name, str):
+                continue
+            folder = (project / name).resolve().parent
+            theirs = str(folder).casefold()
+            if folder != project and (mine == theirs or mine.startswith(theirs + os.sep)
+                                      or theirs.startswith(mine + os.sep)):
+                shown = folder.relative_to(project).as_posix() if project in folder.parents else str(folder)
+                return str(other), shown
+    return None
 
 
 def _loss_lines(conversion: dict[str, dict[str, int]]) -> list[str]:
@@ -78,23 +101,38 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     An .hwp raises NeedsConfirmation unless *accept_loss*. *then*, given the result, runs after
     the config entry is written; a failure there takes the import back like any other.
     Returns the alias, the folder relative to the project, the config path and the report's lines.
+
+    A review server running on the project sees the config entry as soon as it is written and
+    may build the new artifact itself while *then* runs; a caller that builds in *then* must
+    expect that build, and one that serves the project (the review page's import) builds
+    after import_file returns instead of passing *then*.
     """
     kind = sniff(data)
     stem = _stem(file_name)
     alias = stem if alias is None else alias
-    if _cannot_name_an_artifact(alias):
+    if cannot_name_an_artifact(alias):
         raise ReceivedFileError(f"{alias!r} cannot name an artifact; give --name")
     config_path = Path(config_path)
-    if config_path.exists() and _taken(config_path, alias):
+    artifacts = _artifacts(config_path)
+    if alias in artifacts:
         raise ReceivedFileError(f"artifact {alias!r} already exists; give another --name")
     project = Path(project_dir).resolve()
     given = f"artifacts/{alias_file_name(alias)}" if folder is None else folder
-    target = (project / given).resolve()
-    if project not in target.parents or str(target).casefold() == str(project / "artifacts").casefold():
-        raise ReceivedFileError(f"{given!r} is not a folder of its own inside the project; give another --folder")
-    folder = target.relative_to(project).as_posix()
-    if target.exists() and (not target.is_dir() or any(target.iterdir())):
-        raise ReceivedFileError(f"{folder} already holds files; give another --folder")
+    try:
+        target = (project / given).resolve()
+        if project not in target.parents or str(target).casefold() == str(project / "artifacts").casefold():
+            raise ReceivedFileError(
+                f"{given!r} is not a folder of its own inside the project; give another --folder")
+        folder = target.relative_to(project).as_posix()
+        clash = _folder_clash(project, target, artifacts)
+        if clash is not None:
+            raise ReceivedFileError(f"{folder} is, or lies inside or around, artifact {clash[0]!r}'s folder "
+                                    f"{clash[1]}; give another --name or --folder")
+        if target.exists() and (not target.is_dir() or any(target.iterdir())):
+            raise ReceivedFileError(f"{folder} already holds files; give another --folder")
+    except OSError as error:
+        raise ReceivedFileError(f"{given!r} cannot be a folder here ({error.strerror}); give another --folder") \
+            from None
 
     lines: list[str] = []
     conversion = None

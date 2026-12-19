@@ -492,3 +492,25 @@ def test_import_command(tmp_path: Path, monkeypatch, capsys) -> None:
     assert main(["import", str(received), "--name", "Third"]) == 1
     assert "template build failed" in capsys.readouterr().err
     assert (sorted(project.rglob("*")), config.read_bytes()) == before
+
+
+def test_an_interrupted_import_prints_one_line(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Ctrl-C during the build takes the import back and says so in one line, no traceback."""
+    pytest.importorskip("hwpx")
+    from html_mcp_web import cli
+    from tests.received import word_docx
+
+    received = tmp_path / "Letter.docx"
+    received.write_bytes(word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    def interrupted(builder, content, main_file):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_build_main", interrupted)
+    assert main(["import", str(received)]) == 130
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err == "Interrupted; the import was undone and the project is as it was.\n"
+    assert list(project.iterdir()) == []

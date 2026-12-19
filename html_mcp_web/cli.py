@@ -118,6 +118,9 @@ def cmd_import(args: argparse.Namespace) -> int:
     try:
         result = import_file(config_path.parent, config_path, received.read_bytes(), received.name, alias=args.name,
                              folder=args.folder, accept_loss=args.accept_loss, port=args.port, then=build)
+    except KeyboardInterrupt:
+        print("Interrupted; the import was undone and the project is as it was.", file=sys.stderr)
+        return 130
     except NeedsConfirmation as asked:
         print("\n".join(asked.lines), file=sys.stderr)
         print("Run again with --accept-loss to import it.", file=sys.stderr)
