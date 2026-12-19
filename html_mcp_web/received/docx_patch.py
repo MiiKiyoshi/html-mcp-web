@@ -528,7 +528,10 @@ class Patch:
                     out += [(at, _detached(element)) for element in plan[at][1].elements]
                 continue
             run = source(k)
-            if group and (group[-1][0].marks != piece.marks or group[-1][1] is not run):
+            # A run holds one look, one source and pieces of one received run (or typed ones only):
+            # new_run tells a run's own text from typed text by its pieces' run.
+            if group and (group[-1][0].marks != piece.marks or group[-1][1] is not run
+                          or group[-1][0].run != piece.run):
                 flush()
             group.append((piece, run, at))
         flush()

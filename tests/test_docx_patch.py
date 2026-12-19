@@ -672,6 +672,25 @@ def test_new_text_beside_a_revised_run_is_no_part_of_the_revision(tmp_path, type
     round_trips(folder, out)
 
 
+@pytest.mark.parametrize("mixed", ["own_text_plus_after", "before_plus_own_text"])
+def test_typed_text_beside_a_revised_runs_own_text_is_a_run_of_its_own(tmp_path, mixed):
+    """Re-review of fix round 2. Catches: the revised run's own (edited) text and text typed
+    beside it in the same look written as one run, so the typed text lands inside A's
+    w:rPrChange, or A's own text loses its revision."""
+    data = word_docx(REVISED)
+    folder = received_folder(tmp_path, data)
+    own = re.search(r'<span data-run="/0/0/0"[^>]*>revised words</span>', content_of(folder)).group()
+    changed = own.replace("revised words", "revised text")
+    edited(folder, (own, changed + "<i> more</i>" if mixed == "own_text_plus_after" else "<i>more </i>" + changed))
+    out, _ = exported(folder)
+    runs = etree.fromstring(part(out))[0][0].findall(f"{{{W}}}r")
+    holding = ["".join(run.itertext()) for run in runs if run.find(f".//{{{W}}}rPrChange") is not None]
+    assert part(out).count(b"<w:rPrChange") == 1 and holding == ["revised text"]
+    assert sorted("".join(run.itertext()) for run in runs) == sorted(["revised text", " more" if mixed ==
+                                                                       "own_text_plus_after" else "more "])
+    round_trips(folder, out)
+
+
 def test_rewritten_runs_keep_what_the_page_cannot_show(tmp_path):
     """Review Minors 2 and 3. Catches: a colour the agent takes off written as black
     (w:val="000000", which differs from Word's automatic colour on dark shading); a line break
