@@ -1738,5 +1738,15 @@ def test_the_face_sets_the_family_and_its_single_line(fonts: str, look: str):
     family, so a Korean file whose Latin face is the theme's is drawn serif. Mutations caught:
     one single line for every face, w:eastAsia ignored."""
     styles = DEFAULTS.replace('<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>', fonts)
-    _, result = imported(word_docx("<w:p><w:r><w:t>x</w:t></w:r></w:p>", styles=styles))
+    _, result = imported(word_docx("<w:p><w:r><w:t>가 x</w:t></w:r></w:p>", styles=styles))
     assert result.look == look
+
+
+def test_an_east_asian_face_sets_the_family_only_for_east_asian_text():
+    """Catches: w:eastAsia read whatever the text, so an English file whose template names MS
+    Mincho for East Asian text was drawn serif under its Calibri; Japanese text takes it."""
+    fonts = '<w:rFonts w:ascii="Calibri" w:eastAsia="MS Mincho" w:hAnsi="Calibri"/>'
+    styles = DEFAULTS.replace('<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>', fonts)
+    looks = [imported(word_docx(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>", styles=styles))[1].look
+             for text in ("An English letter", "日本語の手紙")]
+    assert looks == ["sans 11 1.32 0 8 left", "serif 11 1.32 0 8 left"]

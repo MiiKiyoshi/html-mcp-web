@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections import Counter
+from dataclasses import replace
 
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.importing import (
@@ -29,6 +31,10 @@ from html_mcp_web.received.markup import (
     text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
 from html_mcp_web.template_content import Look
+
+#: Hangul, kana and CJK ideographs.
+_EAST_ASIAN = re.compile("[ᄀ-ᇿ\u3040-\u30ff㄰-㆏\u3400-\u4dbf\u4e00-\u9fff가-힣\uf900-\ufaff]")
+_TAG = re.compile(r"<[^>]*>")
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -557,6 +563,7 @@ class _Importer(HtmlBudget):
                 break
         self.styles = Styles(styles)
         self.look = self.styles.look()
+        self.faces = self.styles.faces()
         self.labels = docx_labels(package)
 
     def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
@@ -590,8 +597,13 @@ class _Importer(HtmlBudget):
                 stories[name] = f'<{name} data-src="{html.escape(self.address(part, ()), quote=True)}">{inner}</{name}>'
         self.count_hidden_stories(body, shown_parts)
         parts = [stories["header"], body_html, stories["footer"]]
+        latin, east = self.faces
+        look = self.look
+        # A named East Asian face decides the family only of a text in an East Asian script.
+        if east and not _EAST_ASIAN.search(_TAG.sub("", body_html)):
+            look = replace(look, family=family(latin))
         return Imported("\n".join(part for part in parts if part), self.media, self.page(section), self.report(),
-                        str(self.look))
+                        str(look))
 
     # Sections, page, header and footer.
 
