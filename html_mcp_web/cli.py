@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,12 +22,14 @@ from .config import (
 )
 
 
-def _build_main(builder: Path, content: Path, main: Path) -> None:
-    """Build *main* from *content* with the template's *builder*; a failed build raises ValueError."""
+def _build_main(builder: Path, content: Path, main: Path, project: Path | None = None) -> None:
+    """Build *main* from *content* with the template's *builder*, reading image paths from
+    *project* when given; a failed build raises ValueError."""
     # In UTF-8 mode, which the output is read in, as the server builds (server.py).
     result = subprocess.run([sys.executable, "-X", "utf8", str(builder), str(content), str(main)],
                             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                            errors="replace", timeout=120)
+                            errors="replace", timeout=120,
+                            env=None if project is None else {**os.environ, "HTML_MCP_PROJECT": str(project)})
     if result.returncode:
         raise ValueError(f"template build failed: {(result.stderr or result.stdout).strip()}")
 
@@ -109,10 +112,12 @@ def cmd_import(args: argparse.Namespace) -> int:
     config_path = find_config(Path.cwd()) or Path.cwd() / DEFAULT_CONFIG_NAME
 
     def build(result: dict) -> None:
-        config = load_config(result["config"])
+        # Built before the config names the artifact, so a review server watching the project
+        # finds it built and does not build it at the same time.
         alias = result["alias"]
+        config = Config.from_dict({"artifacts": {alias: result["entry"]}}, config_path=config_path.resolve())
         _build_main(get_template_dir(config, alias) / "build.py", get_content_file(config, alias),
-                    get_main_file(config, alias))
+                    get_main_file(config, alias), project=config_path.resolve().parent)
 
     received = Path(args.file)
     try:

@@ -7,6 +7,7 @@ the end of the document pours the blocks one column a page.
 """
 
 import html
+import uuid
 from pathlib import Path
 
 from ..kits import COMPONENTS, descendants, document_assets, inline_woff2, prepare_body
@@ -53,7 +54,9 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     # A header in Korean needs its letters in the CJK subset too. A received text holds no
     # math: its dollar signs are the sender's.
     assets = document_assets(flow_html + "".join(parts.values()), lang, math=not imported)
-    poured = output_path.with_name(f".{output_path.name}.pour.html")
+    # A pour file of this build's own: the review server and the command line may build one
+    # artifact at once, and each removes its pour file when done.
+    poured = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex[:12]}.pour.html")
     poured.write_text(f'''<!doctype html>
 <html lang="{lang}">
 <head>

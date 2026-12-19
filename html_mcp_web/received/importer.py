@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 import yaml
 
-from ..config import DEFAULT_PORT, add_artifact, cannot_name_an_artifact, alias_file_name, write_bytes_atomically
+from ..config import DEFAULT_PORT, add_artifact, alias_file_name, cannot_name_an_artifact, remove_artifact
 from ..template_content import read_look, read_page
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
@@ -100,14 +100,12 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     by default) in *folder* (artifacts/<alias> by default), adding it to the config at
     *config_path*, which is created when there is none, with *port*.
 
-    An .hwp raises NeedsConfirmation unless *accept_loss*. *then*, given the result, runs after
-    the config entry is written; a failure there takes the import back like any other.
-    Returns the alias, the folder relative to the project, the config path and the report's lines.
-
-    A review server running on the project sees the config entry as soon as it is written and
-    may build the new artifact itself while *then* runs; a caller that builds in *then* must
-    expect that build, and one that serves the project (the review page's import) builds
-    after import_file returns instead of passing *then*.
+    An .hwp raises NeedsConfirmation unless *accept_loss*. *then*, given the result, runs once
+    the artifact's files are written and before its config entry is, so a review server
+    running on the project sees the artifact only once *then* (the command line's build) has
+    made its main file; a failure there takes the import back like any other.
+    Returns the alias, the folder relative to the project, the config path, the config entry
+    and the report's lines.
     """
     kind = sniff(data)
     stem = file_stem(file_name)
@@ -157,7 +155,10 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         format=kind, received=received, source_name=file_name, sha256=hashlib.sha256(data).hexdigest(),
         converted_from_hwp=conversion is not None, conversion_report=conversion,
         imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), content=content)
-    result = {"alias": alias, "folder": folder, "config": config_path, "report": lines + imported.report}
+    entry = {"layout": "document", "main": f"{folder}/document.html", "template": "neutral-document",
+             "content": f"{folder}/content.html", "received": f"{folder}/{received}"}
+    result = {"alias": alias, "folder": folder, "config": config_path, "entry": entry,
+              "report": lines + imported.report}
 
     # The first folder this import makes, which the undo removes whole; None when the folder
     # was there, empty, and the undo empties it again.
@@ -175,23 +176,22 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
                 (target / "media" / name).write_bytes(payload)
         (target / "content.html").write_bytes(content.encode("utf-8"))
         write_record(target, record)
-        try:
-            add_artifact(config_path, alias, {
-                "layout": "document", "main": f"{folder}/document.html", "template": "neutral-document",
-                "content": f"{folder}/content.html", "received": f"{folder}/{received}"}, port=port)
-        except ValueError as error:
-            raise ReceivedFileError(str(error)) from error
         if then is not None:
             then(result)
+        try:
+            add_artifact(config_path, alias, entry, port=port)
+        except ValueError as error:
+            raise ReceivedFileError(str(error)) from error
     except BaseException:
-        _undo(target, made, config_path, config_before)
+        _undo(target, made, config_path, config_before, alias)
         raise
     return result
 
 
-def _undo(target: Path, made: Path | None, config_path: Path, config_before: bytes | None) -> None:
+def _undo(target: Path, made: Path | None, config_path: Path, config_before: bytes | None, alias: str) -> None:
     """Take back what an import wrote: the folders it made, or what it put in the empty folder
-    that was there, and the config as it was."""
+    that was there, and its own config entry, or the config it created; what others wrote in
+    the config meanwhile stays."""
     if made is not None:
         shutil.rmtree(made, ignore_errors=True)
     elif target.is_dir():
@@ -201,8 +201,8 @@ def _undo(target: Path, made: Path | None, config_path: Path, config_before: byt
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError, yaml.YAMLError):
         if config_before is None:
             config_path.unlink(missing_ok=True)
         elif config_path.read_bytes() != config_before:
-            write_bytes_atomically(config_path, config_before)
+            remove_artifact(config_path, alias, target)

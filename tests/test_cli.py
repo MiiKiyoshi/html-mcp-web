@@ -485,7 +485,7 @@ def test_import_command(tmp_path: Path, monkeypatch, capsys) -> None:
 
     before = sorted(project.rglob("*")), config.read_bytes()
 
-    def failing(builder, content, main_file):
+    def failing(builder, content, main_file, project=None):
         raise ValueError("template build failed: no")
 
     monkeypatch.setattr(cli, "_build_main", failing)
@@ -506,7 +506,7 @@ def test_an_interrupted_import_prints_one_line(tmp_path: Path, monkeypatch, caps
     project.mkdir()
     monkeypatch.chdir(project)
 
-    def interrupted(builder, content, main_file):
+    def interrupted(builder, content, main_file, project=None):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "_build_main", interrupted)

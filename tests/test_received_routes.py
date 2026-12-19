@@ -549,3 +549,30 @@ def test_an_exports_memory_does_not_stay_in_the_server(tmp_path: Path) -> None:
         except subprocess.TimeoutExpired:
             server.kill()
             server.wait()
+
+
+@needs_browser
+def test_a_shell_import_beside_a_running_server_builds_once_and_cleanly(tmp_path: Path, monkeypatch) -> None:
+    """Catches: the CLI and a review server watching the project building one artifact at once
+    and unlinking each other's pour file, so the import was taken back (exit 1) or the page
+    showed a build error on a fresh import."""
+    from html_mcp_web.cli import main
+
+    shared, port, _ = imported_project(tmp_path)
+    paragraphs = "".join(f"<w:p><w:r><w:t>Paragraph {n} of a long received file.</w:t></w:r></w:p>"
+                         for n in range(3000))
+    received = tmp_path.parent / f"{tmp_path.name}-in" / "long.docx"
+    received.parent.mkdir()
+    received.write_bytes(word_docx(paragraphs))
+    monkeypatch.chdir(tmp_path)
+    try:
+        assert main(["import", str(received)]) == 0
+        state = wait_until(lambda: get_json(f"http://127.0.0.1:{port}/state")["artifacts"].get("long"), timeout=60)
+        # Whatever the server built meanwhile has ended, and no pour file of either is left.
+        time.sleep(3)
+        state = get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["long"]
+        assert state["build_error"] is None
+        assert "Paragraph 2999" in (tmp_path / "artifacts/long/document.html").read_text("utf-8")
+        assert not list((tmp_path / "artifacts/long").glob(".*pour*"))
+    finally:
+        shared.stop()

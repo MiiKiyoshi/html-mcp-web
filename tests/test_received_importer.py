@@ -5,6 +5,7 @@ import warnings
 from pathlib import Path
 
 import pytest
+import yaml
 
 hwpx = pytest.importorskip("hwpx")
 
@@ -174,7 +175,7 @@ def test_a_failed_import_leaves_nothing(tmp_path: Path, monkeypatch) -> None:
     assert snapshot(tmp_path) == expected
     monkeypatch.undo()
 
-    # A step after the config entry is written (the command line's build) undoes the entry too.
+    # A failed step between the files and the config entry (the command line's build) takes the files back.
     def broken(result):
         assert (tmp_path / result["folder"] / "content.html").is_file()
         (tmp_path / result["folder"] / "document.html").write_text("half")
@@ -185,17 +186,18 @@ def test_a_failed_import_leaves_nothing(tmp_path: Path, monkeypatch) -> None:
     assert snapshot(tmp_path) == expected
 
 
-def test_a_failed_step_after_the_entry_takes_back_the_config_it_created(tmp_path: Path) -> None:
-    """In a project with no config, a failure in the build step, Ctrl-C included, removes the
-    config the import created, so a second try is not told the artifact exists."""
+def test_the_build_step_runs_before_the_config_names_the_artifact(tmp_path: Path) -> None:
+    """Catches: the config entry written before the command line's build, so a review server
+    watching the project built the artifact at the same time; a failure in that step, Ctrl-C
+    included, leaving a config behind in a project that had none."""
     config = tmp_path / ".html-mcp-web.yaml"
 
     def broken(result):
-        assert config.is_file()
+        assert not config.exists() and result["entry"]["content"] == f"{result['folder']}/content.html"
         raise ValueError("template build failed: no")
 
     def interrupted(result):
-        assert config.is_file()
+        assert not config.exists()
         raise KeyboardInterrupt
 
     with pytest.raises(ValueError, match="template build failed"):
@@ -204,6 +206,28 @@ def test_a_failed_step_after_the_entry_takes_back_the_config_it_created(tmp_path
     with pytest.raises(KeyboardInterrupt):
         import_file(tmp_path, config, letter(), "Letter.docx", then=interrupted)
     assert snapshot(tmp_path) == {}
+
+
+def test_a_failed_import_keeps_what_others_wrote_in_the_config_meanwhile(tmp_path: Path, monkeypatch) -> None:
+    """Catches: the command line's take-back writing the whole config as it was before the
+    import, so an entry a review server added during the build was lost."""
+    from html_mcp_web import config as config_module
+
+    config = tmp_path / ".html-mcp-web.yaml"
+    import_file(tmp_path, config, letter(), "Letter.docx")
+
+    def others_write(result):
+        config_module.add_artifact(config, "Other", {"layout": "document", "main": "other/document.html",
+                                                      "template": "neutral-document", "content": "other/content.html"})
+
+    def refused(*args, **kwargs):
+        raise ValueError("refused")
+
+    monkeypatch.setattr(importer, "add_artifact", refused)
+    with pytest.raises(ReceivedFileError, match="refused"):
+        import_file(tmp_path, config, letter(), "Second.docx", then=others_write)
+    assert set(yaml.safe_load(config.read_text("utf-8"))["artifacts"]) == {"Letter", "Other"}
+    assert not (tmp_path / "artifacts/Second").exists()
 
 
 def test_an_existing_folder_or_alias_is_refused(tmp_path: Path) -> None:
