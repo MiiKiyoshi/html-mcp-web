@@ -653,8 +653,10 @@ def test_the_received_vocabulary_has_its_look(tmp_path: Path) -> None:
     """Read from the built page's computed style: a locked item stands in a dashed grey box with
     grey text, a tracked deletion is struck through and an insertion is not, a picture keeps
     its size and takes no border, a field has its yellow ground and an empty one shows its
-    placeholder, a tab is 2em wide and a label stands 0.5em before its text. Mutations caught:
-    any rule of received.css dropped or given another value, :not(img) dropped."""
+    placeholder, a tab is 2em wide and a label stands 0.5em before its text, a struck highlighted
+    run is drawn struck on its ground and a hidden run (Task 14b) draws nothing, not even the
+    locked box. Mutations caught: any rule of received.css dropped or given another value,
+    :not(img) dropped."""
     from tests.documents import png_bytes
     from tests.received import word_docx
 
@@ -675,7 +677,9 @@ def test_the_received_vocabulary_has_its_look(tmp_path: Path) -> None:
             + '<w:sdt><w:sdtPr><w:tag w:val="t"/></w:sdtPr><w:sdtContent>' + word_text("filled")
             + '</w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:tag w:val="n"/><w:placeholder><w:docPart w:val="X"/>'
             + "</w:placeholder><w:showingPlcHdr/></w:sdtPr><w:sdtContent>" + word_text("Type a name")
-            + f"</w:sdtContent></w:sdt></w:p><w:p>{picture}</w:p>")
+            + f"</w:sdtContent></w:sdt></w:p><w:p>{picture}</w:p>"
+            + '<w:p><w:r><w:rPr><w:strike/><w:highlight w:val="yellow"/></w:rPr><w:t>struck</w:t></w:r>'
+            + '<w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>')
     data = word_docx(body, numbering=NUMBERING, media={"image1.png": png_bytes()},
                      rels=f'<Relationship Id="rId10" Type="{image}" Target="media/image1.png"/>')
     document = build_import(import_into(tmp_path, data, "look.docx"))
@@ -694,6 +698,10 @@ return {
   placeholder: [getComputedStyle(empty, '::before').content, getComputedStyle(empty, '::before').color],
   tab: [one('.column [data-tab]').display, parseFloat(one('.column [data-tab]').width) / size],
   label: parseFloat(one('.column [data-label]').marginRight) / size,
+  struck: [one('.column [data-run][style*="line-through"]').textDecorationLine,
+           one('.column [data-run][style*="line-through"]').backgroundColor],
+  hidden: [kind('hidden text').display,
+           document.querySelector('.column [data-locked="hidden text"]').getBoundingClientRect().width],
 };""")
 
     assert look["deletion"] == ["line-through", "dashed", "rgb(153, 153, 153)", "rgb(102, 102, 102)"]
@@ -703,6 +711,8 @@ return {
     assert look["placeholder"] == ['"Type a name"', "rgb(136, 136, 136)"]
     assert look["tab"] == ["inline-block", pytest.approx(2, abs=0.01)]
     assert look["label"] == pytest.approx(0.5, abs=0.01)
+    assert look["struck"] == ["line-through", "rgb(255, 255, 0)"]
+    assert look["hidden"] == ["none", 0]
 
 
 WORD_DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'

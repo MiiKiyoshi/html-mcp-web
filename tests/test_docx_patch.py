@@ -416,6 +416,40 @@ def test_restyling_adds_and_removes_strike_and_highlight(tmp_path):
     round_trips(folder, out)
 
 
+def test_a_word_comes_off_its_runs_strike_and_underline_as_a_sibling_span(tmp_path):
+    """Task 14b. A nested span cannot take a run's line off (the browser still draws it), so one
+    word loses it as a second span of the same data-run without the declaration. Catches: that
+    split refused, or the word written with the run's w:strike or w:u still on."""
+    data = word_docx('<w:p><w:r><w:rPr><w:strike/><w:u w:val="single"/></w:rPr><w:t>keep this</w:t></w:r></w:p>')
+    folder = received_folder(tmp_path, data)
+    whole = '<span data-run="/0/0/0" style="text-decoration: underline line-through">keep this</span>'
+    edited(folder, (whole, whole.replace("keep this", "keep ") + '<span data-run="/0/0/0">this</span>'))
+    out, _ = exported(folder)
+    runs = etree.fromstring(part(out))[0][0].findall(f"{{{W}}}r")
+    assert run_texts(etree.fromstring(part(out))[0][0]) == ["keep ", "this"]
+    assert [(etree.QName(child).localname, child.get(f"{{{W}}}val")) for child in runs[1].find(f"{{{W}}}rPr")] == [
+        ("strike", "0"), ("u", "none")]
+    round_trips(folder, out)
+
+
+def test_a_new_row_takes_no_strike_caps_or_hiding_from_the_row_it_copies(tmp_path):
+    """Task 14b. Catches: a row added after one whose cell holds a struck, caps, highlighted run
+    and a hidden paragraph mark copying them into the new cell's text or mark."""
+    cell = ('<w:p><w:pPr><w:rPr><w:caps/><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:caps/><w:strike/>'
+            '<w:highlight w:val="yellow"/><w:lang w:val="en-GB"/></w:rPr><w:t>struck</w:t></w:r></w:p>')
+    data = word_docx(table([["a", "b"]]).replace('<w:p w14:paraId="50000000"><w:r><w:t>a</w:t></w:r></w:p>', cell))
+    folder = received_folder(tmp_path, data)
+    row = re.search(r'<tr data-src="[^"]*">.*?</tr>', content_of(folder)).group()
+    edited(folder, (row, row + "<tr><td><p>new</p></td><td><p>cell</p></td></tr>"))
+    out, _ = exported(folder)
+    new = etree.fromstring(part(out))[0][0].findall(f"{{{W}}}tr")[1]
+    paragraph = new.find(f"{{{W}}}tc/{{{W}}}p")
+    assert run_texts(paragraph) == ["new"]
+    assert rpr_names(paragraph.find(f"{{{W}}}r")) == ["lang"]
+    assert paragraph.find(f"{{{W}}}pPr/{{{W}}}rPr") is None
+    round_trips(folder, out)
+
+
 MARKS = (
     '<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:bookmarkStart w:id="0" w:name="mark"/>'
     '<w:r><w:t>marked</w:t></w:r><w:bookmarkEnd w:id="0"/><w:r><w:t xml:space="preserve"> and </w:t></w:r>'

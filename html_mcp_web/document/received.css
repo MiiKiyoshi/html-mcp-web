@@ -6,6 +6,8 @@
    keeps its own size and takes no border. */
 [data-locked]:not(img) { border: 1px dashed #999; color: #666; }
 [data-locked="tracked deletion"] { text-decoration: line-through; }
+/* Text Word hides draws nothing, as in Word; the export keeps it. */
+[data-locked="hidden text"] { display: none; }
 
 /* A field the agent and the owner fill; empty, it shows what the sender asked for. */
 [data-field] { background: #fff6c2; }

@@ -8,9 +8,11 @@ fields their values, and deletions come last.
 In a changed paragraph the w:pPr, every locked item and field, and every run group whose span
 the agent left as imported stay in the tree untouched, so their bytes are kept. Only runs whose
 text or look changed are removed and written again: one w:r per stretch of one look, its w:rPr
-a copy of a received run's with only the marks that differ set. A new paragraph or row is built
-from the received one it is cloned from. What cannot be written back safely raises
-ReceivedFileError naming the block, and nothing is returned.
+a copy of a received run's with only the marks that differ set. Text new to that run (typed
+beside it, or in a new paragraph) keeps of the copy only the format the page does not draw and
+that changes nothing the text says (_TYPED_KEEPS). A new paragraph or row is built from the
+received one it is cloned from, its mark stripped the same way. What cannot be written back
+safely raises ReceivedFileError naming the block, and nothing is returned.
 """
 from __future__ import annotations
 
@@ -499,8 +501,9 @@ class Patch:
                 factory) -> list[tuple[int, object]]:
         """The elements the plan's "new" and "copy" steps write, each with its step's index: a
         copy is the received run group as it is; new pieces become one run per stretch of one
-        look and one source run, whose w:rPr is the source's: the piece's own run, else the
-        nearest received run before it in the paragraph, else after it, else *first*."""
+        look and one source run, whose w:rPr new_run takes from the source's: the piece's own
+        run, else the nearest received run before it in the paragraph, else after it, else
+        *first*."""
         # The pieces in paragraph order: (piece, new, step), a locked item or field as None.
         flat: list[tuple] = []
         for at, step in enumerate(plan):
@@ -551,12 +554,13 @@ class Patch:
         return out
 
     def new_run(self, pieces: list[Piece], source, style_id: str | None, where: str, factory, counts: dict[str, int]):
-        """One w:r of *pieces*, all of one look, its w:rPr a copy of *source*'s (none for None)
-        with each mark that differs from what *source* shows set. A line break of a received run
-        is written as that run's break in the same place among its breaks (w:br with its w:type
-        and w:clear, or w:cr), counted in *counts*. A source whose w:rPr is another author's
-        tracked format change (w:rPrChange) is copied only when no mark changes; text that is not
-        the source's own drops the revision."""
+        """One w:r of *pieces*, all of one look, its w:rPr a copy of *source*'s (none for None),
+        only its _TYPED_KEEPS when the text is not *source*'s own, with each mark that differs
+        from what that copy shows set, and any hiding its paragraph style gives taken off. A line
+        break of a received run is written as that run's break in the same place among its
+        breaks (w:br with its w:type and w:clear, or w:cr), counted in *counts*. A source whose
+        w:rPr is another author's tracked format change (w:rPrChange) is copied only when no
+        mark changes; text that is not the source's own drops the revision."""
         attributes = {} if source is None else {
             name: value for name, value in source.attrib.items() if not _local(name).startswith("rsid")}
         run = factory.makeelement(_q("r"), attributes)

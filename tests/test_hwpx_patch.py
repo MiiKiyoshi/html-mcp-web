@@ -708,7 +708,11 @@ BASE = (
     + p(r(BOX + t(" 동의합니다")), r(t(" other words"), char="1"), id=6)
     + p(r(table([["Name", "Kim"], ["Age", "41"], ["Town", "Seoul"]])), id=7)
     + p(r(t("tab<hp:tab/>and<hp:lineBreak/>break<hp:nbSpace/>space")), id=8)
-    + p(r(t("last body words")), id=9))
+    + p(r(t("last body words")), id=9)
+    + p(r(t("struck shaded words"), char="3"), id=10))
+#: The head with a fourth, struck and shaded character shape, which BASE's last paragraph is in.
+SEEDED_HEADER = (HEADER.replace('<hh:charProperties itemCnt="3">', '<hh:charProperties itemCnt="4">')
+                 .replace("</hh:charProperties>", struck_char_pr(3) + "</hh:charProperties>"))
 SECOND = first(r(t("둘째 구역")), id=1) + p(r(t("second section words"), char="2"), id=2)
 #: Text a seeded edit writes: Latin, Hangul, escaped markup characters and a no-break space.
 WORDS = ["new", "words", "한글", "&lt;tag&gt;", "&amp;", "&quot;q&quot;", "a&#160;b", "x"]
@@ -837,7 +841,7 @@ def test_each_single_edit_changes_only_what_it_reaches(tmp_path):
     paragraph, a neighbour's cache, the part); an insertion at the wrong place; an edit the
     export loses or writes otherwise than the page shows it; an edit refused that should be
     written (every seed must be accepted)."""
-    data = hangul_hwpx(BASE, sections=[SECOND])
+    data = hangul_hwpx(BASE, sections=[SECOND], header=SEEDED_HEADER)
     folder = received_folder(tmp_path, data)
     original = content_of(folder)
     accepted = {kind: 0 for kind in KINDS}
@@ -863,7 +867,7 @@ def test_several_edits_at_once_change_only_what_they_reach(tmp_path):
     check passed. Catches: edits that are right alone and wrong together (an insertion against a
     removed anchor, a field and its paragraph's runs rewritten over each other, a line cache
     removed twice, rows added and deleted in one table numbered twice)."""
-    data = hangul_hwpx(BASE, sections=[SECOND])
+    data = hangul_hwpx(BASE, sections=[SECOND], header=SEEDED_HEADER)
     folder = received_folder(tmp_path, data)
     original = content_of(folder)
     accepted, refused = 0, []
@@ -1110,6 +1114,34 @@ def test_restyling_adds_and_removes_strike_and_shade(tmp_path):
         in part(out)
     round_trips(folder, out)
     opens_in_hangul(out)
+
+
+def test_a_word_comes_off_its_runs_strike_as_a_sibling_span(tmp_path):
+    """Task 14b. Catches: one word taken off a struck, underlined run's lines (a second span of
+    the same data-run without the declaration) refused, or written in the run's shape."""
+    lined = struck_char_pr(2, shade="none").replace('<hh:underline type="NONE"', '<hh:underline type="BOTTOM"')
+    header = HEADER.replace(_char_pr(2, "#FF0000", False), lined)
+    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("keep this"), char="2"), id=1), header=header))
+    whole = '<span data-run="/0/1" style="text-decoration: underline line-through">keep this</span>'
+    edited(folder, (whole, whole.replace("keep this", "keep ") + '<span data-run="/0/1">this</span>'))
+    out, _ = exported(folder)
+    assert b'<hp:run charPrIDRef="2"><hp:t>keep </hp:t></hp:run><hp:run charPrIDRef="0"><hp:t>this</hp:t>' \
+        in part(out)
+    round_trips(folder, out)
+
+
+def test_a_new_empty_paragraph_takes_no_strike_shade_or_effect(tmp_path):
+    """Task 14b. Catches: an empty paragraph added after a struck, shaded, outlined one taking that
+    run's shape whole for its empty run, so text the owner types there in Hangul is struck."""
+    fancy = struck_char_pr(2).replace('<hh:outline type="NONE"/>', '<hh:outline type="SOLID"/>')
+    header = HEADER.replace(_char_pr(2, "#FF0000", False), fancy)
+    data = hangul_hwpx(first(r(t("title")), id=1) + p(r(t("struck"), char="2"), id=2), header=header)
+    folder = received_folder(tmp_path, data)
+    edited(folder, (">struck</span></p>", ">struck</span></p><p></p>"))
+    out, _ = exported(folder)
+    added = etree.fromstring(part(out))[2]
+    assert [run.get("charPrIDRef") for run in added.findall(f"{{{HP}}}run")] == ["0"]
+    round_trips(folder, out)
 
 
 ZONES = '<hp:cellzoneList><hp:cellzone startRowAddr="1" startColAddr="0" endRowAddr="2" endColAddr="1" ' \

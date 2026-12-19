@@ -12,9 +12,10 @@ showed as one span) is removed whole when its span changed. New text is one hp:r
 of one character shape, holding one hp:t, put beside the run it was typed in; text between two
 controls of one run is written into that run as an hp:t, in the run's own shape. A look no
 character shape of the header has is a copy of the run's shape with the marks set, appended to
-hh:charProperties. Every paragraph whose text changed loses its hp:linesegarray, and so do the
-paragraphs holding its cell (Hangul presses new text into a stale line cache; a table's line is
-as tall as the table). What cannot be written back safely raises ReceivedFileError naming every
+hh:charProperties; text typed beside a run (not its own) takes the copy without its outline,
+shadow, emboss, engrave or emphasis mark, which the page does not draw. Every paragraph whose
+text changed loses its hp:linesegarray, and so do the paragraphs holding its cell (Hangul
+presses new text into a stale line cache; a table's line is as tall as the table). What cannot be written back safely raises ReceivedFileError naming every
 block, and nothing is returned.
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ from __future__ import annotations
 import copy
 from bisect import bisect_right
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from html_mcp_web.document.writing import clean
 from html_mcp_web.received.address import Address, element_children, format_address, parse_address
@@ -1094,7 +1095,10 @@ class Patch:
                                           for piece in step[1]], paragraph, where):
                     paragraph.append(run)
         if not any(child.tag == RUN for child in paragraph):
-            run = paragraph.makeelement(RUN, {"charPrIDRef": first})
+            # An empty run sets the line's size and what the owner types there takes its shape:
+            # the source's without strike, shade or effects, as typed text.
+            plain = replace(self.marks_of(first), strike=False, highlight=None)
+            run = paragraph.makeelement(RUN, {"charPrIDRef": self.char_ref(first, plain, where, "", typed=True)})
             run.append(run.makeelement(T, {}))
             paragraph.append(run)
         return paragraph
