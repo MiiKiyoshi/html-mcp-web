@@ -369,11 +369,41 @@ RECEIVED_TEXT = ("The committee meets on the first Monday of each month and read
                  "meeting before it takes up new business, so every member knows what was decided. ")
 
 
-def letter_docx() -> bytes:
+def letter_docx(first: str = "") -> bytes:
+    """Twelve long paragraphs on US Letter, the first ending in *first*."""
     from tests.received import word_docx
 
-    return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * 3}</w:t></w:r></w:p>'
-                             for index in range(12)), section=LETTER_SECTION)
+    return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * (2 + index % 3)}</w:t></w:r>'
+                             f'{first if index == 0 else ""}</w:p>' for index in range(12)), section=LETTER_SECTION)
+
+
+def build_and_check(tmp_path: Path, data: bytes, name: str, edit=lambda content: content):
+    """Import *data* as *name* through import_file, pass its content through *edit*, build it and
+    serve it through the import's own config. Returns the artifact's state once its layout
+    check is done, the server and the alias; the caller stops the server."""
+    from html_mcp_web.document.build import build
+    from html_mcp_web.received.importer import import_file
+
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    result = import_file(tmp_path, config_path, data, name, port=port)
+    folder = tmp_path / result["folder"]
+    content = folder / "content.html"
+    content.write_text(edit(content.read_text(encoding="utf-8")), encoding="utf-8")
+    build(content, folder / "document.html", REPO / "templates" / "neutral-document")
+    shared = SharedProjectServer(load_config(config_path))
+    alias = result["alias"]
+    try:
+        shared.ensure()
+
+        def checked():
+            artifact = get_json(f"http://127.0.0.1:{port}/state")["artifacts"][alias]
+            return artifact if artifact["layout_check"]["checked_revision"] == artifact["revision"] else None
+
+        return wait_until(checked, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN), shared, port, alias
+    except BaseException:
+        shared.stop()
+        raise
 
 
 def a4_hwpx() -> bytes:
@@ -398,28 +428,13 @@ def a4_hwpx() -> bytes:
 ])
 def test_a_received_document_is_drawn_on_its_page(tmp_path: Path, name: str, make, page: tuple, body: tuple) -> None:
     """A docx and an hwpx imported through import_file build, are drawn on the review page at
-    their received size, and pass the layout check with no finding when nothing was edited.
-    Mutations caught: the page variables of artifact.css left at A4 (a Letter page drawn
-    210mm wide), received blocks judged by the check."""
-    from html_mcp_web.document.build import build
-    from html_mcp_web.received.importer import import_file
-
-    port = available_port()
-    config_path = tmp_path / ".html-mcp-web.yaml"
-    result = import_file(tmp_path, config_path, make(), name, port=port)
-    folder = tmp_path / result["folder"]
-    build(folder / "content.html", folder / "document.html", REPO / "templates" / "neutral-document")
-    shared = SharedProjectServer(load_config(config_path))
+    their received size, and pass the layout check with no finding when nothing was edited:
+    every part the pour made of a received block, a cut paragraph's later part included, is
+    marked received. Mutations caught: the page variables of artifact.css left at A4 (a Letter
+    page drawn 210mm wide), the pour dropping data-received from a cut block's parts."""
+    artifact, shared, port, alias = build_and_check(tmp_path, make(), name)
     browser = None
     try:
-        shared.ensure()
-        alias = result["alias"]
-
-        def checked():
-            artifact = get_json(f"http://127.0.0.1:{port}/state")["artifacts"][alias]
-            return artifact if artifact["layout_check"]["checked_revision"] == artifact["revision"] else None
-
-        artifact = wait_until(checked, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
         assert artifact.get("build_error") is None, artifact["build_error"]
         assert (artifact["layout_check"]["errors"], artifact["layout_check"]["warnings"]) == ([], []), artifact
         browser = launch()
@@ -429,10 +444,33 @@ def test_a_received_document_is_drawn_on_its_page(tmp_path: Path, name: str, mak
         drawn = browser.execute_script("""
 const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
 const body = pages[0].querySelector('.page-body');
-return {pages: pages.map((page) => [page.offsetWidth, page.offsetHeight]), body: [body.offsetLeft, body.offsetTop]};""")
+const parts = Array.from(document.querySelectorAll('.column > *'));
+return {pages: pages.map((page) => [page.offsetWidth, page.offsetHeight]), body: [body.offsetLeft, body.offsetTop],
+        unmarked: parts.filter((part) => !part.hasAttribute('data-received')).map((part) => part.outerHTML.slice(0, 80)),
+        continued: parts.filter((part) => part.classList.contains('cont')).length};""")
         assert all(size == [pytest.approx(page[0], abs=1), pytest.approx(page[1], abs=1)] for size in drawn["pages"]), drawn
         assert drawn["body"] == [pytest.approx(body[0], abs=1), pytest.approx(body[1], abs=1)], drawn
+        assert drawn["unmarked"] == [] and drawn["continued"] > 0, drawn
     finally:
         if browser is not None:
             browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_built_import_reports_its_edited_locked_item(tmp_path: Path) -> None:
+    """An imported docx whose tracked insertion the agent edited still builds (the export, not
+    the build, refuses it), and its layout check names the edit once; the rest of the page,
+    left as received, gives no finding. Mutations caught: locked_errors stopping the build,
+    data-locked-edited not set or not reported, received blocks judged."""
+    inserted = '<w:ins w:id="1" w:author="Kim"><w:r><w:t>added</w:t></w:r></w:ins>'
+    artifact, shared, _, _ = build_and_check(tmp_path, letter_docx(inserted), "letter.docx",
+                                             lambda content: content.replace(">added<", ">added more<", 1))
+    try:
+        assert artifact.get("build_error") is None, artifact["build_error"]
+        errors = artifact["layout_check"]["errors"]
+        assert len(errors) == 1, errors
+        assert errors[0].startswith('page 1 locked tracked insertion "added more" was edited; undo the edit: '
+                                    "the export keeps it as received"), errors
+    finally:
         shared.stop()
