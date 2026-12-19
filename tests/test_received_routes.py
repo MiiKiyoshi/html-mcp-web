@@ -580,3 +580,18 @@ def test_a_shell_import_beside_a_running_server_builds_once_and_cleanly(tmp_path
         assert not list((tmp_path / "artifacts/long").glob(".*pour*"))
     finally:
         shared.stop()
+
+
+def test_a_file_past_the_pages_limit_is_refused_naming_the_limit_and_the_shell(tmp_path: Path) -> None:
+    """Final review Minor 3. Catches: the page's import of a file over 64 MiB answered with
+    aiohttp's own 413 ("Maximum request body size 67108864 exceeded."), which names neither the
+    limit in a reader's terms nor the shell import that takes the file."""
+    shared, port = seeded(tmp_path)
+    try:
+        status, message = refused(upload, port, b"\0" * (64 * 1024 * 1024 + 1), "big.docx")
+        assert status == 413
+        assert message == ("big.docx is larger than the 64 MiB the page takes; import it from a shell in the "
+                           "project's folder: html-mcp-web import big.docx")
+        assert not (tmp_path / "artifacts").exists()
+    finally:
+        shared.stop()

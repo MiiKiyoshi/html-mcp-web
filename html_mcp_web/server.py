@@ -15,6 +15,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1240,7 +1241,13 @@ class HtmlReviewServer:
         if not file_name or "\x00" in file_name:
             raise web.HTTPBadRequest(text="X-File-Name must name the received file, percent-encoded as UTF-8")
         name = request.query.get("name") or None
-        data = await request.read()
+        try:
+            data = await request.read()
+        except web.HTTPRequestEntityTooLarge:
+            raise web.HTTPRequestEntityTooLarge(
+                max_size=request.client_max_size,
+                text=f"{file_name} is larger than the {request.client_max_size // 2 ** 20} MiB the page takes; import "
+                     f"it from a shell in the project's folder: html-mcp-web import {shlex.quote(file_name)}") from None
         config_path = self.config.config_path
         # The alias and folder the importer takes, so a take-back names what the child wrote.
         alias = name if name is not None else file_stem(file_name)
