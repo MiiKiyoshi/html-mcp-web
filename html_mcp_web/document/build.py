@@ -104,7 +104,7 @@ def _received_diff(content_path: Path):
 
     record = read_record(folder)
     check_received(folder, record)
-    diff = compare(content_path.read_text(encoding="utf-8"), record.content)
+    diff = compare(content_path.read_text(encoding="utf-8"), record.content, record.headings)
     if diff.errors:
         raise ValueError("\n".join(diff.errors))
     return diff

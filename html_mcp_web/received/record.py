@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .package import ReceivedFileError
@@ -33,6 +33,8 @@ class ImportRecord:
     imported_at: str
     # The content file exactly as the import wrote it.
     content: str
+    # The addresses of its paragraphs that are headings; a record written before had none.
+    headings: list[str] = field(default_factory=list)
 
 
 def write_record(folder: Path, record: ImportRecord) -> None:
@@ -66,7 +68,9 @@ def read_record(folder: Path) -> ImportRecord:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         raise damaged from None
-    if not isinstance(data, dict) or set(data) != set(ImportRecord.__dataclass_fields__):
+    if not isinstance(data, dict) or set(data) | {"headings"} != set(ImportRecord.__dataclass_fields__):
+        raise damaged
+    if not isinstance(data.get("headings", []), list) or any(not isinstance(src, str) for src in data.get("headings", [])):
         raise damaged
     strings = ("format", "received", "source_name", "sha256", "imported_at", "content")
     if (any(not isinstance(data[key], str) for key in strings)

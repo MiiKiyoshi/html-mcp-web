@@ -94,7 +94,7 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
     imported = read_content(record.content)
     edited = read_content(content)
     del content
-    diff = Compare(imported).run(edited)
+    diff = Compare(imported, record.headings).run(edited)
     errors = diff.errors + diff.locked_errors
     if errors:
         raise ReceivedFileError("\n".join(errors))

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from html_mcp_web.document.writing import clean
 from html_mcp_web.received.address import element_children, parse_address
-from html_mcp_web.received.diff import Diff, increasing
+from html_mcp_web.received.diff import Diff, increasing, paragraph_source
 from html_mcp_web.received.docx_import import (
     HIGHLIGHTS, W, W14, Styles, field_char, marks_of, prompting_or_bound, rpr_key)
 from html_mcp_web.received.importing import ATTRIBUTE_CONTROL
@@ -274,6 +274,7 @@ class Patch:
     # The walk, as compare's.
 
     def plan(self, content: Content, imported: Content, diff: Diff) -> Patch:
+        self.headings = diff.headings
         for story in (imported.header, imported.body, imported.footer):
             if story is not None:
                 self.index(story.blocks)
@@ -348,7 +349,8 @@ class Patch:
                 rows += 1
                 continue
             copied = received[index[block.src]] if block.src in index else None
-            source = copied or self.source(pos, blocks, received_at, received, Row if table else Para)
+            source = copied or (self.source(pos, blocks, received_at, received, Row) if table is not None
+                                else paragraph_source(pos, blocks, received_at, received, self.headings)[0])
             if source is None:
                 self.refusals.append(str(_mismatch(key or "the body")))
             elif table is not None:

@@ -10,7 +10,7 @@ import hashlib
 import io
 import re
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from html_mcp_web.received.package import ReceivedFileError, shown
 
@@ -31,14 +31,16 @@ _JSON_SHORT = "\b\t\n\f\r"
 @dataclass
 class Imported:
     """The inner HTML of the content's body (header, blocks, footer), the pictures by file name
-    for the media folder, the body's data-page value, the import report's lines and the body's
-    data-look value."""
+    for the media folder, the body's data-page value, the import report's lines, the body's
+    data-look value and the headings' addresses."""
 
     html: str
     media: dict[str, bytes]
     page: str
     report: list[str]
     look: str
+    # The addresses of the paragraphs that are headings (Word's outline levels, Hangul's 개요).
+    headings: list[str] = field(default_factory=list)
 
 
 #: Words naming a sans face, read first ("Microsoft Sans Serif" is sans), then words naming a serif

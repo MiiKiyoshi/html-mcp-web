@@ -861,3 +861,21 @@ def test_a_paragraphs_label_is_built_only_for_a_message(monkeypatch):
     assert len(read_content(page).body.blocks) == 50 and calls == []
     with pytest.raises(ReceivedFileError, match=r'paragraph /0/1 "Text 1": <span> carries class'):
         read_content(page.replace('<span data-run="/0/1/0">', '<span data-run="/0/1/0" class="x">'))
+
+
+def test_a_new_paragraph_after_a_heading_takes_the_next_body_paragraphs_format():
+    """Final review Minor 4. Catches: a new paragraph right after a heading cloned from the
+    heading, so the file gains a heading (in Word's navigation pane and table of contents)
+    drawn plain; with no paragraph but headings after it in its container it is refused."""
+    after = compare(document(p1=P1 + "<p>New</p>"), IMPORTED, headings={"/0/0"})
+    assert after.errors == [] and after.changes == [Change("added", "paragraph", "/0/1", "/0/0", "New")]
+    skipped = compare(document(p1=P1 + '<p style="margin-top: 6pt">New</p>'), IMPORTED, headings={"/0/0", "/0/1"})
+    assert skipped.errors == [] and skipped.changes == [Change("added", "paragraph", "/0/2", "/0/0", "New")]
+    heading_style = compare(document(p1=P1 + '<p style="text-align: center">New</p>'), IMPORTED, headings={"/0/0"})
+    assert "takes its format from paragraph /0/1" in "\n".join(heading_style.errors)
+    last = compare(document(p3=P3 + '<p style="margin-top: 6pt">New</p>'), IMPORTED, headings={"/0/2"})
+    assert last.errors == ['the body: the new paragraph "New" follows heading /0/2, and no paragraph after it in the '
+                           "body is a body paragraph to take its format from; put it after a paragraph that is not a "
+                           "heading"]
+    # Without headings named, the paragraph before is the source, as before.
+    assert compare(document(p1=P1 + '<p style="text-align: center">New</p>'), IMPORTED).errors == []

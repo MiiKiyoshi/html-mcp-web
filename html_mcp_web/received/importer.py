@@ -165,7 +165,8 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     record = ImportRecord(
         format=kind, received=received, source_name=file_name, sha256=hashlib.sha256(data).hexdigest(),
         converted_from_hwp=conversion is not None, conversion_report=conversion,
-        imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), content=content)
+        imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), content=content,
+        headings=imported.headings)
     entry = {"layout": "document", "main": f"{folder}/document.html", "template": "neutral-document",
              "content": f"{folder}/content.html", "received": f"{folder}/{received}"}
     result = {"alias": alias, "folder": folder, "config": config_path, "entry": entry,

@@ -95,3 +95,20 @@ def test_write_record_leaves_no_temporary_file_when_it_fails(tmp_path: Path, mon
         write_record(tmp_path, ImportRecord(**{**record.__dict__, "content": "<p>new</p>"}))
     assert sorted(p.name for p in tmp_path.iterdir()) == ["received.docx", RECORD]
     assert (tmp_path / RECORD).read_bytes() == before
+
+
+def test_a_record_holds_its_headings_and_one_written_before_them_reads_none(tmp_path: Path) -> None:
+    """Catches: a record from before headings were kept refused as damaged, or one whose headings
+    are not a list of addresses taken."""
+    record = make(tmp_path)
+    record.headings = ["/0/0"]
+    write_record(tmp_path, record)
+    assert read_record(tmp_path).headings == ["/0/0"]
+    data = json.loads((tmp_path / RECORD).read_text("utf-8"))
+    del data["headings"]
+    (tmp_path / RECORD).write_text(json.dumps(data), "utf-8")
+    assert read_record(tmp_path).headings == []
+    for bad in ("/0/0", [0], None):
+        (tmp_path / RECORD).write_text(json.dumps({**data, "headings": bad}), "utf-8")
+        with pytest.raises(ReceivedFileError, match="missing or damaged"):
+            read_record(tmp_path)

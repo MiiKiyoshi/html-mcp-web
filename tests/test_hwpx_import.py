@@ -1299,6 +1299,17 @@ def para_after(id: int, kind: str, value: int) -> str:
             f'</hp:case><hp:default>{margin}</hp:default></hp:switch></hh:paraPr>')
 
 
+def test_an_outline_paragraph_is_a_heading():
+    """Final review Minor 4. Catches: a Hangul 개요 paragraph (its paraPr's heading OUTLINE) not
+    named a heading, so a new paragraph after it was cloned from it and became one."""
+    shapes = para_after(1, "PERCENT", 160).replace('<hh:heading type="NONE"', '<hh:heading type="OUTLINE"')
+    header = (HEADER.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="2">')
+              .replace("</hh:paraPr></hh:paraProperties>", "</hh:paraPr>" + shapes + "</hh:paraProperties>"))
+    _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("본문"))) + p(r(t("제목")), para="1")
+                                     + p(r(t("본문"))), header=header))
+    assert result.headings == ["/1"]
+
+
 def test_an_at_least_spacing_grows_with_a_larger_run():
     """Catches: a Hangul at-least spacing written as a fixed length, so a larger run overlapped
     the lines around it: it is a ratio of 바탕글's size."""

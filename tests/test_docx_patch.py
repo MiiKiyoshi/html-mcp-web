@@ -1218,3 +1218,25 @@ def test_a_changed_data_run_is_named_as_the_agents_change(tmp_path):
     with pytest.raises(ReceivedFileError, match=r"run /0/0/9 is not a run of the received paragraph; write its text "
                                                 r"without data-run"):
         exported(folder)
+
+
+def test_a_new_paragraph_after_a_heading_is_written_as_body_text(tmp_path):
+    """Final review Minor 4. Catches: a new paragraph right after a Word heading cloned from it,
+    so the file gained a Heading 1 drawn plain, standing in the navigation pane and an updated
+    table of contents: it takes the next body paragraph's format; a Hangul 개요 paragraph is a
+    heading to the import too."""
+    styles = ('<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
+              '<w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>')
+    body = ('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>')
+    folder = received_folder(tmp_path, word_docx(body, styles=styles))
+    from html_mcp_web.received.record import read_record
+
+    assert read_record(folder).headings == ["/0/0"]
+    body_style = re.search(r'<p data-src="/0/1"( style="[^"]*")?>', content_of(folder)).group(1) or ""
+    edited(folder, ("Title</span></p>", f"Title</span></p><p{body_style}>Added</p>"))
+    out, result = exported(folder)
+    added = etree.fromstring(part(out))[0].findall(f"{{{W}}}p")[1]
+    assert "".join(added.itertext()) == "Added"
+    assert added.find(f"{{{W}}}pPr/{{{W}}}pStyle") is None and added.find(f"{{{W}}}pPr/{{{W}}}jc") is not None
+    round_trips(folder, out)

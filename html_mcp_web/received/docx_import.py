@@ -144,6 +144,7 @@ class Styles:
         self.values: dict[tuple[str | None, bytes], dict] = {}
         self.run_bases: dict[tuple[str | None, str | None], dict] = {}
         self.singles: dict[str | None, float] = {}
+        self.outlines: dict[str | None, int | None] = {}
         self.paragraph_bases: dict[str | None, tuple] = {}
         # The default face's single line as a ratio of its size; look() reads the face.
         self.single = 1.15
@@ -195,6 +196,15 @@ class Styles:
 
     def run_marks(self, paragraph_style: str | None, run, key: bytes) -> Marks:
         return marks_of(self.run_values(paragraph_style, run, key))
+
+    def outline(self, paragraph, style_id: str | None) -> bool:
+        """Whether the paragraph is a heading: an outline level 0 to 8 (w:outlineLvl), its own
+        or its style chain's, the last that sets one winning."""
+        if style_id not in self.outlines:
+            self.outlines[style_id] = _outline_level([style.find(f"{{{W}}}pPr")
+                                                      for style in self.chain("paragraph", style_id)], None)
+        level = _outline_level([paragraph.find(f"{{{W}}}pPr")], self.outlines[style_id])
+        return level is not None and 0 <= level <= 8
 
     def mark_hidden(self, paragraph) -> bool:
         """Whether Word hides the paragraph's mark (its w:pPr/w:rPr or its style), joining the
@@ -308,6 +318,15 @@ class Styles:
         align, _, _, before, after, line, rule = self.paragraph_base(self.default_paragraph)
         return Look(family(east or latin), size, round(min(10.0, max(0.01, self.line_height(line, rule, size))), 2),
                     min(1584.0, max(0, before) / 20), min(1584.0, max(0, after) / 20), align)
+
+
+def _outline_level(layers: list, level: int | None) -> int | None:
+    """The outline level the last of *layers* (w:pPr) to set one gives, else *level*."""
+    for layer in layers:
+        found = layer.find(f"{{{W}}}outlineLvl") if layer is not None else None
+        if found is not None:
+            level = _integer(found.get(f"{{{W}}}val"))
+    return level
 
 
 def _single_line(face: str) -> float:
@@ -572,6 +591,7 @@ class _Importer(HtmlBudget):
         # The style of the paragraph being read, for the runs it hides, and whether the last
         # paragraph's mark is hidden, which joins the next paragraph to it.
         self.paragraph_style: str | None = None
+        self.headings: list[str] = []
         self.joining = False
         styles = None
         for kind, target, external in self.relationships(self.main).values():
@@ -620,7 +640,7 @@ class _Importer(HtmlBudget):
         if east and not _EAST_ASIAN.search(_TAG.sub("", body_html)):
             look = replace(look, family=family(latin))
         return Imported("\n".join(part for part in parts if part), self.media, self.page(section), self.report(),
-                        str(look))
+                        str(look), self.headings)
 
     # Sections, page, header and footer.
 
@@ -873,6 +893,8 @@ class _Importer(HtmlBudget):
                 items.append(self.wrote(self.item(child, (*path, index), part), self.address(part, path)))
                 index += 1
         src = self.address(part, path)
+        if self.styles.outline(paragraph, style_id):
+            self.headings.append(src)
         # The items were counted as they were written; the paragraph's own tags are counted here.
         css = self.styles.paragraph_css(paragraph, style_id)
         self.wrote(paragraph_html(src, css, ""), src)

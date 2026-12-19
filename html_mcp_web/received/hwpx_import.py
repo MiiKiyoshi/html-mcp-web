@@ -196,6 +196,7 @@ class _Importer(HtmlBudget):
         self.package = package
         self.main = package.main
         self.media_dir = media_dir.rstrip("/")
+        self.headings: list[str] = []
         self.media: dict[str, bytes] = {}
         self.counts: Counter[str] = Counter()
         self.locked_kinds: Counter[str] = Counter()
@@ -324,7 +325,7 @@ class _Importer(HtmlBudget):
                 self.not_shown[name] += total
         parts = [stories["header"], "\n".join(body), stories["footer"]]
         return Imported("\n".join(part for part in parts if part), self.media, self.page(first), self.report(),
-                        str(self.look))
+                        str(self.look), self.headings)
 
     def story(self, root, name: str):
         """The first section's header or footer of BOTH pages, else of odd pages, as (element,
@@ -455,6 +456,12 @@ class _Importer(HtmlBudget):
                               else _number(min(10.0, max(0.01, value / 100 / max(size, 1)))) if kind == "AT_LEAST"
                               else f"{_number(value / 100)}pt")
         return css
+
+    def outline(self, ref: str | None) -> bool:
+        """Whether the paragraph shape at *ref* makes a heading (개요, hh:heading OUTLINE)."""
+        shape = self.para_shape(ref)
+        heading = shape.find(f"{{{HH}}}heading") if shape is not None else None
+        return heading is not None and heading.get("type") == "OUTLINE"
 
     def paragraph_css(self, ref: str | None) -> dict[str, str]:
         """The paragraph's format where it differs from the document's defaults (its look)."""
@@ -587,6 +594,8 @@ class _Importer(HtmlBudget):
                 if tables:
                     self.locked_kinds["table"] += len(tables)
                 css = self.paragraph_css(paragraph.get("paraPrIDRef"))
+                if self.outline(paragraph.get("paraPrIDRef")):
+                    self.headings.append(src)
                 self.wrote(paragraph_html(src, css, ""), src)
                 out.append(paragraph_html(src, css, "".join(items)))
         out.extend(self.table(table, at, part) for table, at in tables)

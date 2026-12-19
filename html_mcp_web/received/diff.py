@@ -63,14 +63,16 @@ class Diff:
     errors: list[str]
     locked_errors: list[str] = field(default_factory=list)
     kept_items: set[str] = field(default_factory=set, compare=False)
+    # The received paragraphs that are headings, which the patchers' walk takes too.
+    headings: set[str] = field(default_factory=set, compare=False)
     received_runs: set[str] = field(default_factory=set, compare=False)
 
 
-def compare(content_html: str, imported_html: str) -> Diff:
-    """The content's changes against the imported HTML. A content the reader refuses raises its
-    ReceivedFileError."""
+def compare(content_html: str, imported_html: str, headings=frozenset()) -> Diff:
+    """The content's changes against the imported HTML, whose paragraphs at *headings* are
+    headings. A content the reader refuses raises its ReceivedFileError."""
     imported = read_content(imported_html)
-    return Compare(imported).run(read_content(content_html))
+    return Compare(imported, headings).run(read_content(content_html))
 
 
 def increasing(positions: list[tuple[int, int]]) -> set[int]:
@@ -142,14 +144,35 @@ def _runs(para: Para) -> dict[str, list[Piece]]:
     return runs
 
 
+def paragraph_source(pos: int, blocks: list, received_at: dict[int, int], received: list,
+                     headings: set[str]) -> tuple[Para | None, Para | None]:
+    """The received paragraph a new paragraph at *pos* is cloned from (C9), and the heading it
+    follows when it has none: the nearest kept paragraph before it, else after it; after a
+    heading, the nearest after it that is no heading, so a new paragraph there is body text."""
+    def kept(at: int) -> Para | None:
+        found = received[received_at[at]] if at in received_at else None
+        return found if isinstance(found, Para) else None
+
+    prior = next((found for at in range(pos - 1, -1, -1) if (found := kept(at)) is not None), None)
+    later = [found for at in range(pos + 1, len(blocks)) if (found := kept(at)) is not None]
+    if prior is None:
+        return (later[0] if later else None), None
+    if prior.src not in headings:
+        return prior, None
+    body = next((found for found in later if found.src not in headings), None)
+    return body, None if body is not None else prior
+
+
 def _stories(content: Content) -> list[Story]:
     return [story for story in (content.header, content.body, content.footer) if story is not None]
 
 
 class Compare:
-    def __init__(self, imported: Content) -> None:
+    def __init__(self, imported: Content, headings=frozenset()) -> None:
         self.imported = imported
-        self.diff = Diff([], set(), set(), [], [])
+        # The received paragraphs that are headings, which a new paragraph after one is not cloned from.
+        self.headings = set(headings)
+        self.diff = Diff([], set(), set(), [], [], headings=self.headings)
         self.addresses: set[str] = set()
         # The container each received block or row was received in.
         self.homes: dict[str, str | None] = {}
@@ -303,7 +326,12 @@ class Compare:
                        "paragraphs or rows")
             return
         name = label("paragraph", None, block.text)
-        source = copied or self.source(pos, blocks, received_at, received, Para)
+        source, heading = (copied, None) if copied is not None else paragraph_source(
+            pos, blocks, received_at, received, self.headings)
+        if heading is not None:
+            self.error(f"{where}: {name} follows heading {heading.src}, and no paragraph after it in {where} is a "
+                       "body paragraph to take its format from; put it after a paragraph that is not a heading")
+            return
         if source is None:
             self.error(f"{where}: {name} has no received paragraph in {where} to take its format from; keep one of "
                        "the received paragraphs there")
