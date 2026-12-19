@@ -1193,3 +1193,15 @@ def test_an_error_the_export_adds_is_refused_beside_one_the_received_file_has(tm
     with pytest.raises(ReceivedFileError, match="^the hwpx failed Hangul's open check:"):
         exported(folder)
     assert not (folder.parent / "out.hwpx").exists()
+
+
+def test_a_changed_data_run_is_named_as_the_agents_change(tmp_path):
+    """Task 14 deferred minor. Catches: a data-run changed to an address the paragraph does not
+    hold refused as the import's fault ("import the file again"), not as an edit to undo."""
+    folder = received_folder(tmp_path, hangul_hwpx(p(r(SECT_PR + COLPR + t("하나")))))
+    content = (folder / "content.html").read_text("utf-8")
+    run = re.search(r'data-run="(/0/0)"', content).group(1)
+    edited(folder, (f'data-run="{run}"', 'data-run="/0/9"'))
+    with pytest.raises(ReceivedFileError, match=r"run /0/9 is not a run of the received paragraph; write its text "
+                                                r"without data-run"):
+        exported(folder)

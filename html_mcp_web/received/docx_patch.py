@@ -442,7 +442,10 @@ class Patch:
         empty: list[_Slot] = []
         for entry in entries:
             if entry[0] == "span" and entry[1] is not None and entry[1] not in runs:
-                found = self.elements(entry[1], paragraph)
+                try:
+                    found = self.elements(entry[1], paragraph)
+                except ReceivedFileError:  # an address the paragraph does not hold: the agent's change
+                    found = [paragraph]
                 if any(run.tag != _q("r") for run in found) or any(
                         child.tag not in (_q("rPr"), _q("lastRenderedPageBreak")) for run in found
                         for child in self.children(run)):

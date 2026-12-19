@@ -1208,3 +1208,13 @@ def test_typed_text_beside_a_plain_rewritten_run_of_its_look_joins_that_run(tmp_
     texts = [["".join(run.itertext()) for run in paragraph.findall(f"{{{W}}}r")] for paragraph in paragraphs]
     assert texts == [["Plain words more"], ["Capped words", " more"]]
     round_trips(folder, out)
+
+
+def test_a_changed_data_run_is_named_as_the_agents_change(tmp_path):
+    """Task 14 deferred minor. Catches: a data-run changed to an address the paragraph does not
+    hold refused as the import's fault ("import the file again"), not as an edit to undo."""
+    folder = received_folder(tmp_path, word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p>"))
+    edited(folder, ('data-run="/0/0/0"', 'data-run="/0/0/9"'))
+    with pytest.raises(ReceivedFileError, match=r"run /0/0/9 is not a run of the received paragraph; write its text "
+                                                r"without data-run"):
+        exported(folder)
