@@ -494,3 +494,28 @@ def test_add_artifact_refuses_a_folder_that_is_another_artifacts_or_the_artifact
     with pytest.raises(ValueError):
         add_artifact(path, "third", artifact(main=main))
     assert path.read_bytes() == before
+
+
+def test_add_artifact_refuses_to_drop_the_owners_comments(tmp_path: Path) -> None:
+    """A config whose artifacts cannot take a new entry line by line (flow style, a quoted key)
+    is written whole only when it holds no comment; one with comments is refused, saying how to
+    write it, and left as it was. Mutation caught: the comments dropped silently."""
+    path = tmp_path / ".html-mcp-web.yaml"
+    owner = "# the owner's notes\nartifacts: {a: {layout: slides, main: a/s.html}}\nport: 9000  # kept\n"
+    path.write_text(owner, encoding="utf-8")
+    with pytest.raises(ValueError, match="comments.*block style"):
+        add_artifact(path, "b", artifact(main="b/s.html"))
+    assert path.read_text(encoding="utf-8") == owner
+
+
+def test_add_artifact_writes_after_the_last_entrys_own_comments(tmp_path: Path) -> None:
+    """A comment indented under the last entry stays with it, above the new entry, and a comment
+    at the margin before the next key stays with that key. Mutation caught: the new entry
+    written between the last entry and its comment."""
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_text("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n    # a's tail\n"
+                    "# the port\nport: 9000\n", encoding="utf-8")
+    add_artifact(path, "b", artifact(main="b/s.html"))
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n    # a's tail\n  b:\n")
+    assert text.endswith("# the port\nport: 9000\n")

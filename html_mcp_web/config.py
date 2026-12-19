@@ -331,6 +331,9 @@ def _with_entry(text: str, alias: str, artifact: dict[str, Any]) -> str | None:
         last = i
     if indent is None:
         return None
+    # A comment indented under the last entry is that entry's; the new entry goes after it.
+    while last + 1 < len(lines) and lines[last + 1][:1].isspace() and lines[last + 1].lstrip().startswith("#"):
+        last += 1
     ending = (lines[last][len(lines[last].rstrip("\r\n")):]) or next(
         (line[len(line.rstrip("\r\n")):] for line in lines if line.endswith("\n")), "\n")
     entry = yaml.safe_dump({alias: artifact}, sort_keys=False, allow_unicode=True, default_flow_style=False)
@@ -394,6 +397,10 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
         if out is not None and yaml.safe_load(out) != data:
             out = None
         if out is None:
+            if re.search(r"(?m)(^|\s)#", text):
+                raise ValueError(f"{config_path} holds comments, and its artifacts cannot take a new entry without "
+                                 "writing the whole file again, which loses them: write artifacts: in block style, "
+                                 "one entry under another, or add the entry by hand")
             out = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_bytes_atomically(config_path, out.encode("utf-8"))
