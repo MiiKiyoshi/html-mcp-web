@@ -318,6 +318,13 @@ _UNSHOWN = {f"{{{MC}}}Fallback", f"{{{W}}}instrText", f"{{{W}}}delInstrText", f"
             f"{{{W}}}sectPr", f"{{{W}}}tblPr", f"{{{W}}}tcPr", f"{{{W}}}trPr"}
 
 
+def _html_bytes(text: str) -> int:
+    """The UTF-8 bytes text_html writes for *text*: a tab becomes the 22-byte tab span, a line
+    feed <br>, and <, > and & their 4- or 5-byte references."""
+    return (len(text.encode("utf-8")) + 21 * text.count("\t") + 3 * text.count("\n")
+            + 3 * (text.count("<") + text.count(">")) + 4 * text.count("&"))
+
+
 def _symbol(sym) -> str:
     """A w:sym's character when it is a character of its own, not one in a symbol font's private
     use area (U+E000 to U+F8FF), which only that font draws."""
@@ -398,14 +405,24 @@ class _Importer:
     def address(self, part: str, path: tuple[int, ...], last: int | None = None) -> str:
         return format_address(Address(part, path, last), self.main)
 
+    def fits(self, texts: list[str], src: str) -> None:
+        """Refuse before writing *texts* when their HTML would pass MAX_HTML_BYTES: a tab is
+        written as a 22-byte span, so a little XML can expand many times over."""
+        if self.written + sum(_html_bytes(text) for text in texts) > MAX_HTML_BYTES:
+            raise self.too_large(src)
+
     def wrote(self, text: str, src: str) -> str:
         """*text*, counted against MAX_HTML_BYTES as it is written."""
         self.written += len(text.encode("utf-8"))
         if self.written > MAX_HTML_BYTES:
-            raise ReceivedFileError(
-                f"the received file's HTML passes {MAX_HTML_BYTES // (1024 * 1024)} MiB at {shown(src, 80)}; it holds "
-                "too many blocks, or blocks nested too deep, to import")
+            raise self.too_large(src)
         return text
+
+    @staticmethod
+    def too_large(src: str) -> ReceivedFileError:
+        return ReceivedFileError(
+            f"the received file's HTML passes {MAX_HTML_BYTES // (1024 * 1024)} MiB at {shown(src, 80)}; it holds "
+            "too many blocks, or blocks nested too deep, to import")
 
     def run(self) -> Imported:
         document = self.package.xml(self.main)
@@ -639,6 +656,7 @@ class _Importer:
                 text = "".join(_run_text(run) for run in children[index:last + 1])
                 marks = self.styles.run_marks(style_id, child, keys[index])
                 src = self.address(part, (*path, index), last if last > index else None)
+                self.fits([text], src)
                 items.append(self.wrote(run_html(src, marks, text_html(text)), src))
                 index = last + 1
             else:
@@ -748,6 +766,7 @@ class _Importer:
         return str(self.notes[kind])
 
     def locked(self, src: str, kind: str, parts: list) -> str:
+        self.fits([part for part in parts if isinstance(part, str)], src)
         self.locked_kinds[kind] += 1
         return locked_parts_html(src, kind, parts)
 

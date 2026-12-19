@@ -865,6 +865,66 @@ def test_one_deep_paragraph_is_refused_before_its_html_is_built():
     assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
 
 
+EXPANDING = """
+import resource, sys, time
+sys.path.insert(0, {root!r})
+from tests.received import word_docx
+from html_mcp_web.received.package import Package, ReceivedFileError
+from html_mcp_web.received.docx_import import import_docx
+text = {text!r} * 9_000_000
+body = {body!r}.replace("TEXTS", "".join("<w:{tag} xml:space=\\"preserve\\">" + text + "</w:{tag}>" for _ in range(6)))
+data = word_docx(body)
+del text, body
+package = Package.open(data)
+started = time.perf_counter()
+try:
+    import_docx(package, "t")
+    outcome = "imported"
+except ReceivedFileError as error:
+    outcome = str(error)
+print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(outcome)
+"""
+
+
+@pytest.mark.parametrize("text, body, tag", [
+    ("\t", "<w:p><w:r>TEXTS</w:r></w:p>", "t"),
+    (">", "<w:p><w:r>TEXTS</w:r></w:p>", "t"),
+    ("\t", '<w:p><w:del w:id="1" w:author="A"><w:r>TEXTS</w:r></w:del></w:p>', "delText"),
+], ids=["tabs in a run", "literal > in a run", "tabs in a deletion"])
+def test_text_that_expands_is_refused_before_its_html_is_built(text, body, tag):
+    """Important 5. Catches: a run's or locked item's HTML built whole before it is counted. A
+    literal tab is written as a 22-byte tab span and a literal > as &gt;, so six w:t of 9 M
+    tabs (54 KB zipped) built about 2.5 GiB before the 64 MiB refusal. Fresh process: its peak
+    RSS is its own."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = str(Path(__file__).resolve().parent.parent)
+    probe = EXPANDING.format(root=root, text=text, body=body, tag=tag)
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=300, cwd=root)
+    assert done.returncode == 0, done.stderr[-2000:]
+    sizes, outcome = done.stdout.strip().splitlines()
+    zipped, seconds, peak_mib = sizes.split()
+    assert int(zipped) < 300_000
+    assert "passes 64 MiB" in outcome
+    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+
+
+def test_the_size_check_counts_what_the_writer_writes():
+    """Catches: the pre-check's cost of a text differing from the bytes text_html writes, so a
+    text passes the check and still expands past the limit (or a fitting one is refused)."""
+    from html_mcp_web.received.docx_import import _html_bytes
+    from html_mcp_web.received.markup import text_html
+
+    rng = random.Random(5)
+    alphabet = ["\t", "\n", "\r", "<", ">", "&", '"', "'", "a", " ", "\u00a0", "가", "\U0001F600", "\x01", "\x7f"]
+    for _ in range(300):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+        assert _html_bytes(text) == len(text_html(text).encode("utf-8")), repr(text)
+
+
 def test_locked_text_reads_tabs_and_breaks_as_spaces():
     """Minor. Catches: a tab span or <br> inside a locked item dropped from its text, so a
     message about an edited deletion reads "gonexy"."""
