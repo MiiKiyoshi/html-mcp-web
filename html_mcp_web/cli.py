@@ -12,12 +12,23 @@ from .config import (
     DEFAULT_CONFIG_NAME,
     Config,
     create_config,
+    find_config,
     get_guideline_files,
     get_content_file,
     get_main_file,
     get_template_dir,
     load_config,
 )
+
+
+def _build_main(builder: Path, content: Path, main: Path) -> None:
+    """Build *main* from *content* with the template's *builder*; a failed build raises ValueError."""
+    # In UTF-8 mode, which the output is read in, as the server builds (server.py).
+    result = subprocess.run([sys.executable, "-X", "utf8", str(builder), str(content), str(main)],
+                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                            errors="replace", timeout=120)
+    if result.returncode:
+        raise ValueError(f"template build failed: {(result.stderr or result.stdout).strip()}")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -83,16 +94,40 @@ def cmd_init(args: argparse.Namespace) -> int:
             with source.open("x", encoding="utf-8") as stream:
                 stream.write(document)
         if content is not None and not main.exists():
-            # In UTF-8 mode, which the output is read in, as the server builds (server.py).
-            result = subprocess.run([sys.executable, "-X", "utf8", str(builder), str(content), str(main)],
-                                    stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                                    errors="replace", timeout=120)
-            if result.returncode:
-                raise ValueError(f"template build failed: {(result.stderr or result.stdout).strip()}")
+            _build_main(builder, content, main)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 1
     print(created)
+    return 0
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    """Import a received file into the project found from here, or a new one here, and build it."""
+    from .received.importer import NeedsConfirmation, import_file
+
+    config_path = find_config(Path.cwd()) or Path.cwd() / DEFAULT_CONFIG_NAME
+
+    def build(result: dict) -> None:
+        config = load_config(result["config"])
+        alias = result["alias"]
+        _build_main(get_template_dir(config, alias) / "build.py", get_content_file(config, alias),
+                    get_main_file(config, alias))
+
+    received = Path(args.file)
+    try:
+        result = import_file(config_path.parent, config_path, received.read_bytes(), received.name, alias=args.name,
+                             folder=args.folder, accept_loss=args.accept_loss, port=args.port, then=build)
+    except NeedsConfirmation as asked:
+        print("\n".join(asked.lines), file=sys.stderr)
+        print("Run again with --accept-loss to import it.", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    for line in result["report"]:
+        print(line)
+    print(result["config"])
     return 0
 
 
@@ -205,6 +240,17 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--content", help="content file the template compiles into --main")
     init.add_argument("--guideline", help="guideline name, from ~/.config/html-mcp-web/guidelines or the built-in guidelines")
     init.set_defaults(handler=cmd_init)
+
+    received = subcommands.add_parser(
+        "import", help="make a document artifact from a received .docx, .hwpx or .hwp, which exports back "
+                       "changing only what was edited")
+    received.add_argument("file")
+    received.add_argument("--name", help="the artifact's name; the file's name without its extension by default")
+    received.add_argument("--folder", help="the artifact's folder in the project; artifacts/<name> by default")
+    received.add_argument("--accept-loss", action="store_true",
+                          help="import an .hwp, which is converted to .hwpx, once its losses are read")
+    received.add_argument("--port", type=int, default=8765, help="the port of a project created here")
+    received.set_defaults(handler=cmd_import)
 
     config = subcommands.add_parser("config")
     config.add_argument("key", nargs="?")
