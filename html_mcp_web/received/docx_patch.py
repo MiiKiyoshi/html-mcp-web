@@ -59,9 +59,15 @@ _CONTAINERS = {f"{{{W}}}{name}" for name in ("body", "tc", "hdr", "ftr", "tbl")}
 _SCRIPT = {"super": "superscript", "sub": "subscript", None: "baseline"}
 #: What text new to a run, or a new paragraph's mark, keeps of the w:rPr it is copied from: the
 #: format the page does not draw and that changes nothing the text says (face, size class,
-#: language, East Asian layout, glyph width, spacing and position). Strike, highlight, shading,
-#: caps, hiding, effects and a character style are left out; set_marks writes what the page draws.
-_TYPED_KEEPS = {"rFonts", "spacing", "w", "kern", "position", "sz", "szCs", "rtl", "cs", "lang", "eastAsianLayout"}
+#: language, glyph width and spacing). Strike, highlight, shading, caps, hiding, effects, a
+#: baseline move (w:position), East Asian layout and a character style (whose face is kept) are
+#: left out; set_marks writes what the page draws.
+_TYPED_KEEPS = {"rFonts", "spacing", "w", "kern", "sz", "szCs", "rtl", "cs", "lang"}
+#: What a field's fill keeps of its old value's w:rPr: as typed text, the marks the page does not
+#: draw on a field but the form was set in (bold, italic, underline, colour, script), and the
+#: w:noProof Word sets on a form field's result.
+_FILL_KEEPS = _TYPED_KEEPS | {"b", "bCs", "i", "iCs", "u", "color", "vertAlign", "noProof"}
+_FONT_SLOTS = ("ascii", "hAnsi", "eastAsia", "cs")
 _DATE_PARTS = {"yyyy": ("y", r"\d{4}"), "MM": ("m", r"\d{2}"), "M": ("m", r"\d{1,2}"), "dd": ("d", r"\d{2}"),
                "d": ("d", r"\d{1,2}")}
 
@@ -101,10 +107,10 @@ def _ends_in_paragraph(holder) -> bool:
             return False
 
 
-def _typed(properties) -> None:
-    """Keep in a copied w:rPr only what _TYPED_KEEPS names."""
+def _typed(properties, keeps: set[str] = _TYPED_KEEPS) -> None:
+    """Keep in a copied w:rPr only what *keeps* names."""
     for child in list(properties):
-        if not (isinstance(child.tag, str) and child.tag.startswith(f"{{{W}}}") and _local(child.tag) in _TYPED_KEEPS):
+        if not (isinstance(child.tag, str) and child.tag.startswith(f"{{{W}}}") and _local(child.tag) in keeps):
             properties.remove(child)
 
 
@@ -569,7 +575,7 @@ class Patch:
         if properties is not None:
             properties = _detached(properties)
             if not own:  # text new to this run takes only its undrawn, unmeaning format (no revision)
-                _typed(properties)
+                self.typed(properties)
             if len(properties) or own:
                 run.append(properties)
             else:
@@ -607,6 +613,28 @@ class Patch:
             raise ReceivedFileError(f'{where}: "{shown(text[:40], 200)}" cannot be written back in its look '
                                     f'("{want.css()}"); give it a look a Word run can hold')
         return run
+
+    def typed(self, properties, keeps: set[str] = _TYPED_KEEPS) -> None:
+        """Keep in a copied w:rPr only *keeps*, with the face its character style gave it (the
+        style goes) under the w:rFonts it sets itself."""
+        style = properties.find(_q("rStyle"))
+        fonts: dict = {}
+        if style is not None and style.get(_q("val")):
+            for found in self.styles.chain("character", style.get(_q("val"))):
+                face = found.find(f"{_q('rPr')}/{_q('rFonts')}")
+                if face is not None:
+                    fonts.update(face.attrib)
+        _typed(properties, keeps)
+        if not fonts:
+            return
+        face = self.property(properties, "rFonts")
+        own = dict(face.attrib)
+        for slot in _FONT_SLOTS:  # a slot the run sets, by name or theme, is the run's
+            if _q(slot) in own or _q(f"{slot}Theme") in own:
+                fonts.pop(_q(slot), None)
+                fonts.pop(_q(f"{slot}Theme"), None)
+        face.attrib.clear()
+        face.attrib.update({**fonts, **own})
 
     def unhide(self, holder, style_id: str | None) -> None:
         """Turn off the hiding *holder* (a new run, or a new paragraph's w:pPr for its mark) would
@@ -734,7 +762,7 @@ class Patch:
                     properties.remove(found)
             mark = properties.find(_q("rPr"))
             if mark is not None:  # the mark takes what typed text takes: no hiding, which joins paragraphs
-                _typed(mark)
+                self.typed(mark)
                 if not len(mark):
                     properties.remove(mark)
             paragraph.append(properties)
@@ -953,7 +981,8 @@ class Patch:
 
     def field_run(self, source, value: str, factory):
         """One run of *value* (a tab as w:tab) with *source*'s w:rPr, without the placeholder's
-        character style."""
+        character style, keeping only _FILL_KEEPS and taking off any hiding its paragraph style
+        gives."""
         run = factory.makeelement(_q("r"), {})
         properties = source.find(_q("rPr")) if source is not None else None
         if properties is not None:
@@ -961,7 +990,13 @@ class Patch:
             style = properties.find(_q("rStyle"))
             if style is not None and style.get(_q("val")) == "PlaceholderText":
                 properties.remove(style)
-            run.append(properties)
+            self.typed(properties, _FILL_KEEPS)  # a fill is typed text: no hiding, strike, caps or ground
+            if len(properties):
+                run.append(properties)
+        paragraph = factory
+        while paragraph is not None and paragraph.tag != _q("p"):
+            paragraph = paragraph.getparent()
+        self.unhide(run, self.styles.paragraph_style_id(paragraph) if paragraph is not None else None)
         for at, part in enumerate(value.split("\t")):
             if at:
                 run.append(run.makeelement(_q("tab"), {}))

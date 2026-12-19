@@ -548,17 +548,24 @@ def struck_char_pr(id: int, strike: str = "SOLID", shade: str = "#FFFF00") -> st
 
 
 def test_struck_and_shaded_runs_show_as_hangul_draws_them():
-    """Task 14b. Catches: hh:strikeout read as plain text, or its NONE shape read as struck; the
-    shadeColor not drawn as the run's ground, or its "none" drawn as one."""
+    """Task 14b. Catches: hh:strikeout read as plain text, or its NONE shape read as struck; a
+    shape of the 3D family (Hangul 9.1 writes shape="3D" on every unstruck character shape) or
+    an unknown one read as struck, or a wave strike read as none (only python-hwpx's line shapes
+    strike); the shadeColor not drawn as the run's ground, or its "none" drawn as one."""
     header = header_with(_char_pr(0, "#000000", False) + struck_char_pr(1) + struck_char_pr(2, "DOT", "none")
-                         + struck_char_pr(3, "NONE", "#D9E2F3"), 4)
-    _, result = imported(hangul_hwpx(p(r(t("보통"), "0"), r(t("취소"), "1"), r(t("점선"), "2"), r(t("음영"), "3")),
+                         + struck_char_pr(3, "NONE", "#D9E2F3") + struck_char_pr(4, "3D", "none")
+                         + struck_char_pr(5, "WAVE", "none") + struck_char_pr(6, "THICKREV3D", "none")
+                         + struck_char_pr(7, "ODD", "none"), 8)
+    _, result = imported(hangul_hwpx(p(r(t("보통"), "0"), r(t("취소"), "1"), r(t("점선"), "2"), r(t("음영"), "3"),
+                                       r(t("입체"), "4"), r(t("물결"), "5"), r(t("두꺼운"), "6"), r(t("모름"), "7")),
                                      header=header))
     assert result.html == (
         '<p data-src="/0"><span data-run="/0/0">보통</span>'
         '<span data-run="/0/1" style="text-decoration: line-through; background-color: #FFFF00">취소</span>'
         '<span data-run="/0/2" style="text-decoration: line-through">점선</span>'
-        '<span data-run="/0/3" style="background-color: #D9E2F3">음영</span></p>')
+        '<span data-run="/0/3" style="background-color: #D9E2F3">음영</span><span data-run="/0/4">입체</span>'
+        '<span data-run="/0/5" style="text-decoration: line-through">물결</span><span data-run="/0/6">두꺼운</span>'
+        '<span data-run="/0/7">모름</span></p>')
 
 
 def test_text_controls_and_escapes():
@@ -989,7 +996,7 @@ def random_run(rng: random.Random, counter: list[int]) -> str:
             inner.append('<hp:checkBtn caption="c" value="UNCHECKED"/>')
         else:
             inner.append(PAGE_NUMBER)
-    return r("".join(inner), rng.choice(["0", "0", "1", "2"]))
+    return r("".join(inner), rng.choice(["0", "0", "1", "2", "3", "4"]))
 
 
 def random_paragraph(rng: random.Random, counter: list[int], depth: int) -> str:
@@ -1020,6 +1027,12 @@ def random_table(rng: random.Random, counter: list[int], depth: int) -> str:
     return tbl(rows, columns)
 
 
+#: The head of the seeded documents: Hangul's three shapes, a struck and shaded one, and one
+#: with the 3D strikeout shape Hangul 9.1 writes on unstruck text.
+SEEDED_HEADER = header_with(_char_pr(0, "#000000", False) + _char_pr(1, "#000000", True) + _char_pr(2, "#FF0000", False)
+                            + struck_char_pr(3, "SOLID", "#D9E2F3") + struck_char_pr(4, "3D", "none"), 5)
+
+
 @pytest.mark.parametrize("seed", range(60))
 def test_seeded_documents_import_and_read_back(seed):
     """Catches, over mixed runs, marks, fields, pictures, checkboxes, merged and nested tables and
@@ -1030,7 +1043,7 @@ def test_seeded_documents_import_and_read_back(seed):
     body = p(r(SECT_PR + COLPR + t("첫")))
     body += "".join(random_paragraph(rng, counter, 0) for _ in range(rng.randint(1, 8)))
     sections = [random_paragraph(rng, counter, 0)] if rng.random() < 0.3 else None
-    imported(hangul_hwpx(body, sections=sections, media={"image1.png": png()}))
+    imported(hangul_hwpx(body, sections=sections, media={"image1.png": png()}, header=SEEDED_HEADER))
 
 
 # Costs: hostile shapes, with loose time bounds for a shared machine.

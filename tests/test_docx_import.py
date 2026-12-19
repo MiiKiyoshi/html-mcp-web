@@ -622,6 +622,52 @@ def test_struck_highlighted_and_hidden_runs_show_as_word_draws_them():
     assert "4 hidden texts" in result.report[0]
 
 
+def test_hidden_text_inside_locked_items_and_hidden_marks_show_as_word_draws_them():
+    """Task 14b fix round. Catches: a hidden run inside a hyperlink or a tracked insertion shown
+    inside the locked item; a paragraph whose mark Word hides shown as a paragraph of its own and
+    editable, though Word draws it joined to the next (both are locked as one joined pair, and a
+    hidden mark in a cell joins nothing after the table)."""
+    body = ('<w:p><w:hyperlink w:anchor="x"><w:r><w:t>link</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
+            '<w:t>HID</w:t></w:r></w:hyperlink><w:ins w:id="1" w:author="A"><w:r><w:t>ins</w:t></w:r>'
+            '<w:r><w:rPr><w:vanish/></w:rPr><w:t>HID</w:t></w:r></w:ins></w:p>'
+            '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>first half</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t> second half</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>free</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="link">link</span>'
+        '<span data-src="/0/0/1" data-locked="tracked insertion">ins</span></p>',
+        '<p data-src="/0/1" data-locked="joined paragraph">first half</p>',
+        '<p data-src="/0/2" data-locked="joined paragraph"> second half</p>',
+        '<p data-src="/0/3"><span data-run="/0/3/0">free</span></p>']
+
+
+def test_toggles_set_in_two_style_levels_turn_off_and_patterns_blend():
+    """Task 14b fix round. Catches: strike, bold or italic set in both the paragraph style and the
+    character style read as on, where Word toggles it off (ECMA-376 17.7.3), or set twice in one
+    style chain read as off; a pctN w:shd drawn as its fill alone instead of its colour blended
+    over the fill at N percent (auto colour black, auto fill white)."""
+    styles = ('<w:style w:type="paragraph" w:styleId="Base"><w:rPr><w:strike/><w:b/></w:rPr></w:style>'
+              '<w:style w:type="paragraph" w:styleId="Struck"><w:basedOn w:val="Base"/><w:rPr><w:strike/></w:rPr>'
+              '</w:style>'
+              '<w:style w:type="character" w:styleId="Also"><w:rPr><w:strike/><w:b/><w:i/></w:rPr></w:style>')
+    body = ('<w:p><w:pPr><w:pStyle w:val="Struck"/></w:pPr><w:r><w:t>style</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Also"/></w:rPr><w:t>both</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Also"/><w:strike/></w:rPr><w:t>direct</w:t></w:r></w:p>'
+            '<w:p><w:r><w:rPr><w:shd w:val="pct25" w:color="FF0000" w:fill="FFFFFF"/></w:rPr><w:t>pink</w:t></w:r>'
+            '<w:r><w:rPr><w:shd w:val="pct50" w:color="auto" w:fill="auto"/></w:rPr><w:t>grey</w:t></w:r>'
+            '<w:r><w:rPr><w:shd w:val="horzStripe" w:color="FF0000" w:fill="00FF00"/></w:rPr><w:t>striped</w:t>'
+            '</w:r></w:p>')
+    _, result = imported(word_docx(body, styles=styles))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/1" style="font-weight: 700; text-decoration: line-through">style'
+        '</span><span data-run="/0/0/2" style="font-style: italic">both</span>'
+        '<span data-run="/0/0/3" style="font-style: italic; text-decoration: line-through">direct</span></p>',
+        '<p data-src="/0/1"><span data-run="/0/1/0" style="background-color: #FFBFBF">pink</span>'
+        '<span data-run="/0/1/1" style="background-color: #808080">grey</span>'
+        '<span data-run="/0/1/2" style="background-color: #00FF00">striped</span></p>']
+
+
 def test_values_out_of_range_still_read_back():
     """Catches: a huge w:sz, a gridSpan past four digits, a colour that is not hex or twips that
     are not numbers written as they are, so that read_content refuses the import's own HTML."""

@@ -1065,9 +1065,13 @@ def test_recoloured_underlined_text_takes_its_line_in_the_new_colour(tmp_path):
 def test_typed_text_takes_no_strike_shade_or_effect_from_its_neighbour(tmp_path):
     """Task 14b. Catches: text typed beside a struck, shaded, embossed and outlined run copying
     its hh:strikeout, shadeColor, hh:emboss, hh:outline, hh:shadow or symMark, so Hangul strikes,
-    shades or embosses what the page shows plain; the stripped copy appended again when the
-    header already holds that shape (charPr 0 here)."""
+    shades or embosses what the page shows plain; (fix round) its hh:offset, which raises the
+    text off the baseline the page draws it on, or its borderFillIDRef, a character border or
+    background the page does not draw; the stripped copy appended again when the header already
+    holds that shape (charPr 0 here)."""
     fancy = (struck_char_pr(2).replace('symMark="NONE"', 'symMark="DOT_ABOVE"')
+             .replace('borderFillIDRef="2"', 'borderFillIDRef="1"')
+             .replace('<hh:offset hangul="0"', '<hh:offset hangul="20"')
              .replace('<hh:outline type="NONE"/>', '<hh:outline type="SOLID"/>')
              .replace('<hh:shadow type="NONE"', '<hh:shadow type="DROP"')
              .replace("</hh:charPr>", "<hh:emboss/></hh:charPr>"))

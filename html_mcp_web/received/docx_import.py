@@ -199,13 +199,24 @@ class Styles:
         own properties."""
         if (paragraph_style, character) not in self.run_bases:
             values = dict(_RUN_VALUES)
-            layers = [self.run_defaults]
-            layers += [style.find(f"{{{W}}}rPr") for style in self.chain("paragraph", paragraph_style)]
+            levels = [[self.run_defaults], [style.find(f"{{{W}}}rPr")
+                                            for style in self.chain("paragraph", paragraph_style)]]
             if character is not None:
-                layers += [style.find(f"{{{W}}}rPr") for style in self.chain("character", character)]
-            for layer in layers:
-                if layer is not None:
-                    _apply_run(layer, values)
+                levels.append([style.find(f"{{{W}}}rPr") for style in self.chain("character", character)])
+            # A toggle property (ECMA-376 17.7.3) set on at two levels (defaults, the paragraph
+            # style, the character style) toggles back off; within one level's chain the last
+            # setting wins, as every other property does across all of them.
+            toggles = dict.fromkeys(_TOGGLES, False)
+            for level in levels:
+                own = dict.fromkeys(_TOGGLES, False)
+                for layer in level:
+                    if layer is not None:
+                        scratch = {**values, **own}
+                        _apply_run(layer, scratch)
+                        own = {name: scratch[name] for name in _TOGGLES}
+                        values.update({name: value for name, value in scratch.items() if name not in _TOGGLES})
+                toggles = {name: toggles[name] != own[name] for name in _TOGGLES}
+            values.update(toggles)
             self.run_bases[paragraph_style, character] = values
         return self.run_bases[paragraph_style, character]
 
@@ -326,6 +337,8 @@ def _on_default(style) -> bool:
 _RUN_VALUES = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0, "script": None,
                "strike": False, "dstrike": False, "highlight": None, "shading": None, "vanish": False,
                "specVanish": False}
+#: Toggle properties, which style levels toggle rather than set.
+_TOGGLES = ("bold", "italic", "strike", "dstrike", "vanish", "specVanish")
 #: Word's highlight colours (ST_HighlightColor) as RRGGBB.
 HIGHLIGHTS = {"black": "000000", "blue": "0000FF", "cyan": "00FFFF", "green": "00FF00", "magenta": "FF00FF",
               "red": "FF0000", "yellow": "FFFF00", "white": "FFFFFF", "darkBlue": "000080", "darkCyan": "008080",
@@ -347,6 +360,23 @@ def _hex(value: str | None) -> str | None:
     return None
 
 
+def _shading(shd, pattern: str) -> str | None:
+    """The ground a w:shd draws: a clear pattern its fill, a solid one its pattern colour, a
+    pctN pattern the pattern colour (auto is black) blended over the fill (auto is white) at N
+    percent, any other pattern its fill; nil is none."""
+    fill, color = _hex(shd.get(f"{{{W}}}fill")), _hex(shd.get(f"{{{W}}}color"))
+    if pattern == "nil":
+        return None
+    if pattern == "solid":
+        return color
+    percent = _integer(pattern[3:]) if pattern.startswith("pct") else None
+    if percent is None or not 0 < percent < 100:
+        return fill
+    over, under = color or "000000", fill or "FFFFFF"
+    channels = [(int(under[at:at + 2], 16), int(over[at:at + 2], 16)) for at in (0, 2, 4)]
+    return "".join(f"{round((low * (100 - percent) + high * percent) / 100):02X}" for low, high in channels)
+
+
 def _apply_run(rpr, values: dict) -> None:
     for child in element_children(rpr):
         name = _local(child) if child.tag.startswith(f"{{{W}}}") else ""
@@ -360,10 +390,7 @@ def _apply_run(rpr, values: dict) -> None:
         elif name == "highlight":
             values["highlight"] = HIGHLIGHTS.get((value or "").strip())
         elif name == "shd":
-            # A clear pattern shows its fill and a solid one its pattern colour; nil is none.
-            pattern = (value or "").strip()
-            fill = child.get(f"{{{W}}}color" if pattern == "solid" else f"{{{W}}}fill")
-            values["shading"] = None if pattern == "nil" else _hex(fill)
+            values["shading"] = _shading(child, (value or "").strip())
         elif name == "u":
             values["underline"] = (value or "single").strip().lower() != "none"
         elif name == "color" and value is not None:
@@ -504,6 +531,10 @@ class _Importer(HtmlBudget):
         self.open: list = []
         self.separated = False
         self.unclosed: set = set()
+        # The style of the paragraph being read, for the runs it hides, and whether the last
+        # paragraph's mark is hidden, which joins the next paragraph to it.
+        self.paragraph_style: str | None = None
+        self.joining = False
         styles = None
         for kind, target, external in self.relationships(self.main).values():
             if kind.endswith("/styles") and not external and target in package.names:
@@ -619,7 +650,7 @@ class _Importer(HtmlBudget):
         return out
 
     def blocks_of(self, root, path: tuple[int, ...], part: str) -> str:
-        self.depth, self.open, self.separated = 0, [], False
+        self.depth, self.open, self.separated, self.joining = 0, [], False, False
         return "\n".join(self.blocks(root, path, part))
 
     def skip(self, child) -> None:
@@ -643,9 +674,19 @@ class _Importer(HtmlBudget):
         for index, child in enumerate(element_children(container)):
             at = (*path, index)
             if child.tag == f"{{{W}}}p":
-                out.append(self.locked_paragraph(child, at, part) if locked else self.paragraph(child, at, part))
+                joined, self.joining = self.joining, self.mark_hidden(child)
+                if locked:
+                    out.append(self.locked_paragraph(child, at, part))
+                elif joined or self.joining:
+                    # Word draws a paragraph whose mark it hides as one with the next: both are
+                    # locked, so the page never splits or edits what Word shows as one.
+                    out.append(self.locked_paragraph(child, at, part, "joined paragraph"))
+                else:
+                    out.append(self.paragraph(child, at, part))
             elif child.tag == f"{{{W}}}tbl":
+                self.joining = False
                 out.append(self.table(child, at, part, locked))
+                self.joining = False
             elif child.tag == f"{{{W}}}sdt":
                 inner_locked = locked or prompting_or_bound(child)
                 for inner_index, inner in enumerate(element_children(child)):
@@ -706,6 +747,7 @@ class _Importer(HtmlBudget):
                     attributes += f' colspan="{span}"'
                 if rowspans.get((row_index, cell_index), 1) > 1:
                     attributes += f' rowspan="{rowspans[row_index, cell_index]}"'
+                self.joining = False  # a cell's last mark joins nothing outside it
                 tds.append(self.wrote(f"<td{attributes}>", src) + "\n".join(self.blocks(cell, at, part, locked)) + "</td>")
             src = self.address(part, (*path, *row_path))
             out.append(self.wrote(f'<tr data-src="{html.escape(src, quote=True)}">', src) + "".join(tds) + "</tr>")
@@ -738,7 +780,7 @@ class _Importer(HtmlBudget):
 
     def paragraph(self, paragraph, path: tuple[int, ...], part: str) -> str:
         self.counts["paragraph"] += 1
-        style_id = self.styles.paragraph_style_id(paragraph)
+        style_id = self.paragraph_style = self.styles.paragraph_style_id(paragraph)
         children = element_children(paragraph)
         plain = [child.tag == f"{{{W}}}r" and _plain(child) for child in children]
         keys = [rpr_key(child) if is_plain else None for child, is_plain in zip(children, plain)]
@@ -886,17 +928,24 @@ class _Importer(HtmlBudget):
             return None
         return self.text_field(src, ATTRIBUTE_CONTROL.sub(" ", entries[chosen]), name, "", entries), end
 
-    def locked_paragraph(self, paragraph, path: tuple[int, ...], part: str) -> str:
-        """A paragraph locked whole as a field, showing what it holds; the fields begun or ended
+    def locked_paragraph(self, paragraph, path: tuple[int, ...], part: str, kind: str = "field") -> str:
+        """A paragraph locked whole as *kind*, showing what it holds; the fields begun or ended
         in it still step the story's field state."""
         self.counts["paragraph"] += 1
         src = self.address(part, path)
+        self.paragraph_style = self.styles.paragraph_style_id(paragraph)
         self.labels(paragraph)  # shown in no locked paragraph, but counted so the next numbers hold
         for char in paragraph.iter(f"{{{W}}}fldChar"):
             self.field_char(char)
-        span = self.locked(src, "field", self.shown(paragraph, part))
+        span = self.locked(src, kind, self.shown(paragraph, part))
         # The same attributes and inner HTML as the locked item, on <p>.
         return self.wrote(f"<p{span[len('<span'):-len('</span>')]}</p>", src)
+
+    def mark_hidden(self, paragraph) -> bool:
+        """Whether Word hides the paragraph's mark (its w:pPr/w:rPr or its style)."""
+        holder = paragraph.find(f"{{{W}}}pPr")
+        holder = paragraph if holder is None else holder
+        return self.styles.hidden(self.styles.paragraph_style_id(paragraph), holder, rpr_key(holder))
 
     def opens_field(self, element) -> bool:
         """Whether a complex field begun in *element* is still open at its end."""
@@ -944,11 +993,13 @@ class _Importer(HtmlBudget):
         inline picture as (file, width, height) or its label. A text box's text is read once,
         from mc:Choice. With *field*, fldChar steps the field and only the outer result shows."""
         out: list = []
+        hidden = [False]
 
         def emit(value) -> None:
             # In a field's range, what lies outside every field (text before its begin in the
-            # same hyperlink) shows, and of a field only its outermost result.
-            if not field or self.separated or not self.depth:
+            # same hyperlink) shows, and of a field only its outermost result; a run Word hides
+            # shows nothing.
+            if not hidden[0] and (not field or self.separated or not self.depth):
                 out.append(value)
 
         def walk(element) -> None:
@@ -956,7 +1007,13 @@ class _Importer(HtmlBudget):
                 tag = child.tag
                 if tag in _UNSHOWN:
                     continue
-                if tag == f"{{{W}}}fldChar":
+                if tag == f"{{{W}}}r" and not hidden[0] and self.styles.hidden(self.paragraph_style, child,
+                                                                               rpr_key(child)):
+                    # Its fields still step and its notes still number, but it shows nothing.
+                    hidden[0] = True
+                    walk(child)
+                    hidden[0] = False
+                elif tag == f"{{{W}}}fldChar":
                     if field:
                         self.field_char(child)
                 elif tag in (f"{{{W}}}t", f"{{{W}}}delText"):
@@ -977,7 +1034,8 @@ class _Importer(HtmlBudget):
                     number = self.note(child)
                     emit(number)
                 elif tag == f"{{{W}}}drawing" and _drawing_kind(child) == "picture":
-                    emit(self.picture(child, part))
+                    if not hidden[0]:
+                        emit(self.picture(child, part))
                 else:
                     if tag == f"{{{W}}}p" and out and out[-1] != "\n":
                         emit("\n")

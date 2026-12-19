@@ -290,15 +290,16 @@ def test_restyled_text_sets_only_what_differs(tmp_path):
 
 
 #: A run in a face, caps, struck and highlighted at 14pt; a paragraph whose second run is hidden;
-#: a paragraph whose style hides it, its mark and its run.
+#: a paragraph whose style hides its run but whose mark is shown (a hidden mark would join it to
+#: the next paragraph, both then locked).
 STRUCK_RUN = ('<w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:caps/><w:strike/><w:shadow/>'
               '<w:sz w:val="28"/><w:highlight w:val="yellow"/><w:lang w:val="en-GB"/></w:rPr><w:t>old</w:t></w:r>')
 HIDDEN_RUN = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r>'
 HIDING_STYLES = ('<w:style w:type="paragraph" w:styleId="Hiding"><w:name w:val="Hiding"/><w:rPr><w:vanish/></w:rPr>'
                  '</w:style>')
-STRUCK = (f'<w:p>{STRUCK_RUN}</w:p><w:p><w:pPr><w:rPr><w:caps/><w:vanish/></w:rPr></w:pPr>'
+STRUCK = (f'<w:p>{STRUCK_RUN}</w:p><w:p><w:pPr><w:rPr><w:caps/></w:rPr></w:pPr>'
           f'<w:r><w:t>Hello</w:t></w:r>{HIDDEN_RUN}</w:p>'
-          '<w:p><w:pPr><w:pStyle w:val="Hiding"/><w:rPr><w:vanish/></w:rPr></w:pPr>'
+          '<w:p><w:pPr><w:pStyle w:val="Hiding"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:pPr>'
           '<w:r><w:t>gone</w:t></w:r></w:p>')
 
 
@@ -349,10 +350,10 @@ def test_typed_text_takes_only_the_undrawn_format_that_changes_nothing_shown(tmp
 
 def test_new_paragraphs_take_no_strike_caps_highlight_or_hiding(tmp_path):
     """Task 14b. Catches: a paragraph added after a struck one cloning its run's w:strike, w:caps,
-    w:shadow or w:highlight; one added after a paragraph whose mark is hidden cloning the mark's
-    w:vanish or w:caps, so Word joins it to the next paragraph; one added after a hidden
-    paragraph taking the hiding from its style for its text and its mark (an explicit w:vanish
-    off is written)."""
+    w:shadow or w:highlight; one added after a paragraph whose mark is in caps cloning the mark's
+    w:caps; one added after a paragraph whose style hides its text taking that hiding for its
+    text and its mark (the copied w:vanish off is dropped with the rest of the mark, and an
+    explicit w:vanish off is written back against the style)."""
     data = word_docx(STRUCK, styles=HIDING_STYLES)
     folder = received_folder(tmp_path, data)
     edited(folder, (">old</span></p>", ">old</span></p><p>Added</p>"),
@@ -416,6 +417,56 @@ def test_restyling_adds_and_removes_strike_and_highlight(tmp_path):
     round_trips(folder, out)
 
 
+FIELD_VALUES = (
+    '<w:p><w:sdt><w:sdtPr><w:tag w:val="hid"/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:vanish/></w:rPr>'
+    '<w:t>secret</w:t></w:r></w:sdtContent></w:sdt></w:p>'
+    '<w:p><w:sdt><w:sdtPr><w:tag w:val="lined"/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/><w:strike/>'
+    '<w:highlight w:val="yellow"/><w:lang w:val="en-GB"/></w:rPr><w:t>old</w:t></w:r></w:sdtContent></w:sdt></w:p>'
+    '<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="form"/><w:textInput/></w:ffData>'
+    '</w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:caps/><w:vanish/></w:rPr><w:t>result</w:t></w:r>'
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+
+
+def test_a_field_fill_takes_no_hiding_strike_caps_or_ground_from_the_value_it_replaces(tmp_path):
+    """Task 14b fix round. Catches: a fill of a content control or a FORMTEXT field written with a
+    copy of the old value run's whole w:rPr, so Word hides, strikes, capitalises or highlights
+    the value the page shows plain in its field; the form's own bold and language lost."""
+    data = word_docx(FIELD_VALUES)
+    folder = received_folder(tmp_path, data)
+    edited(folder, ('data-name="hid">secret<', 'data-name="hid">filled<'),
+           ('data-name="lined">old<', 'data-name="lined">new<'),
+           ('data-name="form">result<', 'data-name="form">typed<'))
+    out, _ = exported(folder)
+    runs = {"".join(run.itertext()): run for run in etree.fromstring(part(out)).iter(f"{{{W}}}r")}
+    assert rpr_names(runs["filled"]) == []
+    assert rpr_names(runs["new"]) == ["b", "lang"]
+    assert rpr_names(runs["typed"]) == []
+    round_trips(folder, out)
+
+
+def test_typed_text_takes_no_baseline_move_or_east_asian_layout_and_keeps_a_styles_face(tmp_path):
+    """Task 14b fix round. Catches: text typed beside a run raised by w:position or set two lines
+    in one or sideways by w:eastAsianLayout copying them (the page draws it on the baseline and
+    flat); text typed beside a run whose face comes from its character style losing that face
+    when w:rStyle is dropped, or the run's own face attributes losing to the style's."""
+    styles = ('<w:style w:type="character" w:styleId="Code"><w:name w:val="Code"/><w:rPr>'
+              '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:caps/></w:rPr></w:style>')
+    body = ('<w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia"/><w:position w:val="12"/>'
+            '<w:eastAsianLayout w:id="1" w:combine="1"/></w:rPr><w:t>raised</w:t></w:r></w:p>'
+            '<w:p><w:r><w:rPr><w:rStyle w:val="Code"/><w:rFonts w:hAnsi="Consolas"/></w:rPr><w:t>code</w:t></w:r></w:p>')
+    folder = received_folder(tmp_path, word_docx(body, styles=styles))
+    edited(folder, (">raised</span>", ">raised</span> typed"), (">code</span>", ">code</span> more"))
+    out, _ = exported(folder)
+    runs = {"".join(run.itertext()): run for run in etree.fromstring(part(out)).iter(f"{{{W}}}r")}
+    assert rpr_names(runs[" typed"]) == ["rFonts"]
+    assert rpr_names(runs[" more"]) == ["rFonts"]
+    fonts = runs[" more"].find(f"{{{W}}}rPr/{{{W}}}rFonts")
+    assert {etree.QName(name).localname: value for name, value in fonts.items()} == {
+        "ascii": "Courier New", "hAnsi": "Consolas"}
+    round_trips(folder, out)
+
+
 def test_a_word_comes_off_its_runs_strike_and_underline_as_a_sibling_span(tmp_path):
     """Task 14b. A nested span cannot take a run's line off (the browser still draws it), so one
     word loses it as a second span of the same data-run without the declaration. Catches: that
@@ -434,8 +485,8 @@ def test_a_word_comes_off_its_runs_strike_and_underline_as_a_sibling_span(tmp_pa
 
 def test_a_new_row_takes_no_strike_caps_or_hiding_from_the_row_it_copies(tmp_path):
     """Task 14b. Catches: a row added after one whose cell holds a struck, caps, highlighted run
-    and a hidden paragraph mark copying them into the new cell's text or mark."""
-    cell = ('<w:p><w:pPr><w:rPr><w:caps/><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:caps/><w:strike/>'
+    and a paragraph mark in caps copying them into the new cell's text or mark."""
+    cell = ('<w:p><w:pPr><w:rPr><w:caps/></w:rPr></w:pPr><w:r><w:rPr><w:caps/><w:strike/>'
             '<w:highlight w:val="yellow"/><w:lang w:val="en-GB"/></w:rPr><w:t>struck</w:t></w:r></w:p>')
     data = word_docx(table([["a", "b"]]).replace('<w:p w14:paraId="50000000"><w:r><w:t>a</w:t></w:r></w:p>', cell))
     folder = received_folder(tmp_path, data)

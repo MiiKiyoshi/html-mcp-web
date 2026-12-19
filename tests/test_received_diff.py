@@ -421,7 +421,7 @@ def test_diff_and_markup_load_without_lxml():
 
 TOKENS = ["a", "word", "가나", " ", "  ", "<", "&", '"', "\u00a0", "\t", "\n", "<br>", "&amp;", "x y", " lead", "end "]
 LOOKS = [Marks(), Marks(bold=True), Marks(italic=True, color="1F4E79"), Marks(underline=True, size=14.5),
-         Marks(script="super", size=11)]
+         Marks(script="super", size=11), Marks(strike=True, underline=True, highlight="D9E2F3"), Marks(strike=True)]
 STYLES = [{}, {"text-align": "center"}, {"margin-left": "18pt", "text-indent": "-18pt"}, {"margin-top": "6pt"}]
 
 

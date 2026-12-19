@@ -13,9 +13,10 @@ of one character shape, holding one hp:t, put beside the run it was typed in; te
 controls of one run is written into that run as an hp:t, in the run's own shape. A look no
 character shape of the header has is a copy of the run's shape with the marks set, appended to
 hh:charProperties; text typed beside a run (not its own) takes the copy without its outline,
-shadow, emboss, engrave or emphasis mark, which the page does not draw. Every paragraph whose
-text changed loses its hp:linesegarray, and so do the paragraphs holding its cell (Hangul
-presses new text into a stale line cache; a table's line is as tall as the table). What cannot be written back safely raises ReceivedFileError naming every
+shadow, emboss, engrave, emphasis mark, baseline offset or character border, which the page
+does not draw. Every paragraph whose text changed loses its hp:linesegarray, and so do the
+paragraphs holding its cell (Hangul presses new text into a stale line cache; a table's line is
+as tall as the table). What cannot be written back safely raises ReceivedFileError naming every
 block, and nothing is returned.
 """
 from __future__ import annotations
@@ -72,10 +73,22 @@ def _next_element(element):
 _EFFECTS = {"outline": "NONE", "shadow": "NONE", "emboss": None, "engrave": None}
 
 
-def _without_effects(shape) -> bool:
-    """Take off the character shape's outline, shadow, emboss, engrave and emphasis mark
-    (symMark), which change how text looks but nothing the page draws; whether any was on."""
+def _without_effects(shape, border: str | None) -> bool:
+    """Take off the character shape's outline, shadow, emboss, engrave, emphasis mark (symMark)
+    and baseline offset (hh:offset), and give it the plain shape's character border *border*
+    (None: none), which change how text looks but nothing the page draws; whether any was on."""
     changed = False
+    for offset in shape.findall(f"{{{HH}}}offset"):
+        for name, value in offset.attrib.items():
+            if value != "0":
+                offset.set(name, "0")
+                changed = True
+    if shape.get("borderFillIDRef") != border:
+        if border is None:
+            del shape.attrib["borderFillIDRef"]
+        else:
+            shape.set("borderFillIDRef", border)
+        changed = True
     for name, off in _EFFECTS.items():
         for found in shape.findall(f"{{{HH}}}{name}"):
             if off is None:
@@ -333,7 +346,9 @@ class Patch:
         have = self.marks_of(ref)
         shape = self.char_shape(ref)
         new = _detached(shape) if shape is not None else None
-        plain = typed and new is not None and _without_effects(new)
+        base = self.char_shape("0")  # Hangul's plain character shape, first in the header
+        plain = typed and new is not None and _without_effects(
+            new, base.get("borderFillIDRef") if base is not None else None)
         if have == want and not plain:
             found = ref if ref is not None else "0"
         elif new is None:

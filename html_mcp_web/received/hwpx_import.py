@@ -155,6 +155,11 @@ def story_ctrl(element) -> bool:
     return bool(inner) and all(child.tag in (f"{{{HP}}}header", f"{{{HP}}}footer") for child in inner)
 
 
+#: The line shapes that strike text: python-hwpx's _UNDERLINE_SHAPES (document_parts.py).
+STRIKE_SHAPES = {"SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "LONG_DASH", "CIRCLE", "DOUBLE_SLIM",
+                 "SLIM_THICK", "THICK_SLIM", "SLIM_THICK_SLIM", "WAVE", "DOUBLEWAVE"}
+
+
 def char_marks(shape) -> Marks:
     """How text in the character shape *shape* (an hh:charPr) looks; the export reads a shape it
     writes with the same function."""
@@ -172,9 +177,10 @@ def char_marks(shape) -> Marks:
         color=color[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", color) else "000000",
         size=10.0 if height is None else max(100, min(409_600, height)) / 100,
         script=script,
-        # As python-hwpx reads them: struck when hh:strikeout has a shape other than NONE, and
-        # the shade colour the ground behind the text ("none" is no ground).
-        strike=strikeout is not None and (strikeout.get("shape") or "NONE").upper() != "NONE",
+        # Struck when hh:strikeout has one of the line shapes python-hwpx writes for a strike
+        # (Hangul 9.1 writes shape="3D" on unstruck text, so the 3D family and anything unknown
+        # are none); the shade colour is the ground behind the text ("none" is no ground).
+        strike=strikeout is not None and (strikeout.get("shape") or "").upper() in STRIKE_SHAPES,
         highlight=shade[1:].upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", shade) else None)
 
 
