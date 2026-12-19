@@ -1,4 +1,5 @@
 import io
+import math
 import os
 import re
 import zipfile
@@ -246,6 +247,155 @@ def test_pictures_are_embedded_at_their_drawn_size(tmp_path):
     shape = document.inline_shapes[0]
     assert shape.width == Pt(72)
     assert shape.height == Pt(36)
+
+
+def image(fmt: str, size=(30, 15)) -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, 200).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+def embedded(document) -> list[tuple[str, bytes]]:
+    """The content type and bytes of each picture the body shows, in order."""
+    part = document.part
+    return [(part.related_parts[blip.get(qn("r:embed"))].content_type, part.related_parts[blip.get(qn("r:embed"))].blob)
+            for blip in part.element.iter(qn("a:blip"))]
+
+
+def test_a_webp_picture_is_embedded_as_png(tmp_path):
+    from PIL import Image
+
+    out = tmp_path / "out.docx"
+    report = write_docx(DocumentModel(blocks=[Paragraph([Run(picture=Picture(image("WEBP"), 30, 15))])]), out)
+    ((content_type, data),) = embedded(docx.Document(str(out)))
+    assert content_type == "image/png"
+    with Image.open(io.BytesIO(data)) as picture:
+        assert (picture.format, picture.size) == ("PNG", (30, 15))
+    assert report["pictures"] == 1
+    assert "notes" not in report
+
+
+def test_a_picture_word_cannot_show_is_left_out_with_a_note(tmp_path):
+    broken = image("PNG")[:40]
+    out = tmp_path / "out.docx"
+    report = write_docx(DocumentModel(blocks=[
+        Paragraph([Run("a"), Run(picture=Picture(broken, 30, 15)), Run("b")]),
+        Paragraph([Run(picture=Picture(b"not an image", 30, 15))]),
+        Paragraph([Run("see "), Run(picture=Picture(broken, 30, 15), link="https://example.com/")]),
+        Paragraph([Run(picture=Picture(image("PNG"), 30, 15))]),
+    ]), out)
+    document = docx.Document(str(out))
+    around, alone, linked, shown = document.paragraphs
+    assert around.text == "ab"
+    assert alone.text == "" and alone.runs == []
+    assert linked._p.findall(qn("w:hyperlink")) == []
+    assert len(document.inline_shapes) == 1 and len(list(shown._p.iter(qn("a:blip")))) == 1
+    assert report["pictures"] == 1
+    assert report["notes"] == ["3 pictures were left out: not an image Word can show"]
+
+
+BODY = (210 - 2 * 25.4) * 72 / 25.4
+BODY_HEIGHT = (297 - 2 * 25.4) * 72 / 25.4
+
+
+def test_a_picture_larger_than_the_page_is_scaled_to_its_text_width_and_body(tmp_path):
+    """A picture keeps its shape and fits the width of its lines and the page's body less its
+    line, as in the hwpx export."""
+    wide = Run(picture=Picture(image("PNG"), 2000, 1000))
+    tall = Run(picture=Picture(image("PNG"), 300, 3000))
+    document = written(tmp_path, DocumentModel(blocks=[
+        Paragraph([wide]), Paragraph([wide], indent_left=36),
+        ListItem(Paragraph([wide], indent_left=36, first_line=-18), list_id=1, level=0, ordered=True,
+                 format="decimal"),
+        Paragraph([tall])]))
+    sizes = [(shape.width, shape.height) for shape in document.inline_shapes]
+
+    def fitted(width: float, height: float, line: float, room: float) -> tuple[int, int]:
+        width, height = width * 100, height * 100
+        most_width, most_height = math.floor(line * 100), math.floor(room * 100)
+        if width > most_width:
+            width, height = most_width, round(height * most_width / width)
+        if height > most_height:
+            width, height = round(width * most_height / height), most_height
+        return Pt(width / 100), Pt(height / 100)
+
+    # The line takes a fifth of its characters' size (11 pt) more than the picture.
+    assert sizes == [fitted(2000, 1000, BODY, BODY_HEIGHT - 2.2), fitted(2000, 1000, BODY - 36, BODY_HEIGHT - 2.2),
+                     fitted(2000, 1000, BODY - 36, BODY_HEIGHT - 2.2), fitted(300, 3000, BODY, BODY_HEIGHT - 2.2)]
+    for width, height in sizes:
+        assert width <= Pt(BODY) and height <= Pt(BODY_HEIGHT)
+    assert sizes[0][0] / sizes[0][1] == pytest.approx(2, rel=1e-3)
+
+
+@pytest.mark.parametrize("margins, side", [((0, 9, 0, 9), 9), (None, 5.4)])
+def test_a_picture_wider_than_its_cell_is_scaled_to_fit(tmp_path, margins, side):
+    """Without margins of its own a cell has the template's 108 twips each side."""
+    table = Table(widths=[144], rows=1, cell_margins=margins,
+                  cells=[Cell(0, 0, [Paragraph([Run(picture=Picture(image("PNG"), 300, 150))])])])
+    document = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("before")]), table]))
+    (shape,) = document.inline_shapes
+    width = math.floor((144 - 2 * side) * 100)
+    assert (shape.width, shape.height) == (Pt(width / 100), Pt(round(width / 2) / 100))
+
+
+def test_a_header_picture_fits_the_text_width(tmp_path):
+    out = tmp_path / "out.docx"
+    write_docx(DocumentModel(blocks=[Paragraph([Run("body")])],
+                             header=[Paragraph([Run(picture=Picture(image("PNG"), 2000, 100))])]), out)
+    (extent,) = docx.Document(str(out)).sections[0].header.part.element.iter(qn("wp:extent"))
+    assert int(extent.get("cx")) == Pt(math.floor(BODY * 100) / 100)
+
+
+@needs_browser
+def test_a_document_in_a_subfolder_exports_its_pictures_to_word_and_hangul(tmp_path):
+    """Image paths are read from the project folder, as the review page reads them (its base is
+    /project/). A WebP comes as a PNG and a broken picture is left out, each export saying so."""
+    import json
+    import urllib.error
+    import urllib.parse
+
+    from html_mcp_web.hwpx_export import NOT_AN_IMAGE
+
+    (tmp_path / "memo" / "fig").mkdir(parents=True)
+    save_png(tmp_path / "memo" / "fig" / "a.png")
+    (tmp_path / "memo" / "fig" / "b.webp").write_bytes(image("WEBP"))
+    (tmp_path / "memo" / "fig" / "c.png").write_bytes(image("PNG")[:40])
+    pictures = "".join(f'<figure><img src="memo/fig/{name}" alt="Box {name}"></figure>\n'
+                       for name in ("a.png", "b.webp", "c.png"))
+    build_document(tmp_path / "memo", f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                      f"<body data-lang=\"en\">\n<h1>Memo</h1>\n{pictures}</body>\n")
+    (tmp_path / "beside" / "fig").mkdir(parents=True)
+    save_png(tmp_path / "beside" / "fig" / "a.png")
+    build_document(tmp_path / "beside", "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n"
+                                        "<body data-lang=\"en\">\n<h1>Memo</h1>\n"
+                                        "<figure><img src=\"fig/a.png\" alt=\"A box\"></figure>\n</body>\n")
+    shared, port = serve_project(tmp_path, {"memo": {"layout": "document", "main": "memo/document.html"},
+                                            "beside": {"layout": "document", "main": "beside/document.html"}})
+    try:
+        base = f"http://127.0.0.1:{port}/artifacts"
+        with call(f"{base}/memo/export/docx", {}) as response:
+            report = json.loads(response.read().decode("utf-8"))
+        assert report["pictures"] == 2
+        assert report["notes"] == ["1 picture was left out: not an image Word can show"]
+        assert [content_type for content_type, _ in embedded(docx.Document(report["path"]))] == [
+            "image/png", "image/png"]
+        with call(f"{base}/memo/download/hwpx") as response:
+            notes = json.loads(urllib.parse.unquote(response.headers["X-Export-Notes"]))
+        assert notes == [f"1 picture was left out: {NOT_AN_IMAGE}"]
+        with call(f"{base}/memo/download/docx") as response:
+            notes = json.loads(urllib.parse.unquote(response.headers["X-Export-Notes"]))
+        assert notes == ["1 picture was left out: not an image Word can show"]
+        # A path written from the document's own folder is not in the project folder, where the
+        # page looks for it too and draws nothing; the error says where paths are read from.
+        for kind in ("docx", "hwpx"):
+            with pytest.raises(urllib.error.HTTPError) as error:
+                call(f"{base}/beside/export/{kind}", {})
+            assert error.value.code == 503
+            assert "read from the project folder" in error.value.read().decode("utf-8")
+    finally:
+        shared.stop()
 
 
 def test_header_and_footer_carry_a_page_field(tmp_path):
