@@ -28,7 +28,10 @@ from typing import Any
 
 from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table, read_document
 from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
-from .hwpx_export import MAX_PIXELS, NOT_AN_IMAGE, TOO_LARGE, LeftOut, _picture_room, _picture_size, image_format
+from .hwpx_export import (
+    MAX_PIXELS, NOT_AN_IMAGE, TOO_LARGE, LeftOut, _cell_frame, _picture_room, _picture_size, image_format,
+    page_margins,
+)
 
 # (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
 FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
@@ -295,10 +298,13 @@ def _add_table(document, model: Table, counts: dict[str, Any], base: Run, height
         if cell.rowspan > 1 or cell.colspan > 1:
             table.cell(cell.row, cell.column).merge(
                 table.cell(cell.row + cell.rowspan - 1, cell.column + cell.colspan - 1))
-    _, right, _, left = model.cell_margins or (0, CELL_SIDE, 0, CELL_SIDE)
+    top, right, bottom, left = model.cell_margins or (0, CELL_SIDE, 0, CELL_SIDE)
     for cell in model.cells:
         target = table.cell(cell.row, cell.column)
-        column = (sum(model.widths[cell.column:cell.column + cell.colspan]) - left - right, height)
+        # Its width inside the side margins, and the body's height less its own top and bottom
+        # margins and borders, as the hwpx export fits it.
+        column = (sum(model.widths[cell.column:cell.column + cell.colspan]) - left - right,
+                  height - _cell_frame(cell, (left, right, top, bottom)))
         for index, paragraph in enumerate(cell.paragraphs):
             _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts, base, column)
         last = cell.row + cell.rowspan - 1
@@ -465,10 +471,15 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     # Word keeps a paragraph after a table that ends the body, and a body needs one.
     if previous is None or isinstance(previous, Table):
         _fill(document.add_paragraph(), Paragraph([]), counts, base, body)
-    if model.header:
-        _fill_story(section.header, model.header, counts, base, body)
-    if model.footer:
-        _fill_story(section.footer, model.footer, counts, base, body)
+    # A header's or footer's picture fits the body's width and its area's height, between the
+    # page's edge and the body, as the hwpx export takes them; unless that leaves less than a line
+    # of the story's own text: then a logo would shrink to nothing, and it fits the body's height.
+    edges = page_margins(page)
+    for story, area, part in ((model.header, edges["header"] / 100, section.header),
+                              (model.footer, edges["footer"] / 100, section.footer)):
+        if story:
+            line = max((run.size for paragraph in story for run in paragraph.runs), default=Run().size) * 1.2
+            _fill_story(part, story, counts, base, (body[0], area if area >= line else body[1]))
     # python-docx numbers a picture's wp:docPr within its own part, so a header picture and
     # a body picture can share an id; Word wants them unique across the document.
     ids = itertools.count(1)

@@ -368,12 +368,76 @@ def test_a_picture_wider_than_its_cell_is_scaled_to_fit(tmp_path, margins, side)
     assert (shape.width, shape.height) == (Pt(width / 100), Pt(round(width / 2) / 100))
 
 
-def test_a_header_picture_fits_the_text_width(tmp_path):
+@pytest.mark.parametrize("header, area", [
+    # The header stands 12.7 mm from the edge and the body 25.4 mm: an area of 36 pt, less the
+    # fifth of its characters' size (11 pt) its line takes beyond the picture.
+    (12.7, 36 - 2.2),
+    # An area under a line would shrink a logo to nothing; it fits the body as a body picture does.
+    (25.0, BODY_HEIGHT - 2.2)])
+def test_a_header_or_footer_picture_fits_its_area(tmp_path, header, area):
     out = tmp_path / "out.docx"
-    write_docx(DocumentModel(blocks=[Paragraph([Run("body")])],
-                             header=[Paragraph([Run(picture=Picture(image("PNG"), 2000, 100))])]), out)
-    (extent,) = docx.Document(str(out)).sections[0].header.part.element.iter(qn("wp:extent"))
-    assert int(extent.get("cx")) == Pt(math.floor(BODY * 100) / 100)
+    logo = [Paragraph([Run(picture=Picture(image("PNG"), 2000, 1000))])]
+    write_docx(DocumentModel(blocks=[Paragraph([Run("body")])], header=logo, footer=logo,
+                             page=PageSetup(header=header, footer=header)), out)
+    section = docx.Document(str(out)).sections[0]
+    for story in (section.header, section.footer):
+        (extent,) = story.part.element.iter(qn("wp:extent"))
+        width, height = math.floor(BODY * 100), round(100000 * math.floor(BODY * 100) / 200000)
+        if height > math.floor(area * 100):
+            width, height = round(width * math.floor(area * 100) / height), math.floor(area * 100)
+        assert (int(extent.get("cx")), int(extent.get("cy"))) == (Pt(width / 100), Pt(height / 100))
+
+
+def test_a_picture_taller_than_its_cell_fits_the_body_less_its_padding_and_borders(tmp_path):
+    table = Table(widths=[400], rows=1, cell_margins=(4, 9, 4, 9), cells=[
+        Cell(0, 0, [Paragraph([Run(picture=Picture(image("PNG"), 300, 3000))])],
+             borders={"top": Border(1, "000000"), "bottom": Border(1, "000000")})])
+    document = written(tmp_path, DocumentModel(blocks=[Paragraph([Run("before")]), table]))
+    (shape,) = document.inline_shapes
+    room = math.floor((BODY_HEIGHT - 8 - 2 - 2.2) * 100)
+    assert (shape.width, shape.height) == (Pt(round(30000 * room / 300000) / 100), Pt(room / 100))
+
+
+def tall_png() -> bytes:
+    return image("PNG", size=(300, 700))
+
+
+def page_count(document: Path) -> int:
+    return len(re.findall(r'<section class="page[" ]', document.read_text(encoding="utf-8")))
+
+
+@needs_browser
+def test_a_document_in_a_subfolder_lays_out_its_pictures_from_the_project_folder(tmp_path):
+    """The build reads an image's path from the project folder, as the page does: a picture
+    700 px tall written as memo/fig/tall.png takes its height in the pages of a document in
+    memo/, built by hand or by the server, as in one at the project's root."""
+    import time
+
+    (tmp_path / "memo" / "fig").mkdir(parents=True)
+    (tmp_path / "memo" / "fig" / "tall.png").write_bytes(tall_png())
+    paragraphs = "".join(f"<p>Paragraph {n} of the memo, long enough to take a line.</p>\n" for n in range(40))
+    body = (f"<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n<body data-lang=\"en\">\n"
+            f"<h1>Memo</h1>\n<figure><img src=\"memo/fig/tall.png\" alt=\"A tall box\"></figure>\n"
+            f"{paragraphs}</body>\n")
+    (tmp_path / "root").mkdir()
+    root = build_document(tmp_path / "root", body.replace("memo/fig/", "../memo/fig/"))
+    (tmp_path / ".html-mcp-web.yaml").write_text("artifacts: {}\n", encoding="utf-8")
+    by_hand = build_document(tmp_path / "memo", body)
+    assert page_count(root) == page_count(by_hand) == 3
+    (tmp_path / "memo" / "content.html").write_text(body, encoding="utf-8")
+    shared, port = serve_project(tmp_path, {"memo": {"layout": "document", "main": "memo/built.html",
+                                                     "template": "neutral-document", "content": "memo/content.html"}})
+    try:
+        built = tmp_path / "memo" / "built.html"
+        for _ in range(300):
+            if built.is_file():
+                break
+            time.sleep(0.2)
+        assert page_count(built) == 3
+        # The built page names no base of its own; the page the server serves sets it.
+        assert "<base" not in built.read_text(encoding="utf-8")
+    finally:
+        shared.stop()
 
 
 @needs_browser

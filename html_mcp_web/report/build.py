@@ -886,18 +886,42 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     print(f"{output_path}: {len(content.sections)} sections, {figures} figures, {tables} tables")
 
 
+def project_folder(document: Path) -> Path | None:
+    """The project folder the document's image paths are read from, as the review page reads
+    them (its base is /project/): the one the review server names when it builds, else the
+    nearest folder above the document holding the project's configuration; None outside a
+    project, where they are read from the document's own folder."""
+    import os
+
+    from ..config import find_config
+
+    if os.environ.get("HTML_MCP_PROJECT"):
+        return Path(os.environ["HTML_MCP_PROJECT"]).resolve()
+    config = find_config(document.resolve().parent)
+    return None if config is None else config.parent
+
+
 def set_pages(document: Path) -> str:
     """The document with its pages set: headless Chrome pours the text into the columns
     once, and what it made, every line in its place, is written down (KITS 10.13). Left to
     pour in the reader's browser, each browser broke and spread the lines its own way, and
-    the pages the reader saw were not the pages the layout check had measured."""
+    the pages the reader saw were not the pages the layout check had measured. The pour reads
+    image paths from the project folder, as the page does, so a picture takes its own size;
+    the base it is given for that is not written down."""
     from ..chrome import chrome, wait_loaded
 
+    project = project_folder(document)
+    if project is not None:
+        source = document.read_text(encoding="utf-8")
+        base = f'<base data-html-mcp-build href="{html.escape(project.as_uri())}/">'
+        document.write_text(re.sub(r"(<head\b[^>]*>)", lambda match: match.group(1) + base, source, count=1,
+                                   flags=re.IGNORECASE), encoding="utf-8", newline="")
     with chrome() as page:
         page.navigate(document.resolve().as_uri())
         wait_loaded(page, 'document.documentElement.hasAttribute("data-poured")', tries=150)
         return "<!doctype html>\n" + page.execute_script(
-            "window.htmlMcpFreeze(); return document.documentElement.outerHTML;") + "\n"
+            "window.htmlMcpFreeze(); document.querySelector('base[data-html-mcp-build]')?.remove(); "
+            "return document.documentElement.outerHTML;") + "\n"
 
 
 def _json(text: str) -> str:
