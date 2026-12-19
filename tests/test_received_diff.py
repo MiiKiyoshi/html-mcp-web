@@ -845,3 +845,19 @@ def errors_of(content: str, imported: str) -> str:
         return "\n".join(compare(content, imported).errors)
     except ReceivedFileError as error:
         return str(error)
+
+
+def test_a_paragraphs_label_is_built_only_for_a_message(monkeypatch):
+    """Final review Minor 6. Catches: each paragraph's label (its plain text read again) built
+    whether or not a message needs it, twice per paragraph, about a quarter of a large export's
+    time; a refusal still names the paragraph."""
+    from html_mcp_web.received import markup
+
+    calls = []
+    plain = markup._plain
+    monkeypatch.setattr(markup, "_plain", lambda element: calls.append(1) or plain(element))
+    paragraphs = "".join(f'<p data-src="/0/{n}"><span data-run="/0/{n}/0">Text {n}</span></p>' for n in range(50))
+    page = f'<!doctype html><html><head><title>t</title></head><body data-lang="en">{paragraphs}</body></html>'
+    assert len(read_content(page).body.blocks) == 50 and calls == []
+    with pytest.raises(ReceivedFileError, match=r'paragraph /0/1 "Text 1": <span> carries class'):
+        read_content(page.replace('<span data-run="/0/1/0">', '<span data-run="/0/1/0" class="x">'))

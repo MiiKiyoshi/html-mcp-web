@@ -41,6 +41,8 @@ import json
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import cached_property
+from typing import Callable
 
 from html_mcp_web.received.package import ReceivedFileError, shown
 from html_mcp_web.template_content import VOID_ELEMENTS, ContentParser, Element, read_look
@@ -462,11 +464,16 @@ def _canonical(element: Element, trim: bool = False) -> str:
     return f"<{element.tag}{attributes}>{''.join(inner)}</{element.tag}>"
 
 
-def _check_attributes(element: Element, allowed: set[str], where: str) -> None:
+def _where(where: str | Callable[[], str]) -> str:
+    """A message's place, built only when a message needs it."""
+    return where() if callable(where) else where
+
+
+def _check_attributes(element: Element, allowed: set[str], where: str | Callable[[], str]) -> None:
     unknown = sorted(set(element.attributes) - allowed)
     if unknown:
-        raise ReceivedFileError(f"{where}: <{element.tag}> carries {', '.join(unknown)}, which an imported document "
-                                "cannot write back")
+        raise ReceivedFileError(f"{_where(where)}: <{element.tag}> carries {', '.join(unknown)}, which an imported "
+                                "document cannot write back")
 
 
 def _children(element: Element, where: str) -> list[Element]:
@@ -500,9 +507,16 @@ class _ParagraphReader:
     def __init__(self, element: Element, src: str | None) -> None:
         self.element = element
         self.src = src
-        self.where = label("paragraph", src, _plain(element))
         self.entries: list = []
         self.label: str | None = None
+
+    @cached_property
+    def where(self) -> str:
+        """The paragraph's label, built only when a message needs it."""
+        return label("paragraph", self.src, _plain(self.element))
+
+    def place(self) -> str:
+        return self.where
 
     def fail(self, message: str) -> ReceivedFileError:
         return ReceivedFileError(f"{self.where}: {message}")
@@ -565,7 +579,7 @@ class _ParagraphReader:
 
     def list_label(self, child: Element, top: bool) -> None:
         """A list label: the paragraph's first child, holding text only."""
-        _check_attributes(child, {"data-label"}, self.where)
+        _check_attributes(child, {"data-label"}, self.place)
         if not top or self.label is not None or any(entry[0] != "soft" for entry in self.entries):
             raise self.fail("a list label (<span data-label>) stands only first in its paragraph")
         texts = _texts(child, trim=True)
@@ -576,10 +590,10 @@ class _ParagraphReader:
     def element_item(self, child: Element, marks: Marks, run: str | None) -> None:
         tag, attributes = child.tag, child.attributes
         if tag == "br":
-            _check_attributes(child, set(), self.where)
+            _check_attributes(child, set(), self.place)
             self.entries.append(("break", marks, run))
         elif tag in _RESTYLE:
-            _check_attributes(child, set(), self.where)
+            _check_attributes(child, set(), self.place)
             self.inline(child, replace(marks, **_RESTYLE[tag]), run)
         elif tag == "img":
             self.locked(child, {"data-src", "data-locked", "src", "style"})
@@ -589,12 +603,12 @@ class _ParagraphReader:
             raise self.fail(f"<{tag}> is not part of an imported document's HTML; write text, <br>, <b>, <i>, <u>, "
                             "<sup>, <sub> or a span with a style")
         elif "data-tab" in attributes:
-            _check_attributes(child, {"data-tab"}, self.where)
+            _check_attributes(child, {"data-tab"}, self.place)
             if any(not isinstance(inner, _Comment) for inner in child.children):
                 raise self.fail("a tab span holds nothing; write the text after it")
             self.entries.append(("tab", marks, run))
         elif "data-run" in attributes:
-            _check_attributes(child, {"data-run", "style"}, self.where)
+            _check_attributes(child, {"data-run", "style"}, self.place)
             if run is not None:
                 raise self.fail(f"run {attributes['data-run']} stands inside run {run}; a run holds no run")
             if self.src is None:
@@ -609,14 +623,14 @@ class _ParagraphReader:
         elif "data-field" in attributes:
             self.field(child)
         else:
-            _check_attributes(child, {"style"}, self.where)
+            _check_attributes(child, {"style"}, self.place)
             self.inline(child, Marks.from_css(attributes.get("style", ""), marks), run)
 
     def locked(self, child: Element, allowed: set[str]) -> None:
         if "data-src" not in child.attributes or "data-locked" not in child.attributes:
             raise self.fail(f"a locked item without data-src or data-locked (<{child.tag}>) cannot be added to an "
                             "imported document")
-        _check_attributes(child, allowed, self.where)
+        _check_attributes(child, allowed, self.place)
         attributes = child.attributes
         self.entries.append(("item", Locked(attributes["data-src"], attributes["data-locked"],
                                             _canonical(child, trim=True))))
@@ -626,7 +640,7 @@ class _ParagraphReader:
         if attributes.get("data-field") != "text" or "data-src" not in attributes:
             raise self.fail("a field is a span with data-src and data-field=\"text\"; a new field cannot be added")
         _check_attributes(child, {"data-src", "data-field", "data-name", "data-placeholder", "data-choices"},
-                          self.where)
+                          self.place)
         value = []
         for inner in _texts(child, trim=True):
             if not isinstance(inner, str):
@@ -650,16 +664,16 @@ class _ParagraphReader:
             raise self.fail("an <input> is a checkbox with data-src and data-field=\"checkbox\"; a new one cannot be "
                             "added")
         _check_attributes(child, {"type", "data-src", "data-field", "data-name", "data-caption", "checked"},
-                          self.where)
+                          self.place)
         self.entries.append(("item", Field(attributes["data-src"], "checkbox", "checked" in attributes, None,
                                            attributes.get("data-name", ""), caption=attributes.get("data-caption", ""))))
 
 
-def _paragraph_style(style: str, where: str) -> str:
+def _paragraph_style(style: str, where: str | Callable[[], str]) -> str:
     declarations = dict(_declarations(style))
     unknown = sorted(set(declarations) - set(PARAGRAPH_STYLE))
     if unknown:
-        raise ReceivedFileError(f"{where}: its style holds {', '.join(unknown)}; an imported paragraph takes only "
+        raise ReceivedFileError(f"{_where(where)}: its style holds {', '.join(unknown)}; an imported paragraph takes only "
                                 f"{', '.join(PARAGRAPH_STYLE)}")
     return "; ".join(f"{name}: {declarations[name]}" for name in PARAGRAPH_STYLE if name in declarations)
 
@@ -695,9 +709,11 @@ def frame(para: Para) -> str:
 
 def _para(element: Element, where: str) -> Para:
     src = element.attributes.get("data-src")
-    plain = label("paragraph", src, _plain(element))
-    _check_attributes(element, {"data-src", "style"}, f"{where}: {plain}")
-    style = _paragraph_style(element.attributes.get("style", ""), f"{where}: {plain}")
+    def place() -> str:
+        return f"{where}: {label('paragraph', src, _plain(element))}"
+
+    _check_attributes(element, {"data-src", "style"}, place)
+    style = _paragraph_style(element.attributes.get("style", ""), place)
     reader = _ParagraphReader(element, src)
     items = reader.read()
     text = "".join(
