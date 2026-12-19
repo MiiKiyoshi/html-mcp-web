@@ -5,6 +5,7 @@ import pytest
 from html_mcp_web import config as config_module
 from html_mcp_web.config import (
     Config,
+    add_artifact,
     create_config,
     find_alias,
     find_config,
@@ -330,3 +331,80 @@ def test_a_document_follows_the_document_guideline_built_on_the_report_one(tmp_p
     config = Config.from_dict({"artifacts": {"memo": artifact("document")}, "guideline": "neutral-document"})
     assert guideline_files_for(config, "report") == [report]
     assert guideline_files_for(config, "slides") == [built_in / "neutral-slides" / "GUIDELINE.md"]
+
+
+def doc(**values) -> dict:
+    return artifact("document", "deck/doc.html", template="neutral-document", content="deck/content.html", **values)
+
+
+def test_a_received_file_belongs_to_a_document_with_a_template() -> None:
+    ok = Config.from_dict({"artifacts": {"letter": doc(received="deck/received.docx")}})
+    entry = ok.artifacts["letter"]
+    assert entry.received == "deck/received.docx"
+    assert list(entry.to_dict()) == ["layout", "main", "template", "content", "received"]
+    assert Config.from_dict({"artifacts": {"letter": entry.to_dict()}}).artifacts["letter"] == entry
+    assert Config.from_dict({"artifacts": {"letter": doc()}}).artifacts["letter"].received is None
+    assert "received" not in Config.from_dict({"artifacts": {"letter": doc()}}).artifacts["letter"].to_dict()
+    assert Config.from_dict({"artifacts": {"letter": doc(received="deck/r.hwpx")}}).artifacts["letter"].received
+
+    with pytest.raises(ValueError, match="artifact 'x' received applies to document artifacts with a template"):
+        Config.from_dict({"artifacts": {"x": artifact("report", "a/m.html", template="neutral-report",
+                                                       content="a/c.html", received="a/r.docx")}})
+    with pytest.raises(ValueError, match="artifact 'x' received applies to document artifacts with a template"):
+        Config.from_dict({"artifacts": {"x": artifact("document", "a/m.html", received="a/r.docx")}})
+    with pytest.raises(ValueError, match="artifact 'x' received must name a .docx or .hwpx file"):
+        Config.from_dict({"artifacts": {"x": {**doc(), "received": "deck/r.hwp"}}})
+    with pytest.raises(ValueError, match="artifact 'x' received must sit in the content's folder"):
+        Config.from_dict({"artifacts": {"x": {**doc(), "received": "other/r.docx"}}})
+
+
+def test_add_artifact_creates_or_extends_the_config(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / ".html-mcp-web.yaml"
+    entry = doc(received="deck/received.docx")
+    assert add_artifact(path, "letter", entry, port=9123) == path
+    written = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert written["port"] == 9123
+    assert written["artifacts"] == {"letter": entry}
+    assert list(written["artifacts"]["letter"]) == ["layout", "main", "template", "content", "received"]
+
+    # an existing config keeps its other artifacts and keys as written, without the defaults
+    path.write_text(
+        "guideline: neutral\nupdate_check: false\nignore: ['*.tmp']\nartifacts:\n  old:\n    layout: slides\n    main: old/s.html\n",
+        encoding="utf-8")
+    second = artifact("document", "two/doc.html", template="neutral-document", content="two/content.html",
+                      received="two/received.hwpx")
+    add_artifact(path, "second", second)
+    written = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert written["guideline"] == "neutral" and written["update_check"] is False and written["ignore"] == ["*.tmp"]
+    assert "port" not in written and "watch" not in written
+    assert written["artifacts"] == {"old": {"layout": "slides", "main": "old/s.html"}, "second": second}
+
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact 'old' already exists"):
+        add_artifact(path, "old", artifact(main="x/s.html"))
+    # a file of another artifact's folder is refused by the folder rule
+    with pytest.raises(ValueError, match="received must sit in the content's folder"):
+        add_artifact(path, "third", {**doc(), "main": "three/doc.html", "content": "three/content.html",
+                                      "received": "two/received.docx"})
+    with pytest.raises(ValueError, match="keep their files in one folder"):
+        add_artifact(path, "fourth", artifact(main="two/other.html"))
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("alias", ["", ".", "..", "a/b", "a\\b", "a\x00b", "a\nb"])
+def test_add_artifact_refuses_an_alias_that_cannot_name_a_folder(tmp_path: Path, alias: str) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    with pytest.raises(ValueError, match="cannot name an artifact"):
+        add_artifact(path, alias, artifact(main="x/s.html"))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("main", ["doc.html", "../x/doc.html", "artifacts/../doc.html", "/abs/x/doc.html"])
+def test_add_artifact_requires_the_folder_strictly_inside_the_project(tmp_path: Path, main: str) -> None:
+    path = tmp_path / "project" / ".html-mcp-web.yaml"
+    path.parent.mkdir()
+    with pytest.raises(ValueError):
+        add_artifact(path, "x", artifact(main=main))
+    assert not path.exists()

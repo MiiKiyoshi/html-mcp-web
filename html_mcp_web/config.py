@@ -1,5 +1,6 @@
 """Project configuration for html-mcp-web."""
 
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -27,10 +28,11 @@ class ArtifactConfig:
     main: str
     template: str | None = None
     content: str | None = None
+    received: str | None = None
 
     @classmethod
     def from_dict(cls, alias: str, data: dict[str, Any]) -> "ArtifactConfig":
-        unknown = set(data) - {"layout", "main", "template", "content"}
+        unknown = set(data) - {"layout", "main", "template", "content", "received"}
         if unknown:
             raise ValueError(f"artifact {alias!r} has unknown keys: {', '.join(sorted(unknown))}")
         if not alias.strip() or alias != alias.strip():
@@ -43,6 +45,7 @@ class ArtifactConfig:
         main = str(data["main"])
         template = str(data["template"]) if "template" in data and data["template"] else None
         content = str(data["content"]) if "content" in data and data["content"] else None
+        received = str(data["received"]) if "received" in data and data["received"] else None
         if layout not in LAYOUT_MODES:
             raise ValueError(f"artifact {alias!r} layout must be slides, report or document")
         if not main.endswith((".html", ".htm")):
@@ -56,13 +59,22 @@ class ArtifactConfig:
                 raise ValueError(f"artifact {alias!r} content must name an HTML file")
             if content == main:
                 raise ValueError(f"artifact {alias!r} content and main must differ")
-        return cls(layout=layout, main=main, template=template, content=content)
+        if received is not None:
+            if layout != "document" or template is None:
+                raise ValueError(f"artifact {alias!r} received applies to document artifacts with a template")
+            if not received.endswith((".docx", ".hwpx")):
+                raise ValueError(f"artifact {alias!r} received must name a .docx or .hwpx file")
+            if PurePosixPath(received).parent != PurePosixPath(content).parent:
+                raise ValueError(f"artifact {alias!r} received must sit in the content's folder")
+        return cls(layout=layout, main=main, template=template, content=content, received=received)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"layout": self.layout, "main": self.main}
         if self.template is not None:
             data["template"] = self.template
             data["content"] = self.content
+            if self.received is not None:
+                data["received"] = self.received
         return data
 
 
@@ -108,7 +120,7 @@ class Config:
         # file. Two artifacts with a file in one folder stop the configuration.
         folders: dict[str, str] = {}
         for alias, artifact in artifacts.items():
-            for name in (artifact.main, artifact.content):
+            for name in (artifact.main, artifact.content, artifact.received):
                 if name is None:
                     continue
                 folder = PurePosixPath(name).parent.as_posix()
@@ -121,7 +133,7 @@ class Config:
         if config_path is not None:
             root = config_path.parent.resolve()
             for alias, artifact in artifacts.items():
-                for name in (artifact.main, artifact.content):
+                for name in (artifact.main, artifact.content, artifact.received):
                     if name is not None and not (root / name).resolve().is_relative_to(root):
                         raise ValueError(
                             f"artifact {alias!r} names {name!r} outside {root}. An artifact's files sit in "
@@ -248,6 +260,50 @@ def create_config(
             raise FileNotFoundError(f"configured guideline not found: {guideline_file}")
     target.write_text(yaml.safe_dump(config.to_dict(), sort_keys=False), encoding="utf-8")
     return target
+
+
+def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: int = DEFAULT_PORT) -> Path:
+    """Add an artifact to the config at config_path, creating the config when there is none.
+
+    An existing config is dumped as loaded with the entry added, so the owner's other keys and
+    values stay as written (comments cannot). The whole config is validated first; nothing is
+    written when it is refused. Each of the artifact's files sits strictly inside the project
+    folder, in a folder of its own: an alias is a folder name, so one that is empty, `.`, `..`,
+    or holds a separator or a control character is refused.
+    """
+    if (not alias or alias in (".", "..") or any(c in alias for c in "/\\") or any(ord(c) < 32 or ord(c) == 127 for c in alias)):
+        raise ValueError(f"{alias!r} cannot name an artifact; give a name")
+    config_path = Path(config_path)
+    if config_path.exists():
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{config_path} must contain a YAML mapping")
+        artifacts = data.get("artifacts")
+        if not isinstance(artifacts, dict):
+            raise ValueError("artifacts must be a non-empty mapping")
+        if alias in artifacts:
+            raise ValueError(f"artifact {alias!r} already exists")
+        data = {**data, "artifacts": {**artifacts, alias: artifact}}
+        dumped = data
+    else:
+        data = {"artifacts": {alias: artifact}, "watch": list(DEFAULT_WATCH), "ignore": [], "port": port}
+        dumped = None
+    config = Config.from_dict(data, config_path=config_path.resolve())
+    root = config_path.resolve().parent
+    entry = config.artifacts[alias]
+    for name in (entry.main, entry.content, entry.received):
+        if name is not None and (root / name).resolve().parent == root:
+            raise ValueError(f"artifact {alias!r} names {name!r} outside a folder of its own inside {root}")
+    if dumped is None:
+        dumped = config.to_dict()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = config_path.with_name(f"{config_path.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(yaml.safe_dump(dumped, sort_keys=False), encoding="utf-8")
+        os.replace(temp, config_path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return config_path
 
 
 def get_project_dir(config: Config) -> Path:
