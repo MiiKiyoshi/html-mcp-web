@@ -1241,10 +1241,13 @@ class HtmlReviewServer:
             received.write_bytes(data)
             del data
             async with self.received_lock:
-                # The folders an import that ends without an answer made, deepest first.
+                # The folders an import that ends without an answer made, deepest first. An alias
+                # the config already has, or a folder already holding anything, is not the import's
+                # own: the import refuses either, so a take-back there would take another's files.
                 target = self.project_dir / "artifacts" / alias_file_name(alias)
-                made = [] if cannot_name_an_artifact(alias) else [
-                    path for path in (target, *target.parents) if not path.exists()]
+                ours = not cannot_name_an_artifact(alias) and alias not in self._config_aliases(config_path) and not (
+                    target.exists() and (not target.is_dir() or any(target.iterdir())))
+                made = [path for path in (target, *target.parents) if not path.exists()] if ours else []
                 self.importing = True
                 try:
                     answer = await self._received_child(
@@ -1254,7 +1257,7 @@ class HtmlReviewServer:
                     if "result" in answer:
                         build_error = await self._build_imported(answer["result"]["alias"])
                 except ChildFailed as error:
-                    if not cannot_name_an_artifact(alias):
+                    if ours:
                         _taken_back(config_path, alias, target, made)
                     answer = {"failed": str(error)}
                 finally:
@@ -1274,14 +1277,27 @@ class HtmlReviewServer:
             raise web.HTTPBadRequest(text=_page_words(answer["refused"]))
         raise web.HTTPServiceUnavailable(text=f"import failed: {answer.get('failed')}")
 
+    @staticmethod
+    def _config_aliases(config_path: Path) -> set[str]:
+        """The aliases the config at *config_path* names now; none when it cannot be read."""
+        try:
+            artifacts = (yaml.safe_load(config_path.read_bytes().decode("utf-8")) or {}).get("artifacts")
+        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+            return set()
+        return {str(alias) for alias in artifacts} if isinstance(artifacts, dict) else set()
+
     async def _build_imported(self, alias: str) -> str | None:
         """Build the imported artifact *alias* off the loop, before the config is applied, which
-        then finds it built (C13); its error, which is kept so the config does not build it again."""
+        then finds it built (C13); its error, which is kept so the config does not build it again.
+        Any failure is the build's error: the import itself is done."""
+        runtime = None
         try:
             runtime = self._runtime_of(load_config(self.config.config_path), alias)
-        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
-            return str(error)
-        await asyncio.get_running_loop().run_in_executor(None, runtime.rebuild)
+            await asyncio.get_running_loop().run_in_executor(None, runtime.rebuild)
+        except Exception as error:  # noqa: BLE001 - reported in the answer, as a build error
+            if runtime is None:
+                return str(error) or type(error).__name__
+            runtime.build_error = str(error) or type(error).__name__
         self._note_build(runtime, True)
         return runtime.build_error
 

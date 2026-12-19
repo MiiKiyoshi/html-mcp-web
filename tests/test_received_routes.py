@@ -289,6 +289,42 @@ def test_a_dying_import_keeps_what_others_wrote_meanwhile(tmp_path: Path) -> Non
         shared.stop()
 
 
+def test_a_dead_import_named_like_an_existing_artifact_takes_nothing_back(tmp_path: Path) -> None:
+    """Catches: the take-back of an import that died before it wrote anything unlinking the
+    received file, record, content and build of the artifact already there under that name,
+    and removing its config entry."""
+    shared, port, _ = imported_project(tmp_path, built=False)
+    try:
+        before = snapshot(tmp_path)
+        shared.review.received_worker, _ = fake_worker(tmp_path, "sleep", "60")
+        shared.review.received_seconds = 2.0
+        assert refused(upload, port, LETTER, "letter.docx") == (
+            503, "import failed: it took longer than 2 s and was stopped")
+        assert snapshot(tmp_path) == before
+        assert "letter" in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
+    finally:
+        shared.stop()
+
+
+def test_a_dead_import_aimed_at_a_folder_holding_files_takes_nothing_back(tmp_path: Path) -> None:
+    """Catches: the take-back unlinking files of the names an import writes from a folder that
+    held them before the import (an orphan left by hand or by an earlier import)."""
+    shared, port = seeded(tmp_path)
+    orphan = tmp_path / "artifacts" / "orphan"
+    (orphan / "media").mkdir(parents=True)
+    for name in ("content.html", "document.html", "received.json", "received.docx", "media/image1.png"):
+        (orphan / name).write_text(name, "utf-8")
+    try:
+        before = snapshot(tmp_path)
+        shared.review.received_worker, _ = fake_worker(tmp_path, "sleep", "60")
+        shared.review.received_seconds = 2.0
+        assert refused(upload, port, LETTER, "orphan.docx") == (
+            503, "import failed: it took longer than 2 s and was stopped")
+        assert snapshot(tmp_path) == before
+    finally:
+        shared.stop()
+
+
 # The real worker, paused once the import has written its config entry, until it is stopped.
 PAUSED_WORKER = r"""
 import json, sys, time
@@ -400,6 +436,25 @@ def test_an_imports_build_that_takes_too_long_is_reported_and_not_tried_again(tm
         time.sleep(1.0)
         assert built.count("letter") == 1, built
         assert get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["letter"]["build_error"] == stopped
+    finally:
+        shared.stop()
+
+
+def test_an_imports_build_that_fails_any_way_is_reported_and_the_artifact_served(tmp_path: Path, monkeypatch) -> None:
+    """Catches: an exception from the build other than its timeout answered as a 500, with the
+    import done and its artifact never served."""
+    from html_mcp_web.server import ArtifactRuntime
+
+    def broken(runtime):
+        raise RuntimeError("the builder broke")
+
+    monkeypatch.setattr(ArtifactRuntime, "build", broken)
+    shared, port = seeded(tmp_path)
+    try:
+        with upload(port, LETTER, "letter.docx") as response:
+            assert json.loads(response.read()) == {"alias": "letter", "report": ["2 paragraphs"],
+                                                   "build_error": "the builder broke"}
+        assert "letter" in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
     finally:
         shared.stop()
 
