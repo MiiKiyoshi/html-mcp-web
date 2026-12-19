@@ -3,7 +3,8 @@
 Every document here is checked by `imported`: its HTML reads back with read_content, compares
 as no change with itself, and an oracle written apart from the importer resolves each address
 to the element it names, finds every received paragraph, table, row and cell exactly once and
-every paragraph child after w:pPr in exactly one item.
+every paragraph child after w:pPr in exactly one item, and each field at its w:sdt or at the
+runs from its fldChar begin to its end.
 Each test names the mutation of docx_import.py it catches.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ from html_mcp_web.received.address import element_at, parse_address  # noqa: E40
 from html_mcp_web.received.diff import compare  # noqa: E402
 from html_mcp_web.received.docx_import import Imported, import_docx  # noqa: E402
 from html_mcp_web.received.markup import (  # noqa: E402
-    Locked, Marks, Para, Piece, Tab, TableBlock, Text, read_content)
+    Field, Locked, Marks, Para, Piece, Tab, TableBlock, Text, read_content)
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from tests.received import DATE, entries, word_docx  # noqa: E402
 
@@ -182,6 +183,10 @@ def oracle(package: Package, content) -> None:
                     seen.append(item.src)
                     assert item.src.startswith(block.src + "/")
                     resolve(package, item.src)
+                elif isinstance(item, Field):
+                    seen.append(item.src)
+                    assert item.src.startswith(block.src + "/")
+                    form_field_or_control(package, item.src)
                 elif isinstance(item, Piece):
                     assert item.run is not None and item.run.startswith(block.src + "/")
                     piece = item.item
@@ -244,6 +249,20 @@ def covered(package: Package, result: Imported) -> None:
             assert (address.part, address.path[:-1]) == (parent.part, parent.path), value
             seen_indices.extend(range(address.path[-1], (address.last or address.path[-1]) + 1))
         assert seen_indices == expected, f"paragraph {src} covers {seen_indices}, not {expected}"
+
+
+def form_field_or_control(package: Package, src: str) -> None:
+    """A field's address names an inline w:sdt, or the runs from the one whose fldChar begin holds
+    w:ffData to the one holding its end."""
+    elements = resolve(package, src)
+    if len(elements) == 1:
+        assert local(elements[0]) == "sdt" and local(elements[0].getparent()) == "p", src
+        return
+    begin = elements[0].find(f"{{{W}}}fldChar")
+    end = elements[-1].find(f"{{{W}}}fldChar")
+    assert {local(e) for e in elements} == {"r"}, src
+    assert begin.get(f"{{{W}}}fldCharType") == "begin" and begin.find(f"{{{W}}}ffData") is not None, src
+    assert end.get(f"{{{W}}}fldCharType") == "end", src
 
 
 def continued(element) -> bool:
@@ -608,8 +627,8 @@ def test_a_field_across_paragraphs_is_locked_in_each():
 
 def test_odd_runs_and_paragraph_children_are_locked():
     """Catches: a run holding a symbol, a column break, a soft hyphen or a stray field end shown
-    as editable text, a smart tag's or content control's runs shown as spans, a run with a
-    custom footnote mark numbered."""
+    as editable text, a smart tag's runs shown as spans, a run with a custom footnote mark
+    numbered. (The tagged content control here is a fill-in field since Task 6.)"""
     body = ('<w:p><w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r><w:r><w:br w:type="column"/></w:r>'
             '<w:r><w:t>co</w:t><w:softHyphen/><w:t>op</w:t></w:r>'
             '<w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>Seoul</w:t></w:r></w:smartTag>'
@@ -621,7 +640,8 @@ def test_odd_runs_and_paragraph_children_are_locked():
             '<w:dir w:val="rtl"><w:r><w:t>abc</w:t></w:r></w:dir><m:oMathPara><m:oMath/></m:oMathPara></w:p>')
     _, result = imported(word_docx(body))
     kinds = re.findall(r'data-locked="([^"]*)">([^<]*)<', result.html)
-    assert kinds == [("mark", ""), ("mark", ""), ("mark", "co\u00adop"), ("mark", "Seoul"), ("mark", "control"),
+    assert '<span data-src="/0/0/4" data-field="text" data-name="t">control</span>' in result.html
+    assert kinds == [("mark", ""), ("mark", ""), ("mark", "co\u00adop"), ("mark", "Seoul"),
                      ("field", "2026-12-19"), ("footnote", "*"), ("endnote", "1"), ("OLE object", ""),
                      ("drawing", ""), ("mark", ""), ("mark", ""), ("mark", "abc"), ("equation", "")]
     assert "data-run" not in result.html
@@ -1022,6 +1042,25 @@ MARKERS = ['<w:bookmarkStart w:id="9" w:name="b"/>', '<w:bookmarkEnd w:id="9"/>'
            '<w:r><w:footnoteReference w:id="1"/></w:r>', '<w:r><w:br w:type="page"/></w:r>',
            '<w:ins w:id="7" w:author="A"><w:r><w:t>ins</w:t></w:r></w:ins>',
            '<w:hyperlink w:anchor="x"><w:r><w:t>link</w:t></w:r></w:hyperlink>']
+#: Fields as Word writes them, some of which fall back to a locked item.
+FIELDS = ['<w:sdt><w:sdtPr><w:alias w:val="n"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>v</w:t></w:r>'
+          '<w:proofErr w:type="spellStart"/><w:r><w:rPr><w:b/></w:rPr><w:t>w</w:t></w:r></w:sdtContent></w:sdt>',
+          '<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr>'
+          '<w:sdtContent><w:r><w:t>\u2612</w:t></w:r></w:sdtContent></w:sdt>',
+          '<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="x"/></w:docPartObj></w:sdtPr>'
+          '<w:sdtContent><w:r><w:t>part</w:t></w:r></w:sdtContent></w:sdt>',
+          '<w:sdt><w:sdtPr/><w:sdtContent><w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>in</w:t>'
+          '</w:r></w:sdtContent></w:sdt></w:sdtContent></w:sdt>',
+          '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="T"/><w:textInput/></w:ffData></w:fldChar>'
+          '</w:r><w:r><w:instrText> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+          '<w:r><w:t>typed</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>',
+          '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:sizeAuto/><w:default w:val="1"/>'
+          '</w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r>'
+          '<w:r><w:fldChar w:fldCharType="end"/></w:r>',
+          '<w:hyperlink w:anchor="x"><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData>'
+          '</w:fldChar></w:r><w:r><w:instrText> FORMTEXT </w:instrText></w:r><w:r><w:fldChar '
+          'w:fldCharType="separate"/></w:r><w:r><w:t>in link</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+          '</w:hyperlink>']
 
 
 def random_run(rng: random.Random) -> str:
@@ -1037,8 +1076,10 @@ def random_paragraph(rng: random.Random) -> str:
         roll = rng.random()
         if roll < 0.6:
             items.append(random_run(rng))
-        elif roll < 0.85:
+        elif roll < 0.8:
             items.append(rng.choice(MARKERS))
+        elif roll < 0.9:
+            items.append(rng.choice(FIELDS))
         else:
             items.append('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>'
                          '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4</w:t></w:r>'
@@ -1070,8 +1111,9 @@ def random_table(rng: random.Random, depth: int) -> str:
 
 @pytest.mark.parametrize("seed", range(60))
 def test_seeded_documents_import_and_read_back(seed):
-    """Catches, over mixed runs, marks, fields and merged tables: an address off by one, a block
-    written twice or left out, a group of unequal runs, text that does not read back."""
+    """Catches, over mixed runs, marks, fields, content controls, form fields and merged tables:
+    an address off by one, a block written twice or left out, a group of unequal runs, text or a
+    field that does not read back."""
     rng = random.Random(seed)
     blocks = [random_table(rng, 0) if rng.random() < 0.25 else random_paragraph(rng) for _ in range(rng.randint(1, 8))]
     header = random_paragraph(rng) if rng.random() < 0.5 else None
@@ -1085,3 +1127,356 @@ def test_marks_match_the_vocabulary_defaults():
     assert Marks().size == 10.0
     _, result = imported(word_docx("<w:p><w:r><w:t>x</w:t></w:r></w:p>"))
     assert paragraphs(result) == ['<p data-src="/0/0"><span data-run="/0/0/0">x</span></p>']
+
+
+# Task 6: content controls, legacy form fields and checkboxes.
+
+def control(properties: str, content: str) -> str:
+    return f"<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+
+
+def form_field(data: str, instruction: str, result: str | None = None) -> str:
+    """A legacy form field as Word writes it: the begin run holding w:ffData, the instruction,
+    a separate and the result runs when there is a result, and the end run."""
+    runs = (f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{data}</w:ffData></w:fldChar></w:r>'
+            f'<w:r><w:instrText xml:space="preserve"> {instruction} </w:instrText></w:r>')
+    if result is not None:
+        runs += f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+    return runs + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+
+
+def fields(result: Imported) -> list:
+    return [item for block in read_content(page_html(result)).body.blocks if isinstance(block, Para)
+            for item in block.items if isinstance(item, Field)]
+
+
+CHECKBOX_STATES = ('<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>'
+                   '<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>')
+
+
+def test_content_controls_become_fields():
+    """Catches: a content control locked as a mark; its value read from one run only (a control
+    spanning runs); data-name not from w:alias first, then w:tag; a placeholder shown as the
+    value; a dropdown's choices missing or taken from w:value instead of the shown text; a
+    checkbox control's state read from its glyph or not at all."""
+    name = control('<w:alias w:val="성명"/><w:tag w:val="name"/><w:id w:val="1"/><w:text/>',
+                   '<w:r><w:t>홍</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>길동</w:t></w:r>')
+    placeholder = control('<w:tag w:val="이름"/><w:placeholder><w:docPart w:val="X"/></w:placeholder><w:showingPlcHdr/>',
+                          '<w:r><w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr><w:t>이름을 입력하세요</w:t></w:r>')
+    dropdown = control('<w:alias w:val="반"/><w:dropDownList><w:listItem w:displayText="가" w:value="a"/>'
+                       '<w:listItem w:displayText="나" w:value="b"/><w:listItem w:displayText="다" w:value="c"/>'
+                       '</w:dropDownList>', '<w:r><w:t>나</w:t></w:r>')
+    checkbox = control(f'<w:alias w:val="동의"/><w14:checkbox><w14:checked w14:val="1"/>{CHECKBOX_STATES}</w14:checkbox>',
+                       '<w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic"/></w:rPr><w:t>☐</w:t></w:r>')
+    body = f'<w:p><w:r><w:t xml:space="preserve">성명: </w:t></w:r>{name}{placeholder}{dropdown}{checkbox}</w:p>'
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">성명: </span>'
+        '<span data-src="/0/0/1" data-field="text" data-name="성명">홍길동</span>'
+        '<span data-src="/0/0/2" data-field="text" data-name="이름" data-placeholder="이름을 입력하세요"></span>'
+        '<span data-src="/0/0/3" data-field="text" data-name="반" '
+        'data-choices="[&quot;가&quot;, &quot;나&quot;, &quot;다&quot;]">나</span>'
+        '<input type="checkbox" data-src="/0/0/4" data-field="checkbox" data-name="동의" checked></p>']
+    assert [(f.kind, f.value, f.name, f.placeholder, f.choices) for f in fields(result)] == [
+        ("text", "홍길동", "성명", "", None), ("text", "", "이름", "이름을 입력하세요", None),
+        ("text", "나", "반", "", ["가", "나", "다"]), ("checkbox", True, "동의", "", None)]
+
+
+def test_legacy_form_fields_become_fields():
+    """Catches: a FORMTEXT locked or valued from its instruction; a FORMCHECKBOX read from
+    w:default when w:checked says otherwise; a FORMDROPDOWN valued by its first entry or its
+    index; data-name not from w:name; the address not starting at the begin run or not ending
+    at the end run; w:maxLength unreachable from the address."""
+    text = form_field('<w:name w:val="Text1"/><w:enabled/><w:calcOnExit w:val="0"/>'
+                      '<w:textInput><w:maxLength w:val="4"/></w:textInput>', "FORMTEXT",
+                      '<w:r><w:rPr><w:noProof/></w:rPr><w:t>2026</w:t></w:r>')
+    checkbox = form_field('<w:name w:val="Check1"/><w:enabled/><w:calcOnExit w:val="0"/>'
+                          '<w:checkBox><w:sizeAuto/><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>',
+                          "FORMCHECKBOX")
+    dropdown = form_field('<w:name w:val="Dropdown1"/><w:enabled/><w:calcOnExit w:val="0"/><w:ddList>'
+                          '<w:result w:val="1"/><w:listEntry w:val="가"/><w:listEntry w:val="나"/>'
+                          '<w:listEntry w:val="다"/></w:ddList>', "FORMDROPDOWN")
+    body = (f'<w:p><w:bookmarkStart w:id="0" w:name="Text1"/>{text}<w:bookmarkEnd w:id="0"/>'
+            f'<w:r><w:t xml:space="preserve"> </w:t></w:r>{checkbox}{dropdown}</w:p>')
+    package, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="bookmark"></span>'
+        '<span data-src="/0/0/1-5" data-field="text" data-name="Text1">2026</span>'
+        '<span data-src="/0/0/6" data-locked="bookmark"></span><span data-run="/0/0/7"> </span>'
+        '<input type="checkbox" data-src="/0/0/8-10" data-field="checkbox" data-name="Check1">'
+        '<span data-src="/0/0/11-13" data-field="text" data-name="Dropdown1" '
+        'data-choices="[&quot;가&quot;, &quot;나&quot;, &quot;다&quot;]">나</span></p>']
+    begin = resolve(package, "/0/0/1-5")[0]
+    assert begin.find(f"{{{W}}}fldChar/{{{W}}}ffData/{{{W}}}textInput/{{{W}}}maxLength").get(f"{{{W}}}val") == "4"
+
+
+@pytest.mark.parametrize("box, checked", [
+    ('<w:sizeAuto/><w:default w:val="1"/>', True),
+    ('<w:sizeAuto/><w:default w:val="0"/>', False),
+    ("<w:sizeAuto/>", False),
+    ('<w:sizeAuto/><w:default w:val="0"/><w:checked/>', True),
+    ('<w:sizeAuto/><w:default w:val="1"/><w:checked w:val="false"/>', False),
+    ('<w:sizeAuto/><w:default w:val="0"/><w:checked w:val="off"/>', True),
+])
+def test_a_form_checkbox_is_checked_by_checked_else_default(box, checked):
+    """Catches: w:checked with no value read as unchecked; a value other than 0 or false (the
+    brief's rule, so "off" too) read as unchecked; w:default ignored when w:checked is absent."""
+    _, result = imported(word_docx(f"<w:p>{form_field(f'<w:checkBox>{box}</w:checkBox>', 'FORMCHECKBOX')}</w:p>"))
+    assert [(f.kind, f.value) for f in fields(result)] == [("checkbox", checked)]
+
+
+@pytest.mark.parametrize("checked, value", [('w14:val="1"', True), ('w14:val="true"', True), ('w14:val="0"', False),
+                                            ('w14:val="false"', False), ("", False)])
+def test_a_checkbox_control_is_checked_by_one_or_true(checked, value):
+    """Catches: a checkbox control's w14:checked read as on when 0, false or absent."""
+    properties = f"<w14:checkbox>{f'<w14:checked {checked}/>' if checked else ''}{CHECKBOX_STATES}</w14:checkbox>"
+    _, result = imported(word_docx(f'<w:p>{control(properties, "<w:r><w:t>x</w:t></w:r>")}</w:p>'))
+    assert [(f.kind, f.value, f.name) for f in fields(result)] == [("checkbox", value, "")]
+
+
+def test_a_block_content_control_is_a_container():
+    """Catches: a block w:sdt read as a field or locked, or its paragraphs' addresses not going
+    through w:sdtContent."""
+    body = control('<w:alias w:val="block"/><w:text/>', '<w:p><w:r><w:t>one</w:t></w:r></w:p>'
+                   '<w:p><w:r><w:t>two</w:t></w:r></w:p>') + "<w:p/>"
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0/1/0"><span data-run="/0/0/1/0/0">one</span></p>',
+        '<p data-src="/0/0/1/1"><span data-run="/0/0/1/1/0">two</span></p>', '<p data-src="/0/1"></p>']
+    assert fields(result) == []
+
+
+@pytest.mark.parametrize("properties", [
+    '<w:docPartObj><w:docPartGallery w:val="Page Numbers (Bottom of Page)"/><w:docPartUnique/></w:docPartObj>',
+    "<w:picture/>", "<w:citation/>", "<w:bibliography/>", "<w:group/>", "<w15:repeatingSection/>",
+    "<w:equation/>", '<w:docPartList><w:docPartGallery w:val="x"/></w:docPartList>',
+    '<w:text/><w:unknownProperty/>',
+])
+def test_an_unknown_control_is_locked(properties):
+    """Catches: a control of a kind the export cannot fill (the brief's list, and any type
+    element it does not name) shown as a field or its runs shown as editable spans."""
+    body = f'<w:p>{control(properties, "<w:r><w:t>page 3</w:t></w:r>")}</w:p>'
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == ['<p data-src="/0/0"><span data-src="/0/0/0" data-locked="field">page 3</span></p>']
+
+
+def test_nested_and_odd_controls_fall_back_to_a_locked_field():
+    """Catches: a control holding another control, a link, a picture, a complex field or a
+    bookmark made a field (the export replaces a field's content runs with one run, so what
+    they hold would be lost), the inner control shown a second time, a proofErr inside a text
+    control or an explicit w:richText stopping it from being a field."""
+    inner = control('<w:alias w:val="in"/><w:text/>', '<w:r><w:t>inner</w:t></w:r>')
+    nested = control('<w:alias w:val="out"/>', f'<w:r><w:t xml:space="preserve">a </w:t></w:r>{inner}')
+    nested_box = control("<w:group/>", control(f"<w14:checkbox>{CHECKBOX_STATES}</w14:checkbox>",
+                                               "<w:r><w:t>☐</w:t></w:r>"))
+    link = control("<w:text/>", '<w:hyperlink w:anchor="x"><w:r><w:t>link</w:t></w:r></w:hyperlink>')
+    page = control("", '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>'
+                       '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4</w:t></w:r>'
+                       '<w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    marked = control("<w:text/>", '<w:bookmarkStart w:id="1" w:name="b"/><w:r><w:t>kept</w:t></w:r>'
+                                  '<w:bookmarkEnd w:id="1"/>')
+    spelled = control("<w:richText/>", '<w:proofErr w:type="spellStart"/><w:r><w:t>speling</w:t></w:r>'
+                                       '<w:proofErr w:type="spellEnd"/>')
+    empty = control('<w:tag w:val="empty"/>', "")
+    body = f"<w:p>{nested}{nested_box}{link}{page}{marked}{spelled}{empty}</w:p>"
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="field">a inner</span>'
+        '<span data-src="/0/0/1" data-locked="field">☐</span>'
+        '<span data-src="/0/0/2" data-locked="field">link</span>'
+        '<span data-src="/0/0/3" data-locked="field">4</span>'
+        '<span data-src="/0/0/4" data-locked="field">kept</span>'
+        '<span data-src="/0/0/5" data-field="text">speling</span>'
+        '<span data-src="/0/0/6" data-field="text" data-name="empty"></span></p>']
+
+
+def test_a_form_field_inside_a_link_or_tracked_change_stays_in_it():
+    """Catches: a form field inside a w:hyperlink or w:ins made a field of its own (it would be
+    a second item over the same runs, or an address inside a locked item), or its result lost
+    from the locked item's text."""
+    text = form_field('<w:name w:val="T"/><w:textInput/>', "FORMTEXT", "<w:r><w:t>2026</w:t></w:r>")
+    box = form_field('<w:checkBox><w:sizeAuto/><w:default w:val="1"/></w:checkBox>', "FORMCHECKBOX")
+    body = (f'<w:p><w:hyperlink w:anchor="x"><w:r><w:t xml:space="preserve">see </w:t></w:r>{text}</w:hyperlink>'
+            f'<w:ins w:id="1" w:author="A">{box}<w:r><w:t>new</w:t></w:r></w:ins></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="link">see 2026</span>'
+        '<span data-src="/0/0/1" data-locked="tracked insertion">new</span></p>']
+    assert fields(result) == []
+
+
+def test_a_form_field_begun_in_a_link_and_ended_outside_is_a_locked_field():
+    """Catches: a form field whose begin lies inside a link made a field from the link's
+    address (the export would replace runs that are not its result)."""
+    begin = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData></w:fldChar></w:r>'
+    body = (f'<w:p><w:hyperlink w:anchor="x">{begin}<w:r><w:instrText> FORMTEXT </w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>x</w:t></w:r></w:hyperlink>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>after</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0-1" data-locked="field">x</span>'
+        '<span data-run="/0/0/2">after</span></p>']
+
+
+def test_an_unclosed_form_field_is_shown_as_its_runs():
+    """Catches: a form field begin with no end made a field (or locking the rest of its story),
+    the report not naming it."""
+    begin = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="T"/><w:textInput/></w:ffData></w:fldChar></w:r>'
+    body = (f'<w:p>{begin}<w:r><w:instrText> FORMTEXT </w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>typed</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>next</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0" data-locked="mark"></span>'
+        '<span data-src="/0/0/1" data-locked="mark"></span><span data-src="/0/0/2" data-locked="mark"></span>'
+        '<span data-run="/0/0/3">typed</span></p>',
+        '<p data-src="/0/1"><span data-run="/0/1/0">next</span></p>']
+    assert result.report[-1] == "1 unclosed field (a field begin with no end), shown as its runs"
+    assert fields(result) == []
+
+
+@pytest.mark.parametrize("data, instruction, result", [
+    ("<w:textInput/>", "FORMTEXT", '<w:r><w:t>a</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>'),
+    ("<w:textInput/>", "FORMTEXT", '<w:r><w:t>a</w:t></w:r><w:bookmarkStart w:id="1" w:name="b"/>'),
+    ("<w:textInput/>", "FORMTEXT", None),
+    ('<w:ddList><w:result w:val="3"/><w:listEntry w:val="가"/></w:ddList>', "FORMDROPDOWN", None),
+    ('<w:ddList><w:result w:val="x"/><w:listEntry w:val="가"/></w:ddList>', "FORMDROPDOWN", None),
+    ("<w:ddList/>", "FORMDROPDOWN", None),
+    ("<w:name w:val='n'/>", "FORMTEXT", "<w:r><w:t>a</w:t></w:r>"),
+], ids=["a footnote in the result", "a bookmark in the result", "no result", "an entry past the list",
+        "an entry not a number", "no entries", "no kind"])
+def test_a_form_field_the_export_cannot_fill_is_a_locked_field(data, instruction, result):
+    """Catches: a form field made a field when its result holds what one run cannot write, a
+    FORMTEXT with no result, or a dropdown whose w:result names no entry (raising, or valued by
+    an entry it does not name)."""
+    _, imported_result = imported(word_docx(f"<w:p>{form_field(data, instruction, result)}</w:p>"))
+    assert fields(imported_result) == []
+    assert re.findall(r'data-locked="([^"]*)"', imported_result.html) == ["field"]
+
+
+def test_a_form_field_across_paragraphs_is_locked_in_each():
+    """Catches: a form field whose end lies in the next paragraph made a field of the first
+    paragraph's runs."""
+    begin = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData></w:fldChar></w:r>'
+    body = (f'<w:p>{begin}<w:r><w:instrText> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/>'
+            '</w:r><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/>'
+            '</w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == ['<p data-src="/0/0"><span data-src="/0/0/0-3" data-locked="field">a</span></p>',
+                                  '<p data-src="/0/1"><span data-src="/0/1/0-1" data-locked="field">b</span></p>']
+
+
+def test_a_form_field_inside_a_field_from_an_earlier_paragraph_stays_in_it():
+    """Catches: a form field read as a field while a field begun in an earlier paragraph is still
+    open (it is part of that field's locked result, and the outer end would be left unmatched)."""
+    text = form_field("<w:textInput/>", "FORMTEXT", "<w:r><w:t>inner</w:t></w:r>")
+    body = ('<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF 1 = 1 "</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>'
+            f'<w:p>{text}<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>after</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0-2" data-locked="field"></span></p>',
+        '<p data-src="/0/1"><span data-src="/0/1/0-5" data-locked="field">inner</span>'
+        '<span data-run="/0/1/6">after</span></p>']
+    assert fields(result) == []
+
+
+def test_field_attributes_read_back_whatever_they_hold():
+    """Catches: a name, placeholder or choice holding quotes, <, & or a line break written so the
+    page does not read it back, or read back as a control character the reader refuses."""
+    odd = "a&quot;b&apos;c&lt;d&amp;e&#10;f&#9;g"
+    dropdown = control(f'<w:alias w:val="{odd}"/><w:comboBox><w:listItem w:displayText="{odd}" w:value="1"/>'
+                       '<w:listItem w:value="only value"/></w:comboBox>', "<w:r><w:t>x</w:t><w:br/><w:t>y</w:t></w:r>")
+    placeholder = control("<w:showingPlcHdr/>", '<w:r><w:t>line</w:t><w:br/><w:t xml:space="preserve">&lt;two&gt;\t</w:t></w:r>')
+    ddlist = form_field(f'<w:name w:val="{odd}"/><w:ddList><w:listEntry w:val="{odd}"/></w:ddList>', "FORMDROPDOWN")
+    _, result = imported(word_docx(f"<w:p>{dropdown}{placeholder}{ddlist}</w:p>"))
+    shown_odd = 'a"b\'c<d&e f\tg'
+    assert [(f.value, f.name, f.placeholder, f.choices) for f in fields(result)] == [
+        ("x y", shown_odd, "", [shown_odd, "only value"]), ("", "", "line <two>\t", None),
+        (shown_odd, shown_odd, "", [shown_odd])]
+
+
+def test_field_writers_are_counted_before_they_write(monkeypatch):
+    """Catches: a field or checkbox written without the size check, so the import passes its
+    limit there without naming the field."""
+    from html_mcp_web.received import docx_import
+
+    name = control('<w:alias w:val="' + "n" * 400 + '"/>', "<w:r><w:t>v</w:t></w:r>")
+    box = form_field('<w:name w:val="' + "n" * 400 + '"/><w:checkBox><w:sizeAuto/></w:checkBox>', "FORMCHECKBOX")
+    for body, src in ((f"<w:p>{name}</w:p>", "/0/0/0"), (f"<w:p>{box}</w:p>", "/0/0/0-2")):
+        monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 300)
+        with pytest.raises(ReceivedFileError, match=f"passes 0 MiB at {src};"):
+            import_docx(Package.open(word_docx(body)), "t")
+        monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 64 * 1024 * 1024)
+        imported(word_docx(body))
+
+
+def test_the_field_size_check_counts_what_the_writers_write():
+    """Catches: the pre-check's cost of a field or checkbox differing from the bytes field_html
+    and checkbox_html write (quotes in attributes, JSON escapes in choices, a line feed in a
+    value), so a field passes the check and still writes past the limit."""
+    from html_mcp_web.received.docx_import import _checkbox_bytes, _field_bytes
+    from html_mcp_web.received.markup import checkbox_html, field_html
+
+    rng = random.Random(6)
+    alphabet = ["\t", "\n", "\r", "\b", "\f", "\x01", "\x1f", "<", ">", "&", '"', "'", "\\", "/", "a", " ", "가",
+                "\U0001F600", "\x7f", " "]
+
+    def text() -> str:
+        return "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+
+    for _ in range(400):
+        src, value, name, placeholder = text(), text(), text(), text()
+        choices = None if rng.random() < 0.3 else [text() for _ in range(rng.randint(0, 4))]
+        assert _field_bytes(src, value, name, placeholder, choices) == len(
+            field_html(src, value, name, placeholder, choices).encode("utf-8")), (src, value, name, placeholder, choices)
+        checked = rng.random() < 0.5
+        assert _checkbox_bytes(src, checked, name) == len(checkbox_html(src, checked, name).encode("utf-8"))
+
+
+QUOTED = """
+import resource, sys, time
+sys.path.insert(0, {root!r})
+from tests.received import word_docx
+from html_mcp_web.received.package import Package, ReceivedFileError
+from html_mcp_web.received.docx_import import import_docx
+quotes = '"' * 3_000_000
+body = {body!r}.replace("QUOTES", quotes)
+data = word_docx(body)
+del quotes, body
+package = Package.open(data)
+started = time.perf_counter()
+try:
+    import_docx(package, "t")
+    outcome = "imported"
+except ReceivedFileError as error:
+    outcome = str(error)
+print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(outcome)
+"""
+
+
+@pytest.mark.parametrize("body", [
+    '<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>' + "<w:listEntry w:val='QUOTES'/>" * 4 + '</w:ddList>'
+    '</w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+    '<w:p><w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>' + '<w:r><w:t>QUOTES</w:t></w:r>' * 4
+    + '</w:sdtContent></w:sdt></w:p>',
+], ids=["dropdown entries of quotes", "a placeholder of quotes"])
+def test_a_field_that_expands_is_refused_before_its_html_is_built(body):
+    """Catches: a field's HTML built whole before it is counted. A quote in a choice is written
+    as \\&quot; (7 bytes) and in a placeholder as &quot; (6), so four entries or runs of 3 M
+    quotes (about 50 KB zipped) build over 64 MiB in one field before the refusal. Fresh process: its peak RSS is its own."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = str(Path(__file__).resolve().parent.parent)
+    done = subprocess.run([sys.executable, "-c", QUOTED.format(root=root, body=body)], capture_output=True, text=True,
+                          timeout=300, cwd=root)
+    assert done.returncode == 0, done.stderr[-2000:]
+    sizes, outcome = done.stdout.strip().splitlines()
+    zipped, seconds, peak_mib = sizes.split()
+    assert int(zipped) < 300_000
+    assert "passes 64 MiB" in outcome, outcome
+    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"

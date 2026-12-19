@@ -2,8 +2,9 @@
 
 Each paragraph, table, row and cell is written with its address in the received XML, each run
 or group of equal-looking runs (Word splits a sentence by editing session) as a span showing
-its look, and everything the export cannot write from the HTML (bookmarks, comments, fields,
-notes, tracked changes, drawings, equations) as a locked item in its place. The walk follows
+its look, a content control or legacy form field the export can fill as a fill-in field or a
+checkbox, and everything the export cannot write from the HTML (bookmarks, comments, other
+fields, notes, tracked changes, drawings, equations) as a locked item in its place. The walk follows
 element children and threads each one's path, so an address is where the element is, and a
 paragraph inside a text box or a cell continuing a vertical merge is never shown as a block.
 
@@ -17,13 +18,15 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import json
+import re
 import warnings
 from collections import Counter
 from dataclasses import dataclass
 
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.markup import (
-    Marks, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
+    Marks, checkbox_html, field_html, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -35,6 +38,8 @@ PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
 CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 
 #: Run children a plain run may hold (w:br only without a type or as textWrapping).
 _PLAIN = {f"{{{W}}}{name}" for name in ("rPr", "t", "tab", "br", "cr", "lastRenderedPageBreak")}
@@ -64,6 +69,21 @@ _PAGE_DEFAULTS = {"w": 12240, "h": 15840, "top": 1440, "right": 1440, "bottom": 
                   "header": 720, "footer": 720}
 _MAX_TWIPS = 31680  # 22 inches, Word's largest page side
 _MAX_SPAN = 9999
+#: A content control's w:sdtPr children that are its settings, not its kind; any other child is
+#: a kind of control the export cannot fill, and the control is locked.
+_CONTROL_SETTINGS = {f"{{{W}}}{name}" for name in (
+    "rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "dataBinding", "label",
+    "tabIndex")} | {f"{{{W15}}}{name}" for name in ("color", "appearance", "dataBinding", "webExtensionLinked",
+                                                     "webExtensionCreated")}
+#: Kinds of content control that are fill-in fields; w:richText is the kind a control with no
+#: kind element has, written out.
+_TEXT_CONTROLS = {f"{{{W}}}{name}" for name in ("text", "date", "comboBox", "dropDownList", "richText")}
+#: What a fill-in control's content or a form field's result may hold besides plain runs: the
+#: export replaces them with one run, and a spelling mark is the only thing that may go.
+_FIELD_EXTRAS = {f"{{{W}}}proofErr"}
+#: What a field's name, placeholder and choices turn into a space, as field_html does its value:
+#: a C0 control character other than tab.
+_ATTRIBUTE_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f]")
 #: The most bytes of HTML an import may write, read at each call: an address repeats its whole
 #: path, so a few KB of deeply nested blocks would otherwise write gigabytes.
 MAX_HTML_BYTES = 64 * 1024 * 1024
@@ -298,6 +318,22 @@ def _plain(run) -> bool:
     return all(_plain_child(child) for child in element_children(run))
 
 
+def _field_char(run, kind: str):
+    """The w:fldChar of *kind* when *run* is a run holding it and nothing else but w:rPr."""
+    if run.tag != f"{{{W}}}r":
+        return None
+    own = [child for child in element_children(run) if child.tag != f"{{{W}}}rPr"]
+    if len(own) == 1 and own[0].tag == f"{{{W}}}fldChar" and own[0].get(f"{{{W}}}fldCharType") == kind:
+        return own[0]
+    return None
+
+
+def _instruction(run) -> bool:
+    """A run holding a field's instruction text and nothing else but w:rPr."""
+    own = [child for child in element_children(run) if child.tag != f"{{{W}}}rPr"] if run.tag == f"{{{W}}}r" else []
+    return bool(own) and all(child.tag == f"{{{W}}}instrText" for child in own)
+
+
 def _run_text(run) -> str:
     """A plain run's text as the page shows it: a line feed or carriage return inside w:t is a
     space (the writers turn other C0 characters into one), w:tab a tab, w:br and w:cr a break."""
@@ -323,6 +359,46 @@ def _html_bytes(text: str) -> int:
     feed <br>, and <, > and & their 4- or 5-byte references."""
     return (len(text.encode("utf-8")) + 21 * text.count("\t") + 3 * text.count("\n")
             + 3 * (text.count("<") + text.count(">")) + 4 * text.count("&"))
+
+
+def _attribute_bytes(text: str) -> int:
+    """The UTF-8 bytes of *text* escaped as an attribute value: &, <, >, " and '."""
+    return (len(text.encode("utf-8")) + 4 * text.count("&") + 3 * (text.count("<") + text.count(">"))
+            + 5 * (text.count('"') + text.count("'")))
+
+
+#: JSON's two-character escapes; every other C0 character is written as \u00XX.
+_JSON_SHORT = "\b\t\n\f\r"
+
+
+def _choice_bytes(choice: str) -> int:
+    """The bytes a choice adds to data-choices once json.dumps (ensure_ascii off) and the
+    attribute escape have written it, without its quotes: a quote becomes a backslash and &quot;."""
+    controls = sum(choice.count(chr(code)) for code in range(0x20))
+    short = sum(choice.count(char) for char in _JSON_SHORT)
+    return _attribute_bytes(choice) + choice.count('"') + choice.count("\\") + short + 5 * (controls - short)
+
+
+def _field_bytes(src: str, value: str, name: str = "", placeholder: str = "", choices: list[str] | None = None) -> int:
+    """The UTF-8 bytes field_html writes for these arguments."""
+    size = len('<span data-src="" data-field="text">') + _attribute_bytes(src) + len("</span>")
+    if name:
+        size += len(' data-name=""') + _attribute_bytes(name)
+    if placeholder:
+        size += len(' data-placeholder=""') + _attribute_bytes(placeholder)
+    if choices is not None:
+        # [ "a", "b" ]: the brackets, ", " between and each choice's two quotes as &quot;.
+        size += len(' data-choices=""') + 2 + 2 * max(0, len(choices) - 1)
+        size += sum(12 + _choice_bytes(choice) for choice in choices)
+    return size + len(value.encode("utf-8")) + 4 * value.count("&") + 3 * (value.count("<") + value.count(">"))
+
+
+def _checkbox_bytes(src: str, checked: bool, name: str = "") -> int:
+    """The UTF-8 bytes checkbox_html writes for these arguments."""
+    size = len('<input type="checkbox" data-src="" data-field="checkbox">') + _attribute_bytes(src)
+    if name:
+        size += len(' data-name=""') + _attribute_bytes(name)
+    return size + (len(" checked") if checked else 0)
 
 
 def _symbol(sym) -> str:
@@ -408,7 +484,11 @@ class _Importer:
     def fits(self, texts: list[str], src: str) -> None:
         """Refuse before writing *texts* when their HTML would pass MAX_HTML_BYTES: a tab is
         written as a 22-byte span, so a little XML can expand many times over."""
-        if self.written + sum(_html_bytes(text) for text in texts) > MAX_HTML_BYTES:
+        self.fits_bytes(sum(_html_bytes(text) for text in texts), src)
+
+    def fits_bytes(self, size: int, src: str) -> None:
+        """Refuse before writing *size* bytes of HTML that would pass MAX_HTML_BYTES."""
+        if self.written + size > MAX_HTML_BYTES:
             raise self.too_large(src)
 
     def wrote(self, text: str, src: str) -> str:
@@ -645,8 +725,12 @@ class _Importer:
         index = 0
         while index < len(children):
             child = children[index]
+            form = None if self.depth else self.form_field(children, index, path, part)
             if child.tag == f"{{{W}}}pPr":
                 index += 1
+            elif form is not None:
+                items.append(form[0])
+                index = form[1] + 1
             elif self.depth or self.opens_field(child):
                 index = self.field(children, index, path, part, items)
             elif plain[index]:
@@ -659,6 +743,10 @@ class _Importer:
                 self.fits([text], src)
                 items.append(self.wrote(run_html(src, marks, text_html(text)), src))
                 index = last + 1
+            elif child.tag == f"{{{W}}}sdt":
+                src = self.address(part, (*path, index))
+                items.append(self.wrote(self.control(child, src, part), src))
+                index += 1
             else:
                 items.append(self.wrote(self.item(child, (*path, index), part), self.address(part, path)))
                 index += 1
@@ -667,6 +755,95 @@ class _Importer:
         css = self.styles.paragraph_css(paragraph, style_id)
         self.wrote(paragraph_html(src, css, ""), src)
         return paragraph_html(src, css, "".join(items))
+
+    # Fill-in fields and checkboxes.
+
+    def text_field(self, src: str, value: str, name: str = "", placeholder: str = "",
+                   choices: list[str] | None = None) -> str:
+        name, placeholder = _ATTRIBUTE_CONTROL.sub(" ", name), _ATTRIBUTE_CONTROL.sub(" ", placeholder)
+        if choices is not None:
+            choices = [_ATTRIBUTE_CONTROL.sub(" ", choice) for choice in choices]
+        self.fits_bytes(_field_bytes(src, value, name, placeholder, choices), src)
+        return field_html(src, value, name, placeholder, choices)
+
+    def checkbox(self, src: str, checked: bool, name: str) -> str:
+        name = _ATTRIBUTE_CONTROL.sub(" ", name)
+        self.fits_bytes(_checkbox_bytes(src, checked, name), src)
+        return checkbox_html(src, checked, name)
+
+    def control(self, sdt, src: str, part: str) -> str:
+        """An inline content control: a checkbox, a fill-in field of the text it shows when it
+        holds only plain runs (and spelling marks), else locked whole as a field."""
+        properties = sdt.find(f"{{{W}}}sdtPr")
+        settings = element_children(properties) if properties is not None else []
+        kinds = [child for child in settings if child.tag not in _CONTROL_SETTINGS]
+        content = sdt.find(f"{{{W}}}sdtContent")
+        inner = element_children(content) if content is not None else []
+        name = ""
+        for setting in ("alias", "tag"):
+            found = properties.find(f"{{{W}}}{setting}") if properties is not None else None
+            name = name or (found.get(f"{{{W}}}val", "") if found is not None else "")
+        if len(kinds) == 1 and kinds[0].tag == f"{{{W14}}}checkbox":
+            checked = kinds[0].find(f"{{{W14}}}checked")
+            return self.checkbox(src, checked is not None and checked.get(f"{{{W14}}}val") in ("1", "true"), name)
+        if (len(kinds) <= 1 and all(kind.tag in _TEXT_CONTROLS for kind in kinds)
+                and all(child.tag in _FIELD_EXTRAS or child.tag == f"{{{W}}}r" and _plain(child) for child in inner)):
+            text = "".join(_run_text(child) for child in inner if child.tag == f"{{{W}}}r")
+            showing = properties.find(f"{{{W}}}showingPlcHdr") if properties is not None else None
+            choices = None
+            if kinds and kinds[0].tag in (f"{{{W}}}comboBox", f"{{{W}}}dropDownList"):
+                choices = [item.get(f"{{{W}}}displayText", item.get(f"{{{W}}}value", ""))
+                           for item in kinds[0].findall(f"{{{W}}}listItem")]
+            if showing is not None and _on(showing):
+                return self.text_field(src, "", name, text, choices)
+            return self.text_field(src, text, name, "", choices)
+        return self.locked(src, "field", self.shown(sdt, part))
+
+    def form_field(self, children: list, start: int, path: tuple[int, ...], part: str) -> tuple[str, int] | None:
+        """A legacy form field whose begin is the run at *start*, as (its HTML, the index of the
+        run holding its end), when its runs are the begin, instructions, a separate and plain
+        result runs, and its end, all in this paragraph, and its w:ffData is one the export can
+        fill; else None, and the field is read as any other."""
+        begin = _field_char(children[start], "begin")
+        data = begin.find(f"{{{W}}}ffData") if begin is not None else None
+        if data is None:
+            return None
+        separate = end = None
+        for index in range(start + 1, len(children)):
+            child = children[index]
+            if _field_char(child, "end") is not None:
+                end = index
+                break
+            if separate is None and _field_char(child, "separate") is not None:
+                separate = index
+            elif separate is None and _instruction(child):
+                continue
+            elif separate is None or not (child.tag in _FIELD_EXTRAS or child.tag == f"{{{W}}}r" and _plain(child)):
+                return None
+        kind = next((child for child in element_children(data)
+                     if child.tag in (f"{{{W}}}textInput", f"{{{W}}}checkBox", f"{{{W}}}ddList")), None)
+        if end is None or kind is None:
+            return None
+        found = data.find(f"{{{W}}}name")
+        name = found.get(f"{{{W}}}val", "") if found is not None else ""
+        src = self.address(part, (*path, start), end)
+        if kind.tag == f"{{{W}}}textInput":
+            if separate is None:
+                return None
+            text = "".join(_run_text(child) for child in children[separate + 1:end] if child.tag == f"{{{W}}}r")
+            return self.text_field(src, text, name), end
+        if kind.tag == f"{{{W}}}checkBox":
+            checked = kind.find(f"{{{W}}}checked")
+            if checked is None:
+                checked = kind.find(f"{{{W}}}default")
+            on = checked is not None and checked.get(f"{{{W}}}val", "1").strip().lower() not in ("0", "false")
+            return self.checkbox(src, on, name), end
+        entries = [entry.get(f"{{{W}}}val", "") for entry in kind.findall(f"{{{W}}}listEntry")]
+        result = kind.find(f"{{{W}}}result")
+        chosen = 0 if result is None else _integer(result.get(f"{{{W}}}val"))
+        if chosen is None or not 0 <= chosen < len(entries):
+            return None
+        return self.text_field(src, _ATTRIBUTE_CONTROL.sub(" ", entries[chosen]), name, "", entries), end
 
     def opens_field(self, element) -> bool:
         """Whether a complex field begun in *element* is still open at its end."""
