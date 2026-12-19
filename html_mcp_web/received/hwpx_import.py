@@ -398,23 +398,43 @@ class _Importer(HtmlBudget):
             margin, halve = shape.find(f"{{{HP}}}switch/{{{HP}}}default/{{{HH}}}margin"), True
         return margin, halve
 
+    def line_spacing(self, shape) -> tuple[str, int] | None:
+        """The paragraph shape's hh:lineSpacing beside the margin read: (type, value), None when
+        it names none (Hangul's 160%)."""
+        margin, _ = self.shape_margin(shape)
+        spacing = margin.getparent().find(f"{{{HH}}}lineSpacing") if margin is not None else None
+        value = _integer(spacing.get("value")) if spacing is not None else None
+        if value is None or value <= 0:
+            return None
+        return spacing.get("type", "PERCENT"), min(value, 1_000_000)
+
     def paragraph_format(self, ref: str | None) -> dict[str, str]:
-        """The paragraph shape at the place *ref* names: its alignment, space before and, where
-        not zero, its left margin and first-line indent."""
+        """The paragraph shape at the place *ref* names: its alignment, space before and after,
+        line spacing and, where not zero, its left margin and first-line indent. Hangul's
+        percent is of the character size and is written as a ratio; a fixed or at-least
+        spacing is a length, and a between-lines one a length added to the size."""
         shape = self.para_shape(ref)
         if shape is None:
-            return {"text-align": "left", "margin-top": "0pt"}
+            return {"text-align": "left", "margin-top": "0pt", "padding-bottom": "0pt", "line-height": "1.6"}
         align = shape.find(f"{{{HH}}}align")
         css = {"text-align": _ALIGN.get(align.get("horizontal", "") if align is not None else "", "left")}
         margin, halve = self.shape_margin(shape)
         intent = self.margin(margin, "intent", halve)
         left = self.margin(margin, "left", halve)
         before = self.margin(margin, "prev", halve)
+        after = self.margin(margin, "next", halve)
         # A negative indent (내어쓰기) keeps the first line at the margin and indents the rest.
         left += max(0, -intent)
-        for name, value in (("margin-left", left), ("text-indent", intent), ("margin-top", before)):
-            if value or name == "margin-top":
+        for name, value in (("margin-left", left), ("text-indent", intent), ("margin-top", before),
+                            ("padding-bottom", after)):
+            if value or name in ("margin-top", "padding-bottom"):
                 css[name] = f"{_number(max(-_MAX_INDENT, min(_MAX_INDENT, value)) / 100)}pt"
+        spacing = self.line_spacing(shape)
+        kind, value = spacing if spacing is not None else ("PERCENT", 160)
+        size = self.marks(self.default_char).size
+        css["line-height"] = (_number(min(10.0, value / 100)) if kind == "PERCENT"
+                              else f"{_number(size + value / 100)}pt" if kind == "BETWEEN_LINES"
+                              else f"{_number(value / 100)}pt")
         return css
 
     def paragraph_css(self, ref: str | None) -> dict[str, str]:
@@ -425,7 +445,7 @@ class _Importer(HtmlBudget):
         # A place no shape holds has the defaults.
         css = {} if self.para_shape(ref) is None else {
             name: value for name, value in self.paragraph_format(ref).items()
-            if name not in ("text-align", "margin-top") or value != default[name]}
+            if name not in ("text-align", "margin-top", "padding-bottom", "line-height") or value != default[name]}
         self.css_cache[ref] = css
         return css
 
@@ -441,12 +461,9 @@ class _Importer(HtmlBudget):
         if paragraph is not None:
             margin, halve = self.shape_margin(paragraph)
             before, after = self.margin(margin, "prev", halve), self.margin(margin, "next", halve)
-            spacing = margin.getparent().find(f"{{{HH}}}lineSpacing") if margin is not None else None
-            value = _integer(spacing.get("value")) if spacing is not None else None
-            if value is not None and value > 0:
-                kind = spacing.get("type", "PERCENT")
-                # Hangul's percent is of the character size; a fixed or least spacing is a
-                # length in HWPUNIT, and between-lines spacing a length added to the size.
+            spacing = self.line_spacing(paragraph)
+            if spacing is not None:
+                kind, value = spacing
                 pitch = (value / 100 if kind == "PERCENT" else (marks.size + value / 100) / marks.size
                          if kind == "BETWEEN_LINES" else value / 100 / marks.size)
         align = self.paragraph_format(self.default_para)["text-align"]

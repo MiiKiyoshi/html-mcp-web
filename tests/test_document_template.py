@@ -710,7 +710,7 @@ WORD_DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr>
 LOOK_STYLE = """
 const look = (element) => {
   const style = getComputedStyle(element);
-  return [style.fontFamily.split(',')[0], style.fontSize, style.lineHeight, style.marginBottom, style.textAlign];
+  return [style.fontFamily.split(',')[0], style.fontSize, style.lineHeight, style.paddingBottom, style.textAlign];
 };
 const parts = (selector) => Array.from(document.querySelectorAll(selector), look);
 return {body: parts('.column > p[data-block="0"]'), edited: parts('.column > p[data-block="1"]'),
@@ -764,3 +764,68 @@ def test_a_received_hangul_document_is_drawn_in_its_own_defaults(tmp_path: Path)
     found = open_built(build_import(import_into(tmp_path, data, "양식.hwpx")), LOOK_STYLE)
 
     assert found["body"] == [[found["serif"], "13.3333px", "21.3333px", "0px", "justify"]], found
+
+
+@needs_browser
+def test_received_gaps_add_as_in_word(tmp_path: Path) -> None:
+    """In an import a paragraph's space after (padding-bottom) and the next one's space before
+    (margin-top) add, as Word adds them: 8pt after and 6pt before stand 14pt apart on every page,
+    the pour stretching none of them to fill a column's foot; a column's last block takes no
+    space after; a cell's paragraph has the same spacing. (The pour stretches no gap in a
+    one-column document already: report/build.py returns before spreading.) Mutations caught:
+    space after as a margin (the gap collapses to 8pt), the last block's padding kept, the
+    spacing left off cell paragraphs."""
+    from tests.received import word_docx
+
+    styles = ('<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:before="120" w:after="160"/></w:pPr></w:pPrDefault>'
+              '</w:docDefaults>')
+    body = (word_paragraphs(*(word_text(f"{index} {SENTENCE * (1 + index % 4)}") for index in range(16)))
+            + "<w:tbl><w:tr><w:tc>" + word_paragraphs(word_text("Cell")) + "</w:tc></w:tr></w:tbl>")
+    found = open_built(build_import(import_into(tmp_path, word_docx(body, styles=styles), "gaps.docx")), """
+const gaps = [];
+for (const column of document.querySelectorAll('.column')) {
+  const blocks = Array.from(column.children);
+  for (let at = 1; at < blocks.length; at += 1) {
+    if (blocks[at].tagName !== 'P' || blocks[at - 1].tagName !== 'P') continue;
+    const above = blocks[at - 1].getBoundingClientRect().bottom - parseFloat(getComputedStyle(blocks[at - 1]).paddingBottom);
+    gaps.push(Math.round((blocks[at].getBoundingClientRect().top - above) * 100) / 100);
+  }
+}
+const cell = getComputedStyle(document.querySelector('.column td p'));
+return {pages: document.querySelectorAll('main.pages > section.page').length, gaps: [...new Set(gaps)],
+        last: Array.from(document.querySelectorAll('.column'), (column) => getComputedStyle(column.lastElementChild).paddingBottom),
+        cell: [cell.marginTop, cell.paddingBottom]};""")
+
+    assert found["pages"] > 1, found
+    # 14pt is 18.67px.
+    assert found["gaps"] == [pytest.approx(18.67, abs=0.02)], found
+    assert set(found["last"]) == {"0px"}, found
+    assert found["cell"] == ["8px", "10.6667px"], found
+
+
+@needs_browser
+def test_a_paragraphs_own_spacing_is_drawn(tmp_path: Path) -> None:
+    """Read from the built page's computed style: in a file of Word's defaults (11pt Calibri,
+    1.08 lines, 8pt after) a "No Spacing" paragraph draws no space after on Calibri's single
+    line, a double-spaced one with 24pt after draws both, and an exact 15pt line draws 15pt.
+    Mutation caught: a paragraph's own space after or line spacing not drawn."""
+    from tests.received import word_docx
+
+    styles = ('<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>'
+              '<w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+              '<w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+              '<w:style w:type="paragraph" w:styleId="NoSpacing"><w:name w:val="No Spacing"/>'
+              '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>')
+    body = ('<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr>' + word_text("No spacing.") + "</w:p>"
+            '<w:p><w:pPr><w:spacing w:after="480" w:line="480" w:lineRule="auto"/></w:pPr>' + word_text("Double.")
+            + '</w:p><w:p><w:pPr><w:spacing w:line="300" w:lineRule="exact"/></w:pPr>' + word_text("Exact.") + "</w:p>"
+            + word_paragraphs(word_text("Plain.")))
+    found = open_built(build_import(import_into(tmp_path, word_docx(body, styles=styles), "spacing.docx")), """
+return Array.from(document.querySelectorAll('.column > p'), (p) => {
+  const style = getComputedStyle(p);
+  return [p.textContent.trim(), style.paddingBottom, style.lineHeight];
+});""")
+
+    # 11pt is 14.67px: 1.22 x 14.67 = 17.89px, 2.44 x 14.67 = 35.79px, 1.32 x 14.67 = 19.36px.
+    assert found == [["No spacing.", "0px", "17.8933px"], ["Double.", "32px", "35.7867px"],
+                     ["Exact.", "10.6667px", "20px"], ["Plain.", "0px", "19.36px"]], found

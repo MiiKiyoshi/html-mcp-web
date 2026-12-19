@@ -1216,3 +1216,31 @@ def test_the_documents_defaults_are_its_look():
     assert re.findall(r"<p [^>]*>", result.html) == ['<p data-src="/0">',
                                                      '<p data-src="/1" '
                                                      'style="text-align: left; margin-top: 5pt">']
+
+
+_AFTER_MARGIN = ('<hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/>'
+                 '<hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="800" unit="HWPUNIT"/>'
+                 '</hh:margin><hh:lineSpacing type="{kind}" value="{value}" unit="HWPUNIT"/>')
+
+
+def para_after(id: int, kind: str, value: int) -> str:
+    margin = _AFTER_MARGIN.format(kind=kind, value=value)
+    return (f'<hh:paraPr id="{id}" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" '
+            'checked="0" textDir="LTR"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/>'
+            '<hh:heading type="NONE" idRef="0" level="0"/>'
+            f'<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar">{margin}'
+            f'</hp:case><hp:default>{margin}</hp:default></hp:switch></hh:paraPr>')
+
+
+def test_a_paragraphs_own_spacing_is_written_where_it_differs():
+    """A Hangul paragraph whose space after (next) or line spacing differs from 바탕글's writes
+    them: a percent as a ratio, a fixed spacing in pt. Mutations caught: either never written,
+    a fixed spacing written as a ratio."""
+    shapes = para_after(1, "PERCENT", 130) + para_after(2, "FIXED", 1500)
+    header = (HEADER.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="3">')
+              .replace("</hh:paraPr></hh:paraProperties>", "</hh:paraPr>" + shapes + "</hh:paraProperties>"))
+    _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("기본"))) + p(r(t("백삼십")), para="1")
+                                     + p(r(t("고정")), para="2"), header=header))
+    assert re.findall(r"<p [^>]*>", result.html) == [
+        '<p data-src="/0">', '<p data-src="/1" style="padding-bottom: 8pt; line-height: 1.3">',
+        '<p data-src="/2" style="padding-bottom: 8pt; line-height: 15pt">']

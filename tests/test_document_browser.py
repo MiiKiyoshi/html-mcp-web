@@ -377,10 +377,11 @@ WORD_DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="mi
 
 
 def letter_docx(first: str = "") -> bytes:
-    """Twelve long paragraphs on US Letter in Word's defaults, the first ending in *first*."""
+    """Twelve paragraphs on US Letter in Word's defaults, the sixth longer than a page so a
+    paragraph is cut wherever the lines fall, the first ending in *first*."""
     from tests.received import word_docx
 
-    return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * (2 + index % 3)}</w:t></w:r>'
+    return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * (30 if index == 5 else 2 + index % 3)}</w:t></w:r>'
                              f'{first if index == 0 else ""}</w:p>' for index in range(12)), section=LETTER_SECTION,
                      styles=WORD_DEFAULTS)
 

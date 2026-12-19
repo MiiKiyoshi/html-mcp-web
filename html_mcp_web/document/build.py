@@ -125,7 +125,10 @@ def _look_style(look: Look | None) -> str:
     paragraph the agent edited keeps its neighbours' look): its family and size, its line pitch
     as a ratio (so a larger run's line grows, as Word's and Hangul's do), its space before and
     after a paragraph in place of the 6pt between blocks, its alignment, and the same size and
-    pitch in tables and in the header and footer."""
+    pitch in tables and in the header and footer. Space after is padding, so it adds to the
+    next paragraph's space before as in the received file instead of merging with it; a
+    column's last block takes none, so the pour, which fits the block it has just placed last,
+    does not count it at the foot."""
     if look is None:
         return ""
 
@@ -139,7 +142,8 @@ def _look_style(look: Look | None) -> str:
 /* The received document's own defaults (data-look). */
 :root, html:lang(ko) {{ --size: {size}; --pitch: {pitch}; font-family: {family}; }}
 {blocks} + {blocks} {{ margin-top: 0; }}
-p, {blocks} + p {{ margin-top: {pt(look.before)}; margin-bottom: {pt(look.after)}; text-align: {look.align}; }}
+p, {blocks} + p {{ margin-top: {pt(look.before)}; margin-bottom: 0; padding-bottom: {pt(look.after)}; text-align: {look.align}; }}
+.column > :last-child {{ padding-bottom: 0 !important; }}
 table {{ font-size: {size}; }}
 th, td, .page-header, .page-footer {{ line-height: {pitch}; }}
 .page-header, .page-footer {{ font-family: {family}; font-size: {size}; }}

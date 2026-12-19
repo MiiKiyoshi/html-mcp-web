@@ -4,7 +4,9 @@ Both importers write through the writers here and both exporters read through re
 this is the one place the vocabulary is defined:
 
 - <p data-src="A" style="..."> a paragraph; style holds only text-align, margin-left,
-  text-indent and margin-top.
+  text-indent, margin-top (space before), padding-bottom (space after, which adds to the next
+  paragraph's space before as the received file's does) and line-height (a ratio of the size,
+  or a length in pt for an exact or at-least line).
 - <span data-run="A" style="..."> a run or a group of runs (A may end /i-j); style holds only
   font-weight, font-style, text-decoration, color, font-size and vertical-align. Inside it,
   text, <br> (a line break) and <span data-tab></span> (a tab); b, strong, i, em, u, sup, sub
@@ -41,7 +43,7 @@ from html_mcp_web.received.package import ReceivedFileError, shown
 from html_mcp_web.template_content import VOID_ELEMENTS, ContentParser, Element, read_look
 
 TAB = "<span data-tab></span>"
-PARAGRAPH_STYLE = ("text-align", "margin-left", "text-indent", "margin-top")
+PARAGRAPH_STYLE = ("text-align", "margin-left", "text-indent", "margin-top", "padding-bottom", "line-height")
 RUN_STYLE = ("font-weight", "font-style", "text-decoration", "color", "font-size", "vertical-align")
 #: Whitespace holding a newline, with the spaces and tabs around it.
 _SOFT = re.compile(r"[ \t\r]*\n[ \t\r\n]*")

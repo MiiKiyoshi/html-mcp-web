@@ -1573,7 +1573,8 @@ def test_the_documents_defaults_are_its_look():
             + "<w:p>" + run("Small", '<w:rPr><w:sz w:val="20"/></w:rPr>') + "</w:p>"
             + '<w:p><w:pPr><w:jc w:val="left"/><w:spacing w:before="0"/></w:pPr>' + run("Left") + "</w:p>")
     _, plain = imported(word_docx(body, styles=DEFAULTS))
-    assert plain.look == "sans 11 1.24 0 8 left"
+    # The theme's sans is Calibri, whose single line is 1.22 times its size: 1.08 x 1.22.
+    assert plain.look == "sans 11 1.32 0 8 left"
     assert paragraphs(plain) == [
         '<p data-src="/0/0"><span data-run="/0/0/0">Default</span></p>',
         '<p data-src="/0/1"><span data-run="/0/1/0" style="font-size: 10pt">Small</span></p>',
@@ -1585,3 +1586,50 @@ def test_the_documents_defaults_are_its_look():
     _, bare = imported(word_docx(body))
     assert bare.look == "serif 10 1.15 0 0 left"
     assert paragraphs(bare)[1] == '<p data-src="/0/1"><span data-run="/0/1/0">Small</span></p>'
+
+
+SPACING_STYLES = (
+    DEFAULTS
+    + '<w:style w:type="paragraph" w:styleId="NoSpacing"><w:name w:val="No Spacing"/>'
+      '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
+      '<w:pPr><w:spacing w:before="240" w:after="0"/></w:pPr></w:style>')
+
+
+def test_a_paragraphs_own_spacing_is_written_where_it_differs():
+    """A paragraph whose space after or line spacing differs from the document's writes it:
+    space after as padding-bottom (so it adds to the next paragraph's space before, as in
+    Word), an auto line as a ratio of the size (the face's single line times Word's
+    multiple), an exact or at-least line in pt. Mutations caught: space after or line spacing
+    never written, written for every paragraph, an exact line written as a ratio."""
+    run = '<w:r><w:t xml:space="preserve">{}</w:t></w:r>'
+    body = ('<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr>' + run.format("No spacing") + "</w:p>"
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + run.format("Heading") + "</w:p>"
+            '<w:p><w:pPr><w:spacing w:after="480" w:line="480" w:lineRule="auto"/></w:pPr>' + run.format("Double")
+            + "</w:p>"
+            '<w:p><w:pPr><w:spacing w:line="300" w:lineRule="exact"/></w:pPr>' + run.format("Exact") + "</w:p>"
+            "<w:p>" + run.format("Plain") + "</w:p>")
+    _, result = imported(word_docx(body, styles=SPACING_STYLES))
+    assert result.look == "sans 11 1.32 0 8 left"
+    assert re.findall(r"<p [^>]*>", result.html) == [
+        '<p data-src="/0/0" style="padding-bottom: 0pt; line-height: 1.22">',
+        '<p data-src="/0/1" style="margin-top: 12pt; padding-bottom: 0pt">',
+        '<p data-src="/0/2" style="padding-bottom: 24pt; line-height: 2.44">',
+        '<p data-src="/0/3" style="line-height: 15pt">',
+        '<p data-src="/0/4">']
+
+
+@pytest.mark.parametrize(("fonts", "look"), [
+    ('<w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/>', "serif 11 1.26 0 8 left"),
+    ('<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>', "sans 11 1.24 0 8 left"),
+    ('<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>', "sans 11 1.32 0 8 left"),
+    ('<w:rFonts w:asciiTheme="minorHAnsi" w:eastAsia="바탕" w:hAnsiTheme="minorHAnsi"/>', "serif 11 1.32 0 8 left"),
+])
+def test_the_face_sets_the_family_and_its_single_line(fonts: str, look: str):
+    """Word's auto line is a multiple of the face's own single line: Calibri (and Office's
+    theme sans) 1.22, Cambria 1.17, others 1.15. A named East Asian face (바탕) decides the
+    family, so a Korean file whose Latin face is the theme's is drawn serif. Mutations caught:
+    one single line for every face, w:eastAsia ignored."""
+    styles = DEFAULTS.replace('<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>', fonts)
+    _, result = imported(word_docx("<w:p><w:r><w:t>x</w:t></w:r></w:p>", styles=styles))
+    assert result.look == look

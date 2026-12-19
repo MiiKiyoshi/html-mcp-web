@@ -137,6 +137,8 @@ class _Styles:
         self.marks: dict[tuple[str | None, bytes], Marks] = {}
         self.run_bases: dict[tuple[str | None, str | None], dict] = {}
         self.paragraph_bases: dict[str | None, tuple] = {}
+        # The default face's single line as a ratio of its size; look() reads the face.
+        self.single = 1.15
         if root is None:
             return
         defaults = root.find(f"{{{W}}}docDefaults")
@@ -199,18 +201,44 @@ class _Styles:
         return self.run_bases[paragraph_style, character]
 
     def paragraph_base(self, style_id: str | None) -> tuple:
+        """(align, left, indent, before, after, line, rule) of a paragraph of *style_id* before
+        its own properties: docDefaults, then the style's chain."""
         if style_id not in self.paragraph_bases:
-            state = ("left", 0, 0, 0)
+            state = ("left", 0, 0, 0, 0, 240, "auto")
             for layer in [self.paragraph_defaults] + [style.find(f"{{{W}}}pPr")
                                                       for style in self.chain("paragraph", style_id)]:
                 state = _apply_paragraph(layer, state)
             self.paragraph_bases[style_id] = state
         return self.paragraph_bases[style_id]
 
+    def faces(self) -> tuple[str, str | None]:
+        """The default paragraph's Latin face and its named East Asian face, if any: the last
+        w:rFonts of docDefaults and the default paragraph style's chain. Office's theme faces
+        (Calibri, Aptos) read as "theme sans"; no face is Word's Times New Roman."""
+        latin, east = "Times New Roman", None
+        for layer in [self.run_defaults] + [style.find(f"{{{W}}}rPr")
+                                            for style in self.chain("paragraph", self.default_paragraph)]:
+            rfonts = layer.find(f"{{{W}}}rFonts") if layer is not None else None
+            if rfonts is None:
+                continue
+            named = rfonts.get(f"{{{W}}}ascii") or rfonts.get(f"{{{W}}}hAnsi")
+            if named:
+                latin = named
+            elif rfonts.get(f"{{{W}}}asciiTheme") or rfonts.get(f"{{{W}}}hAnsiTheme"):
+                latin = "theme sans"
+            east = rfonts.get(f"{{{W}}}eastAsia") or east
+        return latin, east
+
+    def line_height(self, line: int, rule: str, size: float) -> float:
+        """A line as a ratio of the size: Word's auto line is a multiple of the face's own single
+        line; an exact or at-least line is a length."""
+        return line / 240 * self.single if rule == "auto" else line / 20 / size
+
     def paragraph_css(self, paragraph, style_id: str | None) -> dict[str, str]:
         """The paragraph's format where it differs from the document's defaults (its look)."""
-        align, left, indent, before = _apply_paragraph(paragraph.find(f"{{{W}}}pPr"), self.paragraph_base(style_id))
-        default_align, _, _, default_before = self.paragraph_base(self.default_paragraph)
+        align, left, indent, before, after, line, rule = _apply_paragraph(paragraph.find(f"{{{W}}}pPr"),
+                                                                          self.paragraph_base(style_id))
+        default_align, _, _, default_before, default_after, *default_line = self.paragraph_base(self.default_paragraph)
         css = {}
         if align != default_align:
             css["text-align"] = align
@@ -220,46 +248,39 @@ class _Styles:
             css["text-indent"] = _pt(indent)
         if before != default_before:
             css["margin-top"] = _pt(before)
+        if after != default_after:
+            css["padding-bottom"] = _pt(after)
+        if [line, rule] != default_line:
+            css["line-height"] = (_number(min(10.0, max(0.01, self.line_height(line, rule, 0)))) if rule == "auto"
+                                  else _pt(line))
         return css
 
     def look(self) -> Look:
         """The document's defaults: docDefaults, then the default paragraph style's chain."""
-        layers = [self.paragraph_defaults] + [style.find(f"{{{W}}}pPr")
-                                              for style in self.chain("paragraph", self.default_paragraph)]
-        fonts = [self.run_defaults] + [style.find(f"{{{W}}}rPr")
-                                       for style in self.chain("paragraph", self.default_paragraph)]
+        latin, east = self.faces()
+        # The Latin face sets the single line; a named East Asian face (바탕 in a Korean file),
+        # the face most of such a page is set in, decides the family.
+        self.single = _single_line(latin)
         size = self.run_base(self.default_paragraph, None)["size"]
-        line, rule, after = 240, "auto", 0
-        for layer in layers:
-            spacing = layer.find(f"{{{W}}}spacing") if layer is not None else None
-            if spacing is None:
-                continue
-            line = _integer(spacing.get(f"{{{W}}}line")) or line
-            rule = spacing.get(f"{{{W}}}lineRule", rule)
-            after = _integer(spacing.get(f"{{{W}}}after")) if spacing.get(f"{{{W}}}after") is not None else after
-        # Word's auto line is a multiple of the face's single line, about 1.15 times its size;
-        # an exact or at-least line is a length.
-        pitch = line / 240 * 1.15 if rule == "auto" else line / 20 / size
-        face = "Times New Roman"
-        for layer in fonts:
-            rfonts = layer.find(f"{{{W}}}rFonts") if layer is not None else None
-            if rfonts is None:
-                continue
-            if rfonts.get(f"{{{W}}}ascii") or rfonts.get(f"{{{W}}}hAnsi"):
-                face = rfonts.get(f"{{{W}}}ascii") or rfonts.get(f"{{{W}}}hAnsi")
-            elif rfonts.get(f"{{{W}}}asciiTheme") or rfonts.get(f"{{{W}}}hAnsiTheme"):
-                # Office's theme faces (Calibri, Aptos and their headings) are sans.
-                face = "theme sans"
-        align, _, _, before = self.paragraph_base(self.default_paragraph)
-        return Look(family(face), size, round(min(10.0, max(0.01, pitch)), 2),
-                    min(1584.0, max(0, before) / 20), min(1584.0, max(0, after or 0) / 20), align)
+        align, _, _, before, after, line, rule = self.paragraph_base(self.default_paragraph)
+        return Look(family(east or latin), size, round(min(10.0, max(0.01, self.line_height(line, rule, size))), 2),
+                    min(1584.0, max(0, before) / 20), min(1584.0, max(0, after) / 20), align)
+
+
+def _single_line(face: str) -> float:
+    """A face's own single line as a ratio of its size, ascent, descent and gap: Calibri's
+    (and Office's theme sans, Calibri before 2023) 1.22, Cambria's 1.17, Times New Roman's,
+    Arial's and any other's 1.15."""
+    name = face.lower()
+    return 1.22 if "calibri" in name or name == "theme sans" else 1.17 if "cambria" in name else 1.15
 
 
 def _apply_paragraph(layer, state: tuple) -> tuple:
-    """(align, left, indent, before) with the w:jc, w:ind and w:spacing of *layer* set."""
+    """(align, left, indent, before, after, line, rule) with the w:jc, w:ind and w:spacing of
+    *layer* set."""
     if layer is None:
         return state
-    align, left, indent, before = state
+    align, left, indent, before, after, line, rule = state
     jc = layer.find(f"{{{W}}}jc")
     if jc is not None:
         align = _ALIGN.get(jc.get(f"{{{W}}}val", ""), "left")
@@ -273,9 +294,19 @@ def _apply_paragraph(layer, state: tuple) -> tuple:
         elif first is not None:
             indent = first
     spacing = layer.find(f"{{{W}}}spacing")
-    if spacing is not None and _integer(spacing.get(f"{{{W}}}before")) is not None:
-        before = _integer(spacing.get(f"{{{W}}}before"))
-    return align, left, indent, before
+    if spacing is not None:
+        before = _value(spacing, "before", before)
+        after = _value(spacing, "after", after)
+        line = _value(spacing, "line", line) or line
+        if spacing.get(f"{{{W}}}lineRule") in ("auto", "exact", "atLeast"):
+            rule = spacing.get(f"{{{W}}}lineRule")
+    return align, left, indent, before, after, line, rule
+
+
+def _value(element, name: str, value: int) -> int:
+    """The w:*name* attribute of *element* as an integer within Word's 22 inches, else *value*."""
+    found = _integer(element.get(f"{{{W}}}{name}"))
+    return value if found is None else max(-_MAX_TWIPS, min(_MAX_TWIPS, found))
 
 
 def _on_default(style) -> bool:
