@@ -200,9 +200,10 @@ shell, in the project's folder, or in a new folder where it makes the project:
 html-mcp-web import ~/Downloads/application.hwpx --name application
 ```
 
-`--name` names the artifact, the file's name by default, `--folder` sets its folder,
-`artifacts/<name>` by default, and `--accept-loss` imports an `.hwp` once the losses the
-command printed are read. [`templates/KITS.md`](templates/KITS.md) 12.6 and 12.7 say how the
+`--name` names the artifact, the file's name without its extension by default, `--folder`
+sets its folder, `artifacts/<name>` by default, `--accept-loss` imports an `.hwp` once the
+losses the command printed are read, and `--port` sets the port of a project the command
+makes, 8765 by default. [`templates/KITS.md`](templates/KITS.md) 12.6 and 12.7 say how the
 agent edits an imported document and what its export writes.
 
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and

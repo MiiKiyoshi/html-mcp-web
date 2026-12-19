@@ -61,8 +61,8 @@ its file.
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
 
 The `[mcp]` extra brings python-pptx, which writes the PPTX export, python-docx, which
-writes the DOCX export, and python-hwpx, which writes the HWPX export and reads the received
-`.hwpx` and `.hwp` files a document is imported from.
+writes the DOCX export, and python-hwpx, which writes the HWPX export, reads the received
+files a document is imported from and writes their exports back.
 
 Chrome, when the user chose to install it:
 

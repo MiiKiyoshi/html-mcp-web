@@ -32,13 +32,14 @@ stays where the content puts it.
 A document made from a received `.docx`, `.hwpx` or `.hwp` by `html-mcp-web import` or the
 menu's Import keeps the received file's page, look and structure, and exports back to its
 format only, changing only what was edited. Its content follows [KITS.md](../KITS.md) 12.6
-in place of the section above: edit text inside the received runs, fill its fields and checkboxes,
-and add paragraphs and rows only beside the received ones they copy. Leave `data-src`,
-`data-run`, the locked items, the list labels and each paragraph's `style` as received. The
-layout is Word's or Hangul's and the layout check judges only changed blocks, so do not
-reword received text to clear a finding. Keep a form's own numbering and blanks, and answer
-the owner's comments by editing text, never by restyling it. The neutral-document guideline
-says the same in Article 10.
+in place of the Content section above: edit text inside the received runs, restyle only with
+the marks 12.6 lists, fill the fields and checkboxes, and add paragraphs and rows beside the
+received ones they should look like, without `data-src` or `data-run`. Leave `data-src`, the
+locked items, the list labels and each paragraph's `style` as received. The layout is Word's
+or Hangul's and the layout check judges only changed blocks, so do not reword received text
+to clear a finding. Keep a form's own numbering and blanks, and answer the owner's comments
+by editing text, never by restyling it. The neutral-document guideline says the same in
+Article 10.
 
 ## Faces
 
