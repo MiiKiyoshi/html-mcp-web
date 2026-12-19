@@ -97,8 +97,14 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
 
             check = hwpx.validate_editor_open_safety(data)
             if check.blocking_package_errors or not check.reopen_ok:
-                raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
-                                        f"{check.blocking_package_errors or check.reopen_error}")
+                # Only what the export added is refused: the received file is checked as well, and
+                # an error it already had (Hangul opened it) is no reason to refuse its edit.
+                had = hwpx.validate_editor_open_safety(received)
+                added = [issue for issue in check.blocking_package_errors
+                         if issue not in set(had.blocking_package_errors)]
+                if added or not check.reopen_ok and had.reopen_ok:
+                    raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
+                                            f"{tuple(added) or check.reopen_error}")
     report = project_byte_splice(data=data, changed_part_names=sorted(replacements), byte_identical=not replacements,
                                  open_safety=None, source=received)
     if report.preservation.untouched_part_payloads.changed != 0:

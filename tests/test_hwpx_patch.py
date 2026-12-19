@@ -496,28 +496,52 @@ def test_a_hwp_import_exports_as_hwpx(tmp_path):
     document = hwpx.HwpxDocument.new()
     document.add_paragraph("Hello from hwp")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        warnings.simplefilter("ignore")  # python-hwpx's own notes on writing .hwp, not the code under test
         received = document.to_bytes(format="hwp")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the import and the export warn of nothing
         folder = received_folder(tmp_path, received, "공문.hwp", accept_loss=True)
     assert (folder / "received.hwpx").exists()
     edited(folder, ("Hello from hwp", "Hello from hwpx"))
-    out, result = exported(folder)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out, result = exported(folder)
     assert result["format"] == "hwpx" and out[:2] == b"PK"
     assert entries(out)["mimetype"][1] == b"application/hwp+zip"
     opens_in_hangul(out)
     round_trips(folder, out)
 
 
-def test_a_file_the_check_refuses_is_not_written(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [{"blocking_package_errors": ("broken",)},
+                                     {"reopen_ok": False, "reopen_error": "ValueError: broken"}])
+def test_a_file_the_check_refuses_is_not_written(tmp_path, monkeypatch, failure):
     """Catches: the Hangul open check skipped for an edited Hangul file, or the file written
-    before it ran."""
-    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("Text")), id=1)))
+    before it ran; a check that reads only one of its two failures (a blocking package error,
+    or the document not opening again). The received file passes the stand-in check, so the
+    failure is the export's own."""
+    received = hangul_hwpx(first(r(t("Text")), id=1))
+    folder = received_folder(tmp_path, received)
     edited(folder, (">Text<", ">Other<"))
+    clean = {"blocking_package_errors": (), "reopen_ok": True, "reopen_error": None}
     monkeypatch.setattr(hwpx, "validate_editor_open_safety", lambda data: types.SimpleNamespace(
-        blocking_package_errors=("broken",), reopen_ok=False, reopen_error=None))
+        **{**clean, **({} if data == received else failure)}))
     with pytest.raises(ReceivedFileError, match="^the hwpx failed Hangul's open check:"):
         exported(folder)
     assert not (folder.parent / "out.hwpx").exists()
+
+
+def test_an_error_the_received_file_already_has_does_not_refuse_its_edit(tmp_path):
+    """Catches: the open check refusing every edit of a received file python-hwpx already
+    flags (here a line cache without textpos, which Hangul opened), so such a file could never
+    be exported edited; an error the export adds still refuses (the test above)."""
+    flagged = LINESEG.replace('textpos="0" ', "")
+    received = hangul_hwpx(first(r(t("Text")), id=1) + p(r(t("Other")), id=2, extra=flagged))
+    report = hwpx.validate_editor_open_safety(received)
+    assert any("textpos" in issue.message for issue in report.blocking_package_errors)
+    folder = received_folder(tmp_path, received)
+    edited(folder, (">Text<", ">New text<"))
+    out, _ = exported(folder)
+    round_trips(folder, out)
 
 
 def test_text_inside_another_authors_tracked_change_is_refused(tmp_path):
@@ -618,6 +642,26 @@ SHOWN_TABLE = first(r(t("Before")), id=1) + p(r(t("text beside ") + table([["a"]
      r"^table /1/0/1 \"a\" cannot be deleted: paragraph /1 shows it as a locked item beside its text"),
     (SHOWN_TABLE, ("REGEX", r'(<p data-src="/1">.*?</p>)', r"\1<p>between</p>"),
      r'^the new paragraph "between" cannot stand after /1: the paragraph holding it holds a table after it'),
+    (first(r(t("words"), char="9"), id=1), (">words<", "><b>words</b><"),
+     r'^paragraph /0 "words": "words" cannot take its look: the received run\'s character shape is not in the header'),
+    (first(r(t("words")), id=1), ('<span data-run="/0/1">words</span>', '<span data-run="/0/7">words</span>'),
+     r'^paragraph /0 "words": run /0/7 is not a run of the received paragraph'),
+    (first(r(t("words")), id=1), (">words<", '><span style="font-size: 0.5pt">words</span><'),
+     r"^paragraph /0 \"words\": font-size 0.5pt cannot be written back"),
+    (first(r(t("a<hp:fwSpace/>b")), id=1),
+     ('<span data-run="/0/1">a<span data-src="/0/1/0/0" data-locked="mark">　</span>b</span>',
+      '<span data-run="/0/1">a</span>Z<span data-run="/0/1"><span data-src="/0/1/0/0" data-locked="mark">　</span>'
+      'b</span>'),
+     r'^paragraph /0 "a　b": new text cannot stand inside the hp:t of a mark'),
+    (first(r(t("Before")), id=1) + p(r(table([["a"], ["b"]])), id=2),
+     ("REGEX", r"<tr .*</tr>", ""), r'^table /1/0/0 "a b": its last row cannot be deleted; delete the table instead'),
+    (first(r(t("x") + story("header", "BOTH", p(r(t("head")), id=9))), id=1),
+     ("REGEX", r'(<header data-src="[^"]*">).*?(</header>)', r"\1\2"),
+     r'^paragraph /0/1/1/0/0/0 "head" cannot be deleted: it is the last paragraph of the story /0/1/1/0'),
+    (first(r(t("Before")), id=1) + p(r(table([["x"]]).replace(p(r(t("x"))), p(r(table([["inner"]]))))), id=2),
+     ("REGEX", r'<table data-src="/1/0/0/4/0/0/0/0/0">.*?</table>', ""),
+     r'^table /1/0/0/4/0/0/0/0/0 "inner" cannot be deleted with the paragraph holding it: that is the last '
+     "paragraph of its cell"),
 ])
 def test_what_cannot_be_written_back_fails_and_writes_nothing(tmp_path, body, edit, message):
     """Catches: each refusal missing, so Hangul gets a file where a mark's text was rewritten
@@ -941,4 +985,100 @@ def test_a_deleted_table_goes_with_its_paragraph_only_when_that_holds_nothing_el
     (folder / "content.html").write_text(original.replace(tables["d"], ""), "utf-8")
     with pytest.raises(ReceivedFileError, match=r'^table /3/0/1 "d" cannot be deleted: paragraph /3 holding it holds '
                                                 "what the page does not show"):
+        exported(folder, "x.hwpx")
+
+
+BEGIN = t('x<hp:insertBegin Id="1" TcId="1" paraend="0"/>y')
+END = t('z<hp:insertEnd Id="1" TcId="1" paraend="0"/>w')
+
+
+def tables_of(folder: Path) -> dict[str, str]:
+    html = content_of(folder)
+    return {text: re.search(f'<table data-src="[^"]*">(?:(?!</table>).)*?>{text}</span>.*?</table>', html).group()
+            for text in re.findall(r'<table data-src="[^"]*">.*?<span data-run="[^"]*">([^<]*)</span>', html)}
+
+
+def test_a_table_inside_another_authors_tracked_change_is_not_deleted(tmp_path):
+    """The Word export's Important in Hangul form. Catches: a table inside a tracked insertion
+    that opens in the paragraph holding it deleted untracked (the paragraph holds a second
+    table, so it is not removed with it), so accepting the insertion no longer gives the table
+    the other author inserted; a tracked holder paragraph named as holding a header, footer or
+    control; a table before the range in the same paragraph refused."""
+    inside = hangul_hwpx(first(r(t("Before")), id=1) + p(r(BEGIN), r(table([["a"]])), r(table([["b"]])), r(END), id=2))
+    folder = received_folder(tmp_path / "inside", inside)
+    edited(folder, (tables_of(folder)["a"], ""))
+    with pytest.raises(ReceivedFileError, match=r'^table /1/1/0 "a" lies inside another author\'s tracked change; '
+                                                "accept or reject it in Hangul first$"):
+        exported(folder)
+
+    before = hangul_hwpx(first(r(t("Before")), id=1) + p(r(table([["a"]])), r(BEGIN), r(table([["b"]])), r(END), id=2))
+    folder = received_folder(tmp_path / "before", before)
+    original, tables = content_of(folder), tables_of(folder)
+    edited(folder, (tables["a"], ""))
+    out, _ = exported(folder)
+    round_trips(folder, out)
+    (folder / "content.html").write_text(original.replace(tables["b"], ""), "utf-8")
+    with pytest.raises(ReceivedFileError, match=r'^table /1/2/0 "b" lies inside another author\'s tracked change'):
+        exported(folder, "b.hwpx")
+
+    alone = hangul_hwpx(first(r(t("Before")), id=1) + p(r(table([["a"]])), r(BEGIN), r(END), id=2))
+    folder = received_folder(tmp_path / "alone", alone)
+    edited(folder, (tables_of(folder)["a"], ""))
+    with pytest.raises(ReceivedFileError, match=r'^table /1/0/0 "a" cannot be deleted: paragraph /1 holding it holds '
+                                                "another author's tracked change"):
+        exported(folder)
+
+
+@pytest.mark.parametrize(("size", "height"), [("9.3", "930"), ("8.2", "820"), ("16.4", "1640"), ("10.25", "1025")])
+def test_a_size_in_tenths_or_hundredths_of_a_point_is_written(tmp_path, size, height):
+    """Catches: pt × 100 compared exactly, so 9.3pt (930.0000000000001 in binary) and 34 other
+    one-decimal sizes up to 30pt are refused as not a hundredth of a point; a height written
+    that char_marks does not read back as the size asked for."""
+    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("words")), id=1)))
+    edited(folder, (">words<", f'><span style="font-size: {size}pt">words</span><'))
+    out, _ = exported(folder)
+    assert charprs(out)[3].get("height") == height
+    round_trips(folder, out)
+
+
+def test_recoloured_underlined_text_takes_its_line_in_the_new_colour(tmp_path):
+    """Catches: a colour change on underlined text leaving the underline in the old colour, so
+    Hangul draws a red line under blue text while the page draws it blue."""
+    underlined = _char_pr(2, "#FF0000", False).replace('<hh:underline type="NONE" shape="SOLID" color="#000000"/>',
+                                                       '<hh:underline type="BOTTOM" shape="SOLID" color="#FF0000"/>')
+    header = HEADER.replace(_char_pr(2, "#FF0000", False), underlined)
+    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("words"), char="2"), id=1), header=header))
+    edited(folder, ('style="text-decoration: underline; color: #FF0000">words<',
+                    'style="text-decoration: underline; color: #3366FF">words<'))
+    out, _ = exported(folder)
+    new = charprs(out)[3]
+    assert new.get("textColor") == "#3366FF"
+    assert new.find(f"{{{HH}}}underline").attrib == {"type": "BOTTOM", "shape": "SOLID", "color": "#3366FF"}
+    round_trips(folder, out)
+
+
+ZONES = '<hp:cellzoneList><hp:cellzone startRowAddr="1" startColAddr="0" endRowAddr="2" endColAddr="1" ' \
+        'borderFillIDRef="1"/></hp:cellzoneList>'
+
+
+def test_cell_zones_follow_their_rows(tmp_path):
+    """Catches: a cell zone (hp:cellzone) left on its old rows when a row goes in before it or
+    inside it, so Hangul draws its borders on other cells; a zone whose rows are all deleted
+    written with addresses no row has."""
+    zoned = table([["a", "b"], ["c", "d"], ["e", "f"], ["g", "h"]]).replace("<hp:tr>", ZONES + "<hp:tr>", 1)
+    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("Table:")), id=1) + p(r(zoned), id=2)))
+    original = content_of(folder)
+    rows = re.findall(r'<tr data-src="[^"]*">.*?</tr>', original)
+    new = "<tr><td><p>x</p></td><td><p>y</p></td></tr>"
+    (folder / "content.html").write_text(original.replace(rows[0], rows[0] + new).replace(rows[1], rows[1] + new),
+                                         "utf-8")
+    out, _ = exported(folder)
+    zone = etree.fromstring(part(out)).find(f".//{{{HP}}}cellzone")
+    assert (zone.get("startRowAddr"), zone.get("endRowAddr")) == ("2", "4")
+    round_trips(folder, out)
+    opens_in_hangul(out)
+
+    (folder / "content.html").write_text(original.replace(rows[1], "").replace(rows[2], ""), "utf-8")
+    with pytest.raises(ReceivedFileError, match=r"^table /1/0/0: every row of its cell zone over rows 1 to 2 was "
+                                                "deleted"):
         exported(folder, "x.hwpx")

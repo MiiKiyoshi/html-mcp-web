@@ -335,6 +335,9 @@ class Patch:
             flag("italic", want.italic)
         if have.color != want.color:
             shape.set("textColor", f"#{want.color}")
+            underline = shape.find(_h("underline"))
+            if want.underline and have.underline and underline is not None:
+                underline.set("color", f"#{want.color}")  # the page draws the line in the text colour
         if have.underline != want.underline:
             underline = self.property(shape, "underline")
             if want.underline:
@@ -344,11 +347,12 @@ class Patch:
             else:
                 underline.set("type", "NONE")
         if have.size != want.size:
-            height = want.size * 100
-            if height != int(height) or not 100 <= height <= 409_600:
+            # 9.3 * 100 is 930.0000000000001 in binary: the nearest hundredth is the size asked for.
+            height = round(want.size * 100)
+            if abs(want.size * 100 - height) > 1e-6 or not 100 <= height <= 409_600:
                 raise ReceivedFileError(f"{where}: font-size {_number(want.size)}pt cannot be written back; Hangul sizes "
                                         "are hundredths of a point from 1 to 4096")
-            shape.set("height", str(int(height)))
+            shape.set("height", str(height))
         if have.script != want.script:
             flag("supscript", want.script == "super")
             flag("subscript", want.script == "sub")
@@ -1220,6 +1224,11 @@ class Patch:
                 raise ReceivedFileError(f"{name} cannot be deleted: paragraph "
                                         f"{self.address_of(paragraph)} shows it as a locked item beside its text")
             self.refuse_inside(edit, paragraph, name)
+            # A table inside a tracked range opened in its own paragraph: its first cell paragraph
+            # starts inside the range, though the paragraph holding it does not.
+            inner = next(element.iter(P), None)
+            if inner is not None:
+                self.refuse_inside(edit, inner, name)
             self.uncache(edit, paragraph)
             self.held_tables.setdefault(paragraph, (edit, [], name))[1].append(element)
             return
@@ -1249,6 +1258,10 @@ class Patch:
                  for child in self.children(run)):
             for table in tables:
                 self.remove(edit, table)
+        elif next(paragraph.iter(*_TRACKED), None) is not None:
+            raise ReceivedFileError(f"{name} cannot be deleted: paragraph {self.address_of(paragraph)} holding it holds "
+                                    "another author's tracked change, which would stay as a paragraph the page does "
+                                    "not show; accept or reject the change in Hangul first")
         else:
             raise ReceivedFileError(f"{name} cannot be deleted: paragraph {self.address_of(paragraph)} holding it "
                                     "holds what the page does not show (a header, a footer or a control), which "
