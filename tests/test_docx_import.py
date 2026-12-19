@@ -1707,7 +1707,7 @@ def test_a_paragraphs_own_spacing_is_written_where_it_differs():
     """A paragraph whose space after or line spacing differs from the document's writes it:
     space after as padding-bottom (so it adds to the next paragraph's space before, as in
     Word), an auto line as a ratio of the size (the face's single line times Word's
-    multiple), an exact or at-least line in pt. Mutations caught: space after or line spacing
+    multiple), an exact line in pt. Mutations caught: space after or line spacing
     never written, written for every paragraph, an exact line written as a ratio."""
     run = '<w:r><w:t xml:space="preserve">{}</w:t></w:r>'
     body = ('<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr>' + run.format("No spacing") + "</w:p>"
@@ -1724,6 +1724,28 @@ def test_a_paragraphs_own_spacing_is_written_where_it_differs():
         '<p data-src="/0/2" style="padding-bottom: 24pt; line-height: 2.44">',
         '<p data-src="/0/3" style="line-height: 15pt">',
         '<p data-src="/0/4">']
+
+
+def test_an_auto_line_is_measured_on_the_paragraphs_own_face():
+    """Catches: Word's auto line measured on the default face's single line for every
+    paragraph, so a Cambria heading in a Calibri document took Calibri's 1.22."""
+    styles = SPACING_STYLES + ('<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/>'
+                               '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+                               '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>')
+    body = ('<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body, styles=styles))
+    assert re.findall(r"line-height: [^;\"]*", result.html) == ["line-height: 1.17", "line-height: 1.22"]
+
+
+def test_an_at_least_line_grows_with_a_larger_run():
+    """Catches: a Word at-least line written as a fixed length, so a larger run in the paragraph
+    overlapped the lines around it where Word grows the line: it is a ratio of the paragraph's
+    size, as an auto line is."""
+    body = ('<w:p><w:pPr><w:spacing w:line="360" w:lineRule="atLeast"/></w:pPr><w:r><w:t>At least</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:spacing w:line="300" w:lineRule="exact"/></w:pPr><w:r><w:t>Exact</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body, styles=SPACING_STYLES))
+    assert re.findall(r"line-height: [^;\"]*", result.html) == ["line-height: 1.64", "line-height: 15pt"]
 
 
 @pytest.mark.parametrize(("fonts", "look"), [

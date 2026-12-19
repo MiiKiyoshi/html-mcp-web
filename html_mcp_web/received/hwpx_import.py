@@ -427,8 +427,9 @@ class _Importer(HtmlBudget):
     def paragraph_format(self, ref: str | None) -> dict[str, str]:
         """The paragraph shape at the place *ref* names: its alignment, space before and after,
         line spacing and, where not zero, its left margin and first-line indent. Hangul's
-        percent is of the character size and is written as a ratio; a fixed or at-least
-        spacing is a length, and a between-lines one a length added to the size."""
+        percent is of the character size and is written as a ratio, as is an at-least spacing
+        over 바탕글's size; a fixed spacing is a length, and a between-lines one a length added
+        to the size."""
         shape = self.para_shape(ref)
         if shape is None:
             return {"text-align": "left", "margin-top": "0pt", "padding-bottom": "0pt", "line-height": "1.6"}
@@ -448,8 +449,10 @@ class _Importer(HtmlBudget):
         spacing = self.line_spacing(shape)
         kind, value = spacing if spacing is not None else ("PERCENT", 160)
         size = self.marks(self.default_char).size
+        # An at-least spacing is a ratio of the size, so a larger run grows it as Hangul does.
         css["line-height"] = (_number(min(10.0, value / 100)) if kind == "PERCENT"
                               else f"{_number(size + value / 100)}pt" if kind == "BETWEEN_LINES"
+                              else _number(min(10.0, max(0.01, value / 100 / max(size, 1)))) if kind == "AT_LEAST"
                               else f"{_number(value / 100)}pt")
         return css
 

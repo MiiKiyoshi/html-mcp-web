@@ -143,6 +143,7 @@ class Styles:
         self.paragraph_defaults = None
         self.values: dict[tuple[str | None, bytes], dict] = {}
         self.run_bases: dict[tuple[str | None, str | None], dict] = {}
+        self.singles: dict[str | None, float] = {}
         self.paragraph_bases: dict[str | None, tuple] = {}
         # The default face's single line as a ratio of its size; look() reads the face.
         self.single = 1.15
@@ -237,13 +238,14 @@ class Styles:
             self.paragraph_bases[style_id] = state
         return self.paragraph_bases[style_id]
 
-    def faces(self) -> tuple[str, str | None]:
-        """The default paragraph's Latin face and its named East Asian face, if any: the last
-        w:rFonts of docDefaults and the default paragraph style's chain. Office's theme faces
-        (Calibri, Aptos) read as "theme sans"; no face is Word's Times New Roman."""
+    def faces(self, style_id: str | None = None) -> tuple[str, str | None]:
+        """A paragraph style's Latin face and its named East Asian face, if any (the default
+        paragraph's when *style_id* is None): the last w:rFonts of docDefaults and the style's
+        chain. Office's theme faces (Calibri, Aptos) read as "theme sans"; no face is Word's
+        Times New Roman."""
         latin, east = "Times New Roman", None
-        for layer in [self.run_defaults] + [style.find(f"{{{W}}}rPr")
-                                            for style in self.chain("paragraph", self.default_paragraph)]:
+        chain = self.chain("paragraph", self.default_paragraph if style_id is None else style_id)
+        for layer in [self.run_defaults] + [style.find(f"{{{W}}}rPr") for style in chain]:
             rfonts = layer.find(f"{{{W}}}rFonts") if layer is not None else None
             if rfonts is None:
                 continue
@@ -255,10 +257,17 @@ class Styles:
             east = rfonts.get(f"{{{W}}}eastAsia") or east
         return latin, east
 
-    def line_height(self, line: int, rule: str, size: float) -> float:
+    def single_line(self, style_id: str | None) -> float:
+        """The single line of a paragraph style's own face."""
+        if style_id not in self.singles:
+            self.singles[style_id] = _single_line(self.faces(style_id)[0])
+        return self.singles[style_id]
+
+    def line_height(self, line: int, rule: str, size: float, single: float | None = None) -> float:
         """A line as a ratio of the size: Word's auto line is a multiple of the face's own single
-        line; an exact or at-least line is a length."""
-        return line / 240 * self.single if rule == "auto" else line / 20 / size
+        line (*single*, the default face's when None); an exact or at-least line a length over
+        the size."""
+        return line / 240 * (self.single if single is None else single) if rule == "auto" else line / 20 / size
 
     def paragraph_css(self, paragraph, style_id: str | None) -> dict[str, str]:
         """The paragraph's format where it differs from the document's defaults (its look)."""
@@ -277,8 +286,9 @@ class Styles:
         if after != default_after:
             css["padding-bottom"] = _pt(after)
         if [line, rule] != default_line:
-            css["line-height"] = (_number(min(10.0, max(0.01, self.line_height(line, rule, 0)))) if rule == "auto"
-                                  else _pt(line))
+            # An at-least line is a ratio of the paragraph's size, so a larger run grows it as Word does.
+            css["line-height"] = (_pt(line) if rule == "exact" else _number(min(10.0, max(0.01, self.line_height(
+                line, rule, max(1.0, self.run_base(style_id, None)["size"]), self.single_line(style_id))))))
         return css
 
     def look(self) -> Look:

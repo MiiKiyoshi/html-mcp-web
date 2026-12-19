@@ -1299,6 +1299,16 @@ def para_after(id: int, kind: str, value: int) -> str:
             f'</hp:case><hp:default>{margin}</hp:default></hp:switch></hh:paraPr>')
 
 
+def test_an_at_least_spacing_grows_with_a_larger_run():
+    """Catches: a Hangul at-least spacing written as a fixed length, so a larger run overlapped
+    the lines around it: it is a ratio of 바탕글's size."""
+    shapes = para_after(1, "AT_LEAST", 1800)
+    header = (HEADER.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="2">')
+              .replace("</hh:paraPr></hh:paraProperties>", "</hh:paraPr>" + shapes + "</hh:paraProperties>"))
+    _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("기본"))) + p(r(t("최소")), para="1"), header=header))
+    assert re.findall(r"line-height: [^;\"]*", result.html) == ["line-height: 1.8"]
+
+
 def test_a_paragraphs_own_spacing_is_written_where_it_differs():
     """A Hangul paragraph whose space after (next) or line spacing differs from 바탕글's writes
     them: a percent as a ratio, a fixed spacing in pt. Mutations caught: either never written,
