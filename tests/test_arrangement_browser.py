@@ -70,10 +70,9 @@ START = [["files"], ["preview"], ["source"], ["comments"]]
 
 
 def assert_quiet_console(browser) -> None:
-    """No error in the page's console but the favicon the page does not have. Safari's driver
-    gives no console to read."""
+    """No error in the page's console. Safari's driver gives no console to read."""
     if chrome.KIND != "safari":
-        assert [error for error in browser.console_errors() if "favicon.ico" not in error] == []
+        assert browser.console_errors() == []
 
 
 def open_settings(browser) -> None:

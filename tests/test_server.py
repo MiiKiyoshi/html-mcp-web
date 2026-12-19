@@ -37,6 +37,17 @@ async def client(tmp_path: Path):
     await test_client.close()
 
 
+async def test_the_page_has_the_project_logo_as_its_icon(client):
+    """The page names its icon, so a browser tab shows the logo and asks for no /favicon.ico
+    that is not there."""
+    tc, server = client
+    page = await (await tc.get("/")).text()
+    assert f'<link rel="icon" type="image/png" href="/static/{server.static_tag()}/favicon.png">' in page
+    icon = await tc.get(f"/static/{server.static_tag()}/favicon.png")
+    assert icon.status == 200 and icon.content_type == "image/png"
+    assert (await icon.read()).startswith(b"\x89PNG\r\n\x1a\n")
+
+
 def _symlink(link: Path, target: Path, **kwargs) -> None:
     """Make a symlink; on Windows without the privilege to, skip the test."""
     try:

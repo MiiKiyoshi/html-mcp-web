@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # repository, and a machine without it skips the check.
 MARKERS_FILE = Path.home() / ".config" / "html-mcp-web" / "private-markers.txt"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp"}
-# The icons of the page installed as an app: the README's logo at the two sizes a browser asks for.
-APP_ICONS = {Path("html_mcp_web/static/icon-192.png"), Path("html_mcp_web/static/icon-512.png")}
+# The page's icons, in its browser tab and installed as an app: the README's logo at the sizes a browser asks for.
+APP_ICONS = {Path("html_mcp_web/static/favicon.png"), Path("html_mcp_web/static/icon-192.png"),
+             Path("html_mcp_web/static/icon-512.png")}
 
 
 def tracked_files() -> list[Path]:
