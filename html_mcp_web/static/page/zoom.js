@@ -3,8 +3,9 @@
 // ctrl (command on a Mac) zoom the artifact alone: about the fingers or the pointer over the
 // artifact, and about its middle anywhere else on the page, where left to the browser the same
 // pinch zoomed the whole page, comments and all, while the artifact kept a zoom of its own. Fit
-// in the bar gives the fitted size back. This module keeps the reader's zoom, each artifact's as
-// it was left, and the gesture under way.
+// in the bar gives the fitted size back, and two fingers moving a zoomed deck move it both ways
+// at once. This module keeps the reader's zoom, each artifact's as it was left, and the gesture
+// under way.
 //
 // createZoom takes showing(), whether the slide show is on. It gives fit(), the pages drawn at
 // the size they should be; apply(), the reader's zoom applied and Fit shown when there is one;
@@ -139,6 +140,29 @@ export function createZoom({ showing }) {
   function handleArtifactWheel(event) {
     keepSidewaysWheel(event);
     zoomFromWheel(event, { x: event.clientX, y: event.clientY });
+    panBothWays(event);
+  }
+
+  // A deck zoomed wider than its pane scrolls both ways, and two fingers on a Mac's trackpad move
+  // it both ways at once. Safari scrolls it along the way the fingers set off alone, down or across,
+  // until they lift: it zeroes the other part of the movement for its own scroll and passes the
+  // event on with both. So the deck takes each such movement whole and scrolls itself by it. A
+  // mouse's notch, a line or page step, a box inside the deck that scrolls on its own and a deck
+  // that fits its width are left to the browser.
+  function panBothWays(event) {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || showing() || pinch !== null) return;
+    if (event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(event.deltaX) >= 40 || Math.abs(event.deltaY) >= 40) return;
+    const doc = event.target.ownerDocument ?? event.target;
+    const root = doc.scrollingElement;
+    if (root === null || root.scrollWidth <= root.clientWidth + 1) return;
+    for (let node = event.target; node !== null && node.nodeType === 1 && node !== root; node = node.parentElement) {
+      const style = doc.defaultView.getComputedStyle(node);
+      const across = /auto|scroll/.test(style.overflowX) && node.scrollWidth > node.clientWidth;
+      const down = /auto|scroll/.test(style.overflowY) && node.scrollHeight > node.clientHeight;
+      if (across || down) return;
+    }
+    event.preventDefault();
+    doc.defaultView.scrollBy({ left: event.deltaX, top: event.deltaY, behavior: "instant" });
   }
 
   // Safari starts its swipe back or forward on the first wheel event of a gesture that is mostly

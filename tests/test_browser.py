@@ -4348,6 +4348,79 @@ def test_a_sideways_wheel_stays_in_the_artifact(tmp_path: Path) -> None:
 
 
 @needs_browser
+def test_two_fingers_move_a_zoomed_deck_both_ways_at_once(tmp_path: Path) -> None:
+    """Safari scrolls a deck along the way two fingers on a Mac's trackpad set off alone, down or
+    across, until they lift, and passes the event on with both parts of the movement. A deck
+    zoomed wider than its pane takes each movement whole and scrolls itself both ways by it. A
+    deck that fits its width, a mouse's notch and a box inside the deck that scrolls on its own
+    are left to the browser."""
+    slides = tmp_path / "slides.html"
+    slides.write_text(slides_html(), encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=900, height=1200)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+        send = """
+          const view = document.querySelector("#artifact-frame").contentWindow;
+          window.sendWheel = (target, deltaX, deltaY, ctrlKey = false) => {
+            const event = new view.WheelEvent("wheel", {deltaX, deltaY, ctrlKey, bubbles: true, cancelable: true,
+                                                         clientX: 200, clientY: 200});
+            target.dispatchEvent(event);
+            return event.defaultPrevented;
+          };
+          window.deckView = view;
+        """
+        browser.execute_script(send)
+        fitted = browser.execute_script("""
+          const page = deckView.document.querySelector("section.page");
+          deckView.scrollTo(0, 100);
+          const taken = sendWheel(page, 8, 12);
+          return [taken, deckView.scrollX, deckView.scrollY];
+        """)
+        assert fitted == [False, 0, 100], fitted
+        browser.execute_script("""
+          const page = deckView.document.querySelector("section.page");
+          for (let step = 0; step < 8; step++) sendWheel(page, 0, -10, true);
+        """)
+        wait_until(lambda: browser.execute_script(
+            "const root = deckView.document.documentElement;"
+            "return root.scrollWidth > root.clientWidth + 100 && !deckView.document.querySelector('main.pages').style.transform"))
+        browser.execute_script(send)
+        moved = browser.execute_script("""
+          const doc = deckView.document;
+          const page = doc.querySelector("section.page");
+          deckView.scrollTo(50, 200);
+          const result = {taken: sendWheel(page, 12, 8), at: [deckView.scrollX, deckView.scrollY]};
+          result.notch = sendWheel(page, 0, 100);
+          const wrapper = doc.createElement("div");
+          wrapper.style.cssText = "width: 200px; overflow-x: auto";
+          wrapper.innerHTML = '<div style="width: 600px; height: 10px"></div>';
+          page.appendChild(wrapper);
+          result.inside = sendWheel(wrapper.firstChild, 12, 8);
+          wrapper.remove();
+          return result;
+        """)
+        assert moved == {"taken": True, "at": [62, 208], "notch": False, "inside": False}, moved
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 @not_in_safari("its pointer cannot be made a finger")
 def test_pinching_the_artifact_leaves_the_comments_alone(tmp_path: Path) -> None:
     """Two fingers on the artifact zoom the artifact alone, and what they zoom is the size
