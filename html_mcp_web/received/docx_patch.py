@@ -330,8 +330,8 @@ class Patch:
             if n not in kept_indices:
                 self.attempt(self.delete, gone, key, received, n)
         if table is not None and not rows:
-            self.refusals.append(str(ReceivedFileError(f"{label('table', table.src, block_text(table))}: its last row cannot be deleted; "
-                                    "delete the table instead")))
+            self.refusals.append(f"{label('table', table.src, block_text(table))}: its last row cannot be deleted; "
+                                 "delete the table instead")
 
     @staticmethod
     def source(pos: int, blocks: list, received_at: dict[int, int], received: list, kind: type):
@@ -539,17 +539,23 @@ class Patch:
         with each mark that differs from what *source* shows set. A line break of a received run
         is written as that run's break in the same place among its breaks (w:br with its w:type
         and w:clear, or w:cr), counted in *counts*. A source whose w:rPr is another author's
-        tracked format change (w:rPrChange) is copied only when no mark changes."""
+        tracked format change (w:rPrChange) is copied only when no mark changes; text that is not
+        the source's own drops the revision."""
         attributes = {} if source is None else {
             name: value for name, value in source.attrib.items() if not _local(name).startswith("rsid")}
         run = factory.makeelement(_q("r"), attributes)
         properties = source.find(_q("rPr")) if source is not None else None
+        own = source is not None and self.run_names.get(source) == pieces[0].run
         if properties is not None:
-            run.append(_detached(properties))
+            properties = _detached(properties)
+            if not own:  # text new to this run is no part of the source run's format revision
+                for change in properties.findall(_q("rPrChange")):
+                    properties.remove(change)
+            run.append(properties)
         have = (self.styles.run_marks(style_id, source, rpr_key(source)) if source is not None
                 else Marks(**self.styles.run_base(style_id, None)))
         want = pieces[0].marks
-        if have != want and properties is not None and properties.find(_q("rPrChange")) is not None:
+        if own and have != want and properties is not None and properties.find(_q("rPrChange")) is not None:
             raise ReceivedFileError(f"{where}: run {shown(self.run_names.get(source, '?'))}: its look cannot change: "
                                     "its formatting is another author's tracked change (w:rPrChange); accept or reject "
                                     "it in Word first")

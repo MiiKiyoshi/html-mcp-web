@@ -656,6 +656,22 @@ def test_a_run_holding_a_tracked_format_change_keeps_its_look(tmp_path):
     assert rpr + b'<w:t xml:space="preserve">revised text</w:t>' in part(out)
 
 
+@pytest.mark.parametrize("typed", ['<i> more</i>', " more"], ids=["neighbour_same_look", "neighbour_plain"])
+def test_new_text_beside_a_revised_run_is_no_part_of_the_revision(tmp_path, typed):
+    """Review of fix round 1. Catches: text typed outside every run, which takes its w:rPr from
+    the neighbouring run, written inside that run's w:rPrChange (another author's revision) or
+    refused naming a run the agent never touched."""
+    data = word_docx(REVISED)
+    folder = received_folder(tmp_path, data)
+    edited(folder, (">revised words</span>", f">revised words</span>{typed}"))
+    out, _ = exported(folder)
+    text = part(out).decode()
+    assert text.count("w:rPrChange") == 2  # the received run's start and end tags only
+    italic = "<w:i/>" if "<i>" in typed else '<w:i w:val="0"/>'
+    assert f'<w:r><w:rPr>{italic}</w:rPr><w:t xml:space="preserve"> more</w:t></w:r>' in text
+    round_trips(folder, out)
+
+
 def test_rewritten_runs_keep_what_the_page_cannot_show(tmp_path):
     """Review Minors 2 and 3. Catches: a colour the agent takes off written as black
     (w:val="000000", which differs from Word's automatic colour on dark shading); a line break
