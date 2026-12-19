@@ -230,6 +230,30 @@ def test_a_failed_import_keeps_what_others_wrote_in_the_config_meanwhile(tmp_pat
     assert not (tmp_path / "artifacts/Second").exists()
 
 
+def test_an_artifact_in_artifacts_itself_blocks_no_import_and_one_around_a_folder_does(tmp_path: Path,
+                                                                                       monkeypatch) -> None:
+    """Catches: a flat project whose artifact's file sits in artifacts/ itself refusing every
+    default import (artifacts/<name> lies inside its folder); the "around" clash unchecked (an
+    import into docs/ around an artifact in docs/a/); an error resolving the owner's entries
+    blamed on the --folder given."""
+    config = tmp_path / ".html-mcp-web.yaml"
+    config.write_text(yaml.safe_dump({"artifacts": {
+        "talk": {"layout": "slides", "main": "artifacts/talk.html"},
+        "x": {"layout": "slides", "main": "docs/a/x.html"}}}), encoding="utf-8")
+    assert import_file(tmp_path, config, letter(), "New.docx")["folder"] == "artifacts/New"
+    with pytest.raises(ReceivedFileError, match="docs is, or lies inside or around, artifact 'x''s folder docs/a; "
+                                                "give another --name or --folder"):
+        import_file(tmp_path, config, letter(), "Around.docx", folder="docs")
+
+    def unreadable(*args):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(importer, "_folder_clash", unreadable)
+    with pytest.raises(ReceivedFileError) as error:
+        import_file(tmp_path, config, letter(), "Third.docx")
+    assert "--folder" not in str(error.value) and "Permission denied" in str(error.value), str(error.value)
+
+
 def test_an_existing_folder_or_alias_is_refused(tmp_path: Path) -> None:
     config = tmp_path / ".html-mcp-web.yaml"
     import_file(tmp_path, config, letter(), "Letter.docx")

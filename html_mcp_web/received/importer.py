@@ -59,9 +59,10 @@ def _artifacts(config_path: Path) -> dict:
 
 def _folder_clash(project: Path, target: Path, artifacts: dict) -> tuple[str, str] | None:
     """The alias and folder of an artifact whose folder is *target*, or holds it or lies in it,
-    whatever the case of the names; an artifact whose files sit in the project folder itself
-    holds none."""
+    whatever the case of the names; an artifact whose files sit in the project folder or in
+    artifacts/ itself holds none, as every import's folder lies in one of them."""
     mine = str(target).casefold()
+    containers = {project, project / "artifacts"}
     for other, entry in artifacts.items():
         if not isinstance(entry, dict):
             continue
@@ -70,7 +71,7 @@ def _folder_clash(project: Path, target: Path, artifacts: dict) -> tuple[str, st
                 continue
             folder = (project / name).resolve().parent
             theirs = str(folder).casefold()
-            if folder != project and (mine == theirs or mine.startswith(theirs + os.sep)
+            if folder not in containers and (mine == theirs or mine.startswith(theirs + os.sep)
                                       or theirs.startswith(mine + os.sep)):
                 shown = folder.relative_to(project).as_posix() if project in folder.parents else str(folder)
                 return str(other), shown
@@ -124,10 +125,18 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             raise ReceivedFileError(
                 f"{given!r} is not a folder of its own inside the project; give another --folder")
         folder = target.relative_to(project).as_posix()
+    except OSError as error:
+        raise ReceivedFileError(f"{given!r} cannot be a folder here ({error.strerror}); give another --folder") \
+            from None
+    try:
         clash = _folder_clash(project, target, artifacts)
-        if clash is not None:
-            raise ReceivedFileError(f"{folder} is, or lies inside or around, artifact {clash[0]!r}'s folder "
-                                    f"{clash[1]}; give another --name or --folder")
+    except OSError as error:
+        raise ReceivedFileError(f"the folders of the artifacts in {config_path} cannot be read ({error.strerror})") \
+            from None
+    if clash is not None:
+        raise ReceivedFileError(f"{folder} is, or lies inside or around, artifact {clash[0]!r}'s folder "
+                                f"{clash[1]}; give another --name or --folder")
+    try:
         if target.exists() and (not target.is_dir() or any(target.iterdir())):
             raise ReceivedFileError(f"{folder} already holds files; give another --folder")
     except OSError as error:
