@@ -297,27 +297,34 @@ def mark_text(body_html: str, lang: str) -> str:
     # which opened "(Figure 1c)" into single characters.
     # An opening parenthesis written against the word before it, as in "SGS-LoRA(Self",
     # gives no break there in Unicode's rules, and with Korean breaking only at spaces the
-    # whole run had to stand on one line: a <wbr> before it lets the line end there.
+    # whole run had to stand on one line: a <wbr> before it lets the line end there. Words
+    # kept on one line, as nw keeps them, get none: Chrome ends a line at a <wbr> even where
+    # white-space forbids wrapping.
     if lang.split("-")[0] not in {"ko", "ja", "zh"}:
         return body_html
     body = ContentParser()
     body.feed(body_html)
     body.close()
 
-    def english(text: str) -> str:
-        return "<wbr>".join(OTHER_RUN.sub(lambda m: f'<span lang="en">{m.group(0)}</span>', part)
-                            for part in OPENING.split(text))
+    def english(text: str, kept: bool) -> str:
+        return ("" if kept else "<wbr>").join(OTHER_RUN.sub(lambda m: f'<span lang="en">{m.group(0)}</span>', part)
+                                              for part in OPENING.split(text))
 
-    def mark(text: str) -> str:
+    def mark(text: str, kept: bool) -> str:
         pieces, start = [], 0
         for math in MATH_SPANS.finditer(text):
-            pieces.append(english(text[start:math.start()]))
+            pieces.append(english(text[start:math.start()], kept))
             pieces.append(math.group(0))
             start = math.end()
-        pieces.append(english(text[start:]))
+        pieces.append(english(text[start:], kept))
         return "".join(pieces)
 
-    def visit(element: Element) -> None:
+    def keeps_one_line(element: Element) -> bool:
+        style = re.sub(r"\s+", "", element.attributes.get("style", "")).lower()
+        return "nw" in element.attributes.get("class", "").split() or re.search(r"white-space:(nowrap|pre)\b", style) is not None
+
+    def visit(element: Element, kept: bool = False) -> None:
+        kept = kept or keeps_one_line(element)
         children: list[Element | str] = []
         run: list[str] = []
         for child in [*element.children, None]:
@@ -325,11 +332,11 @@ def mark_text(body_html: str, lang: str) -> str:
                 run.append(child)
                 continue
             if run:
-                children.append(mark("".join(run)))
+                children.append(mark("".join(run), kept))
                 run = []
             if isinstance(child, Element):
                 if child.tag not in UNMARKED and "lang" not in child.attributes:
-                    visit(child)
+                    visit(child, kept)
                 children.append(child)
             elif child is not None:
                 children.append(child)

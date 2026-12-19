@@ -787,6 +787,13 @@ def test_english_words_in_a_korean_document_are_marked_english_and_parentheses_b
     assert mark_text("<p>여닫는 SGS-LoRA(Self-Gated)와 f(x), 결과(3)</p>", "ko") == (
         '<p>여닫는 <span lang="en">SGS-LoRA</span><wbr><span lang="en">(Self-Gated)</span>와 '
         '<span lang="en">f(x),</span> 결과<wbr><span lang="en">(3)</span></p>')
+    # Words kept on one line get no such place: Chrome ends a line at a <wbr> even where
+    # white-space forbids wrapping, and an nw span broke before its parenthesis.
+    assert mark_text('<p>오븐(200도)과 <span class="nw">오븐(200도)을 <b>한번(1회)</b></span> '
+                     '<span style="white-space: nowrap">결과(3)</span></p>', "ko") == (
+        '<p>오븐<wbr><span lang="en">(200</span>도<span lang="en">)</span>과 <span class="nw">오븐<span lang="en">(200</span>도'
+        '<span lang="en">)</span>을 <b>한번<span lang="en">(1</span>회<span lang="en">)</span></b></span> '
+        '<span style="white-space: nowrap">결과<span lang="en">(3)</span></span></p>')
 
 
 def test_a_korean_document_carries_its_own_hangul_faces() -> None:
