@@ -648,6 +648,20 @@ def test_pictures_are_extracted():
     assert result.report[0] == "1 paragraph, 2 pictures"
 
 
+def test_a_picture_with_no_current_size_takes_its_size_then_its_original_size():
+    """Catches: a picture whose hp:curSz is 0 by 0 (python-hwpx's .hwp conversion writes every
+    picture so) drawn at 0 x 0 and gone from the page; one with neither curSz nor sz drawn so
+    when its hp:orgSz is known."""
+    image = png()
+    zero = pic().replace('<hp:curSz width="7200" height="3600"/>', '<hp:curSz width="0" height="0"/>') \
+        .replace('<hp:sz width="7200"', '<hp:sz width="5669"').replace('height="3600" heightRelTo', 'height="2835" heightRelTo')
+    bare = pic(width=4000, height=2000).replace('<hp:curSz width="4000" height="2000"/>', "") \
+        .replace('<hp:sz width="7200" widthRelTo="ABSOLUTE" height="3600" heightRelTo="ABSOLUTE" protect="0"/>', "")
+    _, result = imported(hangul_hwpx(p(r(zero + bare)), media={"image1.png": image}))
+    sizes = re.findall(r'style="([^"]*)"', result.html)
+    assert sizes == ["width: 56.69pt; height: 28.35pt", "width: 40pt; height: 20pt"]
+
+
 def test_header_and_footer_come_from_the_first_section():
     """Catches: a header shown from a later section or an EVEN one, its control shown in the body,
     the page number not shown, the stories not counted when left out."""

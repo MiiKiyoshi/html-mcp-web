@@ -818,13 +818,17 @@ class _Importer(HtmlBudget):
         return [value for value in out if value != ""]
 
     def picture(self, picture) -> tuple[str, float, float] | str:
-        """A picture as (file, width, height) at its hp:curSz when the page can show it, else its
-        label."""
-        size = picture.find(f"{{{HP}}}curSz")
+        """A picture as (file, width, height) when the page can show it, else its label. The size
+        is its hp:curSz, or where that is missing or 0 (python-hwpx's .hwp conversion writes 0)
+        its hp:sz, then its hp:orgSz."""
         width = height = 0.0
-        if size is not None:
-            width = max(0, min(10 ** 9, _integer(size.get("width")) or 0)) / 100
-            height = max(0, min(10 ** 9, _integer(size.get("height")) or 0)) / 100
+        for tag in ("curSz", "sz", "orgSz"):
+            size = picture.find(f"{{{HP}}}{tag}")
+            if size is not None:
+                width = max(0, min(10 ** 9, _integer(size.get("width")) or 0)) / 100
+                height = max(0, min(10 ** 9, _integer(size.get("height")) or 0)) / 100
+                if width and height:
+                    break
         image = next(picture.iter(f"{{{HC}}}img"), None)
         ref = image.get("binaryItemIDRef") if image is not None else None
         item = self.manifest.get(ref) if ref is not None else None
