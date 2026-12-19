@@ -37,7 +37,7 @@ from tests.received import entries, word_docx  # noqa: E402
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
 MAIN = "word/document.xml"
-INFO = ("filename", "compress_type", "date_time", "external_attr", "extra")
+INFO = ("filename", "compress_type", "date_time", "external_attr", "flag_bits", "extra")
 
 
 # Setting up, editing and exporting.

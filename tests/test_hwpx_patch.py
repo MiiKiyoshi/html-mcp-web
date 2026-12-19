@@ -33,7 +33,7 @@ from html_mcp_web.received.hwpx_import import import_hwpx  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from html_mcp_web.received.splice import element_spans  # noqa: E402
-from tests.received import HEADER, SECT_PR, _char_pr, entries, hangul_hwpx  # noqa: E402
+from tests.received import HEADER, SECT_PR, _as_office_writes, _char_pr, entries, hangul_hwpx  # noqa: E402
 from tests.test_docx_patch import ADDRESS, kept_entries, shape  # noqa: E402
 from tests.test_hwpx_import import (  # noqa: E402
     COLPR, LINESEG, cell, click_here, field_end, r, story, struck_char_pr, t, tbl)
@@ -147,7 +147,7 @@ def deflated_otherwise(data: bytes) -> bytes:
     with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(buffer, "w") as archive:
         for info in source.infolist():
             archive.writestr(info, source.read(info), compresslevel=1)
-    return buffer.getvalue()
+    return _as_office_writes(buffer.getvalue())
 
 
 def table(rows: list[list[str]]) -> str:

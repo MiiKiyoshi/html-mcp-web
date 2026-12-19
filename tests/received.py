@@ -51,7 +51,23 @@ def _zip(parts: list[tuple[str, bytes, int]]) -> bytes:
             info = zipfile.ZipInfo(name, DATE)
             info.compress_type = method
             archive.writestr(info, payload)
-    return buffer.getvalue()
+    return _as_office_writes(buffer.getvalue())
+
+
+def _as_office_writes(data: bytes) -> bytes:
+    """The zip with every entry's ZipInfo as Word and pandoc write it, which zipfile cannot:
+    no file attributes (external_attr 0) and the UTF-8 name flag (0x800) set, in the local
+    header and in the central directory."""
+    out = bytearray(data)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        at = archive.start_dir
+        for info in archive.infolist():
+            assert out[at:at + 4] == b"PK\x01\x02" and out[info.header_offset:info.header_offset + 4] == b"PK\x03\x04"
+            for flags in (at + 8, info.header_offset + 6):
+                out[flags:flags + 2] = (int.from_bytes(out[flags:flags + 2], "little") | 0x800).to_bytes(2, "little")
+            out[at + 38:at + 42] = bytes(4)
+            at += 46 + sum(int.from_bytes(out[at + k:at + k + 2], "little") for k in (28, 30, 32))
+    return bytes(out)
 
 
 def word_docx(body: str, *, styles: str = "", numbering: str = "", header: str | None = None,

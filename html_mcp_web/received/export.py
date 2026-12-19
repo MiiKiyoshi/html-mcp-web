@@ -9,6 +9,8 @@ HWPX's must. Only then is the file written, atomically.
 """
 from __future__ import annotations
 
+import io
+import zipfile
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -49,6 +51,29 @@ def notes(changes: list[Change], parts: list[str]) -> list[str]:
     return ["; ".join(groups)]
 
 
+def keep_zip_info(received: bytes, data: bytes) -> bytes:
+    """*data*, the received package written again by zipfile, with each entry's file attributes
+    (external_attr) and, for a name in ASCII, UTF-8 name flag (0x800) as received: zipfile
+    writes 0o600 for no attributes and sets the flag only for a name past ASCII, which it
+    writes in UTF-8. The entries are the received ones, by name; both headers of each entry
+    are set, in place."""
+    out = bytearray(data)
+    with zipfile.ZipFile(io.BytesIO(received)) as source, zipfile.ZipFile(io.BytesIO(data)) as written:
+        was = {info.filename: info for info in source.infolist()}
+        at = written.start_dir
+        for info in written.infolist():
+            if out[at:at + 4] != b"PK\x01\x02" or out[info.header_offset:info.header_offset + 4] != b"PK\x03\x04":
+                raise ReceivedFileError("the written file's zip records could not be read back; nothing was written")
+            # A name past ASCII is written in UTF-8, so it keeps the flag zipfile set.
+            utf8 = 0x800 if not info.filename.isascii() else was[info.filename].flag_bits & 0x800
+            for flags in (at + 8, info.header_offset + 6):
+                value = int.from_bytes(out[flags:flags + 2], "little") & ~0x800 | utf8
+                out[flags:flags + 2] = value.to_bytes(2, "little")
+            out[at + 38:at + 42] = was[info.filename].external_attr.to_bytes(4, "little")
+            at += 46 + sum(int.from_bytes(out[at + k:at + k + 2], "little") for k in (28, 30, 32))
+    return bytes(out)
+
+
 def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[str, Any]:
     """Write the imported document in *folder*, as *content_path* now holds it, to *out_path*
     in its received format. A ReceivedFileError names each block that cannot be written back,
@@ -86,7 +111,7 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
         record.content = ""
         replacements = patch.write()
         del patch
-    data = rewrite_package_parts(received, replacements) if replacements else received
+    data = keep_zip_info(received, rewrite_package_parts(received, replacements)) if replacements else received
     if replacements:
         written = Package.open(data)
         for name in sorted(replacements):
