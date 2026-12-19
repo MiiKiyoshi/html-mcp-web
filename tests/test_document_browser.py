@@ -1,3 +1,4 @@
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -585,3 +586,134 @@ def test_a_warning_on_received_content_is_dropped(tmp_path: Path) -> None:
 
     short = [warning for warning in check["warnings"] if "above the foot of the text area" in warning]
     assert len(short) == 1 and short[0].startswith("page 1 column 2 ends"), check["warnings"]
+
+
+def served_page(tmp_path: Path, imports: tuple = ()):
+    """A project with a new document memo and each (data, name) of *imports* imported, served,
+    and a browser on its page once it is ready. Returns the server, the browser and the port;
+    the caller quits and stops them."""
+    from tests.documents import build_document
+    from tests.html_chrome import READY_SEEN
+    from html_mcp_web.received.importer import import_file
+
+    (tmp_path / "memo").mkdir()
+    build_document(tmp_path / "memo", '<!doctype html>\n<meta charset="utf-8">\n<title>Memo</title>\n'
+                                      '<body data-lang="en">\n<p>Text.</p>\n</body>\n')
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"memo": {"layout": "document", "main": "memo/document.html"}},
+        "watch": ["**/*.html"], "port": port}, sort_keys=False), encoding="utf-8")
+    for data, name in imports:
+        import_file(tmp_path, config_path, data, name, port=port)
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}/?artifact=memo")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+        return shared, browser, port
+    except BaseException:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+        raise
+
+
+@needs_browser
+def test_the_menu_offers_only_the_received_format(tmp_path: Path) -> None:
+    """An imported Word file offers Export DOCX alone, an imported Hangul file Export HWPX alone,
+    and a new document both. Mutation caught: the buttons shown by layout alone."""
+    pytest.importorskip("hwpx")
+    from tests.received import word_docx
+
+    letter = word_docx('<w:p><w:r><w:t>One</w:t></w:r></w:p>')
+    shared, browser, _ = served_page(tmp_path, ((letter, "letter.docx"), (a4_hwpx(), "양식.hwpx")))
+    try:
+        def hidden():
+            return browser.execute_script(
+                'return ["#download-docx-btn", "#download-hwpx-btn"].map((id) => document.querySelector(id).hidden)')
+
+        for name, expected in (("letter", [False, True]), ("양식", [True, False]), ("memo", [False, False])):
+            browser.execute_script(
+                '[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.textContent === arguments[0]).click()',
+                [name])
+            wait_until(lambda: hidden() == expected, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=hidden)
+    finally:
+        browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_import_button_is_in_the_menu(tmp_path: Path) -> None:
+    """Import in the menu, the owner's alone: a damaged file's reason is shown under the menu,
+    an .hwp asks before it is taken, and an import opens the new artifact. Mutations caught: the
+    button drawn for a teammate; an .hwp imported without asking; the 400's message dropped."""
+    import base64
+
+    hwpx = pytest.importorskip("hwpx")
+    from tests.received import word_docx
+
+    shared, browser, port = served_page(tmp_path)
+    try:
+        button = browser.execute_script('return document.querySelector("#import-btn").outerHTML')
+        assert button == ('<button id="import-btn" class="download-btn" type="button" role="menuitem" '
+                          'data-label="Import DOCX, HWPX or HWP" title="Make a document artifact from a received '
+                          'Word or Hangul file">Import DOCX, HWPX or HWP</button>')
+        picker = browser.execute_script(
+            'const input = document.querySelector("#import-file");'
+            'return {type: input.type, accept: input.accept, hidden: input.hidden,'
+            ' inMenu: !!input.closest("#more-menu"), inMore: !!input.closest(".more")}')
+        assert picker == {"type": "file", "accept": ".docx,.hwpx,.hwp", "hidden": True, "inMenu": False,
+                          "inMore": True}
+
+        def menu_shows_import(owner: bool) -> bool:
+            return browser.execute_script(
+                # The page's own instance of the module, under the tag its code is served at.
+                'const tag = document.querySelector(\'meta[name="html-mcp-static"]\').content;'
+                'const { viewer } = await import(`/static/${tag}/shared/share.js`);'
+                'viewer.ownerView = arguments[0];'
+                'const menu = document.querySelector("#more-menu");'
+                'if (!menu.hidden) document.querySelector("#more-btn").click();'
+                'document.querySelector("#more-btn").click();'
+                'return !document.querySelector("#import-btn").hidden', [owner])
+
+        assert menu_shows_import(False) is False
+        assert menu_shows_import(True) is True
+
+        def pick(data: bytes, name: str, accept: bool) -> None:
+            browser.execute_script(
+                'window.asked = []; window.confirm = (text) => { window.asked.push(text); return arguments[2]; };'
+                'const bytes = Uint8Array.from(atob(arguments[0]), (c) => c.charCodeAt(0));'
+                'const input = document.querySelector("#import-file");'
+                'const files = new DataTransfer(); files.items.add(new File([bytes], arguments[1]));'
+                'input.files = files.files; input.dispatchEvent(new Event("change"));',
+                [base64.b64encode(data).decode("ascii"), name, accept])
+
+        def notes():
+            return browser.execute_script('return document.querySelector("#export-notes").textContent')
+
+        pick(b"PK\x03\x04 not a zip", "bad.docx", True)
+        assert wait_until(notes) == "not a .docx, .hwpx or .hwp file"
+        assert "bad" not in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
+
+        plain = hwpx.HwpxDocument.new().to_bytes(format="hwp")
+        pick(plain, "양식.hwp", False)
+        asked = wait_until(lambda: browser.execute_script("return window.asked.length && window.asked[0]"))
+        assert asked.startswith("The .hwp file is converted to .hwpx and comes back as .hwpx."), asked
+        time.sleep(1)
+        assert "양식" not in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
+
+        pick(word_docx('<w:p><w:r><w:t>One</w:t></w:r></w:p>'), "letter.docx", True)
+        wait_until(lambda: browser.execute_script("return location.search") == "?artifact=letter",
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(".artifact-tab.active")?.textContent') == "letter",
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+    finally:
+        browser.quit()
+        shared.stop()

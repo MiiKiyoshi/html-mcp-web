@@ -15,6 +15,7 @@ import math
 import os
 import posixpath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 
 import yaml
 from aiohttp import WSCloseCode, WSMsgType, web
@@ -48,6 +49,7 @@ from .config import (
     Config,
     alias_file_name,
     artifact_address,
+    cannot_name_an_artifact,
     find_alias,
     get_content_file,
     NEUTRAL,
@@ -56,6 +58,7 @@ from .config import (
     get_project_dir,
     get_template_dir,
     load_config,
+    write_bytes_atomically,
 )
 from . import chrome
 from . import page_token
@@ -146,6 +149,20 @@ def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callab
             raise
         return {**report, "path": str(out)}
     return written
+
+
+class ChildFailed(Exception):
+    """A received file's export or import whose process ended without an answer."""
+
+
+def _taken_back(config_path: Path, config_before: bytes, made: Path | None) -> None:
+    """Take back what an import that ended without an answer may have left: the folder it made
+    and its config entry. One that was stopped takes itself back; one killed outright cannot."""
+    if made is not None and made.exists():
+        shutil.rmtree(made, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        if config_path.read_bytes() != config_before:
+            write_bytes_atomically(config_path, config_before)
 
 
 def comment_json(comment: Comment) -> dict[str, Any]:
@@ -540,6 +557,8 @@ class ArtifactRuntime:
             },
             "space_revision": self.space_revision,
             "comment_counts": comment_counts,
+            # The format of the file an imported document was made from, which it exports to alone.
+            "received": Path(self.config.received).suffix[1:] if self.config.received else None,
         }
         if self.config.template is not None:
             data["template"] = self.config.template
@@ -603,6 +622,12 @@ class ArtifactRuntime:
 class HtmlReviewServer:
     # How long the server's own layout check may take before an answer says it did not finish.
     LAYOUT_CHECK_SECONDS = 45.0
+    # The process that runs one export of an imported document, or one import of a received file,
+    # and how long it may take. At the size a received file may reach an export takes about
+    # 1.7 GiB (Word) or 3.5 GiB and three minutes (Hangul), and Python keeps what it freed: in the
+    # server that memory stayed taken. A process of its own gives it back when it ends.
+    RECEIVED_WORKER = (sys.executable, "-X", "utf8", "-m", "html_mcp_web.received.worker")
+    RECEIVED_SECONDS = 900.0
 
     def __init__(self, config: Config):
         self.config = config
@@ -617,6 +642,15 @@ class HtmlReviewServer:
         # check opens when a change it has to check arrives with no request to take one from.
         self.websocket_hosts: dict[web.WebSocketResponse, str] = {}
         self.pdf_lock = asyncio.Lock()
+        # One export of an imported document or import of a received file at a time, for their memory.
+        self.received_lock = asyncio.Lock()
+        self.received_worker = self.RECEIVED_WORKER
+        self.received_seconds = self.RECEIVED_SECONDS
+        self.received_children: set[asyncio.subprocess.Process] = set()
+        # While an import runs, a change to the config is held for the import to apply once it
+        # ends: the entry it writes is taken back if it fails, and must not be built meanwhile.
+        self.importing = False
+        self.config_held = False
         self.generated_paths: set[Path] = set()
         # The renders this server saved into the project, as each file looked once written.
         self.saved_renders: dict[Path, tuple[int, int]] = {}
@@ -756,6 +790,9 @@ class HtmlReviewServer:
 
     async def on_project_change(self, path: str) -> None:
         changed = Path(path).resolve()
+        if changed == self.config.config_path and self.importing:
+            self.config_held = True
+            return
         if changed == self.config.config_path:
             try:
                 await self.apply_config()
@@ -974,11 +1011,92 @@ class HtmlReviewServer:
             body=body, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             headers={"Content-Disposition": f'attachment; filename="{out.name}"', "Cache-Control": "no-store"})
 
+    async def _received_child(self, job: dict[str, Any]) -> dict[str, Any]:
+        """The answer of received/worker.py to *job*, run in a process of its own, stopped once
+        it has run received_seconds; the caller holds received_lock. Raises ChildFailed when it
+        gives no answer."""
+        # The job as JSON, which escapes every control character a name might hold.
+        process = await asyncio.create_subprocess_exec(
+            *self.received_worker, json.dumps(job), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.received_children.add(process)
+        try:
+            out, err = await asyncio.wait_for(process.communicate(), self.received_seconds)
+        except asyncio.TimeoutError:
+            await self._end_child(process)
+            raise ChildFailed(f"it took longer than {self.received_seconds:g} s and was stopped") from None
+        except BaseException:
+            await self._end_child(process)
+            raise
+        finally:
+            self.received_children.discard(process)
+        try:
+            return json.loads(out.decode("utf-8"))
+        except ValueError:
+            reason = err.decode("utf-8", "replace").strip()[-2000:]
+            raise ChildFailed(reason or f"its process ended with {process.returncode}") from None
+
+    @staticmethod
+    async def _end_child(process: asyncio.subprocess.Process) -> None:
+        """Stop *process*, which an import takes as an interrupt and undoes itself; kill it
+        when it has not ended ten seconds later."""
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 10)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+
+    async def _export_received(self, runtime: ArtifactRuntime, kind: str, out: Path) -> dict[str, Any]:
+        """An imported document written at *out* in its received format, in a process of its own
+        (no browser, no pdf_lock): its file is written in a folder of its own beside *out* and
+        moved over it only once the process has finished. A refusal (ReceivedFileError) is a 400
+        with its message, which names the block; any other failure a 503 naming the format."""
+        received = Path(runtime.config.received).suffix[1:]
+        if kind != received:
+            raise web.HTTPBadRequest(text=f"an imported document exports only to its received format, {received}")
+        folder = runtime.content_file.parent
+        if out.parent == folder and fnmatch.fnmatchcase(out.name, "received.*"):
+            raise web.HTTPBadRequest(text="out must not overwrite the received file")
+        # Deepest first, so each is empty once the one inside it is gone.
+        made = [parent for parent in (out.parent, *out.parent.parents) if not parent.exists()]
+        scratch = out.parent / f".{uuid.uuid4().hex}.tmp"
+        try:
+            scratch.mkdir(parents=True)
+            async with self.received_lock:
+                answer = await self._received_child(
+                    {"do": "export", "folder": str(folder), "content": str(runtime.content_file),
+                     "out": str(scratch / out.name)})
+            if "result" in answer:
+                await asyncio.get_running_loop().run_in_executor(None, _replace, scratch / out.name, out)
+                return {**answer["result"], "path": str(out)}
+        except ChildFailed as error:
+            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from None
+        except OSError as error:
+            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from error
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            if not out.exists():
+                for parent in made:
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+        if "refused" in answer:
+            raise web.HTTPBadRequest(text=answer["refused"])
+        raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {answer.get('failed')}")
+
     async def _export_document(self, runtime: ArtifactRuntime, kind: str, write, out: Path) -> dict[str, Any]:
         """A document artifact written as *kind* by *write* at *out*, under pdf_lock, from the
-        screen URL; a failure is a 503 naming the format."""
+        screen URL; a failure is a 503 naming the format. An imported document is written by
+        _export_received instead."""
         if runtime.config.layout != "document":
             raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
+        if runtime.config.received is not None:
+            return await self._export_received(runtime, kind, out)
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
         try:
             async with self.pdf_lock:
@@ -1039,6 +1157,65 @@ class HtmlReviewServer:
         # The content type the package's own mimetype entry names.
         return await self._download_document(
             request, "hwpx", _written_whole(export_hwpx), "application/hwp+zip")
+
+    async def import_received(self, request: web.Request) -> web.Response:
+        """POST /import?name=<alias>&accept_loss=0|1, the body a received file's bytes and
+        X-File-Name its name, percent-encoded: the file imported as a document artifact, in a
+        process of its own, then the config applied, which builds it. 200 {alias, report,
+        build_error}; 409 {needs_confirmation, lines} for an .hwp not yet accepted; 400 with the
+        reason the file or name is refused; 503 when the import could not finish."""
+        file_name = unquote(request.headers.get("X-File-Name", ""))
+        if not file_name or "\x00" in file_name:
+            raise web.HTTPBadRequest(text="X-File-Name must name the received file")
+        name = request.query.get("name") or None
+        data = await request.read()
+        config_path = self.config.config_path
+        alias = name if name is not None else (file_name.rpartition(".")[0] or file_name)
+        # The file goes to the child in a folder removed once it has ended.
+        with tempfile.TemporaryDirectory(prefix="html_mcp_import_") as folder:
+            received = Path(folder) / "received"
+            received.write_bytes(data)
+            del data
+            async with self.received_lock:
+                # What an import that ends without an answer is taken back to: the config as it
+                # is now and the first folder it would make.
+                made = None
+                if not cannot_name_an_artifact(alias):
+                    missing = self.project_dir / "artifacts" / alias_file_name(alias)
+                    while not missing.exists():
+                        made, missing = missing, missing.parent
+                config_before = config_path.read_bytes()
+                self.importing = True
+                try:
+                    answer = await self._received_child(
+                        {"do": "import", "project": str(self.project_dir), "config": str(config_path),
+                         "data": str(received), "file_name": file_name, "alias": name,
+                         "accept_loss": request.query.get("accept_loss") == "1", "port": self.config.port})
+                except ChildFailed as error:
+                    _taken_back(config_path, config_before, made)
+                    answer = {"failed": str(error)}
+                finally:
+                    self.importing = False
+                    held, self.config_held = self.config_held, False
+        if "result" in answer or held:
+            try:
+                await self.apply_config()
+            except (FileNotFoundError, TypeError, ValueError, yaml.YAMLError) as error:
+                await self.broadcast({"type": "config_error", "error": str(error), **self.project_state()})
+        if "result" in answer:
+            alias = answer["result"]["alias"]
+            runtime = self.artifacts.get(alias)
+            return web.json_response({"alias": alias, "report": answer["result"]["report"],
+                                      "build_error": runtime.build_error if runtime is not None else None})
+        if answer.get("needs_confirmation"):
+            return web.json_response({"needs_confirmation": True, "lines": answer["lines"]}, status=409)
+        if "refused" in answer:
+            raise web.HTTPBadRequest(text=answer["refused"])
+        raise web.HTTPServiceUnavailable(text=f"import failed: {answer.get('failed')}")
+
+    async def stop_received(self, app: web.Application) -> None:
+        """End an export or import still running as the server stops; its request answers 503."""
+        await asyncio.gather(*(self._end_child(process) for process in list(self.received_children)))
 
     @staticmethod
     def _render_options(request: web.Request) -> tuple[int, bool]:
@@ -2007,6 +2184,7 @@ class HtmlReviewServer:
     OWNER_ONLY = (
         (("POST",), "/update"),
         (("GET", "POST"), "/share"),
+        (("POST",), "/import"),
     )
 
     @web.middleware
@@ -2249,11 +2427,13 @@ class HtmlReviewServer:
         app.router.add_get("/account", self.account)
         app.router.add_get("/share/accounts", self.share_accounts)
         app.router.add_post("/share", self.share)
+        app.router.add_post("/import", self.import_received)
         app.on_startup.append(self.start_watcher)
         app.on_startup.append(self.sweep_check_profiles)
         app.on_shutdown.append(self.release_waiters)
         app.on_shutdown.append(self.close_pages)
         app.on_shutdown.append(self.stop_checks)
+        app.on_shutdown.append(self.stop_received)
         app.on_cleanup.append(self.stop_watcher)
         return app
 
