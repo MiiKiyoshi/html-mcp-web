@@ -114,6 +114,13 @@ def _typed(properties, keeps: set[str] = _TYPED_KEEPS) -> None:
             properties.remove(child)
 
 
+def _typed_alike(run) -> bool:
+    """Whether text typed beside *run* would keep all of its w:rPr (_typed takes nothing out)."""
+    properties = run.find(_q("rPr")) if run is not None else None
+    return properties is None or all(isinstance(child.tag, str) and child.tag.startswith(f"{{{W}}}")
+                                     and _local(child.tag) in _TYPED_KEEPS for child in properties)
+
+
 def _detached(element):
     """A deep copy of a received element, without the text after it."""
     found = copy.deepcopy(element)
@@ -552,10 +559,11 @@ class Patch:
                     out += [(at, _detached(element)) for element in plan[at][1].elements]
                 continue
             run = source(k)
-            # A run holds one look, one source and pieces of one received run (or typed ones only):
-            # new_run tells a run's own text from typed text by its pieces' run.
+            # A run holds one look and one source. Its own text and typed text share it only when
+            # its w:rPr holds nothing typed text may not take (a revision, caps, a border...):
+            # new_run tells a run's own text from typed text by its first piece's run.
             if group and (group[-1][0].marks != piece.marks or group[-1][1] is not run
-                          or group[-1][0].run != piece.run):
+                          or (group[-1][0].run != piece.run and not _typed_alike(run))):
                 flush()
             group.append((piece, run, at))
         flush()

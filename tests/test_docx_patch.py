@@ -1189,3 +1189,21 @@ def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memo
     assert notes == "1 paragraph changed; word/document.xml rewritten, every other part kept as received"
     assert float(seconds) < 60, f"{seconds} s, peak {peak_mib} MiB"
     assert int(peak_mib) < 800, f"{seconds} s, peak {peak_mib} MiB"
+
+
+def test_typed_text_beside_a_plain_rewritten_run_of_its_look_joins_that_run(tmp_path):
+    """Task 11 deferred minor. Catches: text typed beside a run the agent rewrote, in the same
+    look, written as a w:r of its own although the run holds nothing typed text may not take
+    (no revision, caps or border); one that does hold such a property still gets a run of its
+    own, so the typed text never takes it."""
+    plain = '<w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>plain words</w:t></w:r></w:p>'
+    capped = '<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>capped words</w:t></w:r></w:p>'
+    folder = received_folder(tmp_path, word_docx(plain + capped))
+    for words in ("plain words", "capped words"):
+        own = re.search(rf'<span data-run="[^"]*"[^>]*>{words}</span>', content_of(folder)).group()
+        edited(folder, (own, own.replace(words, words.upper()[:1] + words[1:]) + " more"))
+    out, _ = exported(folder)
+    paragraphs = etree.fromstring(part(out))[0].findall(f"{{{W}}}p")
+    texts = [["".join(run.itertext()) for run in paragraph.findall(f"{{{W}}}r")] for paragraph in paragraphs]
+    assert texts == [["Plain words more"], ["Capped words", " more"]]
+    round_trips(folder, out)
