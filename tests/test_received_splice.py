@@ -104,8 +104,8 @@ def test_the_check_refuses_a_splice_that_lost_the_edit(monkeypatch):
     edit.changed(c)
     real = splice.element_spans
 
-    def shifted(data):
-        spans = real(data)
+    def shifted(data, *wanted):
+        spans = real(data, *wanted)
         if data is PART:
             span = spans[(1,)]
             spans[(1,)] = Span(span.start + 1, span.tag_end, span.end)
@@ -193,6 +193,59 @@ def test_received_text_held_by_an_added_element_survives_its_removal():
     edit.remove(second)
     assert first.tail == "다라"
     assert edit.to_bytes() == "<hp:t xmlns:hp='u'>가<b/>나<f/>다라</hp:t>".encode()
+
+
+def test_a_removed_element_keeps_no_received_text():
+    """Catches: a received tail copied onto the node before instead of moved, so the element put back
+    writes the received text twice, which the canonical check cannot see."""
+    edit = PartEdit(b"<a><b>1</b>T<c/></a>", "x")
+    b = edit.root[0]
+    edit.remove(b)
+    assert b.tail is None
+    edit.root.append(b)
+    edit.added(b)
+    assert edit.to_bytes() == b"<a>T<c/><b>1</b></a>"
+
+    edit = PartEdit(b"<a><b/>T<c/>U<d/></a>", "x")
+    b, c, d = edit.root
+    new = etree.Element("n")
+    new.tail = "own"
+    c.addprevious(new)
+    edit.added(new)
+    edit.remove(c)
+    assert new.tail == "ownU"
+    edit.remove(new)
+    assert new.tail == "own" and b.tail == "TU"
+    edit.root.append(new)
+    edit.added(new)
+    assert edit.to_bytes() == b"<a><b/>TU<d/><n/>own</a>"
+
+
+def test_received_text_moved_twice_through_received_neighbours():
+    """Catches: only the removed element itself counted as the source of the text in its tail, so a
+    neighbour's tail moved onto it earlier is written twice (C4)."""
+    data = b"<a>\n  <b/>\n  <c/>\n  <d/>\n</a>"
+    edit = PartEdit(data, "x")
+    b, c, d = edit.root
+    edit.remove(d)
+    new = etree.Element("x")
+    c.addprevious(new)
+    edit.added(new)
+    edit.remove(c)
+    out = edit.to_bytes()
+    assert out == b"<a>\n  <b/>\n  <x/>\n  \n</a>"
+    assert canonical(reparsed(out)) == canonical(edit.root)
+
+
+def test_changed_and_retagged_take_only_elements():
+    """Catches: a comment or processing instruction named as changed being ignored until the export
+    fails with no reason given."""
+    edit = PartEdit(b"<a><!--k--><?p x?><b/></a>", "x")
+    comment, instruction, _ = edit.root
+    with pytest.raises(TypeError, match="takes an element, not a comment or processing instruction"):
+        edit.changed(comment)
+    with pytest.raises(TypeError, match="takes an element"):
+        edit.retagged(instruction)
 
 
 def test_an_indented_part_keeps_its_whitespace():
@@ -370,6 +423,7 @@ def edited(rng: random.Random, data: bytes, spans: dict, part: str) -> None:
     old = element_paths(edit.root)
     touched: list[tuple[int, int]] = []
     anchors: dict = {}
+    retagged: list = []
 
     def attached() -> list:
         return list(edit.root.iter(etree.Element))
@@ -390,7 +444,7 @@ def edited(rng: random.Random, data: bytes, spans: dict, part: str) -> None:
             element.set("k", rng.choice(["1>2", "다"]))
             edit.retagged(element)
             if element in old:
-                touched.append((spans[old[element]].start, spans[old[element]].end))
+                retagged.append(element)
         elif action == "add":
             new = (copy.deepcopy(rng.choice(elements[1:])) if len(elements) > 1 and rng.random() < 0.4
                    else etree.Element(f"{{{rng.choice(list(NAMESPACES.values()))}}}new"))
@@ -415,6 +469,16 @@ def edited(rng: random.Random, data: bytes, spans: dict, part: str) -> None:
                 span = spans[old[element]]
                 touched.append((span.start, next_markup(data, span.end)))
             edit.remove(element)
+
+    for element in retagged:
+        # A retag touches the start tag alone unless the element is, or becomes, written <x/>.
+        span = spans[old[element]]
+        self_closing = len(element) == 0 and element.text is None
+        attached = element.getroottree().getroot() is edit.root
+        if attached and span.tag_end != span.end and not self_closing:
+            touched.append((span.start, span.tag_end))
+        else:
+            touched.append((span.start, span.end))
 
     out = edit.to_bytes()
     assert canonical(reparsed(out)) == canonical(edit.root)
