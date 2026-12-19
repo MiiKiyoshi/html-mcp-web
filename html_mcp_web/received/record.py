@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -18,6 +17,9 @@ from .package import ReceivedFileError
 
 RECORD = "received.json"
 _FORMATS = ("docx", "hwpx")
+#: How many bytes beyond the received file's size a record may hold: its content file is the
+#: import's own HTML, a few times the received text, never a multiple of the whole file.
+RECORD_ALLOWANCE = 64 * 1024 * 1024
 
 
 @dataclass
@@ -34,23 +36,35 @@ class ImportRecord:
 
 
 def write_record(folder: Path, record: ImportRecord) -> None:
-    """Write the record atomically: a temporary file in the folder, then a rename."""
+    """Write the record atomically: a temporary file in the folder, synced, then renamed."""
+    from ..config import write_bytes_atomically
+
     text = json.dumps(asdict(record), ensure_ascii=False, indent=1)
-    handle, temp = tempfile.mkstemp(prefix=f"{RECORD}.", suffix=".tmp", dir=folder)
+    write_bytes_atomically(folder / RECORD, text.encode("utf-8"), mode_from=folder / record.received)
+
+
+def _size(path: Path) -> int | None:
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-        os.replace(temp, folder / RECORD)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+        return path.stat().st_size
+    except OSError:
+        return None
 
 
 def read_record(folder: Path) -> ImportRecord:
     damaged = ReceivedFileError(f"{folder / RECORD} is missing or damaged; import the file again")
+    limit = RECORD_ALLOWANCE + max(
+        (size for name in (f"received.{kind}" for kind in _FORMATS) if (size := _size(folder / name)) is not None),
+        default=0)
     try:
-        data = json.loads((folder / RECORD).read_bytes().decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
+        with open(folder / RECORD, "rb") as stream:
+            raw = stream.read(limit + 1)
+    except OSError:
+        raise damaged from None
+    if len(raw) > limit:
+        raise ReceivedFileError(f"{folder / RECORD} is too large; import the file again")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         raise damaged from None
     if not isinstance(data, dict) or set(data) != set(ImportRecord.__dataclass_fields__):
         raise damaged
@@ -61,7 +75,7 @@ def read_record(folder: Path) -> ImportRecord:
         raise damaged
     name = data["received"]
     if (data["format"] not in _FORMATS or not name.endswith("." + data["format"])
-            or name in (".", "..") or any(c in name for c in "/\\") or any(ord(c) < 32 for c in name)
+            or any(c in name for c in "/\\") or any(ord(c) < 32 or ord(c) == 127 for c in name)
             or not re.fullmatch(r"[0-9a-f]{64}", data["sha256"])):
         raise damaged
     return ImportRecord(**data)

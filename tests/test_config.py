@@ -408,3 +408,89 @@ def test_add_artifact_requires_the_folder_strictly_inside_the_project(tmp_path: 
     with pytest.raises(ValueError):
         add_artifact(path, "x", artifact(main=main))
     assert not path.exists()
+
+
+OWNER = (
+    "# my project\n"
+    "guideline: neutral\n"
+    "\n"
+    "artifacts:\n"
+    "    \ud55c\uad6d\uc5b4 \ubcf4\uace0\uc11c: {layout: slides, main: old/s.html}  # first\n"
+    "    # kept\n"
+    "    deck:\n"
+    "        layout: slides\n"
+    "        main: deck/s.html\n"
+    "\n"
+    "ignore: ['*.tmp']  # trailing\n"
+)
+
+
+def test_add_artifact_keeps_every_byte_of_the_owners_config(tmp_path: Path) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_bytes(OWNER.encode("utf-8"))
+    entry = artifact("document", "deck2/doc.html", template="neutral-document", content="deck2/content.html",
+                     received="deck2/received.docx")
+    add_artifact(path, "\uc0c8 \ubb38\uc11c", entry)
+    text = path.read_bytes().decode("utf-8")
+    assert text.startswith(OWNER.split("\nignore:")[0])
+    assert text.endswith("\nignore: ['*.tmp']  # trailing\n")
+    assert "\uc0c8 \ubb38\uc11c:" in text and "\\u" not in text
+    # nothing but the entry's lines was added, indented as the others are
+    config = Config.from_dict(__import__("yaml").safe_load(text), config_path=path.resolve())
+    assert list(config.artifacts) == ["\ud55c\uad6d\uc5b4 \ubcf4\uace0\uc11c", "deck", "\uc0c8 \ubb38\uc11c"]
+    assert config.artifacts["\uc0c8 \ubb38\uc11c"].received == "deck2/received.docx"
+    assert config.ignore == ["*.tmp"]
+    lines_before = OWNER.splitlines(keepends=True)
+    lines_after = text.splitlines(keepends=True)
+    assert [l for l in lines_after if l in lines_before] == lines_before
+    assert all(l.startswith("    ") for l in lines_after if l not in lines_before)
+
+
+def test_add_artifact_keeps_crlf_and_falls_back_for_a_flow_artifacts_key(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_bytes(b"artifacts:\r\n  a:\r\n    layout: slides\r\n    main: a/s.html\r\nport: 9000")
+    add_artifact(path, "b", artifact(main="b/s.html"))
+    data = path.read_bytes()
+    assert data.startswith(b"artifacts:\r\n  a:\r\n    layout: slides\r\n    main: a/s.html\r\n  b:\r\n")
+    assert data.endswith(b"port: 9000") and data.count(b"\n") == data.count(b"\r\n")
+    assert yaml.safe_load(data)["artifacts"]["b"] == artifact(main="b/s.html")
+
+    flow = tmp_path / "f" / ".html-mcp-web.yaml"
+    flow.parent.mkdir()
+    flow.write_text("artifacts: {a: {layout: slides, main: a/s.html}}\n", encoding="utf-8")
+    add_artifact(flow, "\ud55c", artifact(main="b/s.html"))
+    assert "\ud55c:" in flow.read_text(encoding="utf-8")
+    assert list(yaml.safe_load(flow.read_text(encoding="utf-8"))["artifacts"]) == ["a", "\ud55c"]
+
+
+def test_add_artifact_keeps_the_mode_and_writes_through_a_symlink(tmp_path: Path) -> None:
+    import os
+
+    real = tmp_path / "real.yaml"
+    real.write_text("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n", encoding="utf-8")
+    real.chmod(0o600)
+    link = tmp_path / ".html-mcp-web.yaml"
+    link.symlink_to(real)
+    add_artifact(link, "b", artifact(main="b/s.html"))
+    assert link.is_symlink() and "b:" in real.read_text(encoding="utf-8")
+    assert os.stat(real).st_mode & 0o777 == 0o600
+
+
+def test_add_artifact_turns_a_broken_yaml_into_a_value_error(tmp_path: Path) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_text("artifacts: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        add_artifact(path, "b", artifact(main="b/s.html"))
+
+
+@pytest.mark.parametrize("main", ["three/../two/doc.html", "artifacts/doc.html", "Two/doc.html", "two/./x.html"])
+def test_add_artifact_refuses_a_folder_that_is_another_artifacts_or_the_artifacts_folder(
+        tmp_path: Path, main: str) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    add_artifact(path, "second", artifact(main="two/doc.html"))
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        add_artifact(path, "third", artifact(main=main))
+    assert path.read_bytes() == before

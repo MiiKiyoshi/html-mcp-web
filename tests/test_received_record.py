@@ -51,3 +51,47 @@ def test_a_damaged_or_edited_record_is_refused_with_a_message(tmp_path: Path) ->
             read_record(tmp_path)
     (tmp_path / RECORD).write_text(json.dumps(good), encoding="utf-8")
     assert read_record(tmp_path) == record
+
+
+def test_every_field_of_a_record_is_checked_against_hostile_values(tmp_path: Path) -> None:
+    record = make(tmp_path)
+    write_record(tmp_path, record)
+    good = json.loads((tmp_path / RECORD).read_text(encoding="utf-8"))
+    for key, value in [("sha256", "ab12"), ("sha256", good["sha256"].upper()), ("sha256", good["sha256"] + "0"),
+                       ("received", "a\\b.docx"), ("received", "a\x01b.docx"), ("received", "a\x7fb.docx"),
+                       ("received", ".docx/"), ("received", "x.hwpx")]:
+        (tmp_path / RECORD).write_text(json.dumps({**good, key: value}), encoding="utf-8")
+        with pytest.raises(ReceivedFileError, match="missing or damaged; import the file again"):
+            read_record(tmp_path)
+
+
+def test_a_record_larger_than_the_received_file_allows_is_refused_unread(tmp_path: Path, monkeypatch) -> None:
+    from html_mcp_web.received import record as record_module
+
+    record = make(tmp_path)
+    write_record(tmp_path, record)
+    monkeypatch.setattr(record_module, "RECORD_ALLOWANCE", 10)
+    size = len(b"PK received bytes")
+    (tmp_path / RECORD).write_bytes(b" " * (size + 11))
+    with pytest.raises(ReceivedFileError, match="too large; import the file again"):
+        read_record(tmp_path)
+    write_record(tmp_path, record)
+    monkeypatch.setattr(record_module, "RECORD_ALLOWANCE", 64 * 1024 * 1024)
+    assert read_record(tmp_path) == record
+
+
+def test_write_record_leaves_no_temporary_file_when_it_fails(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    record = make(tmp_path)
+    write_record(tmp_path, record)
+    before = (tmp_path / RECORD).read_bytes()
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        write_record(tmp_path, ImportRecord(**{**record.__dict__, "content": "<p>new</p>"}))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["received.docx", RECORD]
+    assert (tmp_path / RECORD).read_bytes() == before
