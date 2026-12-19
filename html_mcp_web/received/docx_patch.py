@@ -624,12 +624,6 @@ class Patch:
                                     f'("{want.css()}"); give it a look a Word run can hold')
         return run
 
-    def mark_hidden(self, paragraph) -> bool:
-        """Whether Word hides the paragraph's mark, joining the next paragraph to it."""
-        holder = paragraph.find(_q("pPr"))
-        holder = paragraph if holder is None else holder
-        return self.styles.hidden(self.styles.paragraph_style_id(paragraph), holder, rpr_key(holder))
-
     def typed(self, properties, keeps: set[str] = _TYPED_KEEPS) -> None:
         """Keep in a copied w:rPr only *keeps*, with the face its character style gave it (the
         style goes) under the w:rFonts it sets itself."""
@@ -764,14 +758,15 @@ class Patch:
         where = label("paragraph", None, block.text)
         if anchor is not None:
             _, before = self.resolve(anchor)
-            if before.tag == _q("p") and self.mark_hidden(before):
+            if before.tag == _q("p") and self.styles.mark_hidden(before):
                 # Word would draw the new paragraph's text on the line of the one before it.
                 if following is not None and self.resolve(following)[1].tag == _q("p"):
                     raise ReceivedFileError(f"{where} cannot stand between paragraphs {anchor} and {following}, "
                                             "which Word draws as one (the first one's paragraph mark is hidden); put "
                                             "it after the last of the joined paragraphs")
                 raise ReceivedFileError(f"{where} cannot stand after paragraph {anchor}: its paragraph mark is "
-                                        "hidden, so Word would draw the new paragraph on its line; put it elsewhere")
+                                        f"hidden, so Word would draw the new paragraph on its line; put it before "
+                                        f"paragraph {anchor}")
         self.insert(edit, self.new_paragraph(block, source, clone, where), anchor, key, where)
 
     def new_paragraph(self, block: Para, source: Para, clone, where: str):

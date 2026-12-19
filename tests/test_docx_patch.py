@@ -493,7 +493,8 @@ def test_nothing_goes_between_the_paragraphs_word_joins(tmp_path):
     # it would be drawn on its line.
     folder = received_folder(tmp_path / "last", word_docx(JOINED.split("</w:p>")[0] + "</w:p>"))
     edited(folder, ("first half</span></p>", "first half</span></p><p>more</p>"))
-    with pytest.raises(ReceivedFileError, match=r"cannot stand after paragraph /0/0: its paragraph mark is hidden"):
+    with pytest.raises(ReceivedFileError, match=r"cannot stand after paragraph /0/0: its paragraph mark is hidden, "
+                       r"so Word would draw the new paragraph on its line; put it before paragraph /0/0"):
         exported(folder)
 
 

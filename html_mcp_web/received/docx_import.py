@@ -196,6 +196,13 @@ class Styles:
     def run_marks(self, paragraph_style: str | None, run, key: bytes) -> Marks:
         return marks_of(self.run_values(paragraph_style, run, key))
 
+    def mark_hidden(self, paragraph) -> bool:
+        """Whether Word hides the paragraph's mark (its w:pPr/w:rPr or its style), joining the
+        next paragraph to it; the import and the export ask this one question."""
+        holder = paragraph.find(f"{{{W}}}pPr")
+        holder = paragraph if holder is None else holder
+        return self.hidden(self.paragraph_style_id(paragraph), holder, rpr_key(holder))
+
     def hidden(self, paragraph_style: str | None, run, key: bytes) -> bool:
         """Whether Word hides the run (w:vanish or w:specVanish)."""
         values = self.run_values(paragraph_style, run, key)
@@ -713,7 +720,7 @@ class _Importer(HtmlBudget):
             at = (*path, index)
             if child.tag == f"{{{W}}}p":
                 # Joined to the next paragraph only when one follows in this container.
-                joined, self.joining = self.joining, self.mark_hidden(child) and _paragraph_next(children, index)
+                joined, self.joining = self.joining, self.styles.mark_hidden(child) and _paragraph_next(children, index)
                 if locked:
                     out.append(self.locked_paragraph(child, at, part))
                 elif joined or self.joining:
@@ -979,12 +986,6 @@ class _Importer(HtmlBudget):
         span = self.locked(src, kind, self.shown(paragraph, part))
         # The same attributes and inner HTML as the locked item, on <p>.
         return self.wrote(f"<p{span[len('<span'):-len('</span>')]}</p>", src)
-
-    def mark_hidden(self, paragraph) -> bool:
-        """Whether Word hides the paragraph's mark (its w:pPr/w:rPr or its style)."""
-        holder = paragraph.find(f"{{{W}}}pPr")
-        holder = paragraph if holder is None else holder
-        return self.styles.hidden(self.styles.paragraph_style_id(paragraph), holder, rpr_key(holder))
 
     def opens_field(self, element) -> bool:
         """Whether a complex field begun in *element* is still open at its end."""
