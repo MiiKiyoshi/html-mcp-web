@@ -83,6 +83,10 @@ def test_an_imported_document_exports_only_its_format(tmp_path: Path) -> None:
         for out in ("artifacts/letter/received.docx", "artifacts/letter/received.json",
                     "artifacts/../artifacts/letter/received.docx", "Artifacts/Letter/Received.DOCX"):
             assert refused(call, f"{base}/export/docx", {"out": out}) == (400, "out must not overwrite the received file")
+        # Nor the artifact's own content or main file, which held the agent's edits.
+        for out in ("artifacts/letter/content.html", "Artifacts/Letter/Document.HTML"):
+            assert refused(call, f"{base}/export/docx", {"out": out}) == (
+                400, "out must not overwrite the artifact's own content or main file")
         assert snapshot(tmp_path) == before
 
         edit(folder, ">Two<", ">Three<")

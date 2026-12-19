@@ -1045,12 +1045,21 @@ class HtmlReviewServer:
     def default_pptx_path(self, runtime: ArtifactRuntime) -> Path:
         return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.pptx"
 
+    @staticmethod
+    def _refuse_own_files(runtime: ArtifactRuntime, out: Path) -> None:
+        """An export never overwrites the artifact's own content or main file, whatever the case,
+        as a file system that ignores it would open them."""
+        if any(own is not None and str(own).casefold() == str(out).casefold()
+               for own in (runtime.main_file, runtime.content_file)):
+            raise web.HTTPBadRequest(text="out must not overwrite the artifact's own content or main file")
+
     async def export_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
         data = await request.json()
         out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_pptx_path(runtime)
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
+        self._refuse_own_files(runtime, out)
         return web.json_response(await self._export_pptx(runtime, out))
 
     async def download_pptx(self, request: web.Request) -> web.Response:
@@ -1182,6 +1191,7 @@ class HtmlReviewServer:
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
         if out.is_dir():
             raise web.HTTPBadRequest(text="out must name a file, not a folder")
+        self._refuse_own_files(runtime, out)
         return web.json_response(await self._export_document(runtime, kind, write, out))
 
     async def _download_document(self, request: web.Request, kind: str, write, content_type: str) -> web.Response:
