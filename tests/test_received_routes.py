@@ -3,6 +3,7 @@ format, and a received file is imported from the page. Each export and import ru
 process of its own, one at a time, so the memory it takes goes back when it ends."""
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -593,5 +594,36 @@ def test_a_file_past_the_pages_limit_is_refused_naming_the_limit_and_the_shell(t
         assert message == ("big.docx is larger than the 64 MiB the page takes; import it from a shell in the "
                            "project's folder: html-mcp-web import big.docx")
         assert not (tmp_path / "artifacts").exists()
+    finally:
+        shared.stop()
+
+
+@needs_browser
+def test_a_picture_shows_in_a_folder_named_with_a_hash_or_a_percent(tmp_path: Path) -> None:
+    """Final review Minor 2. Catches: a picture's src written with its folder unescaped, so a
+    received "#3 계약서.docx" or "50% 할인.docx" lost its pictures on the page (# began a
+    fragment, %25 decoded to %) while content and record still agreed."""
+    from tests.test_received_importer import letter
+
+    data = letter()
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    folders = [tmp_path / import_file(tmp_path, config_path, data, name, port=port)["folder"]
+               for name in ("#3 계약서.docx", "50% 할인.docx")]
+    from html_mcp_web.config import load_config
+    from html_mcp_web.project_server import SharedProjectServer
+
+    shared = SharedProjectServer(load_config(config_path))
+    shared.ensure()
+    try:
+        for folder in folders:
+            src = re.search(r'<img [^>]*src="([^"]+)"', (folder / "content.html").read_text("utf-8")).group(1)
+            # As a browser sends it: spaces and letters past ASCII percent-encoded, the escapes kept.
+            url = urllib.parse.urljoin(f"http://127.0.0.1:{port}/project/", urllib.parse.quote(src, safe="/%"))
+            with call(url) as response:
+                assert response.read() == next((folder / "media").iterdir()).read_bytes()
+            built = wait_until(lambda: (folder / "document.html").is_file() and (folder / "document.html").read_text(
+                "utf-8"), timeout=60)
+            assert f'src="{src}"' in built
     finally:
         shared.stop()

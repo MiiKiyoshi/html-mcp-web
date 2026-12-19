@@ -152,7 +152,9 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             raise NeedsConfirmation(lines)
         kind = "hwpx"
     package = Package.open(data)
-    imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=f"{folder}/media")
+    # The page reads a picture's src as a URL under /project/: a # or % in the folder's name is escaped.
+    media_dir = folder.replace("%", "%25").replace("#", "%23") + "/media"
+    imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=media_dir)
     try:
         read_page(imported.page)
         read_look(imported.look)
