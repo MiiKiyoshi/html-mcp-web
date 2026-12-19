@@ -1082,3 +1082,23 @@ def test_cell_zones_follow_their_rows(tmp_path):
     with pytest.raises(ReceivedFileError, match=r"^table /1/0/0: every row of its cell zone over rows 1 to 2 was "
                                                 "deleted"):
         exported(folder, "x.hwpx")
+
+
+@pytest.mark.parametrize(("had", "has"), [
+    ({"blocking_package_errors": ("lineseg",)}, {"blocking_package_errors": ("lineseg", "lineseg")}),
+    ({"reopen_ok": False, "reopen_error": "ValueError: one"}, {"reopen_ok": False, "reopen_error": "ValueError: two"}),
+])
+def test_an_error_the_export_adds_is_refused_beside_one_the_received_file_has(tmp_path, monkeypatch, had, has):
+    """Catches: the received file's errors compared as a set, so a second error of a kind it
+    already has (python-hwpx's messages often name no place: one more line cache without
+    textpos crashes Hancom) passes; a reopen failure accepted because the received file also
+    failed to reopen, for another reason."""
+    received = hangul_hwpx(first(r(t("Text")), id=1))
+    folder = received_folder(tmp_path, received)
+    edited(folder, (">Text<", ">Other<"))
+    clean = {"blocking_package_errors": (), "reopen_ok": True, "reopen_error": None}
+    monkeypatch.setattr(hwpx, "validate_editor_open_safety", lambda data: types.SimpleNamespace(
+        **{**clean, **(had if data == received else has)}))
+    with pytest.raises(ReceivedFileError, match="^the hwpx failed Hangul's open check:"):
+        exported(folder)
+    assert not (folder.parent / "out.hwpx").exists()

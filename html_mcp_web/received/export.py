@@ -9,6 +9,7 @@ HWPX's must. Only then is the file written, atomically.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -98,13 +99,16 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
             check = hwpx.validate_editor_open_safety(data)
             if check.blocking_package_errors or not check.reopen_ok:
                 # Only what the export added is refused: the received file is checked as well, and
-                # an error it already had (Hangul opened it) is no reason to refuse its edit.
+                # an error it already had (Hangul opened it) is no reason to refuse its edit. Errors
+                # are counted, since many messages name no place: one more of a kind the file has
+                # is refused. Limit: an edit that removes one such error and adds another of the same
+                # message is not seen, since nothing tells the two apart.
                 had = hwpx.validate_editor_open_safety(received)
-                added = [issue for issue in check.blocking_package_errors
-                         if issue not in set(had.blocking_package_errors)]
-                if added or not check.reopen_ok and had.reopen_ok:
+                added = Counter(check.blocking_package_errors) - Counter(had.blocking_package_errors)
+                reopen = not check.reopen_ok and (had.reopen_ok or check.reopen_error != had.reopen_error)
+                if added or reopen:
                     raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
-                                            f"{tuple(added) or check.reopen_error}")
+                                            f"{tuple(added.elements()) or check.reopen_error}")
     report = project_byte_splice(data=data, changed_part_names=sorted(replacements), byte_identical=not replacements,
                                  open_safety=None, source=received)
     if report.preservation.untouched_part_payloads.changed != 0:
