@@ -71,9 +71,19 @@ function install() {
   }
   for (const kind of ["gesturestart", "gesturechange", "gestureend"]) {
     doc.addEventListener(kind, (event) => {
-      log(`${kind} scale=${event.scale?.toFixed(2)} dp=${event.defaultPrevented ? 1 : 0}`);
+      log(`${kind} scale=${event.scale?.toFixed(2)} rot=${Math.round(event.rotation ?? 0)} dp=${event.defaultPrevented ? 1 : 0} ${state()}`);
     }, { passive: true });
   }
+  // A wheel event, a trackpad's two fingers on a Mac, every 150 ms, and each one that holds a key
+  // the zoom answers to: the deltas, their unit (0 pixels, 1 lines, 2 pages) and the keys.
+  let lastWheel = 0;
+  doc.addEventListener("wheel", (event) => {
+    const keyed = event.ctrlKey || event.metaKey;
+    if (!keyed && performance.now() - lastWheel < 150) return;
+    lastWheel = performance.now();
+    log(`wheel d=${Math.round(event.deltaX)},${Math.round(event.deltaY)} m=${event.deltaMode}`
+      + ` ctrl=${event.ctrlKey ? 1 : 0} meta=${event.metaKey ? 1 : 0} dp=${event.defaultPrevented ? 1 : 0} ${state()}`);
+  }, { passive: true });
   describe = state;
   win.addEventListener("resize", () => log(`resize ${state()}`), { passive: true });
   let lastScroll = 0;
