@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING
 
 from html_mcp_web.document.writing import clean
 from html_mcp_web.received.address import element_children, parse_address
-from html_mcp_web.received.diff import Diff, _increasing
-from html_mcp_web.received.docx_import import W, W14, _field_char, _prompting_or_bound, _rpr_key, _Styles
+from html_mcp_web.received.diff import Diff, increasing
+from html_mcp_web.received.docx_import import W, W14, field_char, prompting_or_bound, rpr_key, Styles
 from html_mcp_web.received.importing import ATTRIBUTE_CONTROL
 from html_mcp_web.received.labels import docx_labels
 from html_mcp_web.received.markup import (
@@ -169,7 +169,7 @@ class Patch:
             if kind.endswith("/styles") and not external and target in package.names:
                 styles = package.xml(target)
                 break
-        self.styles = _Styles(styles)
+        self.styles = Styles(styles)
         self.labels = None
         # What the walk finds, as the diff writes its changes, to check the two agree.
         self.events: list[tuple] = []
@@ -184,6 +184,11 @@ class Patch:
         # Each received paragraph's slots by its address, resolved once.
         self.found: dict[str, tuple] = {}
         self.rows_at: dict[int, tuple] = {}
+        # Each block's refusal, raised together once the walk is done.
+        self.refusals: list[str] = []
+        # The address of each received run a new run may copy its w:rPr from, and its breaks.
+        self.run_names: dict[object, str] = {}
+        self.breaks: dict[str, list] = {}
 
     # Resolving addresses, all before any element moves.
 
@@ -251,7 +256,10 @@ class Patch:
         for change in diff.changes:
             if change.what in ("field", "checkbox"):
                 self.events.append((change.kind, change.what, change.src, None, change.text, None))
-                self.fill(change.src, change.text == "checked" if change.what == "checkbox" else change.text)
+                self.attempt(self.fill, change.src,
+                             change.text == "checked" if change.what == "checkbox" else change.text)
+        if self.refusals:
+            raise ReceivedFileError("\n".join(self.refusals))
         theirs = Counter((c.kind, c.what, c.src, c.anchor, c.text, c.container) for c in diff.changes)
         if Counter(self.events) != theirs:
             raise ReceivedFileError("the export and the comparison found different changes; nothing was written")
@@ -265,15 +273,23 @@ class Patch:
             step()
         for edit, element in self.removals:
             edit.remove(element)
-        for holder, (received_end, message) in self.ends.items():
-            if received_end and not _ends_in_paragraph(holder):
-                raise ReceivedFileError(message)
+        refusals = [message for holder, (received_end, message) in self.ends.items()
+                    if received_end and not _ends_in_paragraph(holder)]
+        if refusals:
+            raise ReceivedFileError("\n".join(refusals))
         out = {}
         for part, edit in self.edits.items():
             data = edit.to_bytes()
             if data != edit.data:
                 out[part] = data
         return out
+
+    def attempt(self, step, *arguments) -> None:
+        """Run one block's step; a refusal is kept, so the export names every block it refuses."""
+        try:
+            step(*arguments)
+        except ReceivedFileError as error:
+            self.refusals.append(str(error))
 
     def index(self, blocks) -> None:
         for block in blocks:
@@ -291,31 +307,31 @@ class Patch:
         index = {block.src: n for n, block in enumerate(received)}
         positions = [(pos, index[block.src]) for pos, block in enumerate(blocks)
                      if block.src in index and type(block) is type(received[index[block.src]])]
-        kept = _increasing(positions)
+        kept = increasing(positions)
         received_at = {pos: n for pos, n in positions if pos in kept}
         kept_indices = set(received_at.values())
         anchor, rows = None, 0
         for pos, block in enumerate(blocks):
             if pos in received_at:
                 anchor = received[received_at[pos]].src
-                self.pair(block, received[received_at[pos]], key)
+                self.attempt(self.pair, block, received[received_at[pos]], key)
                 rows += 1
                 continue
             copied = received[index[block.src]] if block.src in index else None
             source = copied or self.source(pos, blocks, received_at, received, Row if table else Para)
             if source is None:
-                raise _mismatch(key or "the body")
-            if table is not None:
-                self.add_row(block, source, anchor, key, received)
+                self.refusals.append(str(_mismatch(key or "the body")))
+            elif table is not None:
+                self.attempt(self.add_row, block, source, anchor, key, received)
                 rows += 1
             else:
-                self.add_paragraph(block, source, anchor, key)
+                self.attempt(self.add_paragraph, block, source, anchor, key)
         for n, gone in enumerate(received):
             if n not in kept_indices:
-                self.delete(gone, key, received, n)
+                self.attempt(self.delete, gone, key, received, n)
         if table is not None and not rows:
-            raise ReceivedFileError(f"{label('table', table.src, block_text(table))}: its last row cannot be deleted; "
-                                    "delete the table instead")
+            self.refusals.append(str(ReceivedFileError(f"{label('table', table.src, block_text(table))}: its last row cannot be deleted; "
+                                    "delete the table instead")))
 
     @staticmethod
     def source(pos: int, blocks: list, received_at: dict[int, int], received: list, kind: type):
@@ -354,12 +370,19 @@ class Patch:
                         raise _mismatch(item.run)
                     runs[item.run] = _Slot(found, item.run)
                     slots.append(runs[item.run])
+                    self.named(found, item.run)
                 runs[item.run].pieces.append(item)
             else:
                 items[item.src] = _Slot(self.elements(item.src, element))
                 slots.append(items[item.src])
         self.found[para.src] = slots, runs, items
         return slots, runs, items
+
+    def named(self, runs: list, src: str) -> None:
+        """Remember a received run group's address by its first run, and its line breaks."""
+        self.run_names[runs[0]] = src
+        self.breaks[src] = [child for run in runs for child in self.children(run)
+                            if child.tag in (_q("br"), _q("cr"))]
 
     @staticmethod
     def spans(items: list) -> list[tuple]:
@@ -397,6 +420,7 @@ class Patch:
                                             "write its text without data-run")
                 runs = {**runs, entry[1]: _Slot(found, entry[1])}
                 empty.append(runs[entry[1]])
+                self.named(found, entry[1])
         # The received place of the next locked item or field after each entry.
         posts, after = [], len(slots)
         for entry in reversed(entries):
@@ -485,6 +509,8 @@ class Patch:
                 sources[k] = nearest
         out: list[tuple[int, object]] = []
         group: list = []
+        # How many line breaks of each received run group the new runs have written.
+        counts: dict[str, int] = {}
 
         def source(k: int):
             return next((found for found in (before[k], after[k]) if found is not None), first)
@@ -492,7 +518,7 @@ class Patch:
         def flush() -> None:
             if group:
                 out.append((group[0][2], self.new_run([piece for piece, _, _ in group], group[0][1], style_id,
-                                                      where, factory)))
+                                                      where, factory, counts)))
                 group.clear()
 
         for k, (piece, new, at) in enumerate(flat):
@@ -508,18 +534,25 @@ class Patch:
         flush()
         return out
 
-    def new_run(self, pieces: list[Piece], source, style_id: str | None, where: str, factory):
+    def new_run(self, pieces: list[Piece], source, style_id: str | None, where: str, factory, counts: dict[str, int]):
         """One w:r of *pieces*, all of one look, its w:rPr a copy of *source*'s (none for None)
-        with each mark that differs from what *source* shows set."""
+        with each mark that differs from what *source* shows set. A line break of a received run
+        is written as that run's break in the same place among its breaks (w:br with its w:type
+        and w:clear, or w:cr), counted in *counts*. A source whose w:rPr is another author's
+        tracked format change (w:rPrChange) is copied only when no mark changes."""
         attributes = {} if source is None else {
             name: value for name, value in source.attrib.items() if not _local(name).startswith("rsid")}
         run = factory.makeelement(_q("r"), attributes)
         properties = source.find(_q("rPr")) if source is not None else None
         if properties is not None:
             run.append(_detached(properties))
-        have = (self.styles.run_marks(style_id, source, _rpr_key(source)) if source is not None
+        have = (self.styles.run_marks(style_id, source, rpr_key(source)) if source is not None
                 else Marks(**self.styles.run_base(style_id, None)))
         want = pieces[0].marks
+        if have != want and properties is not None and properties.find(_q("rPrChange")) is not None:
+            raise ReceivedFileError(f"{where}: run {shown(self.run_names.get(source, '?'))}: its look cannot change: "
+                                    "its formatting is another author's tracked change (w:rPrChange); accept or reject "
+                                    "it in Word first")
         self.set_marks(run, have, want, where)
         for piece in pieces:
             item = piece.item
@@ -531,9 +564,16 @@ class Patch:
                         text = run.makeelement(_q("t"), {_XML_SPACE: "preserve"})
                         text.text = clean(part)
                         run.append(text)
+            elif isinstance(item, Tab):
+                run.append(run.makeelement(_q("tab"), {}))
             else:
-                run.append(run.makeelement(_q("tab" if isinstance(item, Tab) else "br"), {}))
-        if self.styles.run_marks(style_id, run, _rpr_key(run)) != want:
+                received = self.breaks.get(piece.run or "", [])
+                at = counts.get(piece.run or "", 0)
+                counts[piece.run or ""] = at + 1
+                like = received[min(at, len(received) - 1)] if received else None
+                run.append(run.makeelement(like.tag, dict(like.attrib)) if like is not None
+                           else run.makeelement(_q("br"), {}))
+        if self.styles.run_marks(style_id, run, rpr_key(run)) != want:
             text = "".join(piece.item.text for piece in pieces if isinstance(piece.item, Text))
             raise ReceivedFileError(f'{where}: "{shown(text[:40], 200)}" cannot be written back in its look '
                                     f'("{want.css()}"); give it a look a Word run can hold')
@@ -554,9 +594,11 @@ class Patch:
         if have.underline != want.underline:
             self.set_value(properties(), "u", "single" if want.underline else "none")
         if have.color != want.color:
-            color = self.set_value(properties(), "color", want.color)
+            # A colour taken off is Word's automatic one, not black.
+            value = "auto" if want.color == "000000" else want.color
+            color = self.set_value(properties(), "color", value)
             color.attrib.clear()  # a theme colour would win over the value
-            color.set(_q("val"), want.color)
+            color.set(_q("val"), value)
         if have.size != want.size:
             half = want.size * 2
             if half != int(half) or not 1 <= half <= 3276:
@@ -696,7 +738,7 @@ class Patch:
         outer, node = None, element
         while node.getparent() is not None and node.getparent().tag not in _CONTAINERS:
             node = node.getparent()
-            if node.tag == _q("sdt") and _prompting_or_bound(node):
+            if node.tag == _q("sdt") and prompting_or_bound(node):
                 outer = node
         if outer is None:
             return element
@@ -969,7 +1011,7 @@ class Patch:
                 most = 0
             if most > 0 and len(value) > most:
                 raise ReceivedFileError(f"{where} is longer than its {most} characters")
-            separate = next((at for at, run in enumerate(runs) if _field_char(run, "separate") is not None), None)
+            separate = next((at for at, run in enumerate(runs) if field_char(run, "separate") is not None), None)
             if separate is None or separate == len(runs) - 1:
                 raise _mismatch(item.src)
             result = runs[separate + 1:-1]

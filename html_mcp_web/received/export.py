@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from html_mcp_web.received.diff import Change, _Compare
+from html_mcp_web.received.diff import Change, Compare
 from html_mcp_web.received.markup import read_content
 from html_mcp_web.received.package import Package, ReceivedFileError
 from html_mcp_web.received.record import check_received, read_record
@@ -67,7 +67,7 @@ def export_received(folder: Path, content_path: Path, out_path: Path) -> dict[st
     imported = read_content(record.content)
     edited = read_content(content)
     del content
-    diff = _Compare(imported).run(edited)
+    diff = Compare(imported).run(edited)
     errors = diff.errors + diff.locked_errors
     if errors:
         raise ReceivedFileError("\n".join(errors))

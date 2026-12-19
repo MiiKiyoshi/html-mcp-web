@@ -64,10 +64,10 @@ def compare(content_html: str, imported_html: str) -> Diff:
     """The content's changes against the imported HTML. A content the reader refuses raises its
     ReceivedFileError."""
     imported = read_content(imported_html)
-    return _Compare(imported).run(read_content(content_html))
+    return Compare(imported).run(read_content(content_html))
 
 
-def _increasing(positions: list[tuple[int, int]]) -> set[int]:
+def increasing(positions: list[tuple[int, int]]) -> set[int]:
     """The positions of a longest strictly increasing run of received indices; of equal indices
     the earliest is taken, so a later copy is the copy."""
     tails: list[int] = []
@@ -131,7 +131,7 @@ def _stories(content: Content) -> list[Story]:
     return [story for story in (content.header, content.body, content.footer) if story is not None]
 
 
-class _Compare:
+class Compare:
     def __init__(self, imported: Content) -> None:
         self.imported = imported
         self.diff = Diff([], set(), set(), [], [])
@@ -233,7 +233,7 @@ class _Compare:
                            "keeps its blocks as received")
             else:
                 positions.append((pos, n))
-        kept = _increasing(positions)
+        kept = increasing(positions)
         kept_indices = {n for pos, n in positions if pos in kept}
         for pos, n in positions:
             if pos not in kept and n not in kept_indices and n not in moved:

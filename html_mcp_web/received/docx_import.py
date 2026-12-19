@@ -124,7 +124,7 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}es" if word.endswith(("x", "s", "ch")) else f"{count} {word}s"
 
 
-class _Styles:
+class Styles:
     """The styles part: docDefaults and the style chains, for the marks and paragraph format a
     run or paragraph shows. Each style's chain is resolved once, per paragraph style (and run
     style) id."""
@@ -336,7 +336,7 @@ def _apply_run(rpr, values: dict) -> None:
             values["script"] = {"superscript": "super", "subscript": "sub"}.get(value or "")
 
 
-def _rpr_key(run) -> bytes:
+def rpr_key(run) -> bytes:
     from lxml import etree
 
     rpr = run.find(f"{{{W}}}rPr")
@@ -352,7 +352,7 @@ def _plain(run) -> bool:
     return all(_plain_child(child) for child in element_children(run))
 
 
-def _prompting_or_bound(sdt) -> bool:
+def prompting_or_bound(sdt) -> bool:
     """Whether a content control is data-bound or showing its placeholder."""
     properties = sdt.find(f"{{{W}}}sdtPr")
     if properties is None:
@@ -361,7 +361,7 @@ def _prompting_or_bound(sdt) -> bool:
     return any(properties.find(tag) is not None for tag in _BINDINGS) or showing is not None and _on(showing)
 
 
-def _field_char(run, kind: str):
+def field_char(run, kind: str):
     """The w:fldChar of *kind* when *run* is a run holding it and nothing else but w:rPr."""
     if run.tag != f"{{{W}}}r":
         return None
@@ -466,7 +466,7 @@ class _Importer(HtmlBudget):
             if kind.endswith("/styles") and not external and target in package.names:
                 styles = package.xml(target)
                 break
-        self.styles = _Styles(styles)
+        self.styles = Styles(styles)
         self.look = self.styles.look()
         self.labels = docx_labels(package)
 
@@ -604,7 +604,7 @@ class _Importer(HtmlBudget):
             elif child.tag == f"{{{W}}}tbl":
                 out.append(self.table(child, at, part, locked))
             elif child.tag == f"{{{W}}}sdt":
-                inner_locked = locked or _prompting_or_bound(child)
+                inner_locked = locked or prompting_or_bound(child)
                 for inner_index, inner in enumerate(element_children(child)):
                     if inner.tag == f"{{{W}}}sdtContent":
                         out.extend(self.blocks(inner, (*at, inner_index), part, inner_locked))
@@ -698,7 +698,7 @@ class _Importer(HtmlBudget):
         style_id = self.styles.paragraph_style_id(paragraph)
         children = element_children(paragraph)
         plain = [child.tag == f"{{{W}}}r" and _plain(child) for child in children]
-        keys = [_rpr_key(child) if is_plain else None for child, is_plain in zip(children, plain)]
+        keys = [rpr_key(child) if is_plain else None for child, is_plain in zip(children, plain)]
         items: list[str] = []
         label = self.labels(paragraph)
         if label is not None:
@@ -790,17 +790,17 @@ class _Importer(HtmlBudget):
         run holding its end), when its runs are the begin, instructions, a separate and plain
         result runs, and its end, all in this paragraph, and its w:ffData is one the export can
         fill; else None, and the field is read as any other."""
-        begin = _field_char(children[start], "begin")
+        begin = field_char(children[start], "begin")
         data = begin.find(f"{{{W}}}ffData") if begin is not None else None
         if data is None:
             return None
         separate = end = None
         for index in range(start + 1, len(children)):
             child = children[index]
-            if _field_char(child, "end") is not None:
+            if field_char(child, "end") is not None:
                 end = index
                 break
-            if separate is None and _field_char(child, "separate") is not None:
+            if separate is None and field_char(child, "separate") is not None:
                 separate = index
             elif separate is None and _instruction(child):
                 continue

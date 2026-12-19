@@ -633,6 +633,70 @@ def test_text_typed_into_an_empty_run_takes_its_look(tmp_path):
     assert '<w:t xml:space="preserve">a</w:t><w:tab/><w:t xml:space="preserve">b</w:t>' in text
 
 
+REVISED = ('<w:p><w:r><w:rPr><w:i/><w:rPrChange w:id="7" w:author="A" w:date="2026-12-01T00:00:00Z"><w:rPr/>'
+           '</w:rPrChange></w:rPr><w:t>revised words</w:t></w:r></w:p>')
+
+
+def test_a_run_holding_a_tracked_format_change_keeps_its_look(tmp_path):
+    """Review Important 1. Catches: a mark set on a copy of a w:rPr holding another author's
+    w:rPrChange, which puts the agent's bold inside that author's revision (rejecting it in Word
+    would drop the bold); a text-only change losing the revision."""
+    data = word_docx(REVISED)
+    folder = received_folder(tmp_path, data)
+    edited(folder, (">revised words<", ">revised <b>words</b><"))
+    with pytest.raises(ReceivedFileError, match=r'paragraph /0/0 "revised words": run /0/0/0: its look cannot change: '
+                                                 r"its formatting is another author's tracked change"):
+        exported(folder)
+    assert not (folder.parent / "out.docx").exists()
+
+    folder = received_folder(tmp_path / "again", data)
+    edited(folder, (">revised words<", ">revised text<"))
+    out, _ = exported(folder)
+    rpr = re.search(rb"<w:rPr>.*?</w:rPrChange></w:rPr>", part(data)).group()
+    assert rpr + b'<w:t xml:space="preserve">revised text</w:t>' in part(out)
+
+
+def test_rewritten_runs_keep_what_the_page_cannot_show(tmp_path):
+    """Review Minors 2 and 3. Catches: a colour the agent takes off written as black
+    (w:val="000000", which differs from Word's automatic colour on dark shading); a line break
+    of a rewritten run losing its w:type and w:clear, or a w:cr turned into a w:br."""
+    data = word_docx('<w:p><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>red</w:t>'
+                     '<w:br w:type="textWrapping" w:clear="all"/><w:t>next</w:t><w:cr/><w:t>end</w:t></w:r></w:p>')
+    folder = received_folder(tmp_path, data)
+    edited(folder, ('<span data-run="/0/0/0" style="color: #FF0000">red<br>next<br>end</span>',
+                    '<span data-run="/0/0/0">red<br>later<br>end</span>'))
+    out, _ = exported(folder)
+    assert ('<w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t xml:space="preserve">red</w:t>'
+            '<w:br w:type="textWrapping" w:clear="all"/><w:t xml:space="preserve">later</w:t><w:cr/>'
+            '<w:t xml:space="preserve">end</w:t></w:r>') in part(out).decode()
+    round_trips(folder, out)
+
+
+def test_every_refused_block_is_named(tmp_path):
+    """Review Minor 5. Catches: the export stopping at the first block it refuses, so the agent
+    fixes one and meets the next on each try."""
+    data = word_docx(f'<w:p><w:pPr>{SECTION}</w:pPr><w:r><w:t>Chapter one ends</w:t></w:r></w:p>'
+                     f'<w:p>{FORM_TEXT}</w:p><w:p>{DROPDOWN}</w:p>')
+    folder = received_folder(tmp_path, data)
+    html = content_of(folder)
+    edited(folder, (re.search(r'<p data-src="/0/0".*?</p>', html).group(), ""),
+           field_value(html, "/0/1/0-4", "20261"), field_value(html, "/0/2/0", "라"))
+    with pytest.raises(ReceivedFileError) as refused:
+        exported(folder)
+    assert [line.split(" ")[1] for line in str(refused.value).splitlines()] == ["/0/0", "/0/1", "/0/2"]
+
+
+def test_a_header_keeps_its_last_paragraph(tmp_path):
+    """Review Minor 6. Catches: the last paragraph of a header deleted, leaving a w:hdr Word
+    needs a paragraph in."""
+    folder = received_folder(tmp_path, word_docx("<w:p><w:r><w:t>Body</w:t></w:r></w:p>", header=HEADER))
+    found = re.search(r'<p data-src="word/header1.xml#/0".*?</p>', content_of(folder)).group()
+    edited(folder, (found, ""))
+    with pytest.raises(ReceivedFileError, match=r'paragraph word/header1.xml#/0 "Header text bold" cannot be deleted: '
+                                                 r"it is the last paragraph of the header word/header1.xml#/"):
+        exported(folder)
+
+
 def test_received_text_survives_a_round_trip(tmp_path):
     """Review Focus. Catches: a paragraph the edit does not reach written again, so its &lt;,
     &amp;, quote, &#160; and tab come back re-escaped or as other characters."""
@@ -670,7 +734,8 @@ KINDS = ("text", "restyle", "add paragraph", "delete paragraph", "add row", "del
 
 def seeded_edit(html: str, rng: random.Random, kind: str) -> tuple[str, str, tuple[str, str, bool]]:
     """One edit of *kind*: the new content and where it reaches, as (part, address, insertion):
-    the element whose span holds it, or with insertion the element it goes after."""
+    the element or run range (a run group, a field's control or its runs from begin to end)
+    whose span holds it, or with insertion the element it goes after."""
     def words() -> str:
         return " ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 3)))
 
@@ -686,8 +751,7 @@ def seeded_edit(html: str, rng: random.Random, kind: str) -> tuple[str, str, tup
             new = f"{text[:cut]}<{tag}>{text[cut:]}</{tag.split()[0]}>"
             if "&" in text:  # an entity cut in two is no longer one
                 new = f"<{tag}>{text}</{tag.split()[0]}>"
-        address = parse_address(found.group(1), MAIN)
-        where = (address.part, "/" + "/".join(map(str, address.path[:-1])), False)
+        where = (parse_address(found.group(1), MAIN).part, found.group(1), False)
         return html.replace(found.group(), f'<span data-run="{found.group(1)}"{found.group(2)}>{new}</span>'), \
             "", where
     if kind in ("add paragraph", "delete paragraph"):
@@ -723,17 +787,26 @@ def seeded_edit(html: str, rng: random.Random, kind: str) -> tuple[str, str, tup
     else:
         found = rng.choice(list(re.finditer(r'<input type="checkbox" data-src="([^"]+)"[^>]*>', html)))
         new = found.group().replace(" checked>", ">") if " checked>" in found.group() else found.group()[:-1] + " checked>"
-    address = parse_address(found.group(1), MAIN)
-    return html.replace(found.group(), new), "", (address.part, "/" + "/".join(map(str, address.path[:-1])), False)
+    return html.replace(found.group(), new), "", (parse_address(found.group(1), MAIN).part, found.group(1), False)
+
+
+def reach(data: bytes, address: str, insertion: bool) -> tuple[int, int]:
+    """The byte range of the element or run range *address* names; with *insertion* the empty
+    range after it."""
+    found = parse_address(address, MAIN)
+    last = found.path if found.last is None else (*found.path[:-1], found.last)
+    spans = element_spans(data, {found.path, last})
+    return (spans[last].end, spans[last].end) if insertion else (spans[found.path].start, spans[last].end)
 
 
 def test_each_single_edit_changes_only_what_it_reaches(tmp_path):
     """The central promise, over 96 seeded single edits (text in a run, a restyle, a paragraph
     or row added or deleted, a field filled, a checkbox ticked) on a Word file holding the
     Review Focus shapes and a header: each untouched entry keeps its ZipInfo, bytes and place,
-    the changed part keeps every byte before and after the element the edit reaches, and the
-    export imports again as the edited content. Catches: any edit writing more than its
-    element (a whole paragraph, a neighbour, the part); an insertion at the wrong place; an
+    the changed part keeps every byte before and after the run group, field, paragraph or row
+    the edit reaches, and the export imports again as the edited content. Catches: any edit
+    writing more than it reaches (a neighbouring run of the paragraph, the paragraph, a
+    neighbour, the part); an insertion at the wrong place; an
     edit the export loses or writes otherwise than the page shows it; an edit refused that
     should be written (every seed must be accepted)."""
     data = word_docx(BASE, styles=LIST_STYLES, numbering=NUMBERING, header=HEADER)
@@ -754,10 +827,39 @@ def test_each_single_edit_changes_only_what_it_reaches(tmp_path):
         kept_entries(data, out, {part_name})
         assert result["parts"] == [part_name], (seed, kind)
         received_part, out_part = part(data, part_name), part(out, part_name)
-        where = span(received_part, parse_address(address, MAIN).path)
-        start, end = (where.end, where.end) if insertion else (where.start, where.end)
-        around(received_part, out_part, start, end)
+        around(received_part, out_part, *reach(received_part, address, insertion))
     assert accepted == {kind: 12 for kind in KINDS}
+
+
+def test_several_edits_at_once_change_only_what_they_reach(tmp_path):
+    """48 seeds of two to four edits of any kinds in one export (so a rewrite and a fill in one
+    paragraph, or a deletion and an addition at one anchor, meet). Every export imports again
+    as the edited content, with every part it does not name kept as received. Catches: edits that are right alone and
+    wrong together (an insertion against a removed anchor, a field and its paragraph's runs
+    rewritten over each other, a deletion beside an addition losing either)."""
+    data = word_docx(BASE, styles=LIST_STYLES, numbering=NUMBERING, header=HEADER)
+    folder = received_folder(tmp_path, data)
+    original = content_of(folder)
+    accepted, refused = 0, []
+    for seed in range(48):
+        rng = random.Random(1000 + seed)
+        html = original
+        for _ in range(rng.randint(2, 4)):
+            try:
+                html = seeded_edit(html, rng, rng.choice(KINDS))[0]
+            except IndexError:  # nothing of that kind is left to edit
+                continue
+        (folder / "content.html").write_text(html, "utf-8")
+        try:
+            out, result = exported(folder, f"out{seed}.docx")
+        except ReceivedFileError as error:
+            assert re.search(r"/\d", str(error)), str(error)
+            refused.append(str(error))
+            continue
+        kept_entries(data, out, set(result["parts"]))
+        assert shape(reimported(out)) == shape(html), seed
+        accepted += 1
+    assert (accepted, refused) == (48, [])
 
 
 COST = """
@@ -804,4 +906,4 @@ def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memo
     assert int(tags) > 600_000
     assert notes == "1 paragraph changed; word/document.xml rewritten, every other part kept as received"
     assert float(seconds) < 60, f"{seconds} s, peak {peak_mib} MiB"
-    assert int(peak_mib) < 1500, f"{seconds} s, peak {peak_mib} MiB"
+    assert int(peak_mib) < 800, f"{seconds} s, peak {peak_mib} MiB"
