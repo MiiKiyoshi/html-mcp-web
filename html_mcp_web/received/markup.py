@@ -9,7 +9,8 @@ this is the one place the vocabulary is defined:
   font-weight, font-style, text-decoration, color, font-size and vertical-align. Inside it,
   text, <br> (a line break) and <span data-tab></span> (a tab); b, strong, i, em, u, sup, sub
   and a span holding only style may wrap text the agent restyles.
-- <span data-src="A" data-locked="KIND">shown text</span> a locked item, <p data-src="A"
+- <span data-src="A" data-locked="KIND">shown text</span> a locked item (its text may hold the
+  tab span, <br> and <img src style> pictures), <p data-src="A"
   data-locked="KIND"> a paragraph locked whole and <img data-src="A" data-locked="picture"> a
   picture: each is compared whole and never written from the HTML.
 - <span data-src="A" data-field="text" ...>value</span> a fill-in field and <input
@@ -163,10 +164,23 @@ def locked_html(src: str, kind: str, shown_text: str) -> str:
     return f"<span{attributes}>{html.escape(_CONTROL.sub(' ', shown_text), quote=False)}</span>"
 
 
+def _picture_style(width: float, height: float) -> str:
+    return f"width: {_number(width)}pt; height: {_number(height)}pt"
+
+
 def picture_html(src: str, file: str, width: float, height: float) -> str:
-    style = f"width: {_number(width)}pt; height: {_number(height)}pt"
     return (f'<img{_attribute("data-src", src)} data-locked="picture"{_attribute("src", file)}'
-            f'{_attribute("style", style)}>')
+            f'{_attribute("style", _picture_style(width, height))}>')
+
+
+def locked_parts_html(src: str, kind: str, parts: list[str | tuple[str, float, float]]) -> str:
+    """A locked item showing received text as a run shows it (tabs as the tab span, line feeds as
+    <br>) and pictures, each (file, width, height), in their places."""
+    inner = "".join(
+        text_html(part) if isinstance(part, str)
+        else f'<img{_attribute("src", part[0])}{_attribute("style", _picture_style(part[1], part[2]))}>'
+        for part in parts)
+    return f'<span{_attribute("data-src", src)}{_attribute("data-locked", kind)}>{inner}</span>'
 
 
 def field_html(src: str, value: str, name: str = "", placeholder: str = "", choices: list[str] | None = None) -> str:

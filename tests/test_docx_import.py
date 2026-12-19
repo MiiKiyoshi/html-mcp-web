@@ -13,7 +13,9 @@ import html
 import io
 import random
 import re
+import time
 import zipfile
+from collections import Counter
 
 import pytest
 
@@ -342,7 +344,7 @@ def test_marks_and_locked_objects_keep_their_place():
         '<span data-src="/0/0/9-13" data-locked="field">3</span>'
         '<span data-src="/0/0/14" data-locked="link">site</span>'
         f'<img data-src="/0/0/15" data-locked="picture" src="letter/media/{name}" style="width: 72pt; height: 36pt">'
-        '<span data-src="/0/0/16" data-locked="text box"></span>'
+        '<span data-src="/0/0/16" data-locked="text box">In the box</span>'
         '<span data-src="/0/0/17" data-locked="picture">picture (EMF)</span>'
         '<span data-src="/0/0/18" data-locked="footnote">2</span>'
         '<span data-src="/0/0/19" data-locked="equation"></span></p>']
@@ -407,7 +409,8 @@ def test_merges_follow_the_grid_column():
 
 def test_tracked_changes_show_as_locked_marks():
     """Catches: an insertion's runs shown as plain spans, a deletion's w:delText left out, a
-    tracked change split into its runs."""
+    tracked change split into its runs, a deletion given the insertion's kind (the page strikes
+    the deletion kind through)."""
     body = ('<w:p><w:r><w:t xml:space="preserve">Kept </w:t></w:r>'
             '<w:ins w:id="1" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:r><w:t>added</w:t></w:r>'
             '<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> bold</w:t></w:r></w:ins>'
@@ -417,11 +420,11 @@ def test_tracked_changes_show_as_locked_marks():
     _, result = imported(word_docx(body))
     assert paragraphs(result) == [
         '<p data-src="/0/0"><span data-run="/0/0/0">Kept </span>'
-        '<span data-src="/0/0/1" data-locked="tracked change">added bold</span>'
-        '<span data-src="/0/0/2" data-locked="tracked change">gone</span>'
-        '<span data-src="/0/0/3" data-locked="tracked change">from</span>'
-        '<span data-src="/0/0/4" data-locked="tracked change">to</span></p>']
-    assert result.report[0] == "1 paragraph; locked: 4 tracked changes"
+        '<span data-src="/0/0/1" data-locked="tracked insertion">added bold</span>'
+        '<span data-src="/0/0/2" data-locked="tracked deletion">gone</span>'
+        '<span data-src="/0/0/3" data-locked="tracked deletion">from</span>'
+        '<span data-src="/0/0/4" data-locked="tracked insertion">to</span></p>']
+    assert result.report[0] == "1 paragraph; locked: 2 tracked insertions, 2 tracked deletions"
 
 
 def test_page_header_and_footer_come_from_the_first_section():
@@ -618,10 +621,42 @@ def test_odd_runs_and_paragraph_children_are_locked():
             '<w:dir w:val="rtl"><w:r><w:t>abc</w:t></w:r></w:dir><m:oMathPara><m:oMath/></m:oMathPara></w:p>')
     _, result = imported(word_docx(body))
     kinds = re.findall(r'data-locked="([^"]*)">([^<]*)<', result.html)
-    assert kinds == [("mark", ""), ("mark", ""), ("mark", "coop"), ("mark", "Seoul"), ("mark", "control"),
+    assert kinds == [("mark", ""), ("mark", ""), ("mark", "co\u00adop"), ("mark", "Seoul"), ("mark", "control"),
                      ("field", "2026-12-19"), ("footnote", "*"), ("endnote", "1"), ("OLE object", ""),
                      ("drawing", ""), ("mark", ""), ("mark", ""), ("mark", "abc"), ("equation", "")]
     assert "data-run" not in result.html
+
+
+def test_locked_items_show_what_a_run_shows():
+    """Important 3. Catches: a locked run or field result showing only its w:t text (a no-break
+    hyphen, tab, line break or a symbol's own character dropped), a page break shown as a line,
+    a run of text and a picture losing either, a picture inside a link or an insertion not shown
+    or not counted, a text box's text shown twice (mc:Choice and mc:Fallback) or not at all."""
+    picture = png()
+    phone = ('<w:r><w:rPr><w:noProof/></w:rPr><w:t>010</w:t><w:noBreakHyphen/><w:t>1234</w:t><w:tab/>'
+             '<w:t>a</w:t><w:br/><w:t>b</w:t><w:cr/><w:sym w:font="Segoe UI Symbol" w:char="2605"/>'
+             '<w:br w:type="page"/></w:r>')
+    field = ('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF x</w:instrText></w:r>'
+             '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>e</w:t><w:noBreakHyphen/><w:t>mail</w:t>'
+             '<w:tab/><w:t>x</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    figure = '<w:r><w:t xml:space="preserve">Figure: </w:t>' + inline_picture("rId10")[5:-6] + '<w:t>.</w:t></w:r>'
+    link = '<w:hyperlink r:id="rId11">' + inline_picture("rId10") + '</w:hyperlink>'
+    inserted = ('<w:ins w:id="1" w:author="A">' + inline_picture("rId10") + TEXT_BOX
+                + '<w:r><w:t>new</w:t></w:r></w:ins>')
+    body = f"<w:p>{phone}{field}{figure}{link}{inserted}{TEXT_BOX}</w:p>"
+    rels = rel("rId10", IMAGE, "media/a.png") + rel("rId11", HYPERLINK, "https://example.com/", external=True)
+    _, result = imported(word_docx(body, media={"a.png": picture}, rels=rels))
+    img = f'<img src="media/{hashed(picture, "png")}" style="width: 72pt; height: 36pt">'
+    assert paragraphs(result) == [
+        '<p data-src="/0/0">'
+        '<span data-src="/0/0/0" data-locked="mark">010\u20111234<span data-tab></span>a<br>b<br>\u2605</span>'
+        '<span data-src="/0/0/1-5" data-locked="field">e\u2011mail<span data-tab></span>x</span>'
+        f'<span data-src="/0/0/6" data-locked="picture">Figure: {img}.</span>'
+        f'<span data-src="/0/0/7" data-locked="link">{img}</span>'
+        f'<span data-src="/0/0/8" data-locked="tracked insertion">{img}<br>In the boxnew</span>'
+        '<span data-src="/0/0/9" data-locked="text box">In the box</span></p>']
+    assert result.report[0] == ("1 paragraph, 3 pictures; locked: 1 mark, 1 field, 1 picture, 1 link, "
+                                "1 tracked insertion, 1 text box")
 
 
 def test_a_strict_open_xml_file_is_refused_with_a_message():
@@ -677,7 +712,7 @@ def test_a_default_header_that_cannot_be_shown_is_left_out(target, extra):
     assert result.html == '<p data-src="/0/0"></p>'
 
 
-def test_each_shown_format_keeps_its_bytes():
+def test_each_shown_format_keeps_its_bytes(monkeypatch):
     """Catches: GIF, BMP or WebP not shown, a phone's multi-picture JPEG (Pillow's MPO) shown as
     an unknown format, a picture read and hashed again for each reference to it."""
     base = Image.new("RGB", (4, 4), (10, 20, 30))
@@ -693,7 +728,12 @@ def test_each_shown_format_keeps_its_bytes():
     body = "<w:p>" + "".join(inline_picture(f"rId{10 + i}") for i in range(5)) + "</w:p>"
     rels = "".join(rel(f"rId{10 + i}", IMAGE, f"media/{names[kind]}") for i, kind in enumerate(names))
     rels += rel("rId14", IMAGE, "media/a.gif")
+    reads = Counter()
+    read = Package.read
+    monkeypatch.setattr(Package, "read", lambda self, name, **kw: reads.update([name]) or read(self, name, **kw))
     _, result = imported(word_docx(body, media={names[kind]: data for kind, data in pictures.items()}, rels=rels))
+    assert {name: count for name, count in reads.items() if "media" in name} == {
+        f"word/media/{name}": 1 for name in names.values()}
     expected = [hashed(pictures[kind], extension) for kind, extension in
                 (("GIF", "gif"), ("BMP", "bmp"), ("WEBP", "webp"), ("MPO", "jpg"), ("GIF", "gif"))]
     assert re.findall(r' src="media/([^"]*)"', result.html) == expected
@@ -708,6 +748,142 @@ def test_unknown_block_names_in_the_report_are_few_and_escaped():
     _, result = imported(word_docx("<w:p/>" + odd))
     assert result.report[1] == ("kept as received and not shown: 1 a\\u200cb, "
                                 + ", ".join(f"1 odd{i}" for i in range(7)) + ", 3 other elements")
+
+
+def replaced(data: bytes, name: str, change) -> bytes:
+    """*data* with the entry *name* holding change(its bytes)."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for entry, (info, payload) in entries(data).items():
+            archive.writestr(info, change(payload) if entry == name else payload)
+    return buffer.getvalue()
+
+
+def timed(function, *args):
+    started = time.perf_counter()
+    result = function(*args)
+    return result, time.perf_counter() - started
+
+
+def test_many_pictures_read_the_relationships_once():
+    """Critical. Catches: the relationships rebuilt for each picture (3,000 pictures over 3,000
+    relationships took about 19 s that way; this machine is shared, so the bound is loose)."""
+    count = 3000
+    body = "<w:p>" + inline_picture("rId10") * count + "</w:p>"
+    rels = "".join(rel(f"rId{10 + i}", IMAGE, "media/a.png") for i in range(count))
+    package = Package.open(word_docx(body, media={"a.png": png()}, rels=rels))
+    result, seconds = timed(import_docx, package, "t")
+    assert result.report[0] == f"1 paragraph, {count} pictures"
+    assert seconds < 4, seconds
+
+
+def test_long_style_chains_are_resolved_once():
+    """Important 2. Catches: the basedOn chain walked for each paragraph or each new run look
+    (64-deep chains over 20,000 paragraphs, each run a colour of its own)."""
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="P{i}">' + (f'<w:basedOn w:val="P{i - 1}"/>' if i else "")
+        + f'<w:pPr><w:ind w:left="{i}"/></w:pPr><w:rPr><w:sz w:val="{20 + i}"/></w:rPr></w:style>'
+        f'<w:style w:type="character" w:styleId="C{i}">' + (f'<w:basedOn w:val="C{i - 1}"/>' if i else "")
+        + '<w:rPr><w:i/></w:rPr></w:style>' for i in range(64))
+    count = 20000
+    body = "".join(f'<w:p><w:pPr><w:pStyle w:val="P63"/></w:pPr><w:r><w:rPr><w:rStyle w:val="C63"/>'
+                   f'<w:color w:val="{i:06X}"/></w:rPr><w:t>x</w:t></w:r></w:p>' for i in range(count))
+    package = Package.open(word_docx(body, styles=styles))
+    result, seconds = timed(import_docx, package, "t")
+    assert result.report[0] == f"{count} paragraphs"
+    assert 'style="margin-left: 3.15pt"' in result.html and "font-style: italic; color: #004E1F; font-size: 41.5pt" in result.html
+    assert seconds < 6, seconds
+
+
+def nested(paragraphs: int, depth: int = 250) -> bytes:
+    return word_docx('<w:customXml w:element="x">' * depth + "<w:p/>" * paragraphs + "</w:customXml>" * depth)
+
+
+def test_html_past_its_limit_is_refused_as_it_is_written(monkeypatch):
+    """Important 5. Catches: a bound checked only after all of the HTML is built: under a small
+    limit the import stops at the paragraph that passes it and names its address."""
+    from html_mcp_web.received import docx_import
+
+    monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 100_000)
+    calls = []
+    original = docx_import._Importer.paragraph
+    monkeypatch.setattr(docx_import._Importer, "paragraph", lambda self, *args: calls.append(1) or original(self, *args))
+    with pytest.raises(ReceivedFileError, match=r"passes 0 MiB at /0/0/0/0/.*nested too deep"):
+        import_docx(Package.open(nested(10_000)), "t")
+    assert len(calls) < 300
+
+
+def test_a_small_file_of_deep_blocks_is_refused_in_reasonable_time():
+    """Important 5. Catches: no bound on the HTML. Addresses repeat their whole path, so 140,000
+    empty paragraphs 250 levels deep (under 20 KB zipped) write over 64 MiB; the import refuses
+    them. The time bound is loose for a shared machine."""
+    data = nested(140_000)
+    assert len(data) < 20_000
+    started = time.perf_counter()
+    with pytest.raises(ReceivedFileError, match="passes 64 MiB"):
+        import_docx(Package.open(data), "t")
+    assert time.perf_counter() - started < 30
+
+
+def test_an_unclosed_field_is_shown_as_its_runs():
+    """Important 4. Catches: a field begin with no end locking (and blanking) the rest of its
+    story, an outer begin left open by a nested field taken as closed, the rerun counting notes,
+    pictures or paragraphs twice, the report not naming it."""
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    body = (f'<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{begin}'
+            '<w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:t>x</w:t></w:r></w:p>'
+            f'<w:p>{begin}<w:r><w:instrText>REF y</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:t>y</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+            '<w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t>second</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>third</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">Before </span><span data-src="/0/0/1" data-locked="mark"></span>'
+        '<span data-src="/0/0/2" data-locked="mark"></span><span data-src="/0/0/3" data-locked="mark"></span>'
+        '<span data-run="/0/0/4">x</span></p>',
+        '<p data-src="/0/1"><span data-src="/0/1/0-4" data-locked="field">y</span>'
+        '<span data-src="/0/1/5" data-locked="footnote">1</span><span data-run="/0/1/6">second</span></p>',
+        '<p data-src="/0/2"><span data-run="/0/2/0">third</span></p>']
+    assert result.report == ["3 paragraphs; locked: 3 marks, 1 field, 1 footnote",
+                             "1 unclosed field (a field begin with no end), shown as its runs"]
+
+
+def test_a_note_inside_a_field_counts_once():
+    """Catches: the note numbers a field's range counts undone after it, so the next note shows
+    the same number."""
+    body = ('<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF n</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:footnoteReference w:id="1"/></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0-4" data-locked="field">1</span>'
+        '<span data-src="/0/0/5" data-locked="footnote">2</span></p>']
+
+
+def test_a_second_body_is_refused():
+    """Catches: a document with two w:body imported from the first, the second dropped unseen."""
+    data = replaced(word_docx("<w:p/>"), MAIN, lambda xml: xml.replace(b"</w:body>", b"</w:body><w:body><w:p/></w:body>"))
+    with pytest.raises(ReceivedFileError, match="second w:body"):
+        import_docx(Package.open(data), "t")
+
+
+def test_a_section_in_a_cell_or_text_box_is_not_the_first():
+    """Catches: the first section searched through every descendant, so a w:sectPr in a cell's
+    or a text box's paragraph sets the page."""
+    box = TEXT_BOX.replace("<w:p><w:r><w:t>In the box", f"<w:p><w:pPr>{LETTER}</w:pPr><w:r><w:t>In the box", 1)
+    cell_with_section = f'<w:tc><w:p><w:pPr>{LETTER}</w:pPr><w:r><w:t>x</w:t></w:r></w:p></w:tc>'
+    body = f"<w:p>{box}</w:p>" + table([cell_with_section], 1) + "<w:p/>"
+    _, result = imported(word_docx(body))
+    assert result.page == "210 297 30 25.4 25.4 25.4 15 17.5"
+
+
+def test_markers_between_rows_and_cells_are_counted():
+    """Catches: a bookmark or unknown element between rows or cells dropped from the report."""
+    rows = [cell("a") + '<w:bookmarkEnd w:id="1"/>' + cell("b"), cell("c") + cell("d")]
+    body = table(rows, 2).replace("<w:tr>", '<w:bookmarkStart w:id="1" w:name="r"/><w:tr>', 1)
+    _, result = imported(word_docx(body + "<w:p/>"))
+    assert result.report == ["5 paragraphs, 1 table of 4 cells", "kept as received and not shown: 2 bookmarks"]
 
 
 # Seeded documents: every one must pass `imported`'s checks.

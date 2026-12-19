@@ -8,7 +8,9 @@ element children and threads each one's path, so an address is where the element
 paragraph inside a text box or a cell continuing a vertical merge is never shown as a block.
 
 Nothing outside the zip is read: a picture's bytes come from the package, its file name is its
-hash and its format is sniffed from the bytes; a linked picture is only named.
+hash and its format is sniffed from the bytes; a linked picture is only named. Every cost is
+bounded by the received file's tags: relationships, style chains and pictures are resolved once,
+and the HTML is refused past MAX_HTML_BYTES as it is written.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from dataclasses import dataclass
 
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.markup import (
-    Marks, locked_html, paragraph_html, picture_html, run_html, text_html)
+    Marks, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -40,8 +42,8 @@ _PLAIN = {f"{{{W}}}{name}" for name in ("rPr", "t", "tab", "br", "cr", "lastRend
 _MARKERS = {"bookmarkStart": "bookmark", "bookmarkEnd": "bookmark", "commentRangeStart": "comment",
             "commentRangeEnd": "comment", "proofErr": "mark", "permStart": "mark", "permEnd": "mark"}
 #: Paragraph children that are locked items showing their text, by kind.
-_SHOWING = {"hyperlink": "link", "fldSimple": "field", "ins": "tracked change", "del": "tracked change",
-            "moveFrom": "tracked change", "moveTo": "tracked change", "smartTag": "mark", "customXml": "mark"}
+_SHOWING = {"hyperlink": "link", "fldSimple": "field", "ins": "tracked insertion", "del": "tracked deletion",
+            "moveFrom": "tracked deletion", "moveTo": "tracked insertion", "smartTag": "mark", "customXml": "mark"}
 #: Block-level elements that hold no block and are kept as received without being shown.
 _NOT_BLOCKS = {f"{{{W}}}{name}" for name in (
     "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "proofErr", "permStart", "permEnd",
@@ -62,6 +64,9 @@ _PAGE_DEFAULTS = {"w": 12240, "h": 15840, "top": 1440, "right": 1440, "bottom": 
                   "header": 720, "footer": 720}
 _MAX_TWIPS = 31680  # 22 inches, Word's largest page side
 _MAX_SPAN = 9999
+#: The most bytes of HTML an import may write, read at each call: an address repeats its whole
+#: path, so a few KB of deeply nested blocks would otherwise write gigabytes.
+MAX_HTML_BYTES = 64 * 1024 * 1024
 
 
 @dataclass
@@ -140,7 +145,8 @@ def _image_format(data: bytes) -> str:
 
 class _Styles:
     """The styles part: docDefaults and the style chains, for the marks and paragraph format a
-    run or paragraph shows."""
+    run or paragraph shows. Each style's chain is resolved once, per paragraph style (and run
+    style) id."""
 
     def __init__(self, root) -> None:
         self.styles: dict[tuple[str, str], object] = {}
@@ -148,6 +154,8 @@ class _Styles:
         self.run_defaults = None
         self.paragraph_defaults = None
         self.marks: dict[tuple[str | None, bytes], Marks] = {}
+        self.run_bases: dict[tuple[str | None, str | None], dict] = {}
+        self.paragraph_bases: dict[str | None, tuple] = {}
         if root is None:
             return
         defaults = root.find(f"{{{W}}}docDefaults")
@@ -163,16 +171,17 @@ class _Styles:
                 self.default_paragraph = style_id
 
     def chain(self, kind: str, style_id: str | None) -> list:
-        """The style and those it is based on, the root first; a cycle stops where it repeats."""
-        found, seen = [], set()
-        while style_id is not None and style_id not in seen and len(found) < 64:
-            seen.add(style_id)
-            style = self.styles.get((kind, style_id))
+        """The style and those it is based on, the root first; a cycle stops where it repeats.
+        Walked once per style: run_marks and paragraph_css keep what it resolves to."""
+        found, seen, at = [], set(), style_id
+        while at is not None and at not in seen and len(found) < 64:
+            seen.add(at)
+            style = self.styles.get((kind, at))
             if style is None:
                 break
             found.append(style)
             based = style.find(f"{{{W}}}basedOn")
-            style_id = based.get(f"{{{W}}}val") if based is not None else None
+            at = based.get(f"{{{W}}}val") if based is not None else None
         return list(reversed(found))
 
     def paragraph_style_id(self, paragraph) -> str | None:
@@ -183,43 +192,34 @@ class _Styles:
         if (paragraph_style, key) in self.marks:
             return self.marks[paragraph_style, key]
         own = run.find(f"{{{W}}}rPr")
-        layers = [self.run_defaults]
-        layers += [style.find(f"{{{W}}}rPr") for style in self.chain("paragraph", paragraph_style)]
         run_style = own.find(f"{{{W}}}rStyle") if own is not None else None
-        if run_style is not None:
-            layers += [style.find(f"{{{W}}}rPr") for style in self.chain("character", run_style.get(f"{{{W}}}val"))]
-        layers.append(own)
-        values = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0, "script": None}
-        for layer in layers:
-            if layer is not None:
-                _apply_run(layer, values)
+        character = run_style.get(f"{{{W}}}val") if run_style is not None else None
+        if (paragraph_style, character) not in self.run_bases:
+            values = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0,
+                      "script": None}
+            layers = [self.run_defaults]
+            layers += [style.find(f"{{{W}}}rPr") for style in self.chain("paragraph", paragraph_style)]
+            if character is not None:
+                layers += [style.find(f"{{{W}}}rPr") for style in self.chain("character", character)]
+            for layer in layers:
+                if layer is not None:
+                    _apply_run(layer, values)
+            self.run_bases[paragraph_style, character] = values
+        values = dict(self.run_bases[paragraph_style, character])
+        if own is not None:
+            _apply_run(own, values)
         marks = Marks(**values)
         self.marks[paragraph_style, key] = marks
         return marks
 
     def paragraph_css(self, paragraph, style_id: str | None) -> dict[str, str]:
-        layers = [self.paragraph_defaults]
-        layers += [style.find(f"{{{W}}}pPr") for style in self.chain("paragraph", style_id)]
-        layers.append(paragraph.find(f"{{{W}}}pPr"))
-        align, left, indent, before = None, 0, 0, 0
-        for layer in layers:
-            if layer is None:
-                continue
-            jc = layer.find(f"{{{W}}}jc")
-            if jc is not None:
-                align = _ALIGN.get(jc.get(f"{{{W}}}val", ""))
-            ind = layer.find(f"{{{W}}}ind")
-            if ind is not None:
-                value = _integer(ind.get(f"{{{W}}}left", ind.get(f"{{{W}}}start")))
-                left = value if value is not None else left
-                first, hanging = _integer(ind.get(f"{{{W}}}firstLine")), _integer(ind.get(f"{{{W}}}hanging"))
-                if hanging is not None:
-                    indent = -hanging
-                elif first is not None:
-                    indent = first
-            spacing = layer.find(f"{{{W}}}spacing")
-            if spacing is not None and _integer(spacing.get(f"{{{W}}}before")) is not None:
-                before = _integer(spacing.get(f"{{{W}}}before"))
+        if style_id not in self.paragraph_bases:
+            state = (None, 0, 0, 0)
+            for layer in [self.paragraph_defaults] + [style.find(f"{{{W}}}pPr")
+                                                      for style in self.chain("paragraph", style_id)]:
+                state = _apply_paragraph(layer, state)
+            self.paragraph_bases[style_id] = state
+        align, left, indent, before = _apply_paragraph(paragraph.find(f"{{{W}}}pPr"), self.paragraph_bases[style_id])
         css = {}
         if align:
             css["text-align"] = align
@@ -230,6 +230,29 @@ class _Styles:
         if before:
             css["margin-top"] = _pt(before)
         return css
+
+
+def _apply_paragraph(layer, state: tuple) -> tuple:
+    """(align, left, indent, before) with the w:jc, w:ind and w:spacing of *layer* set."""
+    if layer is None:
+        return state
+    align, left, indent, before = state
+    jc = layer.find(f"{{{W}}}jc")
+    if jc is not None:
+        align = _ALIGN.get(jc.get(f"{{{W}}}val", ""))
+    ind = layer.find(f"{{{W}}}ind")
+    if ind is not None:
+        value = _integer(ind.get(f"{{{W}}}left", ind.get(f"{{{W}}}start")))
+        left = value if value is not None else left
+        first, hanging = _integer(ind.get(f"{{{W}}}firstLine")), _integer(ind.get(f"{{{W}}}hanging"))
+        if hanging is not None:
+            indent = -hanging
+        elif first is not None:
+            indent = first
+    spacing = layer.find(f"{{{W}}}spacing")
+    if spacing is not None and _integer(spacing.get(f"{{{W}}}before")) is not None:
+        before = _integer(spacing.get(f"{{{W}}}before"))
+    return align, left, indent, before
 
 
 def _on_default(style) -> bool:
@@ -290,25 +313,21 @@ def _run_text(run) -> str:
     return "".join(out)
 
 
-def _shown_text(element) -> str:
-    """The text a locked container shows: its w:t and w:delText, tabs and breaks."""
-    out = []
-    for item in element.iter(f"{{{W}}}t", f"{{{W}}}delText", f"{{{W}}}tab", f"{{{W}}}br", f"{{{W}}}cr"):
-        name = _local(item)
-        out.append(item.text or "" if name in ("t", "delText") else "\t" if name == "tab" else "\n")
-    return "".join(out)
+#: What a locked item never shows: a text box's VML twin, field instructions, properties.
+_UNSHOWN = {f"{{{MC}}}Fallback", f"{{{W}}}instrText", f"{{{W}}}delInstrText", f"{{{W}}}rPr", f"{{{W}}}pPr",
+            f"{{{W}}}sectPr", f"{{{W}}}tblPr", f"{{{W}}}tcPr", f"{{{W}}}trPr"}
 
 
-_FIELD_PARTS = tuple(f"{{{W}}}{name}" for name in ("fldChar", "t", "delText", "tab", "br", "cr"))
-
-
-def _opens_field(element) -> bool:
-    """Whether a complex field begun in *element* is still open at its end."""
-    depth = 0
-    for char in element.iter(f"{{{W}}}fldChar"):
-        kind = char.get(f"{{{W}}}fldCharType")
-        depth = depth + 1 if kind == "begin" else max(0, depth - 1) if kind == "end" else depth
-    return depth > 0
+def _symbol(sym) -> str:
+    """A w:sym's character when it is a character of its own, not one in a symbol font's private
+    use area (U+E000 to U+F8FF), which only that font draws."""
+    try:
+        code = int(sym.get(f"{{{W}}}char", ""), 16)
+    except ValueError:
+        return ""
+    if code < 0x20 or 0xD800 <= code <= 0xF8FF or code > 0x10FFFF:
+        return ""
+    return chr(code)
 
 
 def _drawing_kind(drawing) -> str:
@@ -321,8 +340,8 @@ def _drawing_kind(drawing) -> str:
     return "drawing"
 
 
-def _run_kind(run) -> tuple[str, object | None]:
-    """The kind of a run that is not plain, and the w:drawing that is its picture, if any."""
+def _run_kind(run) -> str:
+    """The kind of a run that is not plain, from its first child a plain run would not hold."""
     for child in element_children(run):
         if _plain_child(child):
             continue
@@ -331,26 +350,15 @@ def _run_kind(run) -> tuple[str, object | None]:
             choice = child.find(f"{{{MC}}}Choice")
             inner = element_children(choice)[0] if choice is not None and element_children(choice) else None
             if inner is not None and inner.tag == f"{{{W}}}drawing":
-                kind = _drawing_kind(inner)
-                return kind, inner if kind == "picture" else None
-            return ("drawing", None) if inner is not None and inner.tag == f"{{{W}}}pict" else ("mark", None)
+                return _drawing_kind(inner)
+            return "drawing" if inner is not None and inner.tag == f"{{{W}}}pict" else "mark"
         if name == "br":
-            return ("page break" if child.get(f"{{{W}}}type") == "page" else "mark"), None
+            return "page break" if child.get(f"{{{W}}}type") == "page" else "mark"
         if name == "drawing":
-            kind = _drawing_kind(child)
-            return kind, child if kind == "picture" else None
-        if name == "pict":
-            return "drawing", None
-        if name == "object":
-            return "OLE object", None
-        if name == "footnoteReference":
-            return "footnote", None
-        if name == "endnoteReference":
-            return "endnote", None
-        if name == "commentReference":
-            return "comment", None
-        return "mark", None
-    return "mark", None
+            return _drawing_kind(child)
+        return {"pict": "drawing", "object": "OLE object", "footnoteReference": "footnote",
+                "endnoteReference": "endnote", "commentReference": "comment"}.get(name, "mark")
+    return "mark"
 
 
 class _Importer:
@@ -361,17 +369,20 @@ class _Importer:
         self.media: dict[str, bytes] = {}
         # Each picture's (file name, or None when not shown, and format) by its part in the zip.
         self.pictures: dict[str, tuple[str | None, str]] = {}
+        self.relationship_cache: dict[str, dict[str, tuple[str, str, bool]]] = {}
         self.counts: Counter[str] = Counter()
         self.locked_kinds: Counter[str] = Counter()
         self.not_shown: Counter[str] = Counter()
         self.notes = {"footnote": 0, "endnote": 0}
-        self.relationship_cache: dict[str, dict[str, tuple[str, str, bool]]] = {}
         self.unknown_names: set[str] = set()
-        # A complex field open across runs: its nesting depth, whether its outermost result
-        # has begun and the result text so far.
+        self.written = 0
+        # A complex field open across runs: its nesting depth, the begin fldChar of each level
+        # and whether its outermost result has begun. A begin no end matches in its story is in
+        # unclosed: it begins nothing (the elements are held, so lxml keeps their proxies).
         self.depth = 0
+        self.open: list = []
         self.separated = False
-        self.result: list[str] = []
+        self.unclosed: set = set()
         styles = None
         for kind, target, external in self.relationships(self.main).values():
             if kind.endswith("/styles") and not external and target in package.names:
@@ -387,15 +398,26 @@ class _Importer:
     def address(self, part: str, path: tuple[int, ...], last: int | None = None) -> str:
         return format_address(Address(part, path, last), self.main)
 
+    def wrote(self, text: str, src: str) -> str:
+        """*text*, counted against MAX_HTML_BYTES as it is written."""
+        self.written += len(text.encode("utf-8"))
+        if self.written > MAX_HTML_BYTES:
+            raise ReceivedFileError(
+                f"the received file's HTML passes {MAX_HTML_BYTES // (1024 * 1024)} MiB at {shown(src, 80)}; it holds "
+                "too many blocks, or blocks nested too deep, to import")
+        return text
+
     def run(self) -> Imported:
         document = self.package.xml(self.main)
-        body_at = next((index for index, child in enumerate(element_children(document))
-                        if child.tag == f"{{{W}}}body"), None)
-        if body_at is None:
+        bodies = [(index, child) for index, child in enumerate(element_children(document))
+                  if child.tag == f"{{{W}}}body"]
+        if not bodies:
             raise ReceivedFileError(
                 f"{shown(self.main)} holds no w:body of WordprocessingML; save the file in Word as a Word Document "
                 "(.docx), not Strict Open XML")
-        body = element_children(document)[body_at]
+        if len(bodies) > 1:
+            raise ReceivedFileError(f"{shown(self.main)} holds a second w:body; a Word document has one")
+        body_at, body = bodies[0]
         section = self.first_section(body)
         body_html = self.story(body, (body_at,), self.main)
         stories = {"header": None, "footer": None}
@@ -413,12 +435,13 @@ class _Importer:
     # Sections, page, header and footer.
 
     def first_section(self, body):
-        """The first paragraph-level w:sectPr in body order, else the body's."""
-        for section in body.iter(f"{{{W}}}sectPr"):
-            parent = section.getparent()
-            if parent is body or (parent.tag == f"{{{W}}}pPr" and parent.getparent().tag == f"{{{W}}}p"):
+        """The w:sectPr of the first of the body's own paragraphs (through content controls and
+        custom XML, never in a cell or a text box) that holds one, else the body's."""
+        for paragraph, _ in self.flatten(body, (), f"{{{W}}}p", count=False):
+            section = paragraph.find(f"{{{W}}}pPr/{{{W}}}sectPr")
+            if section is not None:
                 return section
-        return None
+        return body.find(f"{{{W}}}sectPr")
 
     def page(self, section) -> str:
         values = dict(_PAGE_DEFAULTS)
@@ -467,8 +490,36 @@ class _Importer:
     # Blocks.
 
     def story(self, root, path: tuple[int, ...], part: str) -> str:
-        self.depth, self.separated, self.result = 0, False, []
+        """The story's blocks. When a field begun in it is still open at its end, the story is
+        read again with that begin beginning nothing, and the report counts it."""
+        before = (self.counts.copy(), self.locked_kinds.copy(), self.not_shown.copy(), dict(self.notes),
+                  set(self.unknown_names), self.written)
+        out = self.blocks_of(root, path, part)
+        if self.open:
+            self.unclosed.update(self.open)
+            (self.counts, self.locked_kinds, self.not_shown, self.notes, self.unknown_names,
+             self.written) = before
+            self.counts["unclosed field"] += len(self.open)
+            out = self.blocks_of(root, path, part)
+        return out
+
+    def blocks_of(self, root, path: tuple[int, ...], part: str) -> str:
+        self.depth, self.open, self.separated = 0, [], False
         return "\n".join(self.blocks(root, path, part))
+
+    def skip(self, child) -> None:
+        """A child of a block container that holds no block: counted for the report."""
+        if child.tag in _SETTINGS:
+            return
+        if child.tag in _NOT_BLOCKS:
+            self.not_shown[_MARKERS.get(_local(child), "mark")] += 1
+            return
+        name = shown(_local(child), 40)
+        if name not in self.unknown_names and len(self.unknown_names) >= _NAMED_UNKNOWN:
+            name = "other element"
+        else:
+            self.unknown_names.add(name)
+        self.not_shown[name] += 1
 
     def blocks(self, container, path: tuple[int, ...], part: str) -> list[str]:
         out = []
@@ -484,17 +535,8 @@ class _Importer:
                         out.extend(self.blocks(inner, (*at, inner_index), part))
             elif child.tag == f"{{{W}}}customXml":
                 out.extend(self.blocks(child, at, part))
-            elif child.tag in _SETTINGS:
-                continue
-            elif child.tag in _NOT_BLOCKS:
-                self.not_shown[_MARKERS.get(_local(child), "mark")] += 1
             else:
-                name = shown(_local(child), 40)
-                if name not in self.unknown_names and len(self.unknown_names) >= _NAMED_UNKNOWN:
-                    name = "other element"
-                else:
-                    self.unknown_names.add(name)
-                self.not_shown[name] += 1
+                self.skip(child)
         return out
 
     def table(self, table, path: tuple[int, ...], part: str) -> str:
@@ -540,20 +582,22 @@ class _Importer:
                     continue
                 self.counts["cell"] += 1
                 at = (*path, *row_path, *cell_path)
-                attributes = f' data-src="{html.escape(self.address(part, at), quote=True)}"'
+                src = self.address(part, at)
+                attributes = f' data-src="{html.escape(src, quote=True)}"'
                 if span > 1:
                     attributes += f' colspan="{span}"'
                 if rowspans.get((row_index, cell_index), 1) > 1:
                     attributes += f' rowspan="{rowspans[row_index, cell_index]}"'
-                tds.append(f"<td{attributes}>{chr(10).join(self.blocks(cell, at, part))}</td>")
-            src = html.escape(self.address(part, (*path, *row_path)), quote=True)
-            out.append(f'<tr data-src="{src}">{"".join(tds)}</tr>')
-        src = html.escape(self.address(part, path), quote=True)
-        return f'<table data-src="{src}">' + "\n".join(out) + "</table>"
+                tds.append(self.wrote(f"<td{attributes}>", src) + "\n".join(self.blocks(cell, at, part)) + "</td>")
+            src = self.address(part, (*path, *row_path))
+            out.append(self.wrote(f'<tr data-src="{html.escape(src, quote=True)}">', src) + "".join(tds) + "</tr>")
+        src = self.address(part, path)
+        return self.wrote(f'<table data-src="{html.escape(src, quote=True)}">', src) + "\n".join(out) + "</table>"
 
-    def flatten(self, container, path: tuple[int, ...], tag: str):
+    def flatten(self, container, path: tuple[int, ...], tag: str, count: bool = True):
         """The children of *container* with *tag* and their paths from it, through content
-        controls and custom XML around them."""
+        controls and custom XML around them; with *count*, every other child is counted for
+        the report."""
         for index, child in enumerate(element_children(container)):
             at = (*path, index)
             if child.tag == tag:
@@ -561,9 +605,11 @@ class _Importer:
             elif child.tag == f"{{{W}}}sdt":
                 for inner_index, inner in enumerate(element_children(child)):
                     if inner.tag == f"{{{W}}}sdtContent":
-                        yield from self.flatten(inner, (*at, inner_index), tag)
+                        yield from self.flatten(inner, (*at, inner_index), tag, count)
             elif child.tag == f"{{{W}}}customXml":
-                yield from self.flatten(child, at, tag)
+                yield from self.flatten(child, at, tag, count)
+            elif count:
+                self.skip(child)
 
     @staticmethod
     def setting(element, holder: str, name: str) -> str | None:
@@ -576,96 +622,150 @@ class _Importer:
         self.counts["paragraph"] += 1
         style_id = self.styles.paragraph_style_id(paragraph)
         children = element_children(paragraph)
+        plain = [child.tag == f"{{{W}}}r" and _plain(child) for child in children]
+        keys = [_rpr_key(child) if is_plain else None for child, is_plain in zip(children, plain)]
         items: list[str] = []
         index = 0
         while index < len(children):
             child = children[index]
             if child.tag == f"{{{W}}}pPr":
                 index += 1
-            elif self.depth or _opens_field(child):
+            elif self.depth or self.opens_field(child):
                 index = self.field(children, index, path, part, items)
-            elif child.tag == f"{{{W}}}r" and _plain(child):
-                key, last = _rpr_key(child), index
-                while (last + 1 < len(children) and children[last + 1].tag == f"{{{W}}}r"
-                       and _plain(children[last + 1]) and _rpr_key(children[last + 1]) == key):
+            elif plain[index]:
+                last = index
+                while last + 1 < len(children) and plain[last + 1] and keys[last + 1] == keys[index]:
                     last += 1
                 text = "".join(_run_text(run) for run in children[index:last + 1])
-                marks = self.styles.run_marks(style_id, child, key)
+                marks = self.styles.run_marks(style_id, child, keys[index])
                 src = self.address(part, (*path, index), last if last > index else None)
                 items.append(run_html(src, marks, text_html(text)))
                 index = last + 1
             else:
                 items.append(self.item(child, (*path, index), part))
                 index += 1
-        return paragraph_html(self.address(part, path), self.styles.paragraph_css(paragraph, style_id), "".join(items))
+        src = self.address(part, path)
+        return self.wrote(paragraph_html(src, self.styles.paragraph_css(paragraph, style_id), "".join(items)), src)
+
+    def opens_field(self, element) -> bool:
+        """Whether a complex field begun in *element* is still open at its end."""
+        depth = 0
+        for char in element.iter(f"{{{W}}}fldChar"):
+            kind = char.get(f"{{{W}}}fldCharType")
+            if kind == "begin" and char not in self.unclosed:
+                depth += 1
+            elif kind == "end":
+                depth = max(0, depth - 1)
+        return depth > 0
+
+    def field_char(self, char) -> None:
+        kind = char.get(f"{{{W}}}fldCharType")
+        if kind == "begin" and char not in self.unclosed:
+            self.depth += 1
+            self.open.append(char)
+            if self.depth == 1:
+                self.separated = False
+        elif kind == "separate" and self.depth == 1:
+            self.separated = True
+        elif kind == "end" and self.depth:
+            self.depth -= 1
+            self.open.pop()
 
     def field(self, children: list, start: int, path: tuple[int, ...], part: str, items: list[str]) -> int:
-        """One locked field over the children from *start* to the run ending the field (or the
-        paragraph's end, the field going on in the next paragraph); returns the index after it."""
-        index = start
+        """One locked field over the children from *start* to the one holding the field's end
+        (or the paragraph's end, the field going on in the next paragraph), showing the result
+        it holds here; returns the index after it."""
+        index, parts = start, []
         while index < len(children):
-            child = children[index]
-            self.count_notes(child)
-            # fldChar inside a tracked change or a hyperlink counts as well as in a direct run.
-            for item in child.iter(*_FIELD_PARTS):
-                kind = item.get(f"{{{W}}}fldCharType") if item.tag == f"{{{W}}}fldChar" else None
-                if kind == "begin":
-                    self.depth += 1
-                    if self.depth == 1:
-                        self.separated, self.result = False, []
-                elif kind == "separate" and self.depth == 1:
-                    self.separated = True
-                elif kind == "end" and self.depth:
-                    self.depth -= 1
-                elif kind is None and self.separated:
-                    self.result.append(_shown_text(item))
+            parts += self.shown(children[index], part, field=True)
             index += 1
             if not self.depth:
                 break
         src = self.address(part, (*path, start), index - 1 if index - 1 > start else None)
-        items.append(self.locked(src, "field", "".join(self.result)))
-        # A field going on in the next paragraph shows there the result text it holds there.
-        self.result = []
+        items.append(self.locked(src, "field", parts))
         if not self.depth:
             self.separated = False
         return index
 
-    def count_notes(self, element) -> list[str]:
-        """The numbers of the footnote and endnote references in *element*, counted in order."""
-        numbers = []
-        for reference in element.iter(f"{{{W}}}footnoteReference", f"{{{W}}}endnoteReference"):
-            if reference.get(f"{{{W}}}customMarkFollows", "0").strip().lower() in ("1", "true", "on"):
-                continue
-            kind = "footnote" if _local(reference) == "footnoteReference" else "endnote"
-            self.notes[kind] += 1
-            numbers.append(str(self.notes[kind]))
-        return numbers
+    def shown(self, element, part: str, field: bool = False) -> list:
+        """What a locked item shows, in order: its text as a run shows it (a no-break hyphen as
+        U+2011, a soft hyphen as U+00AD, a symbol's own character), note numbers, and each
+        inline picture as (file, width, height) or its label. A text box's text is read once,
+        from mc:Choice. With *field*, fldChar steps the field and only the outer result shows."""
+        out: list = []
 
-    def locked(self, src: str, kind: str, text: str) -> str:
+        def emit(value) -> None:
+            if not field or self.separated:
+                out.append(value)
+
+        def walk(element) -> None:
+            for child in element_children(element):
+                tag = child.tag
+                if tag in _UNSHOWN:
+                    continue
+                if tag == f"{{{W}}}fldChar":
+                    if field:
+                        self.field_char(child)
+                elif tag in (f"{{{W}}}t", f"{{{W}}}delText"):
+                    emit((child.text or "").replace("\r", " ").replace("\n", " "))
+                elif tag in (f"{{{W}}}tab", f"{{{W}}}ptab"):
+                    emit("\t")
+                elif tag == f"{{{W}}}cr" or tag == f"{{{W}}}br" and _plain_child(child):
+                    emit("\n")
+                elif tag == f"{{{W}}}br":
+                    continue  # a page or column break shows as its locked kind, not as a line
+                elif tag == f"{{{W}}}noBreakHyphen":
+                    emit("‑")
+                elif tag == f"{{{W}}}softHyphen":
+                    emit("­")
+                elif tag == f"{{{W}}}sym":
+                    emit(_symbol(child))
+                elif tag in (f"{{{W}}}footnoteReference", f"{{{W}}}endnoteReference"):
+                    number = self.note(child)
+                    emit(number)
+                elif tag == f"{{{W}}}drawing" and _drawing_kind(child) == "picture":
+                    emit(self.picture(child, part))
+                else:
+                    if tag == f"{{{W}}}p" and out and out[-1] != "\n":
+                        emit("\n")
+                    walk(child)
+
+        walk(element)
+        return [value for value in out if value != ""]
+
+    def note(self, reference) -> str:
+        """The number a footnote or endnote reference shows, counted in document order; a custom
+        mark is the run's own text and counts nothing."""
+        if reference.get(f"{{{W}}}customMarkFollows", "0").strip().lower() in ("1", "true", "on"):
+            return ""
+        kind = "footnote" if reference.tag == f"{{{W}}}footnoteReference" else "endnote"
+        self.notes[kind] += 1
+        return str(self.notes[kind])
+
+    def locked(self, src: str, kind: str, parts: list) -> str:
         self.locked_kinds[kind] += 1
-        return locked_html(src, kind, text)
+        return locked_parts_html(src, kind, parts)
 
     def item(self, child, path: tuple[int, ...], part: str) -> str:
-        """A paragraph child that is not a plain run, as one locked item."""
+        """A paragraph child that is not a plain run, as one locked item; a run that is one
+        inline picture and nothing else is the picture itself."""
         src = self.address(part, path)
         name = _local(child) if child.tag.startswith(f"{{{W}}}") else ""
-        numbers = self.count_notes(child)
-        if child.tag == f"{{{W}}}r":
-            kind, drawing = _run_kind(child)
-            if drawing is not None:
-                return self.picture(child, drawing, src, part)
-            if kind in ("footnote", "endnote"):
-                text = numbers[0] if numbers else "".join(t.text or "" for t in child.iterchildren(f"{{{W}}}t"))
-            else:
-                text = "".join(t.text or "" for t in child.iterchildren(f"{{{W}}}t"))
-            return self.locked(src, kind, text)
         if name in _MARKERS:
-            return self.locked(src, _MARKERS[name], "")
+            return self.locked(src, _MARKERS[name], [])
         if child.tag in (f"{{{M}}}oMath", f"{{{M}}}oMathPara"):
-            return self.locked(src, "equation", "")
-        return self.locked(src, _SHOWING.get(name, "mark"), _shown_text(child))
+            return self.locked(src, "equation", [])
+        parts = self.shown(child, part)
+        if child.tag != f"{{{W}}}r":
+            return self.locked(src, _SHOWING.get(name, "mark"), parts)
+        kind = _run_kind(child)
+        if kind == "picture" and len(parts) == 1 and isinstance(parts[0], tuple):
+            file, width, height = parts[0]
+            return picture_html(src, file, width, height)
+        return self.locked(src, kind, parts)
 
-    def picture(self, run, drawing, src: str, part: str) -> str:
+    def picture(self, drawing, part: str) -> tuple[str, float, float] | str:
+        """An inline picture as (file, width, height) when the page can show it, else its label."""
         extent = drawing.find(f"{{{WP}}}inline/{{{WP}}}extent")
         width = height = 0.0
         if extent is not None:
@@ -674,7 +774,7 @@ class _Importer:
         blip = next(drawing.iter(f"{{{A}}}blip"), None)
         embed = blip.get(f"{{{R}}}embed") if blip is not None else None
         linked = blip is not None and blip.get(f"{{{R}}}link") is not None
-        target = self.package.relationships(part).get(embed or "")
+        target = self.relationships(part).get(embed or "")
         if target is not None and target[2]:
             linked = True
         elif target is not None and target[1] in self.package.names:
@@ -691,9 +791,9 @@ class _Importer:
             name, found = self.pictures[key]
             if name is not None:
                 self.counts["picture"] += 1
-                return picture_html(src, f"{self.media_dir}/{name}", width, height)
-            return self.locked(src, "picture", f"picture ({found})")
-        return self.locked(src, "picture", "picture (linked)" if linked else "picture (missing)")
+                return f"{self.media_dir}/{name}", width, height
+            return f"picture ({found})"
+        return "picture (linked)" if linked else "picture (missing)"
 
     # The report.
 
@@ -710,4 +810,7 @@ class _Importer:
         if self.not_shown:
             lines.append("kept as received and not shown: "
                          + ", ".join(_plural(count, kind) for kind, count in self.not_shown.items()))
+        if self.counts["unclosed field"]:
+            lines.append(f"{_plural(self.counts['unclosed field'], 'unclosed field')} (a field begin with no end), "
+                         "shown as its runs")
         return lines
