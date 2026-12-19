@@ -189,6 +189,22 @@ and **Export HWPX**, shown for a document, make an editable Word file and an edi
 of it, and **Export PDF** prints every page. [`templates/KITS.md`](templates/KITS.md) 12.4 and 12.5
 say what each part of a document becomes in Word and in Hangul.
 
+**Import DOCX, HWPX or HWP** in the same menu, shown to the project's owner, makes a document of
+a received Word or Hangul file, and Export DOCX or Export HWPX writes it back in its own format,
+changing only what was edited. An `.hwp` is converted to `.hwpx`, which may lose parts, so the
+page names what it loses and imports it only once the owner accepts, and it comes back as
+`.hwpx`. Export PDF prints an imported document on A4 sheets, whatever its page size. From a
+shell, in the project's folder, or in a new folder where it makes the project:
+
+```
+html-mcp-web import ~/Downloads/application.hwpx --name application
+```
+
+`--name` names the artifact, the file's name by default, `--folder` sets its folder,
+`artifacts/<name>` by default, and `--accept-loss` imports an `.hwp` once the losses the
+command printed are read. [`templates/KITS.md`](templates/KITS.md) 12.6 and 12.7 say how the
+agent edits an imported document and what its export writes.
+
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
 saves each page as `p1.png`, `p2.png` and on:
 
