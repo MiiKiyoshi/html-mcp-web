@@ -449,6 +449,17 @@ def test_symbol_font_bullets_show_their_symbol():
     assert label_texts(result) == ["■"]
 
 
+def test_a_symbol_font_bullet_shows_the_symbol_fonts_own_character():
+    """Catches: Wingdings' table read for a Word bullet in the Symbol font, so U+F0A7 (Symbol's
+    club) showed ■ and U+F0FC ●; Symbol's usual bullet U+F0B7 stays •."""
+    shown = []
+    for char in ("\uf0a7", "\uf0fc", "\uf0b7"):
+        numbering = abstract(0, numbering_level(0, "bullet", char, font="Symbol")) + num(1, 0)
+        _, result = word_imported(word_docx(numbered("x", 1, 0), numbering=numbering))
+        shown += label_texts(result)
+    assert shown == ["\u2663", "\u2022", "\u2022"]
+
+
 def test_each_style_is_read_once(monkeypatch):
     """Catches: the per-style numPr cache removed, so each paragraph walks its style chain again
     (20 styles on one chain, 2,000 paragraphs: the numPr is read once per style)."""

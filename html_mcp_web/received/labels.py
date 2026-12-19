@@ -49,6 +49,8 @@ _SYMBOLS = {
     "\uf076": "\u2605", "\uf077": "\u25c6", "\uf09f": "\u25cf", "\uf0a1": "\u25cb", "\uf0a4": "\u25cb",
     "\uf0a7": "\u25a0", "\uf0ab": "\u2605", "\uf0fc": "\u25cf", "\uf0fe": "\u25a1",
 }
+#: The Symbol font's own characters a Word bullet uses, where they differ from Wingdings'.
+_SYMBOL_FONT = {"\uf0a7": "\u2663", "\uf0a8": "\u2666", "\uf0a9": "\u2665", "\uf0aa": "\u2660"}
 _PRIVATE = re.compile("[\uf000-\uf0ff]")
 
 
@@ -123,9 +125,11 @@ def _local(element) -> str:
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
 
-def _symbol(text: str) -> str:
-    """*text* with each symbol-font character as the symbol it shows."""
-    return _PRIVATE.sub(lambda match: _SYMBOLS.get(match.group(0), "\u2022"), text)
+def _symbol(text: str, font: str = "") -> str:
+    """*text* with each symbol-font character as the symbol it shows in *font*: the Symbol
+    font's own, else Wingdings' and Hancom's."""
+    table = _SYMBOL_FONT if font.strip().casefold() == "symbol" else _SYMBOLS
+    return _PRIVATE.sub(lambda match: table.get(match.group(0), "\u2022"), text)
 
 
 def _pieces(text: str, pattern: re.Pattern) -> list[str | int]:
@@ -177,7 +181,9 @@ class _WordLevel:
     def __init__(self, lvl) -> None:
         self.format = _val(lvl, f"{{{W}}}numFmt") or "decimal"
         text = _val(lvl, f"{{{W}}}lvlText") or ""
-        self.bullet = _symbol(text[:_MAX_LEVEL_TEXT])
+        fonts = lvl.find(f"{{{W}}}rPr/{{{W}}}rFonts")
+        font = (fonts.get(f"{{{W}}}ascii") or fonts.get(f"{{{W}}}hAnsi") or "") if fonts is not None else ""
+        self.bullet = _symbol(text[:_MAX_LEVEL_TEXT], font)
         self.pieces = _pieces(text, _WORD_PLACE)
         self.start = _start(_val(lvl, f"{{{W}}}start"), 0)
         self.style = _val(lvl, f"{{{W}}}pStyle")
