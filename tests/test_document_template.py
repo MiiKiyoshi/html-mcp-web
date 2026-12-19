@@ -839,3 +839,29 @@ return Array.from(document.querySelectorAll('.column > p'), (p) => {
     # 11pt is 14.67px: 1.22 x 14.67 = 17.89px, 2.44 x 14.67 = 35.79px, 1.32 x 14.67 = 19.36px.
     assert found == [["No spacing.", "0px", "17.8933px"], ["Double.", "32px", "35.7867px"],
                      ["Exact.", "10.6667px", "20px"], ["Plain.", "0px", "19.36px"]], found
+
+
+def test_two_builds_of_one_document_at_once_each_pour_their_own_file(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review server and the command line can build one artifact at the same time: a build
+    that runs while another is setting its pages leaves the other's pour file alone. Mutation
+    caught: one fixed pour file name per main file, which the inner build removed under the
+    outer one (FileNotFoundError)."""
+    engine = importlib.import_module("html_mcp_web.document.build")
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>Memo</title>\n'
+                       '<body data-lang="en">\n<p>Text.</p>\n</body>\n', encoding="utf-8")
+    output = tmp_path / "document.html"
+    calls = []
+
+    def set_pages(document: Path) -> str:
+        calls.append(document)
+        if len(calls) == 1:
+            engine.build(content, output, SKIN)
+        return document.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(engine, "set_pages", set_pages)
+    engine.build(content, output, SKIN)
+    assert len(calls) == 2 and calls[0] != calls[1]
+    assert "Text." in output.read_text(encoding="utf-8")
+    assert not list(tmp_path.glob(".*pour*"))

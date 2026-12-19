@@ -514,3 +514,30 @@ def test_an_interrupted_import_prints_one_line(tmp_path: Path, monkeypatch, caps
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err == "Interrupted; the import was undone and the project is as it was.\n"
     assert list(project.iterdir()) == []
+
+
+def test_an_import_builds_before_the_config_names_it_and_from_its_project(tmp_path: Path, monkeypatch) -> None:
+    """The command line builds the new document before its config entry is written, so a review
+    server watching the project does not build it at the same time, and reads its pictures from
+    the project folder, which a project the command creates cannot be found by yet. Mutations
+    caught: the entry written first; the build left to find its project from a config that is
+    not there."""
+    pytest.importorskip("hwpx")
+    from html_mcp_web import cli
+    from tests.received import word_docx
+
+    received = tmp_path / "Letter.docx"
+    received.write_bytes(word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    seen = []
+
+    def built(builder, content, main_file, project=None):
+        seen.append((project, (Path.cwd() / ".html-mcp-web.yaml").exists(), content))
+        Path(main_file).write_text("<!doctype html>", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "_build_main", built)
+    assert main(["import", str(received)]) == 0
+    assert seen == [(project.resolve(), False, project.resolve() / "artifacts/Letter/content.html")]
+    assert (project / ".html-mcp-web.yaml").is_file()
