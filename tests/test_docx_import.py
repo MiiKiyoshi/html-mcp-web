@@ -642,6 +642,18 @@ def test_hidden_text_inside_locked_items_and_hidden_marks_show_as_word_draws_the
         '<p data-src="/0/3"><span data-run="/0/3/0">free</span></p>']
 
 
+def test_a_hidden_mark_with_no_paragraph_after_it_locks_nothing():
+    """Task 14b fix round 2. Catches: a paragraph whose mark Word hides locked as a joined
+    paragraph though nothing follows it to join (before a table, a cell's only paragraph, the
+    last of the body), which would keep an ordinary paragraph from being edited."""
+    hidden = '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>'
+    cell = ('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' + hidden.format("cell")
+            + '</w:tc></w:tr></w:tbl>')
+    _, result = imported(word_docx(hidden.format("before") + cell + hidden.format("last")))
+    assert "data-locked" not in result.html
+    assert result.html.count("<span data-run=") == 3
+
+
 def test_toggles_set_in_two_style_levels_turn_off_and_patterns_blend():
     """Task 14b fix round. Catches: strike, bold or italic set in both the paragraph style and the
     character style read as on, where Word toggles it off (ECMA-376 17.7.3), or set twice in one

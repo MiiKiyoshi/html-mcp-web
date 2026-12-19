@@ -479,6 +479,21 @@ def _symbol(sym) -> str:
     return chr(code)
 
 
+def _paragraph_next(children: list, index: int) -> bool:
+    """Whether the next block after children[index] is a paragraph (looking into content
+    controls and custom XML), which a hidden mark joins to it."""
+    for child in children[index + 1:]:
+        if child.tag == f"{{{W}}}p":
+            return True
+        if child.tag in (f"{{{W}}}sdt", f"{{{W}}}customXml"):
+            inner = child.find(f"{{{W}}}sdtContent") if child.tag == f"{{{W}}}sdt" else child
+            return inner is not None and _paragraph_next(element_children(inner), -1)
+        if child.tag in _NOT_BLOCKS or child.tag in _SETTINGS:
+            continue
+        return False
+    return False
+
+
 def _drawing_kind(drawing) -> str:
     if drawing.find(f"{{{WP}}}inline") is not None and next(drawing.iter(f"{{{PIC}}}pic"), None) is not None:
         return "picture"
@@ -671,10 +686,12 @@ class _Importer(HtmlBudget):
         """The container's blocks; with *locked* (inside a block control that is data-bound or
         showing its placeholder) every paragraph is locked whole."""
         out = []
-        for index, child in enumerate(element_children(container)):
+        children = element_children(container)
+        for index, child in enumerate(children):
             at = (*path, index)
             if child.tag == f"{{{W}}}p":
-                joined, self.joining = self.joining, self.mark_hidden(child)
+                # Joined to the next paragraph only when one follows in this container.
+                joined, self.joining = self.joining, self.mark_hidden(child) and _paragraph_next(children, index)
                 if locked:
                     out.append(self.locked_paragraph(child, at, part))
                 elif joined or self.joining:

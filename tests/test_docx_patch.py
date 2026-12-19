@@ -467,6 +467,36 @@ def test_typed_text_takes_no_baseline_move_or_east_asian_layout_and_keeps_a_styl
     round_trips(folder, out)
 
 
+JOINED = ('<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>first half</w:t></w:r></w:p>'
+          '<w:p><w:r><w:t xml:space="preserve"> second half</w:t></w:r></w:p>'
+          '<w:p><w:r><w:t>free</w:t></w:r></w:p>')
+
+
+def test_nothing_goes_between_the_paragraphs_word_joins(tmp_path):
+    """Task 14b fix round 2. Catches: a paragraph put between two paragraphs Word draws as one
+    (the first's mark hidden) written, so Word joins the new text to the first half while the
+    page shows three paragraphs; the refusal not naming both halves; a paragraph after the last
+    half refused; one after a hidden mark that joins nothing yet written (Word would join it)."""
+    data = word_docx(JOINED)
+    folder = received_folder(tmp_path, data)
+    pair = '<p data-src="/0/1" data-locked="joined paragraph"> second half</p>'
+    edited(folder, (pair, "<p>inserted</p>" + pair))
+    with pytest.raises(ReceivedFileError, match=r"between paragraphs /0/0 and /0/1, which Word draws as one"):
+        exported(folder)
+    assert not (folder.parent / "out.docx").exists()
+    edited(folder, ("<p>inserted</p>" + pair, pair + "<p>after</p>"))
+    out, _ = exported(folder)
+    assert run_texts(etree.fromstring(part(out))[0][2]) == ["after"]
+    round_trips(folder, out)
+
+    # A hidden mark with nothing after it to join: the paragraph is editable, but a new one after
+    # it would be drawn on its line.
+    folder = received_folder(tmp_path / "last", word_docx(JOINED.split("</w:p>")[0] + "</w:p>"))
+    edited(folder, ("first half</span></p>", "first half</span></p><p>more</p>"))
+    with pytest.raises(ReceivedFileError, match=r"cannot stand after paragraph /0/0: its paragraph mark is hidden"):
+        exported(folder)
+
+
 def test_a_word_comes_off_its_runs_strike_and_underline_as_a_sibling_span(tmp_path):
     """Task 14b. A nested span cannot take a run's line off (the browser still draws it), so one
     word loses it as a second span of the same data-run without the declaration. Catches: that

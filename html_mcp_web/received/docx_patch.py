@@ -331,10 +331,12 @@ class Patch:
         kept = increasing(positions)
         received_at = {pos: n for pos, n in positions if pos in kept}
         kept_indices = set(received_at.values())
-        anchor, rows = None, 0
+        anchor, rows, following = None, 0, None
         for pos, block in enumerate(blocks):
             if pos in received_at:
                 anchor = received[received_at[pos]].src
+                after = received_at[pos] + 1
+                following = received[after].src if after < len(received) else None
                 self.attempt(self.pair, block, received[received_at[pos]], key)
                 rows += 1
                 continue
@@ -346,7 +348,7 @@ class Patch:
                 self.attempt(self.add_row, block, source, anchor, key, received)
                 rows += 1
             else:
-                self.attempt(self.add_paragraph, block, source, anchor, key)
+                self.attempt(self.add_paragraph, block, source, anchor, key, following)
         for n, gone in enumerate(received):
             if n not in kept_indices:
                 self.attempt(self.delete, gone, key, received, n)
@@ -614,6 +616,12 @@ class Patch:
                                     f'("{want.css()}"); give it a look a Word run can hold')
         return run
 
+    def mark_hidden(self, paragraph) -> bool:
+        """Whether Word hides the paragraph's mark, joining the next paragraph to it."""
+        holder = paragraph.find(_q("pPr"))
+        holder = paragraph if holder is None else holder
+        return self.styles.hidden(self.styles.paragraph_style_id(paragraph), holder, rpr_key(holder))
+
     def typed(self, properties, keeps: set[str] = _TYPED_KEEPS) -> None:
         """Keep in a copied w:rPr only *keeps*, with the face its character style gave it (the
         style goes) under the w:rFonts it sets itself."""
@@ -741,10 +749,21 @@ class Patch:
 
     # New paragraphs and rows.
 
-    def add_paragraph(self, block: Para, source: Para, anchor: str | None, key: str | None) -> None:
+    def add_paragraph(self, block: Para, source: Para, anchor: str | None, key: str | None,
+                      following: str | None = None) -> None:
         self.events.append(("added", "paragraph", source.src, anchor, block.text, key))
         edit, clone = self.element(source.src, "p")
         where = label("paragraph", None, block.text)
+        if anchor is not None:
+            _, before = self.resolve(anchor)
+            if before.tag == _q("p") and self.mark_hidden(before):
+                # Word would draw the new paragraph's text on the line of the one before it.
+                if following is not None and self.resolve(following)[1].tag == _q("p"):
+                    raise ReceivedFileError(f"{where} cannot stand between paragraphs {anchor} and {following}, "
+                                            "which Word draws as one (the first one's paragraph mark is hidden); put "
+                                            "it after the last of the joined paragraphs")
+                raise ReceivedFileError(f"{where} cannot stand after paragraph {anchor}: its paragraph mark is "
+                                        "hidden, so Word would draw the new paragraph on its line; put it elsewhere")
         self.insert(edit, self.new_paragraph(block, source, clone, where), anchor, key, where)
 
     def new_paragraph(self, block: Para, source: Para, clone, where: str):
