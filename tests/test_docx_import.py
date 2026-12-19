@@ -825,6 +825,72 @@ def test_a_small_file_of_deep_blocks_is_refused_in_reasonable_time():
     assert time.perf_counter() - started < 30
 
 
+PROBE = """
+import resource, sys, time
+sys.path.insert(0, {root!r})
+from tests.received import word_docx
+from html_mcp_web.received.package import Package, ReceivedFileError
+from html_mcp_web.received.docx_import import import_docx
+depth, markers = 250, 400_000
+data = word_docx('<w:customXml w:element="x">' * depth + "<w:p>" + '<w:proofErr w:type="gramStart"/>' * markers
+                 + "</w:p>" + "</w:customXml>" * depth)
+package = Package.open(data)
+started = time.perf_counter()
+try:
+    import_docx(package, "t")
+    outcome = "imported"
+except ReceivedFileError as error:
+    outcome = str(error)
+print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(outcome)
+"""
+
+
+def test_one_deep_paragraph_is_refused_before_its_html_is_built():
+    """Important 5. Catches: the HTML counted per finished paragraph, so one paragraph of 400,000
+    markers 250 levels deep (34 KB zipped) builds about 850 MiB before the 64 MiB refusal. Run in
+    a fresh process so its peak RSS is its own."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = str(Path(__file__).resolve().parent.parent)
+    done = subprocess.run([sys.executable, "-c", PROBE.format(root=root)], capture_output=True, text=True,
+                          timeout=300, cwd=root)
+    assert done.returncode == 0, done.stderr[-2000:]
+    sizes, outcome = done.stdout.strip().splitlines()
+    zipped, seconds, peak_mib = sizes.split()
+    assert int(zipped) < 50_000
+    assert "passes 64 MiB" in outcome
+    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+
+
+def test_locked_text_reads_tabs_and_breaks_as_spaces():
+    """Minor. Catches: a tab span or <br> inside a locked item dropped from its text, so a
+    message about an edited deletion reads "gonexy"."""
+    body = ('<w:p><w:del w:id="1" w:author="A"><w:r><w:delText>gone</w:delText><w:tab/><w:delText>x</w:delText>'
+            '<w:br/><w:delText>y</w:delText></w:r></w:del></w:p>')
+    _, result = imported(word_docx(body))
+    document = page_html(result)
+    assert read_content(document).body.blocks[0].text == "gone x y"
+    edited = document.replace(">gone<", ">went<")
+    diff = compare(edited, document)
+    assert any('"gone x y"' in error or '"went x y"' in error for error in diff.locked_errors), diff.locked_errors
+
+
+def test_text_before_a_field_in_the_same_link_is_shown():
+    """Minor. Catches: a field's item showing only text after its separate, so "see page " in
+    the hyperlink that holds the field's begin is lost from the page."""
+    body = ('<w:p><w:hyperlink w:anchor="x"><w:r><w:t xml:space="preserve">see page </w:t></w:r>'
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGEREF x</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r></w:hyperlink>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> on</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-src="/0/0/0-1" data-locked="field">see page 3</span>'
+        '<span data-run="/0/0/2"> on</span></p>']
+
+
 def test_an_unclosed_field_is_shown_as_its_runs():
     """Important 4. Catches: a field begin with no end locking (and blanking) the rest of its
     story, an outer begin left open by a nested field taken as closed, the rerun counting notes,

@@ -639,13 +639,16 @@ class _Importer:
                 text = "".join(_run_text(run) for run in children[index:last + 1])
                 marks = self.styles.run_marks(style_id, child, keys[index])
                 src = self.address(part, (*path, index), last if last > index else None)
-                items.append(run_html(src, marks, text_html(text)))
+                items.append(self.wrote(run_html(src, marks, text_html(text)), src))
                 index = last + 1
             else:
-                items.append(self.item(child, (*path, index), part))
+                items.append(self.wrote(self.item(child, (*path, index), part), self.address(part, path)))
                 index += 1
         src = self.address(part, path)
-        return self.wrote(paragraph_html(src, self.styles.paragraph_css(paragraph, style_id), "".join(items)), src)
+        # The items were counted as they were written; the paragraph's own tags are counted here.
+        css = self.styles.paragraph_css(paragraph, style_id)
+        self.wrote(paragraph_html(src, css, ""), src)
+        return paragraph_html(src, css, "".join(items))
 
     def opens_field(self, element) -> bool:
         """Whether a complex field begun in *element* is still open at its end."""
@@ -682,7 +685,7 @@ class _Importer:
             if not self.depth:
                 break
         src = self.address(part, (*path, start), index - 1 if index - 1 > start else None)
-        items.append(self.locked(src, "field", parts))
+        items.append(self.wrote(self.locked(src, "field", parts), src))
         if not self.depth:
             self.separated = False
         return index
@@ -695,7 +698,9 @@ class _Importer:
         out: list = []
 
         def emit(value) -> None:
-            if not field or self.separated:
+            # In a field's range, what lies outside every field (text before its begin in the
+            # same hyperlink) shows, and of a field only its outermost result.
+            if not field or self.separated or not self.depth:
                 out.append(value)
 
         def walk(element) -> None:

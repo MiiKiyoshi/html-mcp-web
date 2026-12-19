@@ -311,7 +311,9 @@ def block_text(block: Para | TableBlock | Locked | Row | Cell) -> str:
 
 
 def locked_text(locked: Locked) -> str:
-    return html.unescape(re.sub(r"<[^>]*>", "", locked.html))
+    """The locked item's text, a tab span or <br> in it read as a space."""
+    spaced = re.sub(r"<span data-tab[^>]*></span>|<br\b[^>]*>", " ", locked.html)
+    return html.unescape(re.sub(r"<[^>]*>", "", spaced))
 
 
 def label(what: str, src: str | None, text: str) -> str:
