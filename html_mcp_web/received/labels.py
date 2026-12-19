@@ -34,9 +34,22 @@ _CHOSUNG = "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ"
 _ROMAN = ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
           (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
 _WORD_PLACE = re.compile(r"%([1-9])")
-_HANGUL_PLACE = re.compile(r"\^([1-7])")
-#: A Symbol or Wingdings bullet Word writes as a private-use character.
-_PRIVATE = re.compile("[-]")
+#: ^1 to ^10, and ^N (or ^n): the counts of levels 1 to L, each followed by a dot.
+_HANGUL_PLACE = re.compile(r"\^(10|[1-9]|[Nn])")
+#: A level's text is cut here when its level is read, and a label here when it is written:
+#: Word's own lvlText holds at most 32 characters and Hancom's paraHead a few.
+_MAX_LEVEL_TEXT = 64
+_MAX_LABEL = 256
+#: The place of ^N among a level's pieces.
+_ALL = -1
+#: Symbol-font characters (private use) shown as the symbol Hancom's text save writes for them,
+#: as python-hwpx's exporter shows them; any other private-use character is shown as •.
+_SYMBOLS = {
+    "\uf046": "\u261e", "\uf06c": "\u25cf", "\uf06e": "\u25a0", "\uf06f": "\u25a1", "\uf075": "\u25c6",
+    "\uf076": "\u2605", "\uf077": "\u25c6", "\uf09f": "\u25cf", "\uf0a1": "\u25cb", "\uf0a4": "\u25cb",
+    "\uf0a7": "\u25a0", "\uf0ab": "\u2605", "\uf0fc": "\u25cf", "\uf0fe": "\u25a1",
+}
+_PRIVATE = re.compile("[\uf000-\uf0ff]")
 
 
 class Counter:
@@ -45,13 +58,18 @@ class Counter:
     def __init__(self) -> None:
         self.values: dict[str, list[int | None]] = {}
 
-    def next(self, definition: str, level: int, start: int) -> list[int]:
+    def next(self, definition: str, level: int, start: int, above: list[int] | None = None) -> list[int]:
         """Step *level* of *definition* (to *start* when it was not counted since a level above
-        stepped) and give the numbers of levels 0 to *level*; a level above never counted is 0,
-        as Word shows 0.1 for a Heading 2 before any Heading 1."""
+        stepped) and give the numbers of levels 0 to *level*. A level above never counted is 0,
+        as Word shows 0.1 for a Heading 2 before any Heading 1; given *above* (the starts of the
+        levels above), it counts at its start and keeps it, as Hancom counts."""
         values = self.values.setdefault(definition, [])
         if len(values) <= level:
             values.extend([None] * (level + 1 - len(values)))
+        if above is not None:
+            for at in range(level):
+                if values[at] is None:
+                    values[at] = above[at]
         current = values[level]
         values[level] = start if current is None else current + 1
         del values[level + 1:]
@@ -105,6 +123,33 @@ def _local(element) -> str:
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
 
+def _symbol(text: str) -> str:
+    """*text* with each symbol-font character as the symbol it shows."""
+    return _PRIVATE.sub(lambda match: _SYMBOLS.get(match.group(0), "\u2022"), text)
+
+
+def _pieces(text: str, pattern: re.Pattern) -> list[str | int]:
+    """A level's text, cut at _MAX_LEVEL_TEXT, split once into literal text and places: a
+    level's index from 0, or _ALL for ^N."""
+    pieces: list[str | int] = []
+    text, at = text[:_MAX_LEVEL_TEXT], 0
+    for match in pattern.finditer(text):
+        if match.start() > at:
+            pieces.append(text[at:match.start()])
+        found = match.group(1)
+        pieces.append(_ALL if found in ("N", "n") else int(found) - 1)
+        at = match.end()
+    if at < len(text):
+        pieces.append(text[at:])
+    return pieces
+
+
+def _written(pieces: list[str | int], number: Callable[[int], str]) -> str | None:
+    """The label the pieces write, each place through *number*, cut at _MAX_LABEL."""
+    text = "".join(piece if isinstance(piece, str) else number(piece) for piece in pieces)[:_MAX_LABEL]
+    return text or None
+
+
 def _integer(value: str | None) -> int | None:
     if value is None:
         return None
@@ -131,7 +176,9 @@ class _WordLevel:
 
     def __init__(self, lvl) -> None:
         self.format = _val(lvl, f"{{{W}}}numFmt") or "decimal"
-        self.text = _val(lvl, f"{{{W}}}lvlText")
+        text = _val(lvl, f"{{{W}}}lvlText") or ""
+        self.bullet = _symbol(text[:_MAX_LEVEL_TEXT])
+        self.pieces = _pieces(text, _WORD_PLACE)
         self.start = _start(_val(lvl, f"{{{W}}}start"), 0)
         self.style = _val(lvl, f"{{{W}}}pStyle")
 
@@ -145,6 +192,14 @@ def _word_levels(holder) -> dict[int, _WordLevel]:
     return levels
 
 
+def _num_pr(style) -> tuple[str | None, int | None]:
+    """The numId and ilvl a style's own w:numPr gives, None where it gives none."""
+    props = style.find(f"{{{W}}}pPr/{{{W}}}numPr")
+    if props is None:
+        return None, None
+    return _val(props, f"{{{W}}}numId"), _integer(_val(props, f"{{{W}}}ilvl"))
+
+
 def _part(package: Package, kind: str) -> object | None:
     for rel_kind, target, external in package.relationships(package.main).values():
         if rel_kind.endswith(f"/{kind}") and not external and target in package.names:
@@ -156,8 +211,8 @@ def docx_labels(package: Package) -> Callable[[etree._Element], str | None]:
     """The label function of a received Word file: a paragraph's numPr (its own, else its
     style's chain) names a w:num, whose abstractNum (followed through w:numStyleLink) and level
     overrides give the level's numFmt, lvlText (%1 to %9 replaced by the counts of those levels
-    in their own formats) and start. A bullet level shows its lvlText, a Symbol-font private-use
-    character as •. Counts are kept per abstractNum, and per num for one that overrides a level."""
+    in their own formats) and start. A bullet level shows its lvlText, a symbol-font private-use
+    character as its symbol. Counts are kept per abstractNum, and per num for one that overrides a level."""
     styles_root = _part(package, "styles")
     numbering_root = _part(package, "numbering")
     styles: dict[str, object] = {}
@@ -181,30 +236,29 @@ def docx_labels(package: Package) -> Callable[[etree._Element], str | None]:
             elif element.tag == f"{{{W}}}num":
                 nums.setdefault(element.get(f"{{{W}}}numId", ""), element)
 
-    # Each style's (numId, ilvl) as its basedOn chain gives them, walked once per style.
+    # Each style's (numId, ilvl) as its basedOn chain gives them. A walk keeps the result of
+    # every style it passes, so each style is read once however long the chain; a cycle stops
+    # where it repeats.
     style_numbers: dict[str, tuple[str | None, int | None]] = {}
 
     def style_number(style_id: str) -> tuple[str | None, int | None]:
         if style_id in style_numbers:
             return style_numbers[style_id]
-        num_id, ilvl, seen, at = None, None, set(), style_id
-        while at is not None and at not in seen and len(seen) < 64 and (num_id is None or ilvl is None):
-            seen.add(at)
+        path, seen, at, found = [], set(), style_id, (None, None)
+        while at is not None:
             if at in style_numbers:
-                found_num, found_level = style_numbers[at]
-                num_id = found_num if num_id is None else num_id
-                ilvl = found_level if ilvl is None else ilvl
+                found = style_numbers[at]
                 break
             style = styles.get(f"paragraph:{at}")
-            if style is None:
+            if at in seen or style is None:
                 break
-            props = style.find(f"{{{W}}}pPr/{{{W}}}numPr")
-            if props is not None:
-                num_id = _val(props, f"{{{W}}}numId") if num_id is None else num_id
-                ilvl = _integer(_val(props, f"{{{W}}}ilvl")) if ilvl is None else ilvl
+            seen.add(at)
+            path.append((at, _num_pr(style)))
             at = _val(style, f"{{{W}}}basedOn")
-        style_numbers[style_id] = (num_id, ilvl)
-        return num_id, ilvl
+        for at, (num_id, ilvl) in reversed(path):
+            found = (found[0] if num_id is None else num_id, found[1] if ilvl is None else ilvl)
+            style_numbers[at] = found
+        return style_numbers.setdefault(style_id, found)
 
     # Each abstractNum's levels, followed through numStyleLink, resolved once.
     abstract_levels: dict[str, dict[int, _WordLevel] | None] = {}
@@ -288,19 +342,16 @@ def docx_labels(package: Package) -> Callable[[etree._Element], str | None]:
         if level is None:
             return None
         counts = counter.next(key, ilvl, level.start)
-        if not level.text:
-            return None
         if level.format == "bullet":
-            return _PRIVATE.sub("•", level.text) or None
+            return level.bullet or None
 
-        def place(match: re.Match) -> str:
-            at = int(match.group(1)) - 1
+        def number(at: int) -> str:
             if at > ilvl:
                 return ""
             shown = levels.get(at)
             return number_text(counts[at], shown.format if shown is not None else "decimal")
 
-        return _WORD_PLACE.sub(place, level.text) or None
+        return _written(level.pieces, number)
 
     return label
 
@@ -337,7 +388,7 @@ class _HangulHead:
 
     def __init__(self, head) -> None:
         self.format = head.get("numFormat", "DIGIT")
-        self.text = head.text or ""
+        self.pieces = _pieces(head.text or "", _HANGUL_PLACE)
         self.start = _start(head.get("start"), 1)
 
 
@@ -345,8 +396,10 @@ def hwpx_labels(package: Package) -> Callable[[etree._Element], str | None]:
     """The label function of a received Hangul file: a paragraph whose paraPr (by its place in
     the header's list, as Hangul finds it) has hh:heading NUMBER or OUTLINE takes the paraHead of
     its level (level + 1) in the numbering its idRef names (the section's outlineShapeIDRef for
-    OUTLINE), its text with ^1 to ^7 replaced by those levels' counts in their own formats;
-    BULLET shows the hh:bullet's char. Numberings and bullets are found by id."""
+    OUTLINE), its text with ^1 to ^10 replaced by those levels' counts in their own formats and
+    ^N by the counts of levels 1 to L each followed by a dot, as python-hwpx's exporter writes
+    them; a level above never counted counts at its start. BULLET shows the hh:bullet's char, a
+    symbol-font one as its symbol. Numberings and bullets are found by id."""
     head = _hangul_head(package)
     numberings: dict[str, dict[int, _HangulHead]] = {}
     bullets: dict[str, str] = {}
@@ -360,7 +413,7 @@ def hwpx_labels(package: Package) -> Callable[[etree._Element], str | None]:
                     levels.setdefault(at - 1, _HangulHead(para_head))
             numberings.setdefault((numbering.get("id") or "").strip(), levels)
         for bullet in head.iter(f"{{{HH}}}bullet"):
-            bullets.setdefault((bullet.get("id") or "").strip(), bullet.get("char") or "")
+            bullets.setdefault((bullet.get("id") or "").strip(), _symbol((bullet.get("char") or "")[:_MAX_LEVEL_TEXT]))
         holder = head.find(f"{{{HH}}}refList/{{{HH}}}paraProperties")
         if holder is None:
             holder = next(head.iter(f"{{{HH}}}paraProperties"), None)
@@ -408,15 +461,16 @@ def hwpx_labels(package: Package) -> Callable[[etree._Element], str | None]:
         shape = levels.get(level) if levels is not None else None
         if shape is None:
             return None
-        counts = counter.next(f"{kind} {numbering_id}", level, shape.start)
+        starts = [levels[at].start if at in levels else 1 for at in range(HANGUL_LEVELS)]
+        counts = counter.next(f"{kind} {numbering_id}", level, shape.start, starts[:level])
 
-        def place(match: re.Match) -> str:
-            at = int(match.group(1)) - 1
-            if at > level:
-                return ""
+        def number(at: int) -> str:
+            if at == _ALL:
+                return "".join(f"{count}." for count in counts)
             shown = levels.get(at)
-            return number_text(counts[at], shown.format if shown is not None else "DIGIT")
+            value = counts[at] if at <= level else starts[at]
+            return number_text(value, shown.format if shown is not None else "DIGIT")
 
-        return _HANGUL_PLACE.sub(place, shape.text) or None
+        return _written(shape.pieces, number)
 
     return label

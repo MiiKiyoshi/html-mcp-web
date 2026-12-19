@@ -493,8 +493,7 @@ class _Importer(HtmlBudget):
                 items.insert(0, self.wrote(self.locked(src, kind, []), src))
                 substance = True
             if substance or not tables:
-                if label is not None:
-                    self.fits([label], src)
+                if label is not None:  # at most 256 characters, so built and then counted
                     items.insert(0, self.wrote(label_html(label), src))
                 self.counts["paragraph"] += 1
                 if tables:

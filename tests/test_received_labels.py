@@ -244,17 +244,19 @@ def test_hostile_numbering_imports_in_reasonable_time():
 
 
 def test_a_label_is_counted_before_it_is_written(monkeypatch):
-    """Catches: the label's HTML left out of the 64 MiB count: twenty paragraphs whose lvlText
-    holds 100,000 characters pass a 1 MB limit only through their labels."""
+    """Catches: the label's HTML left out of the 64 MiB count: under a limit 1,000 bytes above the
+    HTML of 2,000 unnumbered paragraphs, the same paragraphs numbered (a 64-character label each)
+    are refused; the limit is read at each call."""
     from html_mcp_web.received import importing
 
-    monkeypatch.setattr(importing, "MAX_HTML_BYTES", 1_000_000)
-    numbering = abstract(0, numbering_level(0, "decimal", "%1" + "x" * 100_000)) + num(1, 0)
-    data = word_docx("".join(numbered("one", 1, 0) for _ in range(20)), numbering=numbering)
+    numbering = abstract(0, numbering_level(0, "decimal", "%1" + "x" * 62)) + num(1, 0)
+    plain = word_docx("".join(numbered("one") for _ in range(2000)), numbering=numbering)
+    size = len(import_docx(Package.open(plain), "t").html.encode())
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", size + 1000)
+    import_docx(Package.open(plain), "t")
+    data = word_docx("".join(numbered("one", 1, 0) for _ in range(2000)), numbering=numbering)
     with pytest.raises(ReceivedFileError, match=r"passes 0 MiB at /0/\d+"):
         import_docx(Package.open(data), "t")
-    plain = word_docx("".join(numbered("one") for _ in range(20)), numbering=numbering)
-    import_docx(Package.open(plain), "t")
 
 
 # Hangul.
@@ -342,13 +344,132 @@ def test_hangul_hostile_numbering_imports_in_reasonable_time():
 
 
 def test_a_hangul_label_is_counted_before_it_is_written(monkeypatch):
-    """Catches: the Hangul label's HTML left out of the 64 MiB count: twenty paragraphs whose
-    paraHead holds 100,000 characters pass a 1 MB limit only through their labels."""
+    """Catches: the Hangul label's HTML left out of the 64 MiB count, as the Word test above."""
     from html_mcp_web.received import importing
 
-    monkeypatch.setattr(importing, "MAX_HTML_BYTES", 1_000_000)
-    header = HANGUL_HEADER.replace(">^1.</hh:paraHead>", ">^1." + "x" * 100_000 + "</hh:paraHead>", 1)
+    header = HANGUL_HEADER.replace(">^1.</hh:paraHead>", ">^1." + "x" * 62 + "</hh:paraHead>", 1)
     first = p(r(SECT_PR + COLPR + t("x")))
+    plain = hangul_hwpx(first + p(r(t("x"))) * 2000, header=header)
+    size = len(import_hwpx(Package.open(plain), "t").html.encode())
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", size + 1000)
+    import_hwpx(Package.open(plain), "t")
     with pytest.raises(ReceivedFileError, match=r"passes 0 MiB at /\d+;"):
-        import_hwpx(Package.open(hangul_hwpx(first + p(r(t("x")), para="1") * 20, header=header)), "t")
-    import_hwpx(Package.open(hangul_hwpx(first + p(r(t("x"))) * 20, header=header)), "t")
+        import_hwpx(Package.open(hangul_hwpx(first + p(r(t("x")), para="1") * 2000, header=header)), "t")
+
+
+# Fix round 1.
+
+def label_texts(result) -> list[str]:
+    return [label for label, _ in labels(page_html(result)) if label]
+
+
+def test_a_long_level_text_is_read_once_per_level():
+    """Catches: a level's text parsed again for each paragraph (a 400 KB lvlText or paraHead of
+    %2 or ^2 over 100 paragraphs took about 6 s that way), and a level text not capped."""
+    numbering = abstract(0, numbering_level(0, "decimal", "%2" * 200_000)) + num(1, 0)
+    package = Package.open(word_docx("".join(numbered("x", 1, 0) for _ in range(100)), numbering=numbering))
+    _, seconds = timed(import_docx, package, "t")
+    header = HANGUL_HEADER.replace(">^1.</hh:paraHead>", ">" + "^2" * 200_000 + "</hh:paraHead>", 1)
+    first = p(r(SECT_PR + COLPR + t("x")))
+    package = Package.open(hangul_hwpx(first + p(r(t("x")), para="1") * 100, header=header))
+    _, hangul_seconds = timed(import_hwpx, package, "t")
+    assert seconds < 1 and hangul_seconds < 1, (seconds, hangul_seconds)
+
+
+def test_a_label_stays_short_whatever_its_level_text_holds():
+    """Catches: a label built from the whole level text before the budget sees it (an 8 MB
+    lvlText of %1 in letters from 780 built a 120 MB label per paragraph), and a label not cut
+    at 256 characters."""
+    import tracemalloc
+
+    numbering = abstract(0, numbering_level(0, "upperLetter", "%1" * 4_000_000, start=780)) + num(1, 0)
+    package = Package.open(word_docx("".join(numbered("x", 1, 0) for _ in range(3)), numbering=numbering))
+    tracemalloc.start()
+    try:
+        result = import_docx(package, "t")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    found = label_texts(result)
+    assert len(found) == 3 and all(0 < len(label) <= 256 for label in found)
+    assert peak < 80 * 1024 * 1024, peak
+    numbering = abstract(0, numbering_level(0, "upperLetter", "%1" * 32, start=780)) + num(1, 0)
+    _, result = word_imported(word_docx(numbered("x", 1, 0), numbering=numbering))
+    assert label_texts(result) == ["Z" * 256]
+
+
+def hancom_header(levels: list[tuple[str, str]]) -> str:
+    """HANGUL_HEADER with numbering 1 holding *levels* (text, format) from level 1 on and the
+    paragraph shapes 7 to 16 as NUMBER levels 0 to 9 of it."""
+    heads = "".join(para_head(level, fmt, text) for level, (text, fmt) in enumerate(levels, start=1))
+    header = HANGUL_HEADER.replace(
+        para_head(1, "DIGIT", "^1.") + para_head(2, "HANGUL_SYLLABLE", "^2."), heads, 1)
+    shapes = "".join(para_pr(7 + level, f'<hh:heading type="NUMBER" idRef="1" level="{level}"/>') for level in range(10))
+    return header.replace('<hh:paraProperties itemCnt="7">', '<hh:paraProperties itemCnt="17">', 1).replace(
+        "</hh:paraProperties>", shapes + "</hh:paraProperties>", 1)
+
+
+def test_hangul_default_levels_and_caret_n():
+    """Catches: ^8 (Hancom's default level 8) left as written, ^N and ^n not written as the counts
+    of levels 1 to L each followed by a dot, as python-hwpx's exporter writes them, and an empty
+    level labelled."""
+    from hwpx.oxml.numbering_kinds import HANCOM_NUMBERING_LEVELS
+
+    header = hancom_header([(text, fmt) for text, fmt, _ in HANCOM_NUMBERING_LEVELS])
+    section = p(r(SECT_PR + COLPR + t("x0")), para="7") + "".join(
+        p(r(t(f"x{level}")), para=str(7 + level)) for level in range(1, 9))
+    _, result = hangul_imported(hangul_hwpx(section, header=header))
+    assert label_texts(result) == ["1.", "가.", "1)", "가)", "(1)", "(가)", "①", "㉮"]
+    header = hancom_header([("^1.", "DIGIT"), ("^N", "HANGUL_SYLLABLE"), ("^n)", "DIGIT")])
+    section = (p(r(SECT_PR + COLPR + t("a")), para="7") + p(r(t("b")), para="8") + p(r(t("c")), para="8")
+               + p(r(t("d")), para="9"))
+    _, result = hangul_imported(hangul_hwpx(section, header=header))
+    assert label_texts(result) == ["1.", "1.1.", "1.2.", "1.2.1.)"]
+
+
+def test_a_hangul_level_never_counted_counts_at_its_start():
+    """Catches: a Hangul level above never counted shown as 0 (Word's rule), where Hancom and
+    python-hwpx count it at its start and keep it: the next paragraph at that level is 2."""
+    section = (p(r(OUTLINE_SECT + COLPR + t("part")), para="4") + p(r(t("chapter")), para="3")
+               + p(r(t("part 2")), para="4"))
+    _, result = hangul_imported(hangul_hwpx(section, header=HANGUL_HEADER))
+    assert label_texts(result) == ["I.a", "II)", "II.a"]
+
+
+def test_symbol_font_bullets_show_their_symbol():
+    """Catches: a Hangul bullet written as its private-use character, and a known symbol-font
+    bullet not shown as the symbol Hancom's text save writes (U+F09F as ●, U+F0A7 as ■; any other
+    as •)."""
+    for char, shown in (("", "●"), ("", "•")):
+        header = HANGUL_HEADER.replace('char="●"', f'char="{char}"', 1)
+        _, result = hangul_imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("dot")), para="5"), header=header))
+        assert label_texts(result) == [shown]
+    numbering = abstract(0, numbering_level(0, "bullet", "", font="Wingdings")) + num(1, 0)
+    _, result = word_imported(word_docx(numbered("x", 1, 0), numbering=numbering))
+    assert label_texts(result) == ["■"]
+
+
+def test_each_style_is_read_once(monkeypatch):
+    """Catches: the per-style numPr cache removed, so each paragraph walks its style chain again
+    (20 styles on one chain, 2,000 paragraphs: the numPr is read once per style)."""
+    from html_mcp_web.received import labels as module
+
+    calls = []
+    original = module._num_pr
+    monkeypatch.setattr(module, "_num_pr", lambda style: calls.append(1) or original(style))
+    styles = "".join(f'<w:style w:type="paragraph" w:styleId="D{i}">' + (f'<w:basedOn w:val="D{i + 1}"/>' if i < 19 else
+                     '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>') + "</w:style>" for i in range(20))
+    package = Package.open(word_docx(numbered("x", style="D0") * 2000, styles=styles, numbering=WORD_NUMBERING))
+    result = import_docx(package, "t")
+    assert result.html.count("data-label") == 2000 and len(calls) <= 20
+
+
+def test_a_deep_style_chain_gives_its_numbering_whatever_the_order():
+    """Catches: a cap on a non-cyclic chain (style D0 100 styles above its numbering got none),
+    or a result that depends on which style of the chain a paragraph asked for first."""
+    styles = "".join(f'<w:style w:type="paragraph" w:styleId="D{i}">' + (f'<w:basedOn w:val="D{i + 1}"/>' if i < 99 else
+                     '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>') + "</w:style>" for i in range(100))
+    for order in (["D0", "D60", "D99"], ["D99", "D60", "D0"], ["D60", "D0", "D99"]):
+        body = "".join(numbered(style, style=style) for style in order)
+        _, result = word_imported(word_docx(body, styles=styles, numbering=WORD_NUMBERING))
+        assert labels(page_html(result)) == [("1.", order[0]), ("2.", order[1]), ("3.", order[2])]

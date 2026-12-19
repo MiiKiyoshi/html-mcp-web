@@ -16,7 +16,8 @@ this is the one place the vocabulary is defined:
 - <span data-src="A" data-field="text" ...>value</span> a fill-in field and <input
   type="checkbox" data-src="A" data-field="checkbox" ...> a checkbox.
 - <span data-label>1.</span> a list label for the page only, first in its paragraph and holding
-  text; left out of the canonical form (the diff refuses a received label changed, not removed).
+  text; left out of the canonical form (the diff refuses a received label changed or removed, and
+  a label on a new paragraph whose clone source has none).
 - <table>, <tr>, <td> holding blocks, <header> and <footer> holding paragraphs, each with
   data-src; <body data-page="W H T R B L HD FT"> in mm.
 

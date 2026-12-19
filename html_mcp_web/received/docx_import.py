@@ -626,9 +626,8 @@ class _Importer(HtmlBudget):
         items: list[str] = []
         label = self.labels(paragraph)
         if label is not None:
-            src = self.address(part, path)
-            self.fits([label], src)
-            items.append(self.wrote(label_html(label), src))
+            # A label is at most 256 characters, so it is built and then counted.
+            items.append(self.wrote(label_html(label), self.address(part, path)))
         index = 0
         while index < len(children):
             child = children[index]
