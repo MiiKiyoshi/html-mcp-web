@@ -507,6 +507,11 @@ def field_value(html: str, src: str, value: str) -> tuple[str, str]:
     (f'<w:p><w:pPr>{SECTION}</w:pPr><w:r><w:t>Chapter one ends</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>',
      lambda html: (re.search(r'<p data-src="/0/0".*?</p>', html).group(), ""),
      r'paragraph /0/0 "Chapter one ends" cannot be deleted: it holds'),
+    (table([["Only", "Other"]]).replace('<w:p w14:paraId="50000000"><w:r><w:t>Only</w:t></w:r></w:p>',
+                                         '<w:sdt><w:sdtPr/><w:sdtContent><w:p w14:paraId="50000000"><w:r><w:t>Only'
+                                         '</w:t></w:r></w:p></w:sdtContent></w:sdt>'),
+     lambda html: ('<p data-src="/0/0/2/0/1/1/0"><span data-run="/0/0/2/0/1/1/0/0">Only</span></p>', ""),
+     r'paragraph /0/0/2/0/1/1/0 "Only" cannot be deleted: it is the last paragraph of cell /0/0/2/0'),
     (table([["Only", "Other"]]),
      lambda html: ('<p data-src="/0/0/2/0/1"><span data-run="/0/0/2/0/1/0">Only</span></p>', ""),
      r'paragraph /0/0/2/0/1 "Only" cannot be deleted: it is the last paragraph of cell /0/0/2/0'),
@@ -528,8 +533,8 @@ def field_value(html: str, src: str, value: str) -> tuple[str, str]:
      r'table /0/0 "Only": its last row cannot be deleted; delete the table instead'),
     (BOUND_CELL, lambda html: (re.search(r'<table data-src="/0/0">.*?</table>', html, re.S).group(), ""),
      r'table /0/0 "Bound " cannot be deleted: it holds locked field /0/0/2/0/1/1/0'),
-], ids=["section break", "a cell's only paragraph", "a row under a merge", "past maxLength", "outside the list",
-        "received file changed", "a locked item edited", "a row a merge crosses", "a table's last row",
+], ids=["section break", "a cell's last paragraph in a control", "a cell's only paragraph", "a row under a merge",
+        "past maxLength", "outside the list", "received file changed", "a locked item edited", "a row a merge crosses", "a table's last row",
         "a table holding a locked paragraph"])
 def test_what_cannot_be_written_back_fails_and_writes_nothing(tmp_path, body, edit, message):
     """Catches: each refusal missing, so Word gets a file without its section settings, a cell
@@ -612,6 +617,20 @@ def test_fields_and_checkboxes_write_only_their_value(tmp_path):
     assert "2026</w:t>" not in text
     assert result["notes"][0].startswith("6 fields filled, 2 checkboxes set; ")
     round_trips(folder, out)
+
+
+def test_text_typed_into_an_empty_run_takes_its_look(tmp_path):
+    """Task 5 carry. Catches: text the agent types into a received empty run (shown as an empty
+    span, which the reader drops) refused as naming no run, or written without the run's look;
+    a literal tab in typed text written inside w:t instead of as w:tab."""
+    data = word_docx('<w:p><w:r><w:rPr><w:b/></w:rPr></w:r></w:p><w:p><w:r><w:t>a</w:t></w:r></w:p>')
+    folder = received_folder(tmp_path, data)
+    edited(folder, ('<span data-run="/0/0/0" style="font-weight: 700"></span>',
+                    '<span data-run="/0/0/0" style="font-weight: 700">typed</span>'), (">a<", ">a\tb<"))
+    out, _ = exported(folder)
+    text = part(out).decode()
+    assert '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">typed</w:t></w:r></w:p>' in text
+    assert '<w:t xml:space="preserve">a</w:t><w:tab/><w:t xml:space="preserve">b</w:t>' in text
 
 
 def test_received_text_survives_a_round_trip(tmp_path):
@@ -771,16 +790,13 @@ print(result["notes"][0])
 """
 
 
-def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memory():
-    """Hostile cost. Catches: a cost that grows with the document per change (an address
-    resolved by rebuilding each parent's children, a paragraph found by a scan, the whole part
-    rewritten) or a tree kept twice. 40,000 paragraphs (about 640,000 tags, a 3 MB part) with
+def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memory(tmp_path):
+    """Hostile cost. Catches: an export whose cost for one change grows faster than the
+    document (the whole part rewritten, a tree kept twice, a scan per block). 40,000 paragraphs (about 640,000 tags, a 3 MB part) with
     one word changed: the export (comparison, patch, splice check, rezip, read-back) runs in a
     fresh process so its peak RSS is its own."""
     root = str(Path(__file__).resolve().parent.parent)
-    cache = Path.home() / ".cache"
-    cache.mkdir(exist_ok=True)
-    done = subprocess.run([sys.executable, "-c", COST.format(root=root, cache=str(cache), paragraphs=40_000)],
+    done = subprocess.run([sys.executable, "-c", COST.format(root=root, cache=str(tmp_path), paragraphs=40_000)],
                           capture_output=True, text=True, timeout=600, cwd=root)
     assert done.returncode == 0, done.stderr[-3000:]
     sizes, notes = done.stdout.strip().splitlines()

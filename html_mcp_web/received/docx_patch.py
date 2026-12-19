@@ -74,6 +74,25 @@ def _next_element(element):
     return sibling
 
 
+def _ends_in_paragraph(holder) -> bool:
+    """Whether the cell, header or footer's last block is a w:p, looking into content controls
+    and custom XML at its end."""
+    node = holder
+    while True:
+        if node.tag == _q("sdt"):
+            node = node.find(_q("sdtContent"))
+            if node is None:
+                return False
+        blocks = [child for child in element_children(node) if child.tag in _BLOCKS]
+        if not blocks:
+            return False
+        node = blocks[-1]
+        if node.tag == _q("p"):
+            return True
+        if node.tag not in (_q("sdt"), _q("customXml")):
+            return False
+
+
 def _detached(element):
     """A deep copy of a received element, without the text after it."""
     found = copy.deepcopy(element)
@@ -158,12 +177,13 @@ class Patch:
         self.rewrites: list = []
         self.fills: list = []
         self.removals: list[tuple[PartEdit, object]] = []
-        # Each cell, header or footer a deletion reaches: its received last block and the
-        # message naming the last paragraph deleted from it.
+        # Each cell, header or footer a deletion reaches: whether it was received ending in a
+        # paragraph and the message naming the last paragraph deleted from it.
         self.ends: dict[object, tuple[object, str]] = {}
         self.fields: dict[str, tuple[Para, Field]] = {}
         # Each received paragraph's slots by its address, resolved once.
         self.found: dict[str, tuple] = {}
+        self.rows_at: dict[int, tuple] = {}
 
     # Resolving addresses, all before any element moves.
 
@@ -237,6 +257,7 @@ class Patch:
             raise ReceivedFileError("the export and the comparison found different changes; nothing was written")
         self.fields.clear()
         self.found.clear()
+        self.rows_at.clear()
         return self
 
     def write(self) -> dict[str, bytes]:
@@ -244,9 +265,8 @@ class Patch:
             step()
         for edit, element in self.removals:
             edit.remove(element)
-        for holder, (last, message) in self.ends.items():
-            blocks = [child for child in element_children(holder) if child.tag in _BLOCKS]
-            if not blocks or blocks[-1].tag != _q("p") and blocks[-1] is not last:
+        for holder, (received_end, message) in self.ends.items():
+            if received_end and not _ends_in_paragraph(holder):
                 raise ReceivedFileError(message)
         out = {}
         for part, edit in self.edits.items():
@@ -364,6 +384,19 @@ class Patch:
         slots, runs, items = self.slots(received, paragraph)
         order = {id(slot): n for n, slot in enumerate(slots)}
         entries = self.spans(block.items)
+        # A run the import showed as an empty span, which the reader drops: text the agent typed
+        # into it is new, in its look, and the empty run goes.
+        empty: list[_Slot] = []
+        for entry in entries:
+            if entry[0] == "span" and entry[1] is not None and entry[1] not in runs:
+                found = self.elements(entry[1], paragraph)
+                if any(run.tag != _q("r") for run in found) or any(
+                        child.tag not in (_q("rPr"), _q("lastRenderedPageBreak")) for run in found
+                        for child in self.children(run)):
+                    raise ReceivedFileError(f"{where}: run {shown(entry[1])} is not a run of the received paragraph; "
+                                            "write its text without data-run")
+                runs = {**runs, entry[1]: _Slot(found, entry[1])}
+                empty.append(runs[entry[1]])
         # The received place of the next locked item or field after each entry.
         posts, after = [], len(slots)
         for entry in reversed(entries):
@@ -401,7 +434,8 @@ class Patch:
             if plan[at][0] == "keep":
                 before = plan[at][1].elements[0]
         placed = [(run, following[at]) for at, run in written]
-        gone = [element for slot in slots if slot.run is not None and id(slot) not in kept for element in slot.elements]
+        gone = [element for slot in [*slots, *empty] if slot.run is not None and id(slot) not in kept
+                for element in slot.elements]
 
         def apply() -> None:
             for run, before in placed:
@@ -490,9 +524,13 @@ class Patch:
         for piece in pieces:
             item = piece.item
             if isinstance(item, Text):
-                text = run.makeelement(_q("t"), {_XML_SPACE: "preserve"})
-                text.text = clean(item.text)
-                run.append(text)
+                for at, part in enumerate(item.text.split("\t")):
+                    if at:
+                        run.append(run.makeelement(_q("tab"), {}))
+                    if part:
+                        text = run.makeelement(_q("t"), {_XML_SPACE: "preserve"})
+                        text.text = clean(part)
+                        run.append(text)
             else:
                 run.append(run.makeelement(_q("tab" if isinstance(item, Tab) else "br"), {}))
         if self.styles.run_marks(style_id, run, _rpr_key(run)) != want:
@@ -687,6 +725,12 @@ class Patch:
                 found += Patch.cells(child)
         return found
 
+    def places(self, received: list) -> dict[str, int]:
+        """Each received row's place in its table, found once per table."""
+        if id(received) not in self.rows_at:
+            self.rows_at[id(received)] = (received, {found.src: n for n, found in enumerate(received)})
+        return self.rows_at[id(received)][1]
+
     def merges(self, row) -> list[str]:
         out = []
         for cell in self.cells(row):
@@ -701,7 +745,7 @@ class Patch:
         edit, clone = self.element(source.src, "tr")
         if self.merges(clone):
             raise ReceivedFileError(f"{where} cannot be cloned from row {source.src}: a vertical merge crosses that row")
-        place = 0 if anchor is None else next(n for n, found in enumerate(received) if found.src == anchor) + 1
+        place = 0 if anchor is None else self.places(received)[anchor] + 1
         if place < len(received) and "continue" in self.merges(self.element(received[place].src, "tr")[1]):
             spot = f"after row {anchor}" if anchor is not None else f"first in table {key}"
             raise ReceivedFileError(f"{where} cannot go {spot}: a vertical merge crosses that place")
@@ -759,11 +803,10 @@ class Patch:
             while holder is not None and holder.tag not in _CONTAINERS:
                 holder = holder.getparent()
             if holder is not None and holder.tag in (_q("tc"), _q("hdr"), _q("ftr")):
-                blocks = [child for child in self.children(holder) if child.tag in _BLOCKS]
                 place = f"cell {key}" if holder.tag == _q("tc") else f"the {'header' if holder.tag == _q('hdr') else 'footer'} {key}"
-                last = self.ends.get(holder, (blocks[-1] if blocks else None, ""))[0]
-                self.ends[holder] = (last, f"{name} cannot be deleted: it is the last paragraph of {place}, which Word "
-                                           "needs; clear its text instead")
+                received_end = self.ends[holder][0] if holder in self.ends else _ends_in_paragraph(holder)
+                self.ends[holder] = (received_end, f"{name} cannot be deleted: it is the last paragraph of {place}, "
+                                                   "which Word needs; clear its text instead")
         self.removals.append((edit, element))
 
     def held(self, blocks) -> str | None:
