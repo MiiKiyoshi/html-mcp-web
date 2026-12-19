@@ -12,12 +12,12 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.package import ReceivedFileError, shown
 
 if TYPE_CHECKING:
     from lxml import etree
 
-_ADDRESS = re.compile(r"(?:([^#]+)#)?/((?:(?:0|[1-9][0-9]*)/)*(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?)?")
+_ADDRESS = re.compile(r"(?:([^#]+)#)?/((?:(?:0|[1-9][0-9]{0,8})/)*(?:0|[1-9][0-9]{0,8})(?:-(?:0|[1-9][0-9]{0,8}))?)?")
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ class Address:
 
 
 def _not_an_address(text: str) -> ReceivedFileError:
-    return ReceivedFileError(f'"{text}" is not an address of the received file')
+    return ReceivedFileError(f'"{shown(text)}" is not an address of the received file')
 
 
 def format_address(address: Address, main: str) -> str:

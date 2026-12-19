@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 #: The most bytes one XML part may hold, read at each call. It equals python-hwpx's
 #: hwpx.opc.security.MAX_XML_BYTES, whose default is bound when python-hwpx loads.
 MAX_PART_BYTES = 64 * 1024 * 1024
+#: The most XML bytes one received file may have parsed, summed over its parts, read at each
+#: call. lxml's tree takes about thirty times the bytes it parses, and a part of tens of MiB
+#: inflates from an upload of tens of KiB.
+MAX_PACKAGE_XML_BYTES = 128 * 1024 * 1024
 
 OLE_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 HWPX_MIMETYPE = b"application/hwp+zip"
@@ -40,6 +44,14 @@ _DECLARED_ENCODING = re.compile(rb'<\?xml[^>]*?\sencoding\s*=\s*["\']([^"\']*)["
 
 class ReceivedFileError(ValueError):
     """A failure caused by the received file, or by an edit that cannot be written back."""
+
+
+def shown(text: str, limit: int = 120) -> str:
+    """*text*, which may come from the received file, fit for a message: control characters
+    escaped and cut to *limit* characters."""
+    escaped = "".join(f"\\x{ord(character):02x}" if ord(character) < 32 or 127 <= ord(character) < 160
+                      else character for character in text)
+    return escaped if len(escaped) <= limit else escaped[:limit - 1] + "\u2026"
 
 
 def _failures() -> tuple[type[BaseException], ...]:
@@ -61,7 +73,7 @@ def _reading(prefix: str):
     except ReceivedFileError:
         raise
     except _failures() as error:
-        raise ReceivedFileError(f"{prefix}{error}") from error
+        raise ReceivedFileError(f"{prefix}{shown(str(error), 300)}") from error
 
 
 def _local(element: etree._Element) -> str:
@@ -74,7 +86,7 @@ def parse_xml(data: bytes, part: str) -> etree._Element:
     from hwpx.opc.security import guard_xml_bytes, guard_xml_depth
     from lxml import etree
 
-    with _reading(f"{part}: "):
+    with _reading(f"{shown(part)}: "):
         _refuse_other_encodings(data, part)
         guard_xml_bytes(data, part_name=part, max_xml_bytes=MAX_PART_BYTES)
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False,
@@ -89,7 +101,7 @@ def _refuse_other_encodings(data: bytes, part: str) -> None:
     declared = _DECLARED_ENCODING.match(data.removeprefix(b"\xef\xbb\xbf"))
     if (data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in data[:4]
             or declared and declared.group(1).lower().replace(b"_", b"-") not in (b"utf-8", b"utf8")):
-        raise ReceivedFileError(f"{part} is not UTF-8; open the file in Word or Hangul and save it again")
+        raise ReceivedFileError(f"{shown(part)} is not UTF-8; open the file in Word or Hangul and save it again")
 
 
 def sniff(data: bytes) -> str:
@@ -105,11 +117,13 @@ class Package:
 
     def __init__(self, data: bytes):
         """Open the archive and tell its format; Package.open also finds its main parts."""
+        from hwpx.opc.relationships import normalize_part_name
         from hwpx.opc.security import MAX_ZIP_MIMETYPE_BYTES, ArchiveReader
 
         self.data = data
         self._bytes: dict[str, bytes] = {}
         self._xml: dict[str, etree._Element] = {}
+        self._parsed = 0
         try:
             with _reading("the received file is refused: "):
                 self._reader = ArchiveReader(io.BytesIO(data), duplicates="reject")
@@ -119,6 +133,15 @@ class Package:
             raise
         with _reading("the received file is refused: "):
             self.names: list[str] = self._reader.names()
+        # OPC compares part names without case and forbids equivalent ones; a reader that
+        # normalizes could read the twin instead of the part this one reads.
+        keys: dict[str, str] = {}
+        for name in self.names:
+            key = normalize_part_name(name).lower()
+            if key in keys:
+                raise ReceivedFileError(
+                    f"the received file is refused: {shown(keys[key])!r} and {shown(name)!r} name the same part")
+            keys[key] = name
         if "mimetype" in self.names and self.read("mimetype", limit=MAX_ZIP_MIMETYPE_BYTES).strip() == HWPX_MIMETYPE:
             self.format = "hwpx"
         elif CONTENT_TYPES in self.names and any(
@@ -148,15 +171,21 @@ class Package:
         """The uncompressed bytes of the entry *name*, read once."""
         if name not in self._bytes:
             if name not in self.names:
-                raise ReceivedFileError(f"{name} is missing from the received file")
-            with _reading(f"{name}: "):
+                raise ReceivedFileError(f"{shown(name)} is missing from the received file")
+            with _reading(f"{shown(name)}: "):
                 self._bytes[name] = self._reader.read(name, limit=limit)
         return self._bytes[name]
 
     def xml(self, name: str) -> etree._Element:
         """The root of the XML part *name*, parsed once."""
         if name not in self._xml:
-            self._xml[name] = parse_xml(self.read(name), name)
+            data = self.read(name)
+            if self._parsed + len(data) > MAX_PACKAGE_XML_BYTES:
+                raise ReceivedFileError(
+                    f"{shown(name)}: the XML parts of the received file pass {MAX_PACKAGE_XML_BYTES} bytes together, "
+                    "more than is read from one file")
+            self._parsed += len(data)
+            self._xml[name] = parse_xml(data, name)
         return self._xml[name]
 
     def manifest(self) -> dict[str, str]:
@@ -181,11 +210,11 @@ class Package:
                     continue
                 idref = item.get("idref", "")
                 if idref not in manifest:
-                    raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {idref!r}, which the manifest does not hold")
+                    raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {shown(idref)!r}, which the manifest does not hold")
                 name = resolve_part_name(HWPX_CONTENT, manifest[idref], known_parts=self.names)
                 if is_section_part_name(name) and name not in sections:
                     if name not in self.names:
-                        raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {name}, which the file does not hold")
+                        raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {shown(name)}, which the file does not hold")
                     sections.append(name)
         if not sections:
             raise ReceivedFileError(f"{HWPX_CONTENT} names no section")
@@ -205,7 +234,7 @@ class Package:
                 continue
             rid, kind, target = item.get("Id"), item.get("Type"), item.get("Target")
             if rid is None or kind is None or target is None:
-                raise ReceivedFileError(f"{rels}: a relationship lacks its Id, Type or Target")
+                raise ReceivedFileError(f"{shown(rels)}: a relationship lacks its Id, Type or Target")
             external = item.get("TargetMode") == "External"
             if not external:
                 target = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
@@ -226,7 +255,7 @@ def convert_hwp(data: bytes) -> tuple[bytes, dict[str, dict[str, int]]]:
             converted = document.to_bytes()
     except (HwpxError, *_failures()) as error:
         raise ReceivedFileError(
-            f"not a readable HWP 5.0 file: {error}. A password-protected Word file is an OLE file too; "
+            f"not a readable HWP 5.0 file: {shown(str(error), 300)}. A password-protected Word file is an OLE file too; "
             "remove its password in Word") from error
     report = document.conversion_report
     return converted, {"unconverted": dict(report.unconverted), "dropped": dict(report.dropped),

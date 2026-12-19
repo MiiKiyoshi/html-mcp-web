@@ -1,9 +1,11 @@
+import builtins
 import io
 import random
 import socket
 import struct
 import subprocess
 import sys
+import warnings
 import zipfile
 
 import pytest
@@ -16,7 +18,7 @@ from html_mcp_web.received.address import (  # noqa: E402
     Address, element_at, format_address, parse_address, path_of)
 from html_mcp_web.received import package as received_package  # noqa: E402
 from html_mcp_web.received.package import (  # noqa: E402
-    Package, ReceivedFileError, convert_hwp, sniff)
+    CONTENT_TYPES, Package, ReceivedFileError, convert_hwp, sniff)
 from tests.received import SECT_PR, entries, hangul_hwpx, word_docx  # noqa: E402
 
 MAIN = "word/document.xml"
@@ -86,7 +88,7 @@ def test_addresses_round_trip():
     assert (group.path, group.last) == ((0, 2, 3), 5)
     for text in ("/1/0/37", "word/header1.xml#/0/1", "word/header1.xml#/", "/0/2/3-5"):
         assert format_address(parse_address(text, MAIN), MAIN) == text
-    for text in ("x", "/a", "/3-1", "", "/1//2", "/01", "#/1", "/-1"):
+    for text in ("x", "/a", "/3-1", "", "/1//2", "/01", "#/1", "/-1", "/" + "9" * 5000, "/1-" + "9" * 5000):
         with pytest.raises(ReceivedFileError, match="is not an address"):
             parse_address(text, MAIN)
     root = etree.fromstring("<a><!-- c --><?pi x?><b/><c><d/><e/></c></a>")
@@ -112,6 +114,9 @@ BASE = word_docx("<w:p/>")
     pytest.param(lambda: rewritten(hangul_hwpx(FIRST_PARAGRAPH), "Contents/content.hpf",
                                    b'<opf:package xmlns:opf="http://www.idpf.org/2007/opf/"/>'),
                  "Contents/content.hpf names no section", id="no-spine"),
+    *(pytest.param(lambda twin=twin: added(BASE, twin, b"<x/>"), "name the same part", id=f"twin-{index}")
+      for index, twin in enumerate(("Word/Document.xml", "word//document.xml", "word/./document.xml",
+                                    "word\\document.xml", "./word/document.xml", "word/document.xml "))),
 ])
 def test_hostile_archives_are_refused(hostile, match, request, monkeypatch):
     if request.node.callspec.id == "ratio":
@@ -234,3 +239,73 @@ def test_the_received_modules_load_without_lxml():
             'print(parse_address("/1-2", "m"))')
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "Address(part='m', path=(1,), last=2)"
+
+
+def test_xml_parts_share_one_budget(monkeypatch):
+    package = Package.open(word_docx("<w:p/>" * 100, styles="<w:style/>" * 100))
+    size = len(package.read(MAIN)) + len(package.read("word/styles.xml"))
+    monkeypatch.setattr(received_package, "MAX_PACKAGE_XML_BYTES", size + len(package.read(CONTENT_TYPES)) - 1)
+    package = Package.open(word_docx("<w:p/>" * 100, styles="<w:style/>" * 100))
+    package.xml(MAIN)
+    with pytest.raises(ReceivedFileError, match="word/styles.xml: the XML parts of the received file pass"):
+        package.xml("word/styles.xml")
+    assert received_package.MAX_PACKAGE_XML_BYTES == size + len(package.read(CONTENT_TYPES)) - 1
+
+
+def test_the_parser_reads_no_entity_even_past_the_byte_guard(tmp_path, monkeypatch):
+    """With python-hwpx's DTD check out of the way, lxml's own settings still read no file and
+    open no connection: an entity stays unexpanded or the part is refused, and an external DTD
+    is not loaded. (This libxml2 has no HTTP client, so no_network has nothing to show here.)"""
+    outside = tmp_path / "outside.dtd"
+    outside.write_text('<!ENTITY leaked "root:LEAKED">')
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.setblocking(False)
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(hwpx.opc.security, "guard_xml_bytes", lambda *_, **__: None)
+
+    def refused(*_, **__):
+        pytest.fail("the parser reached outside the part")
+
+    monkeypatch.setattr(builtins, "open", refused)
+    monkeypatch.setattr(socket.socket, "connect", refused)
+    for declaration, reference in (
+            ('<!ENTITY x SYSTEM "file:///etc/passwd">', "&x;"),
+            (f'<!ENTITY x SYSTEM "http://127.0.0.1:{port}/x">', "&x;"),
+            (f'<!ENTITY % p SYSTEM "http://127.0.0.1:{port}/p"> %p;', ""),
+            (f'<!ENTITY x SYSTEM "http://127.0.0.1:9/x">', "&x;"),
+            (f'<!ENTITY % d SYSTEM "{outside.as_uri()}"> %d;', "&leaked;")):
+        payload = (f"<!DOCTYPE w:document [{declaration}]>"
+                   + DOCUMENT.format(f"<w:p><w:r><w:t>{reference}</w:t></w:r></w:p>")).encode()
+        try:
+            root = received_package.parse_xml(payload, MAIN)
+        except ReceivedFileError:
+            continue
+        written = etree.tostring(root)
+        assert b"root:" not in written
+        assert "leaked" not in [entity.name for entity in root.getroottree().docinfo.internalDTD.iterentities()]
+        assert reference.encode() in written
+    with pytest.raises(BlockingIOError):
+        listener.accept()
+    listener.close()
+
+
+def test_a_lossy_hwp_reports_what_it_lost():
+    from hwpx.hwp5.cfb import CompoundFile, build_compound_file, read_all_streams
+
+    new = hwpx.HwpxDocument.new().to_bytes(format="hwp")
+    streams = [(name, b"\x01\x02\x03" if name == "Scripts/DefaultJScript" else payload)
+               for name, payload in read_all_streams(CompoundFile(new))]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _, report = convert_hwp(build_compound_file(streams))
+    assert report["dropped"] == {"scripts": 1}
+    assert caught == []
+
+
+def test_hostile_names_are_shown_short_and_escaped():
+    name = "../" + "A" * 60000 + "\n<b>"
+    with pytest.raises(ReceivedFileError) as raised:
+        Package.open(added(BASE, name, b"<x/>"))
+    message = str(raised.value)
+    assert len(message) < 400
+    assert "\n" not in message
