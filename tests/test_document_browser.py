@@ -628,6 +628,25 @@ def test_a_filled_field_leaves_the_senders_sentences_out_of_the_writing_checks(t
 
 
 @needs_browser
+@pytest.mark.parametrize("filled", [True, False])
+def test_a_filled_field_inside_a_received_run_is_judged(tmp_path: Path, filled: bool) -> None:
+    """A Hangul 누름틀 stands inside its run's span: a value the agent filled there is its own
+    text and is judged though the run around it is the sender's, while a field left as
+    received (marked so by the build) is not. Mutation caught: the received run's mark taken
+    for the field inside it."""
+    mark = "" if filled else " data-received"
+    check = checked_document(tmp_path, one_column(
+        '<p data-src="/0/0"><span data-run="/0/0/0" data-received>Name: '
+        f'<span data-src="/0/0/0/1" data-field="text"{mark}>Kim; Lee</span> signs.</span>Typed.</p>'),
+        guideline="neutral-document")
+    semicolons = [error for error in check["errors"] if "semicolon" in error]
+    if filled:
+        assert len(semicolons) == 1 and 'uses 1 semicolon, first in "Kim; Lee"' in semicolons[0], check["errors"]
+    else:
+        assert semicolons == [], check["errors"]
+
+
+@needs_browser
 def test_a_warning_on_received_content_is_dropped(tmp_path: Path) -> None:
     """addWarning leaves received content alone as addError does. The one warning a page can
     give, a report column ending above the foot, is driven on a written report page whose

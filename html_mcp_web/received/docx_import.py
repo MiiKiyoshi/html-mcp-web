@@ -302,7 +302,8 @@ class Styles:
             css["margin-top"] = _pt(before)
         if after != default_after:
             css["padding-bottom"] = _pt(after)
-        if [line, rule] != default_line:
+        # An auto line is drawn on the paragraph's own face, which may not be the default's.
+        if [line, rule] != default_line or (rule == "auto" and self.single_line(style_id) != self.single):
             # An at-least line is a ratio of the paragraph's size, so a larger run grows it as Word does.
             css["line-height"] = (_pt(line) if rule == "exact" else _number(min(10.0, max(0.01, self.line_height(
                 line, rule, max(1.0, self.run_base(style_id, None)["size"]), self.single_line(style_id))))))

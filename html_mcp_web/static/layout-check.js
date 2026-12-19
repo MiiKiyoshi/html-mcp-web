@@ -482,8 +482,8 @@ export function createLayoutChecks(dependencies) {
         // last line carries a fraction of what the lines above carry).
         // In a paragraph of an imported document the agent changed, a last line holding only
         // the sender's text is the sender's.
-        if (last <= Math.max(fontSize * 6, widest * 0.25)
-            && lineText(block, lines[lines.length - 1], (node) => !received(node)) !== "") {
+        if (last <= Math.max(fontSize * 6, widest * 0.25) && (block.querySelector("[data-received]") === null
+            || lineText(block, lines[lines.length - 1], (node) => !received(node)) !== "")) {
           const label = readableText(block).slice(0, 24);
           // The tail's own width is the room to make or fill: fitting it took a
           // fix-rebuild-inspect round before, just to learn how far off it was.

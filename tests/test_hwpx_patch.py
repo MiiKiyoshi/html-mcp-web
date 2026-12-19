@@ -1205,3 +1205,22 @@ def test_a_changed_data_run_is_named_as_the_agents_change(tmp_path):
     with pytest.raises(ReceivedFileError, match=r"run /0/9 is not a run of the received paragraph; write its text "
                                                 r"without data-run"):
         exported(folder)
+
+
+def test_a_new_paragraph_after_an_outline_paragraph_is_written_as_body_text(tmp_path):
+    """Final review Minor 4. Catches: a new paragraph right after a Hangul 개요 paragraph cloned
+    from it, so the file gained an outline heading drawn plain: it takes the next body
+    paragraph's paraPrIDRef."""
+    from tests.test_hwpx_import import para_after
+
+    shapes = para_after(1, "PERCENT", 160).replace('<hh:heading type="NONE"', '<hh:heading type="OUTLINE"')
+    header = (HEADER.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="2">')
+              .replace("</hh:paraPr></hh:paraProperties>", "</hh:paraPr>" + shapes + "</hh:paraProperties>"))
+    folder = received_folder(tmp_path, hangul_hwpx(first(r(t("머리"))) + p(r(t("제목")), para="1") + p(r(t("본문"))),
+                                                   header=header))
+    edited(folder, ("제목</span></p>", "제목</span></p><p>더한 글</p>"))
+    out, _ = exported(folder)
+    paragraphs = etree.fromstring(part(out)).findall(f"{{{HP}}}p")
+    added = next(paragraph for paragraph in paragraphs if "더한 글" in "".join(paragraph.itertext()))
+    assert added.get("paraPrIDRef") == "0"
+    round_trips(folder, out)

@@ -1731,11 +1731,16 @@ def test_an_auto_line_is_measured_on_the_paragraphs_own_face():
     paragraph, so a Cambria heading in a Calibri document took Calibri's 1.22."""
     styles = SPACING_STYLES + ('<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/>'
                                '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+                               '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>'
+                               '<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/>'
                                '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>')
     body = ('<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>'
-            '<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>')
+            '<w:p><w:pPr><w:pStyle w:val="NoSpacing"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>Quote</w:t></w:r></w:p>')
     _, result = imported(word_docx(body, styles=styles))
-    assert re.findall(r"line-height: [^;\"]*", result.html) == ["line-height: 1.17", "line-height: 1.22"]
+    # A Cambria paragraph with the document's spacing still takes Cambria's single line.
+    assert re.findall(r"line-height: [^;\"]*", result.html) == ["line-height: 1.17", "line-height: 1.22",
+                                                                 "line-height: 1.26"]
 
 
 def test_an_at_least_line_grows_with_a_larger_run():
