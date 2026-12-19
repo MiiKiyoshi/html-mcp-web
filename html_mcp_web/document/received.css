@@ -1,0 +1,16 @@
+/* The look of an imported document's vocabulary, read after the skin only when the content is
+   an import (received.json beside it). What the agent may not edit stands in a dashed grey box;
+   what it fills has a light yellow ground. */
+
+/* A locked item: shown as received, compared whole, never written from the page. A picture
+   keeps its own size and takes no border. */
+[data-locked]:not(img) { border: 1px dashed #999; color: #666; }
+[data-locked="tracked deletion"] { text-decoration: line-through; }
+
+/* A field the agent and the owner fill; empty, it shows what the sender asked for. */
+[data-field] { background: #fff6c2; }
+[data-field]:empty::before { content: attr(data-placeholder); color: #888; }
+
+/* A tab stands as a fixed gap, and a list label before its text with a gap of its own. */
+[data-tab] { display: inline-block; width: 2em; }
+[data-label] { margin-inline-end: 0.5em; }

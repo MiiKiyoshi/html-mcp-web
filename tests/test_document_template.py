@@ -335,3 +335,167 @@ def test_plain_tables_are_ruled_as_a_paper_rules_them(tmp_path: Path, tables: st
     headed, bare = result
     assert headed == [["Top Bottom"] * 2, [""] * 2, [""] * 2, ["Bottom"] * 2]
     assert bare == [["Top"] * 2, ["Bottom"] * 2]
+
+
+# The page an import of a Word file in US Letter writes: 8.5 by 11 inches, one-inch margins,
+# the header and the footer half an inch from the edges.
+LETTER = "215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7"
+LETTER_SECTION = ('<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" '
+                  'w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+BAD_PAGE = "body data-page is eight lengths in mm: width height top right bottom left header footer"
+
+
+def import_into(project: Path, data: bytes, name: str) -> Path:
+    """Import *data*, received as *name*, into *project*, and return the artifact's folder."""
+    from html_mcp_web.received.importer import import_file
+
+    return project / import_file(project, project / ".html-mcp-web.yaml", data, name)["folder"]
+
+
+def word_paragraphs(*inner: str) -> str:
+    return "".join(f"<w:p>{runs}</w:p>" for runs in inner)
+
+
+def word_text(text: str) -> str:
+    return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+@needs_browser
+def test_a_received_page_size_sets_the_page(tmp_path: Path) -> None:
+    """A Letter data-page sets the page, its margins and distances, the flow's width and the
+    printed sheet. Mutations caught: the page rule losing to the skeleton's
+    `main.pages section.page` (written as `section.page`), the margins or the flow left at A4's,
+    no @page rule."""
+    html = (f'<!doctype html>\n<title>Letter</title>\n<body data-page="{LETTER}">\n'
+            f"<header><p>Running head</p></header>\n<p>{SENTENCE * 6}</p>\n</body>\n")
+    result = run_in_document(tmp_path, html, """
+const page = document.querySelector('main.pages > section.page');
+const sheet = page.getBoundingClientRect();
+const at = (selector) => {
+  const box = document.querySelector(selector).getBoundingClientRect();
+  return [box.left - sheet.left, box.top - sheet.top, box.width, box.height];
+};
+return {style: document.querySelector('style[data-page]')?.textContent ?? null,
+        page: [page.offsetWidth, page.offsetHeight], body: at('.page-body'), header: at('.page-header')};""")
+
+    style = result["style"]
+    assert style is not None
+    assert "main.pages section.page { width: 215.9mm; height: 279.4mm; }" in style
+    assert "@page { size: 215.9mm 279.4mm; }" in style
+    assert result["page"] == [pytest.approx(816, abs=1), pytest.approx(1056, abs=1)]
+    left, top, width, height = result["body"]
+    assert (left, top) == (pytest.approx(96, abs=0.5), pytest.approx(96, abs=0.5))
+    # 215.9 - 2 x 25.4 = 165.1mm wide, 279.4 - 2 x 25.4 = 228.6mm tall.
+    assert (width, height) == (pytest.approx(624.0, abs=0.5), pytest.approx(864.0, abs=0.5))
+    assert result["header"][:3] == [pytest.approx(96, abs=0.5), pytest.approx(48, abs=0.5), pytest.approx(624.0, abs=0.5)]
+
+
+@pytest.mark.parametrize("page", [
+    "A4", "215.9 279.4 25.4 25.4 25.4 25.4 12.7", "215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7 1",
+    "215.9mm 279.4 25.4 25.4 25.4 25.4 12.7 12.7", "-215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7",
+    "2e2 279.4 25.4 25.4 25.4 25.4 12.7 12.7", "nan 279.4 25.4 25.4 25.4 25.4 12.7 12.7",
+    "0 279.4 25.4 25.4 25.4 25.4 12.7 12.7", "215.9 0 25.4 25.4 25.4 25.4 12.7 12.7",
+    "215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7;}",
+])
+def test_a_bad_page_value_stops_the_build(tmp_path: Path, page: str) -> None:
+    """data-page is eight plain lengths in mm, the page's width and height above zero; anything
+    else, which would be written into the page's style, stops the build. Mutations caught: a
+    count other than eight accepted, a unit, sign, exponent or nan read as a number, a zero
+    page accepted."""
+    from html_mcp_web.template_content import parse_document_content
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<!doctype html>\n<title>Letter</title>\n<body data-page="{page}">\n<p>Text.</p>\n</body>\n',
+                       encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(BAD_PAGE)):
+        parse_document_content(content)
+
+
+def test_an_edit_that_cannot_be_written_back_stops_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two received paragraphs swapped: the build stops with the diff's message, so the agent
+    learns it before the owner presses Export, and writes nothing. Mutation caught: the build
+    not comparing an imported content with its record."""
+    engine = importlib.import_module("html_mcp_web.document.build")
+    monkeypatch.setattr(engine, "set_pages", lambda document: document.read_text(encoding="utf-8"))
+    from tests.received import word_docx
+
+    folder = import_into(tmp_path, word_docx(word_paragraphs(word_text("First"), word_text("Second"))), "memo.docx")
+    content = folder / "content.html"
+    lines = content.read_text(encoding="utf-8").split("\n")
+    first, second = (index for index, line in enumerate(lines) if line.startswith("<p data-src"))
+    lines[first], lines[second] = lines[second], lines[first]
+    content.write_text("\n".join(lines), encoding="utf-8")
+    output = folder / "document.html"
+
+    with pytest.raises(ValueError, match="moved; an imported document keeps its blocks in their received order"):
+        engine.build(content, output, SKIN)
+    assert not output.exists()
+
+
+def test_an_imported_document_marks_what_the_agent_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The build marks each block the agent left as received and each edited locked item, gives
+    the vocabulary its look, and an edited locked item does not stop it. Mutations caught: every
+    block marked received, the edited paragraph marked, locked_errors stopping the build,
+    received.css left out or read for a new document."""
+    engine = importlib.import_module("html_mcp_web.document.build")
+    monkeypatch.setattr(engine, "set_pages", lambda document: document.read_text(encoding="utf-8"))
+    from tests.received import word_docx
+
+    inserted = '<w:ins w:id="1" w:author="Kim"><w:r><w:t>added</w:t></w:r></w:ins>'
+    body = (word_paragraphs(word_text("Kept as received."), word_text("Edited by the agent."),
+                            word_text("Holds ") + inserted)
+            + "<w:tbl><w:tr><w:tc>" + word_paragraphs(word_text("Cell")) + "</w:tc></w:tr></w:tbl>")
+    folder = import_into(tmp_path, word_docx(body), "memo.docx")
+    content = folder / "content.html"
+    source = content.read_text(encoding="utf-8")
+    assert source.count("Edited by the agent.") == 1 and source.count(">added<") == 1
+    content.write_text(source.replace("Edited by the agent.", "Edited, by the agent.")
+                       .replace(">added<", ">added more<"), encoding="utf-8")
+    output = folder / "document.html"
+
+    engine.build(content, output, SKIN)
+
+    built = output.read_text(encoding="utf-8")
+    flow = built[built.index('id="report-flow"'):]
+    marked = {src: tag for tag, src in re.findall(r'<(\w+) data-src="([^"]+)"[^>]*?\bdata-received\b', flow)}
+    assert marked == {"/0/0": "p", "/0/3": "table", "/0/3/0": "tr", "/0/3/0/0": "td", "/0/3/0/0/0": "p"}, marked
+    assert re.search(r'<span data-src="/0/2/1" data-locked="tracked insertion"[^>]*\bdata-locked-edited\b', flow)
+    assert flow.count("data-locked-edited") == 1
+    assert '[data-locked="tracked deletion"]' in built and "[data-label]" in built
+    assert "<style data-page>" in built
+
+
+@needs_browser
+def test_new_documents_carry_none_of_it(tmp_path: Path) -> None:
+    """A document written for html-mcp builds as before: no page style, no received marks, no
+    received look, and its math drawn. Mutations caught: the page style or received.css written
+    for every document, math=False passed for every document."""
+    document = build_document(tmp_path, "<!doctype html>\n<title>Memo</title>\n<body>\n<h1>Memo</h1>\n"
+                                        "<p>The area grows as $x^2$ does.</p>\n</body>\n")
+
+    built = document.read_text(encoding="utf-8")
+    assert "<style data-page>" not in built
+    assert "data-received" not in built and "data-locked-edited" not in built
+    assert "[data-locked" not in built
+    assert 'class="katex' in built
+
+
+@needs_browser
+def test_received_dollars_stay_text(tmp_path: Path) -> None:
+    """An imported document draws no math: a received paragraph holding two dollar signs is
+    text, as the sender wrote it. Mutation caught: math=True kept for an imported document."""
+    from tests.received import word_docx
+
+    folder = import_into(tmp_path, word_docx(word_paragraphs(word_text("가격 $100, 할인 $20"))), "가격.docx")
+    output = folder / "document.html"
+    importlib.import_module("html_mcp_web.document.build").build(folder / "content.html", output, SKIN)
+
+    browser = launch()
+    try:
+        browser.navigate(output.as_uri())
+        result = browser.execute_script(
+            "return {math: document.querySelectorAll('.katex').length,"
+            " text: document.querySelector('.column').textContent.replace(/\\s+/g, ' ').trim()};")
+    finally:
+        browser.quit()
+    assert result == {"math": 0, "text": "가격 $100, 할인 $20"}

@@ -286,8 +286,18 @@ export function createLayoutChecks(dependencies) {
       }
       return message;
     };
-    const addError = (message, element) => errors.push(withRef(message, element));
-    const addWarning = (message, element) => warnings.push(withRef(message, element));
+    // A block of an imported document the agent left as received (data-received) is laid out
+    // as the sender set it, and nothing the agent can do there would be written back: the
+    // check judges only what the agent changed.
+    const received = (element) => {
+      const host = element?.nodeType === Node.ELEMENT_NODE ? element : element?.parentElement;
+      return host?.closest("[data-received]") != null;
+    };
+    const addError = (message, element) => { if (!received(element)) errors.push(withRef(message, element)); };
+    const addWarning = (message, element) => { if (!received(element)) warnings.push(withRef(message, element)); };
+    // A locked item edited in an imported document is reported once, on the page its first
+    // part stands on, whatever block holds it.
+    const lockedEdited = new Set();
     if (extra.length > 0) {
       addError(`artifact body must contain only <main class="pages">: found ${extra.map(describeElement).join(", ")}`, extra[0]);
     }
@@ -330,6 +340,12 @@ export function createLayoutChecks(dependencies) {
       if (horizontal || vertical) {
         const axes = [horizontal ? "width" : null, vertical ? "height" : null].filter((value) => value !== null).join(" and ");
         addError(`page ${index + 1} exceeds the ${state.artifact.layout} ${axes}`, page);
+      }
+      for (const item of page.querySelectorAll("[data-locked-edited]")) {
+        if (lockedEdited.has(item.dataset.src)) continue;
+        lockedEdited.add(item.dataset.src);
+        errors.push(withRef(`page ${index + 1} locked ${item.dataset.locked} "${readableText(item).slice(0, 40)}" `
+          + "was edited; undo the edit: the export keeps it as received", item));
       }
       // Templates clip their content box (overflow: hidden), so page-level measurement
       // cannot see content spilling into the chrome (top/bottom bars). A template marks
@@ -583,7 +599,7 @@ export function createLayoutChecks(dependencies) {
             + "Move them with dy instead, and set a subscript or superscript as KaTeX math in a <foreignObject>", svg);
         }
       }
-      const marked = neutral ? semicolonsIn(page, true) : [];
+      const marked = neutral ? semicolonsIn(page, true).filter((entry) => !received(entry.element)) : [];
       if (marked.length > 0) addError(semicolonNote(`page ${index + 1} text`, marked), marked[0].element);
       // A grid or flex row stretches its items to the row's height unless told otherwise, so
       // a boxed panel beside a taller one drew its border or background far past its content,
@@ -869,7 +885,7 @@ export function createLayoutChecks(dependencies) {
           const matrix = pageTransform(page, element);
           return { element, stretch: unevenness(matrix.a, matrix.b, matrix.c, matrix.d) };
         })
-        .filter((entry) => entry.stretch > 1 + STRETCH_TOLERANCE);
+        .filter((entry) => entry.stretch > 1 + STRETCH_TOLERANCE && !received(entry.element));
       if (stretchedText.length > 0) {
         const worst = Math.max(...stretchedText.map((entry) => entry.stretch));
         addError(`page ${index + 1} text in ${stretchedText.length} ${stretchedText.length === 1 ? "place" : "places"} `

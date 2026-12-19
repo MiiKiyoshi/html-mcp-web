@@ -491,12 +491,13 @@ def math_bundle() -> tuple[str, str]:
     return head, foot
 
 
-def document_assets(html_text: str, lang: str) -> tuple[str, str]:
+def document_assets(html_text: str, lang: str, math: bool = True) -> tuple[str, str]:
     """What a document carries besides its own markup, for the head and for the end of the
     body: the CJK faces, the code face, KaTeX, the placing of lifted figure HTML, the svg label wrapper,
     the centring of labels and the sharing of a table's width, each only when the document uses it. Every template ends its document with
-    the same scripts in the same order, so math and figures come out the same in each."""
-    math_head, math_foot = math_bundle() if has_math(html_text) else ("", "")
+    the same scripts in the same order, so math and figures come out the same in each. With math
+    False no text is read as math: an imported document's dollar signs are the sender's."""
+    math_head, math_foot = math_bundle() if math and has_math(html_text) else ("", "")
     wraps = "data-wrap=" in html_text or "data-fit=" in html_text
     wrap = "".join(
         "\n  <script>" + path.read_text(encoding="utf-8") + "</script>"

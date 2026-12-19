@@ -1,3 +1,4 @@
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -5,8 +6,10 @@ import yaml
 
 from html_mcp_web.config import load_config
 from html_mcp_web.project_server import SharedProjectServer
-from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, needs_browser
+from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, launch, needs_browser
 from tests.test_browser import available_port, get_json, wait_until
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 @needs_browser
@@ -280,6 +283,155 @@ def test_export_pdf_closes_the_menu_as_before_and_a_tabbed_focus_is_kept(tmp_pat
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
         kept = facts()
         assert kept["open"] == "true" and kept["active"] == "artifact-comment-btn", kept
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+def checked_document(tmp_path: Path, page: str) -> dict:
+    """The layout check of *page*, served as the document artifact "paper"."""
+    (tmp_path / "paper.html").write_text(page, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"paper": {"layout": "document", "main": "paper.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    try:
+        shared.ensure()
+
+        def checked():
+            artifact = get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["paper"]
+            return artifact if artifact["layout_check"]["checked_revision"] == artifact["revision"] else None
+
+        return wait_until(checked, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)["layout_check"]
+    finally:
+        shared.stop()
+
+
+def one_column(*pages: str) -> str:
+    return ('<!doctype html><html><head><meta charset="utf-8"><title>Received</title></head><body>'
+            '<main class="pages">'
+            + "".join('<section class="page" style="width: 700px; height: 900px; font: 12px serif">'
+                      f'<div class="column" data-layout-guard style="width: 300px; height: 880px">{blocks}</div>'
+                      "</section>" for blocks in pages)
+            + "</main></body></html>")
+
+
+@needs_browser
+def test_the_layout_check_judges_only_what_the_agent_changed(tmp_path: Path) -> None:
+    """A received block is laid out as the sender set it, and the check says nothing of it: a
+    received paragraph that wastes its last line and a received list item that opens a word
+    space pass, while the agent's new paragraph with the same faults is reported. Mutations
+    caught: findings not dropped for [data-received], an element only matched rather than
+    looked up through its ancestors (the list item lies inside the received list)."""
+    words = "Every column of the paper carries text that runs on to the next column, "
+    spaced = 'style="text-align: justify; word-spacing: 14px"'
+    check = checked_document(tmp_path, one_column(
+        f'<p data-src="/0/0" data-received>{words * 2}<br>ok.</p>'
+        f"<p>{words * 2}<br>fine.</p>"
+        f'<ol data-src="/0/2" data-received><li {spaced}>{words * 3}</li></ol>'
+        f"<p {spaced}>{words * 3}</p>"))
+
+    errors = check["errors"]
+    tails = [error for error in errors if "wastes its last line" in error]
+    assert len([error for error in tails if '"fine."' in error]) == 1, errors
+    spaces = [error for error in errors if "opens a word space" in error]
+    assert spaces and all(error.startswith('page 1 p "') for error in spaces), errors
+    assert not [error for error in errors if '"ok."' in error or " li " in error], errors
+
+
+@needs_browser
+def test_an_edit_inside_a_locked_box_fails_the_layout_check(tmp_path: Path) -> None:
+    """An edited locked item is an error naming its page, kind and text, once however many
+    pages its block runs over, even inside a paragraph otherwise left as received; a locked
+    item left alone is none. Mutations caught: the error dropped with the received
+    paragraph's findings, an error per part of a cut block, every locked item reported."""
+    edited = '<span data-src="/0/0/1" data-locked="tracked insertion" data-locked-edited>{}</span>'
+    check = checked_document(tmp_path, one_column(
+        f'<p data-src="/0/0" data-received>Holds {edited.format("added more")} and '
+        '<span data-src="/0/0/2" data-locked="comment">a note</span>.</p>',
+        f'<p data-src="/0/0" data-received class="cont">{edited.format("text")} ends.</p>'))
+
+    errors = check["errors"]
+    locked = [error for error in errors if "was edited" in error]
+    assert len(locked) == 1, errors
+    assert locked[0].startswith('page 1 locked tracked insertion "added more" was edited; undo the edit: '
+                                "the export keeps it as received"), errors
+
+
+LETTER_SECTION = ('<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" '
+                  'w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+RECEIVED_TEXT = ("The committee meets on the first Monday of each month and reads the minutes of the last "
+                 "meeting before it takes up new business, so every member knows what was decided. ")
+
+
+def letter_docx() -> bytes:
+    from tests.received import word_docx
+
+    return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * 3}</w:t></w:r></w:p>'
+                             for index in range(12)), section=LETTER_SECTION)
+
+
+def a4_hwpx() -> bytes:
+    from tests.received import SECT_PR, hangul_hwpx
+
+    column = ('<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/>'
+              "</hp:ctrl>")
+    text = "위원회는 매달 첫 월요일에 모여 지난 회의록을 읽고 나서 새 안건을 다루므로, 모든 위원이 무엇이 정해졌는지 안다. "
+    paragraphs = [f"{SECT_PR}{column}<hp:t>{text * 3}</hp:t>"] + [f"<hp:t>{index} {text * 3}</hp:t>"
+                                                                   for index in range(1, 12)]
+    return hangul_hwpx("".join(
+        '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+        f'<hp:run charPrIDRef="0">{inner}</hp:run></hp:p>' for inner in paragraphs))
+
+
+@needs_browser
+@pytest.mark.parametrize(("name", "make", "page", "body"), [
+    # US Letter, one-inch margins: 215.9 x 279.4mm, the text 25.4mm in.
+    ("letter.docx", letter_docx, (816.0, 1056.0), (96.0, 96.0)),
+    # Hangul's A4: the text 30mm from the left and 35mm (margin and header) from the top.
+    ("양식.hwpx", a4_hwpx, (793.7, 1122.5), (113.4, 132.3)),
+])
+def test_a_received_document_is_drawn_on_its_page(tmp_path: Path, name: str, make, page: tuple, body: tuple) -> None:
+    """A docx and an hwpx imported through import_file build, are drawn on the review page at
+    their received size, and pass the layout check with no finding when nothing was edited.
+    Mutations caught: the page variables of artifact.css left at A4 (a Letter page drawn
+    210mm wide), received blocks judged by the check."""
+    from html_mcp_web.document.build import build
+    from html_mcp_web.received.importer import import_file
+
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    result = import_file(tmp_path, config_path, make(), name, port=port)
+    folder = tmp_path / result["folder"]
+    build(folder / "content.html", folder / "document.html", REPO / "templates" / "neutral-document")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        alias = result["alias"]
+
+        def checked():
+            artifact = get_json(f"http://127.0.0.1:{port}/state")["artifacts"][alias]
+            return artifact if artifact["layout_check"]["checked_revision"] == artifact["revision"] else None
+
+        artifact = wait_until(checked, timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+        assert artifact.get("build_error") is None, artifact["build_error"]
+        assert (artifact["layout_check"]["errors"], artifact["layout_check"]["warnings"]) == ([], []), artifact
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}/artifacts/{urllib.parse.quote(alias)}/artifact")
+        wait_until(lambda: browser.execute_script("return document.querySelectorAll('main.pages > section.page').length > 1"))
+        drawn = browser.execute_script("""
+const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
+const body = pages[0].querySelector('.page-body');
+return {pages: pages.map((page) => [page.offsetWidth, page.offsetHeight]), body: [body.offsetLeft, body.offsetTop]};""")
+        assert all(size == [pytest.approx(page[0], abs=1), pytest.approx(page[1], abs=1)] for size in drawn["pages"]), drawn
+        assert drawn["body"] == [pytest.approx(body[0], abs=1), pytest.approx(body[1], abs=1)], drawn
     finally:
         if browser is not None:
             browser.quit()

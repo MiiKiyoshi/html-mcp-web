@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -272,6 +273,13 @@ class DocumentContent:
     footer: Element | None
     # The body's element children other than the header and the footer, in order.
     blocks: list[Element]
+    # The page of an imported document, from the body's data-page, in mm: width, height, the
+    # top, right, bottom and left margins and the header and footer distances. None: A4.
+    page: tuple[float, ...] | None = None
+
+
+# One length of a page in mm, as the importers write it.
+_MM = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,4})?")
 
 
 def parse_document_content(path: Path) -> DocumentContent:
@@ -310,6 +318,13 @@ def parse_document_content(path: Path) -> DocumentContent:
     tables = body.attributes.get("data-tables", "").strip()
     if tables not in {"", "plain"}:
         raise ValueError(f'body data-tables is "plain" or left out, not "{tables}"')
+    page = body.attributes.get("data-page")
+    if page is not None:
+        values = page.split()
+        if len(values) != 8 or not all(_MM.fullmatch(value) for value in values) \
+                or float(values[0]) == 0 or float(values[1]) == 0:
+            raise ValueError("body data-page is eight lengths in mm: width height top right bottom left header footer")
+        page = tuple(float(value) for value in values)
     _group_head_rows(body)
     _mark_shifted_rows(body)
     return DocumentContent(
@@ -319,4 +334,5 @@ def parse_document_content(path: Path) -> DocumentContent:
         header=headers[0] if headers else None,
         footer=footers[0] if footers else None,
         blocks=[child for child in children if child.tag not in {"header", "footer"}],
+        page=page,
     )
