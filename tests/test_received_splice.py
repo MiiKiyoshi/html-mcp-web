@@ -70,7 +70,7 @@ def test_a_changed_element_is_the_only_bytes_that_move():
 def test_added_removed_and_retagged_elements():
     """Catches: an addition put after the previous sibling's tail being skipped, a removal that leaves the
     element, and a retag that rewrites the whole element."""
-    data = "<a xmlns:p='u'><p:b x='1'>t<i/></p:b><c>가나</c><d/><e/></a>".encode()
+    data = "<a xmlns:p='u'><p:b x='1'>t<i k='1'></i>&#160;</p:b><c>가나</c><d/><e/></a>".encode()
     edit = PartEdit(data, "x")
     b, c, d, _ = edit.root
     first, second = etree.Element("{u}n"), etree.Element("m")
@@ -82,7 +82,7 @@ def test_added_removed_and_retagged_elements():
     b.set("y", "2")
     edit.retagged(b)
     out = edit.to_bytes()
-    assert out == "<a xmlns:p='u'><p:b x=\"1\" y=\"2\">t<i/></p:b><c>가나</c><p:n/><m/><e/></a>".encode()
+    assert out == "<a xmlns:p='u'><p:b x=\"1\" y=\"2\">t<i k='1'></i>&#160;</p:b><c>가나</c><p:n/><m/><e/></a>".encode()
     assert canonical(reparsed(out)) == canonical(edit.root)
 
 
@@ -130,6 +130,69 @@ def test_a_part_not_in_utf8_is_refused(declaration):
     """Catches: UTF-8 bytes spliced into a part in another encoding (C3)."""
     with pytest.raises(ReceivedFileError, match="is not UTF-8"):
         PartEdit(f"{declaration}<a><b/></a>".encode(), "word/document.xml")
+
+
+def test_a_part_labelled_utf8_splices():
+    """Catches: expat reading the bytes in the encoding the declaration names, which it does not know as
+    "utf8", and failing with an ExpatError instead of splicing."""
+    data = '<?xml version="1.0" encoding="utf8"?><a><b>가</b><c/></a>'.encode()
+    edit = PartEdit(data, "x")
+    assert edit.to_bytes() == data
+    edit.root[1].set("k", "나")
+    edit.retagged(edit.root[1])
+    assert edit.to_bytes() == '<?xml version="1.0" encoding="utf8"?><a><b>가</b><c k="나"/></a>'.encode()
+
+
+def test_mutated_parts_fail_only_as_received_file_errors():
+    """Catches: a part lxml reads but expat or the tag scan cannot escaping as another exception."""
+    rng = random.Random(7)
+    checked = 0
+    originals = [PART, entries(hangul_hwpx(""))["Contents/section0.xml"][1]] + [built(rng)[0] for _ in range(20)]
+    for original in originals:
+        for _ in range(40):
+            mutated = bytearray(original)
+            for _ in range(rng.randint(1, 4)):
+                mutated[rng.randrange(len(mutated))] = rng.choice(b"<>/'\"=&;!?- \r\n\x80\xeaxa")
+            try:
+                edit = PartEdit(bytes(mutated), "x")
+            except ReceivedFileError:
+                continue
+            checked += 1
+            try:
+                assert edit.to_bytes() == bytes(mutated)
+            except ReceivedFileError:
+                pass
+    assert checked > 50
+
+
+def test_received_text_held_by_an_added_element_survives_its_removal():
+    """Catches: a removed neighbour's tail lost from the tree and the bytes alike when the added element
+    holding it is removed in turn (C4)."""
+    data = "<hp:t xmlns:hp='u'>가<b/>나<x/>다<d/>라</hp:t>".encode()
+    edit = PartEdit(data, "x")
+    b, x, d = edit.root
+    new = etree.Element("n")
+    x.addprevious(new)
+    edit.added(new)
+    edit.remove(x)
+    assert new.tail == "다"
+    edit.remove(new)
+    assert b.tail == "나다"
+    out = edit.to_bytes()
+    assert out == "<hp:t xmlns:hp='u'>가<b/>나다<d/>라</hp:t>".encode()
+
+    edit = PartEdit(data, "x")
+    b, x, d = edit.root
+    first, second = etree.Element("f"), etree.Element("s")
+    x.addprevious(first)
+    edit.added(first)
+    x.addprevious(second)
+    edit.added(second)
+    edit.remove(x)
+    edit.remove(d)
+    edit.remove(second)
+    assert first.tail == "다라"
+    assert edit.to_bytes() == "<hp:t xmlns:hp='u'>가<b/>나<f/>다라</hp:t>".encode()
 
 
 def test_an_indented_part_keeps_its_whitespace():

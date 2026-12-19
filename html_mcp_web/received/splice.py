@@ -40,14 +40,17 @@ def element_spans(data: bytes) -> dict[tuple[int, ...], Span]:
 
     Expat reports an end event after a "<x/>" tag but at the "<" of an end tag, so the end of an
     element is found from its start tag and, for one with an end tag, the ">" after that event."""
-    parser = xml.parsers.expat.ParserCreate()
+    parser = xml.parsers.expat.ParserCreate("UTF-8")
     spans: dict[tuple[int, ...], Span] = {}
     # Each open element: its path, its start, the end of its start tag and how many element children it has had.
     open_elements: list[list] = []
 
     def start(name, attributes):
         begin = parser.CurrentByteIndex
-        tag_end = _START_TAG.match(data, begin + 1).end()
+        tag = _START_TAG.match(data, begin + 1)
+        if tag is None:
+            raise ValueError(f"no start tag at byte {begin}")
+        tag_end = tag.end()
         if open_elements:
             parent = open_elements[-1]
             path = parent[0] + (parent[3],)
@@ -106,8 +109,11 @@ class PartEdit:
         self._retagged: dict[etree._Element, None] = {}
         # Each added element and the received element it goes before, None for its parent's end.
         self._added: dict[etree._Element, etree._Element | None] = {}
-        # Each removed received element and whether its text after it was moved onto an added element.
+        # Each removed received element and whether its tail is now held by an added element.
         self._removed: dict[etree._Element, bool] = {}
+        # Each added element holding received tails: how many characters at the end of its own
+        # tail they are and the removed elements they came from.
+        self._holds: dict[etree._Element, tuple[int, list[etree._Element]]] = {}
 
     def changed(self, element: etree._Element) -> None:
         """The element is written whole."""
@@ -133,21 +139,33 @@ class PartEdit:
         self._added[element] = anchor
 
     def remove(self, element: etree._Element) -> None:
-        """Detach *element*. A received element's tail is received text, which lxml would drop
-        with it, so it is first moved onto the node before; an added element's goes with it."""
+        """Detach *element*. Received text it carries in its tail would be dropped with it by
+        lxml, so it is first moved onto the node before; an added element's own tail goes with it."""
         parent = element.getparent()
         previous = element.getprevious()
         if element in self._added:
             del self._added[element]
+            # Only the received text this added element holds moves on.
+            length, holders = self._holds.pop(element, (0, []))
+            moved = element.tail[len(element.tail) - length:] if length else ""
         elif element in self._old:
-            if element.tail:
-                if previous is None:
-                    parent.text = (parent.text or "") + element.tail
-                else:
-                    previous.tail = (previous.tail or "") + element.tail
-            # Text moved onto an added element is written with it, so the received copy is cut.
-            self._removed[element] = (previous is not None and isinstance(previous.tag, str)
-                                      and previous not in self._old)
+            moved, holders = element.tail or "", [element]
+            self._removed[element] = False
+        else:
+            moved, holders = "", []
+        if moved:
+            if previous is None:
+                parent.text = (parent.text or "") + moved
+            else:
+                previous.tail = (previous.tail or "") + moved
+            # Text moved onto an added element is written with it, so the received copy is cut;
+            # moved onto a received node, the received copy stays where it was.
+            held = previous is not None and previous in self._added
+            if held:
+                length, earlier = self._holds.get(previous, (0, []))
+                self._holds[previous] = (length + len(moved), earlier + holders)
+            for holder in holders:
+                self._removed[holder] = held
         parent.remove(element)
 
     def to_bytes(self) -> bytes:
@@ -155,10 +173,32 @@ class PartEdit:
         the edited tree."""
         from lxml import etree
 
+        try:
+            out = self._spliced()
+        except ReceivedFileError:
+            raise
+        except (xml.parsers.expat.ExpatError, KeyError, ValueError) as error:
+            # Expat is not libxml2: bytes lxml read that expat or the scans here cannot, or whose
+            # elements they count differently, are refused.
+            raise self._differs() from error
+
+        try:
+            patched = parse_xml(out, self.part)
+        except ReceivedFileError as error:
+            if isinstance(error.__cause__, etree.XMLSyntaxError):
+                raise self._differs() from error
+            raise
+        if etree.tostring(patched, method="c14n2") != etree.tostring(self.root, method="c14n2"):
+            raise self._differs()
+        return out
+
+    def _spliced(self) -> bytes:
+        """The received bytes with the edits written in, unchecked."""
+        from lxml import etree
+
         data, old = self.data, self._old
-        old_spans = element_spans(data)
         new = etree.tostring(self.root, encoding="UTF-8")
-        new_spans = element_spans(new)
+        old_spans, new_spans = element_spans(data), element_spans(new)
         new_paths = _element_paths(self.root)
 
         def received(element):
@@ -227,17 +267,7 @@ class PartEdit:
             pieces += [data[cursor:start], replacement]
             cursor = end
         pieces.append(data[cursor:])
-        out = b"".join(pieces)
-
-        try:
-            patched = parse_xml(out, self.part)
-        except ReceivedFileError as error:
-            if isinstance(error.__cause__, etree.XMLSyntaxError):
-                raise self._differs() from error
-            raise
-        if etree.tostring(patched, method="c14n2") != etree.tostring(self.root, method="c14n2"):
-            raise self._differs()
-        return out
+        return b"".join(pieces)
 
     def _differs(self) -> ReceivedFileError:
         return ReceivedFileError(f"the patched part {shown(self.part)} differs from the edit; nothing was written")
