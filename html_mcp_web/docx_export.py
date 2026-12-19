@@ -9,12 +9,18 @@ module sets it one block for one on python-docx's default template:
   - Table              -> a table with the page's column widths, merges, borders, fills
                           and heading rows repeated on each page
   - PageBreak          -> a page break; the file declares Word 2013's compatibility mode
+  - a picture          -> a picture in its line at the size the page draws it, scaled down, its
+                          shape kept, to fit its line and the page's body, as in the hwpx export;
+                          an image Word cannot show is converted to PNG (a WebP), or left out
+                          when it cannot be read, and the report says so
   - header and footer  -> the section's header and footer, a "PAGE" field as Word's field
 Every run states each of its marks and its faces, East Asian included, so a style of the
 template never shows through. Elements python-docx has no API for are placed by hand at
 their position in the schema's sequence, since Word refuses a file whose properties come
 out of order.
 """
+import collections
+import dataclasses
 import io
 import itertools
 from pathlib import Path
@@ -22,6 +28,10 @@ from typing import Any
 
 from .document.model import Border, Cell, DocumentModel, ListItem, PageBreak, Paragraph, Run, Table, read_document
 from .document.writing import base_run, bullet_label, check_hex, clean, level_source, list_definitions, text_run
+from .hwpx_export import (
+    MAX_PIXELS, NOT_AN_IMAGE, TOO_LARGE, LeftOut, _cell_frame, _picture_room, _picture_size, image_format,
+    page_margins,
+)
 
 # (w:ascii and w:hAnsi, w:eastAsia) by a run's face.
 FACES = {"serif": ("Times New Roman", "Batang"), "sans": ("Arial", "Malgun Gothic"),
@@ -33,6 +43,10 @@ NUMBER_FORMATS = {"decimal": "decimal", "decimal-leading-zero": "decimalZero", "
                   "hangul-consonant": "chosung"}
 ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
 TABLE_ALIGNS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
+# A table cell's side margins in points where the page gives none: the template's 108 twips.
+CELL_SIDE = 5.4
+# Why a picture is left out, in Word's words where the hwpx export's name Hangul.
+REASONS = {NOT_AN_IMAGE: "not an image Word can show"}
 
 # The schema's order after an element placed by hand: it goes before the first of these.
 AFTER_LANG = ("w:eastAsianLayout", "w:specVanish", "w:oMath")
@@ -108,7 +122,7 @@ def _mark(model: Run):
     return rPr
 
 
-def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
+def _add_run(paragraph, container, model: Run, counts: dict[str, Any], room: tuple[float, float]) -> None:
     from docx.oxml.ns import qn
     from docx.shared import Pt
 
@@ -132,13 +146,57 @@ def _add_run(paragraph, container, model: Run, counts: dict[str, int]) -> None:
     run = new_run()
     run.text = clean(model.text)
     if model.picture is not None:
-        picture = model.picture
-        run.add_picture(io.BytesIO(picture.data), width=Pt(picture.width), height=Pt(picture.height))
+        # In hundredths of a point, as the hwpx export measures it.
+        width, height = _picture_size(model.picture, room)
+        run.add_picture(io.BytesIO(model.picture.data), width=Pt(width / 100), height=Pt(height / 100))
         counts["pictures"] += 1
 
 
-def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> None:
-    """Set one paragraph; ``base`` gives the mark of a paragraph without runs."""
+def _word_image(data: bytes) -> bytes:
+    """``data`` as image_format gives it when python-docx reads it, else written again as a PNG:
+    python-docx knows a JPEG only by a JFIF or Exif segment, and one with an Adobe segment alone,
+    as a CMYK JPEG has, it refuses."""
+    from docx.image.image import Image as WordImage
+    from PIL import Image
+
+    try:
+        WordImage.from_blob(data)
+        return data
+    except Exception:
+        pass
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                raise LeftOut(TOO_LARGE)
+            png = io.BytesIO()
+            image.convert("RGBA").save(png, format="PNG")
+            return png.getvalue()
+    except LeftOut:
+        raise
+    except Exception as error:
+        raise LeftOut(NOT_AN_IMAGE) from error
+
+
+def _shown(runs: list[Run], counts: dict[str, Any]) -> list[Run]:
+    """``runs`` with each picture as an image Word shows (image_format: PNG, JPEG, GIF and BMP as
+    they are, any other converted to PNG; then _word_image); a run whose picture cannot be shown is left out, and
+    counted by its reason."""
+    kept = []
+    for run in runs:
+        if run.picture is not None:
+            try:
+                data = _word_image(image_format(run.picture.data)[0])
+            except LeftOut as refused:
+                counts["left_out"][REASONS.get(refused.reason, refused.reason)] += 1
+                continue
+            run = dataclasses.replace(run, picture=dataclasses.replace(run.picture, data=data))
+        kept.append(run)
+    return kept
+
+
+def _fill(paragraph, model: Paragraph, counts: dict[str, Any], base: Run, column: tuple[float, float]) -> None:
+    """Set one paragraph; ``base`` gives the mark of a paragraph without runs. Its pictures fit
+    its room in a ``column`` (width, height) points."""
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.oxml.ns import qn
@@ -163,7 +221,8 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> Non
         form.line_spacing = _pt(model.line_height)
     p = paragraph._p
     p.pPr.insert_element_before(_mark(text_run(model.runs, base)), *AFTER_PARAGRAPH_MARK)
-    for link, runs in itertools.groupby(model.runs, key=lambda run: run.link):
+    room = _picture_room(model, *column)
+    for link, runs in itertools.groupby(_shown(model.runs, counts), key=lambda run: run.link):
         container = p
         # A link to a place in the page has no file for Word to open; its runs stay plain.
         if link is not None and not link.startswith("#"):
@@ -172,7 +231,7 @@ def _fill(paragraph, model: Paragraph, counts: dict[str, int], base: Run) -> Non
             container.set(qn("r:id"), r_id)
             p.append(container)
         for run in runs:
-            _add_run(paragraph, container, run, counts)
+            _add_run(paragraph, container, run, counts, room)
 
 
 def _border(side: str, border: Border | None):
@@ -201,7 +260,8 @@ def _dress_cell(tc, cell: Cell, top: bool, bottom: bool) -> None:
         tcPr.insert_element_before(_element("w:vAlign", val=CELL_VALIGNS[cell.valign]), *AFTER_TC_BORDERS[6:])
 
 
-def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> None:
+def _add_table(document, model: Table, counts: dict[str, Any], base: Run, height: float) -> None:
+    """The table, its cells' pictures fitted to their cells and a page body ``height`` points high."""
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.oxml.ns import qn
     from docx.text.paragraph import Paragraph as WordParagraph
@@ -238,10 +298,15 @@ def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> Non
         if cell.rowspan > 1 or cell.colspan > 1:
             table.cell(cell.row, cell.column).merge(
                 table.cell(cell.row + cell.rowspan - 1, cell.column + cell.colspan - 1))
+    top, right, bottom, left = model.cell_margins or (0, CELL_SIDE, 0, CELL_SIDE)
     for cell in model.cells:
         target = table.cell(cell.row, cell.column)
+        # Its width inside the side margins, and the body's height less its own top and bottom
+        # margins and borders, as the hwpx export fits it.
+        column = (sum(model.widths[cell.column:cell.column + cell.colspan]) - left - right,
+                  height - _cell_frame(cell, (left, right, top, bottom)))
         for index, paragraph in enumerate(cell.paragraphs):
-            _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts, base)
+            _fill(target.paragraphs[0] if index == 0 else target.add_paragraph(), paragraph, counts, base, column)
         last = cell.row + cell.rowspan - 1
         for row in range(cell.row, last + 1):
             tc = table._tbl.tr_lst[row].tc_at_grid_offset(cell.column)
@@ -250,7 +315,8 @@ def _add_table(document, model: Table, counts: dict[str, int], base: Run) -> Non
     # spanning rows still hold a paragraph; it is set as an empty one, not the template's.
     for p in list(table._tbl.iter(qn("w:p"))):
         if p.pPr is None:
-            _fill(WordParagraph(p, table), Paragraph([]), counts, base)
+            # It holds no picture, so no room is needed.
+            _fill(WordParagraph(p, table), Paragraph([]), counts, base, (1, 1))
     for row in table.rows[:model.header_rows]:
         row._tr.get_or_add_trPr().insert_element_before(_element("w:tblHeader"), *AFTER_TBL_HEADER)
     counts["tables"] += 1
@@ -319,10 +385,11 @@ def _number(paragraph, num_id: int, level: int) -> None:
     pPr.insert_element_before(_element("w:contextualSpacing", val="0"), *AFTER_CONTEXTUAL_SPACING)
 
 
-def _fill_story(story, paragraphs: list[Paragraph], counts: dict[str, int], base: Run) -> None:
+def _fill_story(story, paragraphs: list[Paragraph], counts: dict[str, Any], base: Run,
+                column: tuple[float, float]) -> None:
     story.is_linked_to_previous = False
     for index, paragraph in enumerate(paragraphs):
-        _fill(story.paragraphs[0] if index == 0 else story.add_paragraph(), paragraph, counts, base)
+        _fill(story.paragraphs[0] if index == 0 else story.add_paragraph(), paragraph, counts, base, column)
 
 
 def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
@@ -360,7 +427,9 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
     # The body's face, colour and size, for a paragraph that has no runs of its own.
     base = base_run(model.blocks)
 
-    counts = {"paragraphs": 0, "tables": 0, "pictures": 0}
+    # The page's body in points, which every picture fits.
+    body = ((page.width - page.left - page.right) * 72 / 25.4, (page.height - page.top - page.bottom) * 72 / 25.4)
+    counts = {"paragraphs": 0, "tables": 0, "pictures": 0, "left_out": collections.Counter()}
     num_ids, lists = _define_lists(document, model.blocks)
     previous = None
     last = None
@@ -374,11 +443,11 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             # own, so it stands under the paragraph above it, or under one set for it.
             if isinstance(previous, Table) or (previous is None and block.space_before > 0):
                 last = document.add_paragraph()
-                _fill(last, Paragraph([]), counts, base)
+                _fill(last, Paragraph([]), counts, base, body)
             if block.space_before > 0:
                 form = last.paragraph_format
                 form.space_after = max(form.space_after or 0, _pt(block.space_before))
-            _add_table(document, block, counts, base)
+            _add_table(document, block, counts, base, body[1])
         elif isinstance(block, PageBreak):
             # The break sits in a paragraph of its own, set like any empty one. In the
             # compatibility mode the file declares, 15, Word keeps that paragraph's mark on
@@ -386,26 +455,31 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
             # empty line at the top), and a table can follow the break, which a
             # pageBreakBefore could not carry.
             paragraph = last = document.add_paragraph()
-            _fill(paragraph, Paragraph([]), counts, base)
+            _fill(paragraph, Paragraph([]), counts, base, body)
             run = paragraph.add_run()
             _set_marks(run, base)
             run.add_break(WD_BREAK.PAGE)
         elif isinstance(block, ListItem):
             paragraph = last = document.add_paragraph(style="List Paragraph")
-            _fill(paragraph, block.paragraph, counts, base)
+            _fill(paragraph, block.paragraph, counts, base, body)
             _number(paragraph, num_ids[index], block.level)
         else:
             last = document.add_paragraph()
-            _fill(last, block, counts, base)
+            _fill(last, block, counts, base, body)
             counts["paragraphs"] += 1
         previous = block
     # Word keeps a paragraph after a table that ends the body, and a body needs one.
     if previous is None or isinstance(previous, Table):
-        _fill(document.add_paragraph(), Paragraph([]), counts, base)
-    if model.header:
-        _fill_story(section.header, model.header, counts, base)
-    if model.footer:
-        _fill_story(section.footer, model.footer, counts, base)
+        _fill(document.add_paragraph(), Paragraph([]), counts, base, body)
+    # A header's or footer's picture fits the body's width and its area's height, between the
+    # page's edge and the body, as the hwpx export takes them; unless that leaves less than a line
+    # of the story's own text: then a logo would shrink to nothing, and it fits the body's height.
+    edges = page_margins(page)
+    for story, area, part in ((model.header, edges["header"] / 100, section.header),
+                              (model.footer, edges["footer"] / 100, section.footer)):
+        if story:
+            line = max((run.size for paragraph in story for run in paragraph.runs), default=Run().size) * 1.2
+            _fill_story(part, story, counts, base, (body[0], area if area >= line else body[1]))
     # python-docx numbers a picture's wp:docPr within its own part, so a header picture and
     # a body picture can share an id; Word wants them unique across the document.
     ids = itertools.count(1)
@@ -416,8 +490,12 @@ def write_docx(model: DocumentModel, out_path: Path) -> dict[str, Any]:
                 docPr.set("id", str(next(ids)))
 
     document.save(str(out_path))
-    return {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": lists,
-            "tables": counts["tables"], "pictures": counts["pictures"]}
+    result = {"path": str(out_path), "paragraphs": counts["paragraphs"], "lists": lists,
+              "tables": counts["tables"], "pictures": counts["pictures"]}
+    if counts["left_out"]:
+        result["notes"] = [f"{count} {'picture was' if count == 1 else 'pictures were'} left out: {reason}"
+                           for reason, count in counts["left_out"].items()]
+    return result
 
 
 def export_docx(html_url: str, out_path: Path, project_dir: Path) -> dict[str, Any]:

@@ -465,6 +465,8 @@ class ArtifactRuntime:
     content_file: Path | None
     template_dir: Path | None
     store: CommentStore
+    # The project folder, which image paths are read from.
+    project_dir: Path | None = None
     build_error: str | None = None
     revision: int = 1
     layout_revision: int | None = None
@@ -592,6 +594,8 @@ class ArtifactRuntime:
             encoding="utf-8",
             errors="replace",
             timeout=120,
+            # The pour reads image paths from the project folder, as the page does.
+            env={**os.environ, "HTML_MCP_PROJECT": str(self.project_dir)} if self.project_dir else None,
         )
         self.build_error = None if result.returncode == 0 else (result.stderr or result.stdout).strip()[-2000:]
 
@@ -660,6 +664,7 @@ class HtmlReviewServer:
                               if get_content_file(config, alias) is not None else None),
                 template_dir=get_template_dir(config, alias),
                 store=CommentStore(comment_path),
+                project_dir=self.project_dir,
             )
             stale = runtime.content_file is not None and runtime.content_file.is_file() and (
                 not runtime.main_file.is_file()
