@@ -31,6 +31,7 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     lang = content.lang
     if imported:
         _mark_received(content, diff)
+        _draw_captions(content)
     # The pour keeps every part of a block it cuts under the block's own number.
     for index, block in enumerate(content.blocks):
         block.attributes["data-block"] = str(index)
@@ -124,6 +125,27 @@ def _mark_received(content: DocumentContent, diff) -> None:
                 node.attributes["data-received"] = ""
             if src in diff.locked_edited and "data-locked" in node.attributes:
                 node.attributes["data-locked-edited"] = ""
+
+
+def _draw_captions(content: DocumentContent) -> None:
+    """Draw a Hangul check button's caption (data-caption) beside its box, as Hangul does: the
+    sender's text, which the layout check leaves alone."""
+    from ..template_content import Element
+
+    for part in [*content.blocks, content.header, content.footer]:
+        if part is None:
+            continue
+        for node in [part, *descendants(part)]:
+            if not any(isinstance(child, Element) and child.tag == "input" and child.attributes.get("data-caption")
+                       for child in node.children):
+                continue
+            children = []
+            for child in node.children:
+                children.append(child)
+                if isinstance(child, Element) and child.tag == "input" and child.attributes.get("data-caption"):
+                    children.append(Element("span", {"class": "checkbox-caption", "data-received": ""},
+                                            [html.escape(child.attributes["data-caption"], quote=False)]))
+            node.children = children
 
 
 def _look_style(look: Look | None) -> str:

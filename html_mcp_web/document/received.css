@@ -9,6 +9,9 @@
 /* Text Word hides draws nothing, as in Word; the export keeps it. */
 [data-locked="hidden text"] { display: none; }
 
+/* A Hangul check button's caption, which the build draws beside its box. */
+.checkbox-caption { margin-inline-start: 0.25em; }
+
 /* A field the agent and the owner fill; empty, it shows what the sender asked for. */
 [data-field] { background: #fff6c2; }
 [data-field]:empty::before { content: attr(data-placeholder); color: #888; }

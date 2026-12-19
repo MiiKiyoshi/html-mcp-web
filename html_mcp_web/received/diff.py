@@ -479,9 +479,9 @@ class Compare:
                                                    "export keeps it as received")
                 else:
                     self.diff.kept_items.add(src)
-            elif (item.kind, item.name, item.placeholder, item.choices) != (was.kind, was.name, was.placeholder,
-                                                                             was.choices):
-                self.error(f"{where}: its {_item_name(was)} changed its name, placeholder or choices; an imported "
+            elif (item.kind, item.name, item.placeholder, item.choices, item.caption) != (
+                    was.kind, was.name, was.placeholder, was.choices, was.caption):
+                self.error(f"{where}: its {_item_name(was)} changed its name, caption, placeholder or choices; an imported "
                            "field keeps its received definition")
             elif item.value != was.value:
                 text = ("checked" if item.value else "unchecked") if item.kind == "checkbox" else item.value

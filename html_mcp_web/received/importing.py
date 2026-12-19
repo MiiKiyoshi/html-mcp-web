@@ -124,11 +124,13 @@ def field_bytes(src: str, value: str, name: str = "", placeholder: str = "", cho
     return size + len(value.encode("utf-8")) + 4 * value.count("&") + 3 * (value.count("<") + value.count(">"))
 
 
-def checkbox_bytes(src: str, checked: bool, name: str = "") -> int:
+def checkbox_bytes(src: str, checked: bool, name: str = "", caption: str = "") -> int:
     """The UTF-8 bytes checkbox_html writes for these arguments."""
     size = len('<input type="checkbox" data-src="" data-field="checkbox">') + attribute_bytes(src)
     if name:
         size += len(' data-name=""') + attribute_bytes(name)
+    if caption:
+        size += len(' data-caption=""') + attribute_bytes(caption)
     return size + (len(" checked") if checked else 0)
 
 

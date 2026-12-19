@@ -456,7 +456,7 @@ def test_click_here_fields_and_checkboxes_write_only_their_value(tmp_path):
     assert 'data-name="성명" data-placeholder="이름을 쓰세요"></span>' in html
     edited(folder, ('data-placeholder="이름을 쓰세요"></span>', 'data-placeholder="이름을 쓰세요">홍길동</span>'),
            ('data-name="주소">서울</span>', 'data-name="주소">부산&#160;시</span>'),
-           ('data-name="동의">', 'data-name="동의" checked>'))
+           ('data-caption="동의">', 'data-caption="동의" checked>'))
     out, result = exported(folder)
     assert result["parts"] == [MAIN]
     received_part, out_part = part(data), part(out)

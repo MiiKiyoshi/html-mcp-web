@@ -228,9 +228,10 @@ def field_html(src: str, value: str, name: str = "", placeholder: str = "", choi
     return f"<span{attributes}>{html.escape(_CONTROL.sub(' ', value), quote=False)}</span>"
 
 
-def checkbox_html(src: str, checked: bool, name: str = "") -> str:
+def checkbox_html(src: str, checked: bool, name: str = "", caption: str = "") -> str:
     return (f'<input type="checkbox"{_attribute("data-src", src)} data-field="checkbox"'
-            f'{_attribute("data-name", name) if name else ""}{" checked" if checked else ""}>')
+            f'{_attribute("data-name", name) if name else ""}{_attribute("data-caption", caption) if caption else ""}'
+            f'{" checked" if checked else ""}>')
 
 
 def label_html(text: str) -> str:
@@ -282,6 +283,8 @@ class Field:
     choices: list[str] | None
     name: str = ""
     placeholder: str = ""
+    # A Hangul check button's caption, which Hangul draws beside its box.
+    caption: str = ""
 
 
 @dataclass
@@ -646,9 +649,10 @@ class _ParagraphReader:
                 or "data-src" not in attributes):
             raise self.fail("an <input> is a checkbox with data-src and data-field=\"checkbox\"; a new one cannot be "
                             "added")
-        _check_attributes(child, {"type", "data-src", "data-field", "data-name", "checked"}, self.where)
+        _check_attributes(child, {"type", "data-src", "data-field", "data-name", "data-caption", "checked"},
+                          self.where)
         self.entries.append(("item", Field(attributes["data-src"], "checkbox", "checked" in attributes, None,
-                                           attributes.get("data-name", ""))))
+                                           attributes.get("data-name", ""), caption=attributes.get("data-caption", ""))))
 
 
 def _paragraph_style(style: str, where: str) -> str:
@@ -671,7 +675,7 @@ def _items_canonical(items: list[Piece | Locked | Field], masked: bool = False) 
             if masked:
                 out.append(f'<field src="{html.escape(item.src)}">')
             elif item.kind == "checkbox":
-                out.append(checkbox_html(item.src, bool(item.value), item.name))
+                out.append(checkbox_html(item.src, bool(item.value), item.name, item.caption))
             else:
                 out.append(field_html(item.src, str(item.value), item.name, item.placeholder, item.choices))
         else:

@@ -722,7 +722,8 @@ class _Importer(HtmlBudget):
                 add(self.locked(here_src, self.ctrl_kind(element, part), self.ctrl_parts(element)), here_src)
             elif element.tag == f"{{{HP}}}checkBtn":
                 add(self.checkbox(here_src, element.get("value") == "CHECKED",
-                                  element.get("caption") or element.get("name") or ""), here_src)
+                                  element.get("caption") or element.get("name") or "", element.get("caption") or ""),
+                    here_src)
             elif element.tag == f"{{{HP}}}pic":
                 parts = self.shown(element)
                 if len(parts) == 1 and isinstance(parts[0], tuple):
@@ -772,10 +773,10 @@ class _Importer(HtmlBudget):
         self.fits_bytes(field_bytes(src, value, name, placeholder), src)
         return field_html(src, value, name, placeholder)
 
-    def checkbox(self, src: str, checked: bool, name: str) -> str:
-        name = ATTRIBUTE_CONTROL.sub(" ", name)
-        self.fits_bytes(checkbox_bytes(src, checked, name), src)
-        return checkbox_html(src, checked, name)
+    def checkbox(self, src: str, checked: bool, name: str, caption: str = "") -> str:
+        name, caption = ATTRIBUTE_CONTROL.sub(" ", name), ATTRIBUTE_CONTROL.sub(" ", caption)
+        self.fits_bytes(checkbox_bytes(src, checked, name, caption), src)
+        return checkbox_html(src, checked, name, caption)
 
     def shown(self, element, tables: bool = True) -> list:
         """What a locked item shows, in order: its text as a span shows it (a fixed-width space

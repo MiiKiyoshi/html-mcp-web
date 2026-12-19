@@ -865,3 +865,30 @@ def test_two_builds_of_one_document_at_once_each_pour_their_own_file(tmp_path: P
     assert len(calls) == 2 and calls[0] != calls[1]
     assert "Text." in output.read_text(encoding="utf-8")
     assert not list(tmp_path.glob(".*pour*"))
+
+
+def test_a_hangul_check_buttons_caption_is_drawn_beside_its_box(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """Final review Minor 5. Catches: a Hangul checkBtn's caption kept only as data-name and
+    never drawn, so "□ 예 □ 아니오" made of check buttons showed two bare boxes; the caption is
+    the sender's and changes nothing the agent may edit (a changed one stops the build)."""
+    pytest.importorskip("hwpx")
+    engine = importlib.import_module("html_mcp_web.document.build")
+    monkeypatch.setattr(engine, "set_pages", lambda document: document.read_text(encoding="utf-8"))
+    from tests.received import SECT_PR, hangul_hwpx
+    from tests.test_hwpx_import import COLPR, p, r, t
+
+    boxes = "".join(f'<hp:checkBtn caption="{caption}" value="UNCHECKED" name="b{n}"/>'
+                    for n, caption in enumerate(("예", "아니오")))
+    folder = import_into(tmp_path, hangul_hwpx(p(r(SECT_PR + COLPR + t("동의 여부: ") + boxes))), "동의서.hwpx")
+    content = folder / "content.html"
+    text = content.read_text(encoding="utf-8")
+    assert re.findall(r'<input [^>]*data-caption="([^"]*)"', text) == ["예", "아니오"]
+    content.write_text(text.replace('data-caption="예">', 'data-caption="예" checked>', 1), encoding="utf-8")
+    engine.build(content, folder / "document.html", SKIN)
+    built = (folder / "document.html").read_text(encoding="utf-8")
+    assert re.findall(r'<span class="checkbox-caption" data-received>([^<]*)</span>', built) == ["예", "아니오"]
+
+    content.write_text(text.replace('data-caption="예"', 'data-caption="네"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="changed its name, caption, placeholder or choices"):
+        engine.build(content, folder / "document.html", SKIN)
