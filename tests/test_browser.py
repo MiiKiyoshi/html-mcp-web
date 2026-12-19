@@ -3398,6 +3398,59 @@ def test_a_list_item_numbered_by_a_callout_hangs_its_lines_after_the_ring(tmp_pa
 
 
 @needs_browser
+def test_a_deck_list_hangs_lines_after_a_label_or_an_arrow_and_spaces_its_items(tmp_path: Path) -> None:
+    """In a deck, an item opening with a label sets its later lines, wrapped or after a br,
+    under the words after the label, and a line opening with an arrow its wrapped lines under
+    the words after the arrow. The marker stands beside the item's first line, and items
+    stand further apart than the lines of one item."""
+    from html_mcp_web.slides import build
+
+    words = "반죽을 냉장고에서 하룻밤 천천히 발효시키고 아침에 한 번 접어 공기를 빼고 다시 둥글게 모양을 잡습니다 " * 2
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>빵</title>\n<body data-author="A" data-meta="B" data-lang="ko">\n'
+                       f'<section data-title="반죽"><ul><li id="label">발효: {words}<br>둘째 줄</li>'
+                       f'<li id="arrow">굽기<br>&rarr; {words}</li></ul></section>\n</body>\n', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('arrow')"))
+        seen = browser.execute_script("""
+          const lines = (element) => {
+            const found = [];
+            const walker = document.createTreeWalker(element, 4);
+            while (walker.nextNode()) {
+              const range = document.createRange(); range.selectNodeContents(walker.currentNode);
+              for (const box of range.getClientRects()) {
+                if (box.width < 1) continue;
+                const line = found.find((other) => Math.abs(other.top - box.top) < 4);
+                if (line) line.left = Math.min(line.left, box.left);
+                else found.push({top: box.top, left: box.left, bottom: box.bottom});
+              }
+            }
+            return found.sort((a, b) => a.top - b.top);
+          };
+          const label = document.getElementById('label'), arrow = document.getElementById('arrow');
+          const text = (li) => [...li.querySelectorAll('.hang-text')].pop().getBoundingClientRect().left;
+          return {label: lines(label), labelText: text(label), arrow: lines(arrow), arrowText: text(arrow),
+                  start: label.getBoundingClientRect().left, marker: getComputedStyle(label).listStyleType};
+        """)
+        assert seen["marker"] != "none", seen
+        assert len(seen["label"]) >= 3 and abs(seen["label"][0]["left"] - seen["start"]) < 0.5, seen
+        assert seen["labelText"] > seen["start"] + 20, seen
+        assert all(abs(line["left"] - seen["labelText"]) < 0.5 for line in seen["label"][1:]), seen
+        assert len(seen["arrow"]) >= 3 and abs(seen["arrow"][1]["left"] - seen["start"]) < 0.5, seen
+        assert all(abs(line["left"] - seen["arrowText"]) < 0.5 for line in seen["arrow"][2:]), seen
+        pitch = seen["label"][1]["top"] - seen["label"][0]["top"]
+        assert seen["arrow"][0]["top"] - seen["label"][-1]["top"] > pitch + 4, seen
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_figure_narrower_than_its_column_stands_in_its_middle(tmp_path: Path) -> None:
     """A tall page in the wider column of two sat against the column's left edge, with a third
     of the column empty beside it, and the layout check passed it. A figure set directly in

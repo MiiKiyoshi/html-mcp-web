@@ -260,8 +260,8 @@ const badgeRun = (el, s, base) => {
 // and collapsing it ran a listing together into one line.
 const keepsBreaks = (el) => el !== null && /^(pre|pre-wrap|break-spaces)/.test(cs(el).whiteSpace);
 
-const runsOf = (node, out, base) => {
-  for (const n of node.childNodes) {
+const runsOf = (node, out, base, nodes = node.childNodes) => {
+  for (const n of nodes) {
     if (n.nodeType === 3) {
       if (keepsBreaks(n.parentElement)) {
         const lines = n.textContent.split('\n');
@@ -295,7 +295,9 @@ const runsOf = (node, out, base) => {
       // spans with display: block, sets its words on lines of their own. Joined into one
       // run, "Parameter" and "change" read "Parameterchange" and wrapped where the cell
       // ran out of width.
-      const block = !s.display.startsWith('inline') && s.display !== 'contents';
+      // The label and the words of a list item's hanging line (span.hang) stand side by side
+      // as the columns of a grid, on one line.
+      const block = !s.display.startsWith('inline') && s.display !== 'contents' && !n.matches('.hang > *');
       if (block && out.length > 0 && out[out.length - 1].text !== '\v') out.push(Object.assign({}, base, {text: '\v'}));
       const b = Object.assign({}, base, {
         bold: (parseInt(s.fontWeight) >= 600) || base.bold,
@@ -311,13 +313,13 @@ const runsOf = (node, out, base) => {
     }
   }
 };
-const paraOf = (el, level, marginTop) => {
+const paraOf = (el, level, marginTop, nodes = el.childNodes) => {
   const s = cs(el);
   const runs = [];
   runsOf(el, runs, {bold: parseInt(s.fontWeight) >= 600, italic: s.fontStyle === 'italic',
                     color: s.color, size: parseFloat(s.fontSize), mono: /mono/i.test(s.fontFamily),
                     spacing: s.letterSpacing === 'normal' ? 0 : (parseFloat(s.letterSpacing) || 0), chip: null,
-                    link: null, sup: false, sub: false});
+                    link: null, sup: false, sub: false}, nodes);
   while (runs.length && runs[0].text.trim() === '' && runs[0].text !== '\v') runs.shift();
   // A break the last block left behind ends nothing, and would end the cell in an empty line.
   while (runs.length && runs[runs.length - 1].text.trim() === '') runs.pop();
@@ -345,6 +347,30 @@ const standalone = (svg) => {
   });
   return copy;
 };
+// The lines of a list item, cut where they start at another place: PowerPoint starts all the
+// lines of a paragraph but the first at one margin, and a line after a label or an arrow
+// (span.hang, which the deck's builder sets) starts under the words after it. Each piece is
+// the nodes it holds, where its first line starts and where its later lines start.
+const hangPieces = (container, piece, pieces, left, origin) => {
+  const words = (n) => n.nodeType === 1 || n.textContent.trim() !== '';
+  for (const n of container.childNodes) {
+    if (n.nodeType === 1 && n.classList.contains('hang')) {
+      const [label, text] = n.children;
+      const hung = piece.nodes.some(words) ? {nodes: []} : piece;
+      if (hung !== piece) pieces.push(hung);
+      hung.first = label.getBoundingClientRect().left - origin;
+      hung.left = text.getBoundingClientRect().left - origin;
+      hung.nodes.push(...label.childNodes);
+      hangPieces(text, hung, pieces, hung.left, origin);
+      piece = {first: left, left, nodes: []};
+      pieces.push(piece);
+      continue;
+    }
+    if (n.nodeType === 1 && /^(ul|ol)$/i.test(n.tagName)) continue;
+    if (n.nodeType === 1 && n.tagName === 'BR' && !piece.nodes.some(words)) continue;
+    piece.nodes.push(n);
+  }
+};
 const listParas = (list, level, out, root = list) => {
   const origin = root.getBoundingClientRect().left;
   for (const li of list.children) {
@@ -355,11 +381,30 @@ const listParas = (list, level, out, root = list) => {
     // A number's room is what the browser gives it: the number, its point and a space in the
     // item's face. A fixed 14px left "1." touching its words.
     numberRuler.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-    const para = Object.assign(paraOf(li, level, parseFloat(s.marginTop) || 0), {
-      marker: s.listStyleType, numberRoom: numberRuler.measureText(`${li.value}. `).width, markerColor: s.color,
-      firstLine: parseFloat(s.textIndent) || 0,
-      textLeft: li.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) - origin});
-    out.push(para);
+    const textLeft = li.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) - origin;
+    const marker = {marker: s.listStyleType, number: li.value,
+                    numberRoom: numberRuler.measureText(`${li.value}. `).width, markerColor: s.color};
+    // A marker PowerPoint is handed as letters is a dot or a square from Arial, as its own
+    // markers are, and a space in Arial wide enough to make up the marker's room.
+    numberRuler.font = `${s.fontSize} Arial`;
+    marker.arial = Object.fromEntries(['•', '◦', '▪', ' '].map((letter) => [letter, numberRuler.measureText(letter).width]));
+    let para;
+    if (li.querySelector(':scope > .hang')) {
+      const pieces = [{first: textLeft, left: textLeft, nodes: []}];
+      hangPieces(li, pieces[0], pieces, textLeft, origin);
+      const kept = pieces.filter((piece) => piece.nodes.some((n) => n.nodeType === 1 || n.textContent.trim() !== ''));
+      kept.forEach((piece, index) => {
+        para = Object.assign(paraOf(li, level, index === 0 ? parseFloat(s.marginTop) || 0 : 0, piece.nodes),
+                             index === 0 ? marker : {marker: 'none'},
+                             {firstLine: piece.first - piece.left, textLeft: piece.left, hang: true});
+        if (index < kept.length - 1) para.marginBottom = 0;
+        out.push(para);
+      });
+    } else {
+      para = Object.assign(paraOf(li, level, parseFloat(s.marginTop) || 0), marker, {
+        firstLine: parseFloat(s.textIndent) || 0, textLeft});
+      out.push(para);
+    }
     const subs = [...li.children].filter((child) => /^(ul|ol)$/i.test(child.tagName));
     if (!subs.length) continue;
     // On the page an item's gap under it comes after its sub-items, and a sub-list's own top
@@ -693,6 +738,24 @@ def _set_list_marker(p_xml, para: dict[str, Any], font: str) -> None:
     # 17px text, so a large item's marker kept to 14px ran into its first letter, and a number
     # the width of the number, its point and a space.
     room = para["numberRoom"] if marker in NUMBERS else max(14, 0.82 * para["size"])
+    if para.get("hang") and para["firstLine"] < 0:
+        # An item whose lines after the first start under the words after its label. PowerPoint
+        # sets the words after its own marker where the later lines start, and how far a tab
+        # goes differs between readers, so the marker is written as the item's first letters:
+        # a dot or a square with a space in Arial, whose widths are known, or the number, its
+        # point and a space in the item's face, which is the room the page gives it.
+        pPr.set("indent", str(int((para["firstLine"] - room) * EMU_PER_PX)))
+        pPr.append(pPr.makeelement(qn("a:buNone"), {}))
+        first = {**para["runs"][0], "chip": None, "link": None, "sup": False, "sub": False,
+                 "bold": False, "italic": False, "spacing": 0, "mono": False}
+        if marker in NUMBERS:
+            letters = [{**first, "text": f'{para["number"]}. ', "color": para["markerColor"]}]
+        else:
+            dot, space = para["arial"][BULLETS[marker]], para["arial"][" "]
+            letters = [{**first, "text": BULLETS[marker], "color": para["markerColor"], "face": "Arial"},
+                       {**first, "text": " ", "face": "Arial", "size": para["size"] * max(0.0, room - dot) / space}]
+        para["runs"] = [*letters, *para["runs"]]
+        return
     pPr.set("indent", str(int(-room * EMU_PER_PX)))
     # The marker keeps the item's colour; PowerPoint otherwise takes its first run's, and a
     # callout opening the item turned the dot the callout's colour.
@@ -761,7 +824,7 @@ def _fill_paragraph(p, para: dict[str, Any], font: str,
             continue
         run = p.add_run()
         run.text = piece["text"]
-        _set_font(run, MONO_FONT if piece["mono"] else font)
+        _set_font(run, piece.get("face") or (MONO_FONT if piece["mono"] else font))
         size = piece["size"] * PT_PER_PX
         if piece["sup"] or piece["sub"]:
             size *= 0.75

@@ -886,6 +886,46 @@ def test_list_markers_and_the_closing_page_export_as_drawn(tmp_path: Path) -> No
     assert "Questions?" in closing and "Presenter" in closing, closing
 
 
+@needs_browser
+def test_an_item_hanging_after_a_label_or_an_arrow_keeps_its_lines_in_powerpoint(tmp_path: Path) -> None:
+    """PowerPoint starts every line of a paragraph but the first at one margin. An item whose
+    later lines start after its label is one paragraph with that margin, its dot written as
+    its first letters in Arial; a line opening with an arrow is a paragraph of its own, with
+    no marker and no space above it, its later lines after the arrow."""
+    from html_mcp_web.slides import build
+    from pptx.oxml.ns import qn
+
+    words = "leave the dough in the fridge overnight and fold it once in the morning before shaping " * 2
+    content = tmp_path / "content.html"
+    content.write_text(f'''<!doctype html>
+<meta charset="utf-8">
+<title>Talk</title>
+<body data-author="Presenter" data-meta="Lab|Day">
+<section data-title="Bread"><ul><li>Proof: {words}</li><li>Bake<br>&rarr; {words}</li></ul></section>
+</body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "out" / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    slide = list(pptx.Presentation(str(out)).slides)[1]
+    proof, bake, arrow = next(s for s in slide.shapes if s.has_text_frame and "Proof" in s.text_frame.text).text_frame.paragraphs
+    first = proof._p.find(qn("a:pPr"))
+    assert first.find(qn("a:buNone")) is not None
+    assert [run.text for run in proof.runs[:2]] == ["•", " "] and proof.runs[2].text.startswith("Proof")
+    assert all(run.font.name == "Arial" for run in proof.runs[:2])
+    # The words after the label start further in than the label, which starts where Bake does.
+    plain = bake._p.find(qn("a:pPr"))
+    assert plain.find(qn("a:buChar")) is not None and bake.text == "Bake"
+    room = -int(plain.get("indent"))
+    assert int(first.get("marL")) + int(first.get("indent")) + room == pytest.approx(int(plain.get("marL")), abs=9525)
+    assert int(first.get("marL")) > int(plain.get("marL")) + 20 * 9525
+    after = arrow._p.find(qn("a:pPr"))
+    assert after.find(qn("a:buNone")) is not None and arrow.text.startswith("→")
+    assert int(after.get("marL")) + int(after.get("indent")) == pytest.approx(int(plain.get("marL")), abs=9525)
+    assert int(after.get("indent")) < 0 and arrow.space_before.pt == 0
+
+
 def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) -> None:
     """A callout is a number in a ring of the skin's colour, in a bullet and in a figure.
     PowerPoint has no ring around a letter, so the number in text is the circled digit of the

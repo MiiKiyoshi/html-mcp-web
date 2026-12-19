@@ -39,7 +39,7 @@ import re
 import sys
 from pathlib import Path
 
-from ..kits import COMPONENTS, check_svg_math, document_assets, inline_woff2, prepare_body
+from ..kits import COMPONENTS, check_svg_math, document_assets, inline_woff2, opens_with_callout, prepare_body
 from ..shared import shared_file
 from ..template_content import ContentParser, Element, parse_template_content
 
@@ -277,6 +277,119 @@ def script_block(script_html: str) -> str:
     if not script_html:
         return ""
     return f'\n    <div class="script-block">\n      <div class="script-text">{script_html}</div>\n    </div>'
+
+
+# A line of a list item that opens with an arrow goes on from the line before it.
+ARROWS = ("→", "&rarr;", "&#8594;", "&#x2192;")
+# A label is a few words before a colon at the start of an item, as in "Problem: ...". A
+# longer opening is a sentence that holds a colon, and the lines after it start under the
+# item's first letter.
+LABEL_LENGTH = 20
+LABEL_COLON = re.compile(r":(?:\s|&nbsp;)+")
+INLINE_IN_LABEL = {"strong", "b", "em", "i", "code", "span", "sub", "sup", "mark"}
+BLOCK_IN_ITEM = {"ul", "ol", "p", "div", "table", "figure", "pre"}
+
+
+def hang(lead: list, after: list) -> Element:
+    while after and isinstance(after[0], str) and not after[0].strip():
+        after = after[1:]
+    if after and isinstance(after[0], str):
+        after = [after[0].lstrip(), *after[1:]]
+    return Element("span", {"class": "hang"}, [Element("span", {"class": "hang-label"}, [*lead, "&nbsp;"]),
+                                               Element("span", {"class": "hang-text"}, after)])
+
+
+def label_of(line: list) -> tuple[list, list] | None:
+    """The label opening a line and the rest of it, or None. A line that holds a second label,
+    as a row of definitions does, has none."""
+    for at, node in enumerate(line):
+        if isinstance(node, Element):
+            if node.tag not in INLINE_IN_LABEL or "callout" in node.attributes.get("class", "").split() \
+                    or ":" in node.text():
+                return None
+            continue
+        colon = LABEL_COLON.search(node)
+        if colon is None:
+            if ":" in node:
+                return None
+            continue
+        lead = [*line[:at], node[:colon.start() + 1]]
+        after = [node[colon.end():], *line[at + 1:]]
+        words = "".join(part if isinstance(part, str) else part.text() for part in lead).replace("$", "").strip()
+        if not words[:-1].strip() or len(words) > LABEL_LENGTH:
+            return None
+        if any(LABEL_COLON.search(part if isinstance(part, str) else part.text()) for part in after):
+            return None
+        return lead, after
+    return None
+
+
+def arrow_of(line: list) -> tuple[str, list] | None:
+    """The arrow opening a line and the rest of it, or None."""
+    for at, node in enumerate(line):
+        if isinstance(node, Element):
+            return None
+        text = node.lstrip()
+        if not text:
+            continue
+        arrow = next((arrow for arrow in ARROWS if text.startswith(arrow)), None)
+        if arrow is None:
+            return None
+        return arrow, [text[len(arrow):], *line[at + 1:]]
+    return None
+
+
+def hang_lines(lines: list[list]) -> list:
+    """The lines of an item, which br elements separated, joined again with each line that
+    opens with an arrow set to hang after it."""
+    joined: list = []
+    ended = True
+    for line in lines:
+        arrow = arrow_of(line)
+        if arrow is not None:
+            joined.append(hang([arrow[0]], arrow[1]))
+            ended = True
+            continue
+        if not ended:
+            joined.append(Element("br", {}, []))
+        joined.extend(line)
+        ended = False
+    return joined
+
+
+def hang_items(body_html: str) -> str:
+    """Each list item's lines after a label or an arrow start under the words after it: an
+    item opening with "Label: " goes on under the words after the label, and a line opening
+    with an arrow under the words after the arrow, wrapped or after a br."""
+    body = ContentParser()
+    body.feed(body_html)
+    body.close()
+
+    def visit(element: Element) -> None:
+        for child in element.children:
+            if isinstance(child, Element):
+                visit(child)
+        if element.tag != "li" or opens_with_callout(element):
+            return
+        end = next((at for at, child in enumerate(element.children)
+                    if isinstance(child, Element) and child.tag in BLOCK_IN_ITEM), len(element.children))
+        lines: list[list] = [[]]
+        for child in element.children[:end]:
+            if isinstance(child, Element) and child.tag == "br":
+                lines.append([])
+            else:
+                lines[-1].append(child)
+        label = label_of(lines[0])
+        if label is None and not any(arrow_of(line) for line in lines):
+            return
+        if label is None:
+            head = hang_lines(lines)
+        else:
+            head = [hang(label[0], hang_lines([label[1], *lines[1:]]))]
+        element.children = [*head, *element.children[end:]]
+
+    visit(body.root)
+    return body.root.inner_html()
 
 
 def contents_list(body_html: str, count: str | None) -> tuple[str, int | None]:
@@ -590,7 +703,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 
         # Opening and closing summaries bound the body; only the content between them
         # shares the remaining height. The closing summary uses the skin's lead styling.
-        content_html, cited = prepare_body(source_html, content.references, numbers, content.lang, FAMILIES)
+        content_html, cited = prepare_body(hang_items(source_html), content.references, numbers, content.lang, FAMILIES)
         # Comments before the lead, such as the skeleton's note on it, do not hide it.
         lead = re.match(r'\s*(?:<!--.*?-->\s*)*<p class="lead">.*?</p>', content_html, re.S)
         opening = lead.group(0).strip() if lead is not None else ""

@@ -833,6 +833,37 @@ def test_a_callout_holds_one_number_powerpoint_can_circle(tmp_path: Path, ring: 
     assert str(stopped.value) == problem
 
 
+def test_a_list_item_hangs_its_lines_after_a_label_or_an_arrow(tmp_path: Path) -> None:
+    """An item opening with a label, a few words and a colon, sets its words after the label in
+    a column of their own, with every line after a br in it; a line opening with an arrow sets
+    its words after the arrow the same way. A row of definitions, a sentence holding a colon
+    and an item numbered by a callout are left as they are."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>Talk</title>\n<body data-author="A" data-meta="B">\n'
+                       '<section data-title="Bread"><ul><li>Proof: leave the dough overnight<br>then shape it</li>'
+                       '<li><strong>Bake</strong>: lid on for ten minutes<br>&rarr; lid off until brown</li>'
+                       '<li>Shape the loaf<br>→ fold it twice</li><li>$r$: tin radius · $h$: tin height</li>'
+                       '<li>The reason it rose too fast was simple: a warm kitchen</li>'
+                       '<li><span class="callout">1</span> Rinse: the bowl</li><li>Rest<ul><li>Cool: on a rack</li></ul></li></ul></section>\n</body>\n',
+                       encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    built = html.read_text(encoding="utf-8")
+
+    def hang(label: str, words: str) -> str:
+        return f'<span class="hang"><span class="hang-label">{label}&nbsp;</span><span class="hang-text">{words}</span></span>'
+
+    assert f'<li>{hang("Proof:", "leave the dough overnight<br>then shape it")}</li>' in built
+    assert f'<li>{hang("<strong>Bake</strong>:", "lid on for ten minutes" + hang("&rarr;", "lid off until brown"))}</li>' in built
+    assert f'<li>Shape the loaf{hang("→", "fold it twice")}</li>' in built
+    assert "<li>$r$: tin radius · $h$: tin height</li>" in built
+    assert "<li>The reason it rose too fast was simple: a warm kitchen</li>" in built
+    assert '<li data-callout><span class="callout">1</span>Rinse: the bowl</li>' in built
+    assert f'<li>Rest<ul><li>{hang("Cool:", "on a rack")}</li></ul></li>' in built
+
+
 def test_an_item_opening_with_a_callout_is_marked_numbered_by_it(tmp_path: Path) -> None:
     """The builder marks a list item that opens with a callout, drops the space written after
     the ring, whose own gap the item's hang is measured with, and marks a list whose every
