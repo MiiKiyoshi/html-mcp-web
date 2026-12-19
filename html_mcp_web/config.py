@@ -400,6 +400,59 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
     return config_path
 
 
+def _without_entry(text: str, alias: str) -> str | None:
+    """text with the entry *alias* of its block-style `artifacts:` mapping taken out, every other
+    byte as it was, or None when that cannot be done safely."""
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if re.match(r"artifacts\s*:\s*(#.*)?$", line.rstrip("\r\n"))]
+    if len(heads) != 1:
+        return None
+    key = yaml.safe_dump({alias: {"x": 0}}, sort_keys=False, allow_unicode=True).splitlines()[0]
+    start = end = None
+    for i in range(heads[0] + 1, len(lines)):
+        line = lines[i].rstrip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        indent = len(line) - len(line.lstrip())
+        if start is None and line.lstrip() == key:
+            start, depth = i, indent
+        elif start is not None and end is None and indent <= depth:
+            end = i
+    if start is None:
+        return None
+    if end is None:
+        end = start + 1
+        while end < len(lines) and lines[end].strip() and lines[end][0].isspace() and (
+                len(lines[end]) - len(lines[end].lstrip()) > depth):
+            end += 1
+    return "".join(lines[:start] + lines[end:])
+
+
+def remove_artifact(config_path: Path, alias: str, folder: Path) -> bool:
+    """Take the artifact *alias* out of the config at config_path when its files are in *folder*,
+    as an import that did not finish leaves it, keeping every other byte; whether it did. The
+    config's other entries, however written, stay."""
+    config_path = Path(config_path)
+    text = config_path.read_bytes().decode("utf-8")
+    data = yaml.safe_load(text)
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    entry = artifacts.get(alias) if isinstance(artifacts, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
+        return False
+    root = config_path.resolve().parent
+    if (root / entry["content"]).resolve().parent != Path(folder).resolve():
+        return False
+    rest = {key: value for key, value in artifacts.items() if key != alias}
+    expected = {**data, "artifacts": rest}
+    out = _without_entry(text, alias)
+    if out is None or yaml.safe_load(out) != expected:
+        out = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
+    write_bytes_atomically(config_path, out.encode("utf-8"))
+    return True
+
+
 def get_project_dir(config: Config) -> Path:
     if config.config_path is None:
         raise ValueError("configuration has no file path")

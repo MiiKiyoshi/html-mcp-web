@@ -40,7 +40,7 @@ class NeedsConfirmation(ReceivedFileError):
         self.lines = lines
 
 
-def _stem(file_name: str) -> str:
+def file_stem(file_name: str) -> str:
     """The file name without its last extension; a folder in the name stays, so it is refused."""
     stem, dot, _ = file_name.rpartition(".")
     return stem if dot else file_name
@@ -110,7 +110,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     after import_file returns instead of passing *then*.
     """
     kind = sniff(data)
-    stem = _stem(file_name)
+    stem = file_stem(file_name)
     alias = stem if alias is None else alias
     if cannot_name_an_artifact(alias):
         raise ReceivedFileError(f"{alias!r} cannot name an artifact; give --name")

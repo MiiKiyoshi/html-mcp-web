@@ -13,6 +13,7 @@ SIGTERM is taken as an interrupt, so an import being stopped takes itself back.
 from __future__ import annotations
 
 import json
+import os
 import signal
 import sys
 from pathlib import Path
@@ -48,12 +49,14 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> int:
     signal.signal(signal.SIGTERM, _interrupted)
-    answer_to = sys.stdout
-    # What the libraries print goes to stderr; stdout carries the answer alone.
+    # What the libraries print goes to stderr, whether from Python, a C extension or a process
+    # they start; stdout carries the answer alone.
+    answer_to = os.dup(1)
+    os.dup2(2, 1)
     sys.stdout = sys.stderr
     answer = run(json.loads(sys.argv[1]))
-    answer_to.write(json.dumps(answer, ensure_ascii=False))
-    answer_to.flush()
+    with os.fdopen(answer_to, "wb") as stream:
+        stream.write(json.dumps(answer, ensure_ascii=False).encode("utf-8"))
     return 0
 
 

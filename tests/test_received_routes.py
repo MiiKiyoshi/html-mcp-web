@@ -80,7 +80,8 @@ def test_an_imported_document_exports_only_its_format(tmp_path: Path) -> None:
         before = snapshot(tmp_path)
         for do, args in ((call, (f"{base}/export/hwpx", {})), (call, (f"{base}/download/hwpx",))):
             assert refused(do, *args) == (400, "an imported document exports only to its received format, docx")
-        for out in ("artifacts/letter/received.docx", "artifacts/letter/received.json", "artifacts/../artifacts/letter/received.docx"):
+        for out in ("artifacts/letter/received.docx", "artifacts/letter/received.json",
+                    "artifacts/../artifacts/letter/received.docx", "Artifacts/Letter/Received.DOCX"):
             assert refused(call, f"{base}/export/docx", {"out": out}) == (400, "out must not overwrite the received file")
         assert snapshot(tmp_path) == before
 
@@ -174,8 +175,13 @@ def test_the_page_imports_a_file(tmp_path: Path) -> None:
         # The name as sent, percent-encoded: "...docx", whose stem is "..".
         status, message = refused(post_bytes, import_url(port), LETTER, {"X-File-Name": "..%2E.docx"})
         assert status == 400 and "cannot name an artifact" in message, message
+        # The page has no --name: its refusals ask for another file name.
         status, message = refused(upload, port, LETTER, "편지.docx", name="letter")
-        assert (status, message) == (400, "artifact 'letter' already exists; give another --name")
+        assert (status, message) == (400, "artifact 'letter' already exists; rename the file")
+        status, message = refused(upload, port, LETTER, "letter.docx")
+        assert (status, message) == (400, "artifact 'letter' already exists; rename the file")
+        assert refused(post_bytes, import_url(port), LETTER, {"X-File-Name": "%E0%A4.docx"}) == (
+            400, "X-File-Name must name the received file, percent-encoded as UTF-8")
         # Past the watcher's debounce, still nothing written and nothing served.
         time.sleep(1.5)
         assert snapshot(tmp_path) == before
@@ -239,11 +245,161 @@ def test_an_import_that_dies_leaves_no_artifact_behind(tmp_path: Path, stopped: 
             assert (status, message) == (503, "import failed: it took longer than 3 s and was stopped")
             assert not log.exists()
         else:
-            assert status == 503 and message.startswith("import failed: "), message
+            # The exit code, not the child's traceback.
+            assert (status, message) == (503, "import failed: its process ended with 9")
             assert json.loads(log.read_text()) == {"built": False, "listed": False}
         time.sleep(1.5)
         assert snapshot(tmp_path) == before
         assert set(get_json(f"http://127.0.0.1:{port}/state")["artifacts"]) == {"talk"}
+    finally:
+        shared.stop()
+
+
+@needs_browser
+def test_a_dying_import_keeps_what_others_wrote_meanwhile(tmp_path: Path) -> None:
+    """Catches: the take-back of a dead import removing artifacts/ whole when the import made
+    it, or writing back the config as it was before the import, so a page and a config entry
+    another hand added while the import ran are lost."""
+    from html_mcp_web.config import add_artifact
+
+    shared, port = seeded(tmp_path)
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    try:
+        shared.review.received_worker, _ = fake_worker(tmp_path, "dies-after-config", str(REPO), "60")
+        shared.review.received_seconds = 4.0
+
+        def meanwhile():
+            time.sleep(1.5)
+            (tmp_path / "artifacts" / "other").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "artifacts" / "other" / "page.html").write_text(slides_html(), "utf-8")
+            add_artifact(config_path, "other", {"layout": "slides", "main": "artifacts/other/page.html"})
+
+        hand = threading.Thread(target=meanwhile)
+        hand.start()
+        status, message = refused(upload, port, LETTER, "dying.docx")
+        hand.join()
+        assert (status, message) == (503, "import failed: it took longer than 4 s and was stopped")
+        assert (tmp_path / "artifacts" / "other" / "page.html").is_file()
+        assert not (tmp_path / "artifacts" / "dying").exists()
+        artifacts = yaml.safe_load(config_path.read_text("utf-8"))["artifacts"]
+        assert set(artifacts) == {"talk", "other"}
+        # The entry added meanwhile was held, and is applied once the import ended.
+        wait_until(lambda: set(get_json(f"http://127.0.0.1:{port}/state")["artifacts"]) == {"talk", "other"})
+    finally:
+        shared.stop()
+
+
+# The real worker, paused once the import has written its config entry, until it is stopped.
+PAUSED_WORKER = r"""
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from html_mcp_web.received import importer, worker
+log = Path(sys.argv[1])
+job = json.loads(sys.argv[-1])
+written = importer.add_artifact
+def pausing(*args, **keywords):
+    written(*args, **keywords)
+    time.sleep(60)
+importer.add_artifact = pausing
+imported = importer.import_file
+def import_file(*args, **keywords):
+    try:
+        return imported(*args, **keywords)
+    except KeyboardInterrupt:
+        config = Path(job["config"]).read_text("utf-8")
+        log.write_text(json.dumps({"folder": (Path(job["project"]) / "artifacts" / "dying").exists(),
+                                   "entry": "dying" in config}))
+        raise
+importer.import_file = import_file
+sys.argv = [sys.argv[0], sys.argv[-1]]
+sys.exit(worker.main())
+"""
+
+
+@needs_browser
+def test_the_worker_takes_back_an_import_it_is_stopped_in(tmp_path: Path) -> None:
+    """The real worker, stopped by the server's timeout after the import wrote its config entry,
+    takes the import back itself before it ends. Catches: SIGTERM not taken as an interrupt
+    (the undo never runs, and only the server's take-back is left)."""
+    shared, port = seeded(tmp_path)
+    try:
+        before = snapshot(tmp_path)
+        script = tmp_path.parent / f"{tmp_path.name}-paused.py"
+        script.write_text(PAUSED_WORKER, "utf-8")
+        log = tmp_path.parent / f"{tmp_path.name}-paused.log"
+        shared.review.received_worker = [sys.executable, str(script), str(log), str(REPO)]
+        shared.review.received_seconds = 4.0
+        status, message = refused(upload, port, LETTER, "dying.docx")
+        assert (status, message) == (503, "import failed: it took longer than 4 s and was stopped")
+        assert json.loads(log.read_text()) == {"folder": False, "entry": False}
+        assert snapshot(tmp_path) == before
+    finally:
+        shared.stop()
+
+
+def counted_builds(monkeypatch, pause: float = 0.0) -> list:
+    """Every build an ArtifactRuntime runs, each *pause* seconds longer, as a list of aliases."""
+    from html_mcp_web.server import ArtifactRuntime
+
+    built = []
+    build = ArtifactRuntime.build
+
+    def counted(runtime):
+        built.append(runtime.alias)
+        time.sleep(pause)
+        build(runtime)
+
+    monkeypatch.setattr(ArtifactRuntime, "build", counted)
+    return built
+
+
+@needs_browser
+def test_an_imports_build_leaves_the_server_answering(tmp_path: Path, monkeypatch) -> None:
+    """Catches: the new artifact built on the server's loop, which froze every page for the
+    build's seconds (18.7 s for 20,000 paragraphs)."""
+    built = counted_builds(monkeypatch, pause=3.0)
+    shared, port = seeded(tmp_path)
+    try:
+        answers = []
+        importing = threading.Thread(target=lambda: answers.append(json.loads(upload(port, LETTER, "letter.docx").read())))
+        importing.start()
+        slowest = 0.0
+        while importing.is_alive():
+            started = time.monotonic()
+            get_json(f"http://127.0.0.1:{port}/state")
+            slowest = max(slowest, time.monotonic() - started)
+            time.sleep(0.2)
+        importing.join()
+        assert answers == [{"alias": "letter", "report": ["2 paragraphs"], "build_error": None}]
+        assert built.count("letter") == 1 and slowest < 1.0, (built, slowest)
+        assert (tmp_path / "artifacts" / "letter" / "document.html").is_file()
+    finally:
+        shared.stop()
+
+
+def test_an_imports_build_that_takes_too_long_is_reported_and_not_tried_again(tmp_path: Path, monkeypatch) -> None:
+    """Catches: a build past its time answered as a 500 with the artifact unlisted, and the
+    stale artifact built again (and stopped again) at every later change to the config."""
+    from html_mcp_web.config import add_artifact
+    from html_mcp_web.server import ArtifactRuntime
+
+    monkeypatch.setattr(ArtifactRuntime, "BUILD_SECONDS", 0.01)
+    built = counted_builds(monkeypatch)
+    shared, port = seeded(tmp_path)
+    try:
+        with upload(port, LETTER, "letter.docx") as response:
+            answer = json.loads(response.read())
+        stopped = "the build took longer than 0.01 s and was stopped"
+        assert answer == {"alias": "letter", "report": ["2 paragraphs"], "build_error": stopped}
+        assert get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["letter"]["build_error"] == stopped
+        (tmp_path / "more").mkdir()
+        (tmp_path / "more" / "more.html").write_text(slides_html(), "utf-8")
+        add_artifact(tmp_path / ".html-mcp-web.yaml", "more", {"layout": "slides", "main": "more/more.html"})
+        wait_until(lambda: "more" in get_json(f"http://127.0.0.1:{port}/state")["artifacts"])
+        time.sleep(1.0)
+        assert built.count("letter") == 1, built
+        assert get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["letter"]["build_error"] == stopped
     finally:
         shared.stop()
 

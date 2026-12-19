@@ -649,10 +649,11 @@ def test_the_menu_offers_only_the_received_format(tmp_path: Path) -> None:
 
 
 @needs_browser
-def test_the_import_button_is_in_the_menu(tmp_path: Path) -> None:
+def test_the_import_button_is_in_the_menu(tmp_path: Path, monkeypatch) -> None:
     """Import in the menu, the owner's alone: a damaged file's reason is shown under the menu,
-    an .hwp asks before it is taken, and an import opens the new artifact. Mutations caught: the
-    button drawn for a teammate; an .hwp imported without asking; the 400's message dropped."""
+    an .hwp asks before it is taken, an import whose build failed says so there, and an import
+    opens the new artifact. Mutations caught: the button drawn for a teammate; an .hwp imported
+    without asking; the 400's message dropped; a build error left unshown."""
     import base64
 
     hwpx = pytest.importorskip("hwpx")
@@ -707,6 +708,15 @@ def test_the_import_button_is_in_the_menu(tmp_path: Path) -> None:
         assert asked.startswith("The .hwp file is converted to .hwpx and comes back as .hwpx."), asked
         time.sleep(1)
         assert "양식" not in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
+
+        from html_mcp_web.server import ArtifactRuntime
+
+        with monkeypatch.context() as patched:
+            patched.setattr(ArtifactRuntime, "BUILD_SECONDS", 0.01)
+            pick(word_docx('<w:p><w:r><w:t>Slow</w:t></w:r></w:p>'), "slow.docx", True)
+            assert wait_until(notes) == ("slow was imported, but it did not build: "
+                                         "the build took longer than 0.01 s and was stopped")
+        assert browser.execute_script("return location.search") == "?artifact=memo"
 
         pick(word_docx('<w:p><w:r><w:t>One</w:t></w:r></w:p>'), "letter.docx", True)
         wait_until(lambda: browser.execute_script("return location.search") == "?artifact=letter",

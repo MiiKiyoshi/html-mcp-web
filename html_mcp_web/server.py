@@ -58,7 +58,7 @@ from .config import (
     get_project_dir,
     get_template_dir,
     load_config,
-    write_bytes_atomically,
+    remove_artifact,
 )
 from . import chrome
 from . import page_token
@@ -155,14 +155,39 @@ class ChildFailed(Exception):
     """A received file's export or import whose process ended without an answer."""
 
 
-def _taken_back(config_path: Path, config_before: bytes, made: Path | None) -> None:
-    """Take back what an import that ended without an answer may have left: the folder it made
-    and its config entry. One that was stopped takes itself back; one killed outright cannot."""
-    if made is not None and made.exists():
-        shutil.rmtree(made, ignore_errors=True)
-    with contextlib.suppress(OSError):
-        if config_path.read_bytes() != config_before:
-            write_bytes_atomically(config_path, config_before)
+# The files an import writes in its artifact's folder, and the build beside them.
+IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "content.html", "document.html")
+
+
+def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -> None:
+    """Take back what an import that ended without an answer may have left, and nothing else:
+    its folder *target*, then each folder of *made* (those it would make, deepest first) that is
+    left empty, and the config entry *alias* whose files are in *target*. A stopped import takes
+    itself back; one killed outright cannot. Whatever else was written meanwhile, in artifacts/
+    or the config, stays."""
+    if made:
+        shutil.rmtree(target, ignore_errors=True)
+        for folder in made[1:]:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+    else:
+        # The folder was there, empty: only what an import writes is taken out of it.
+        for name in IMPORT_WRITES:
+            path = target / name
+            with contextlib.suppress(OSError):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+    with contextlib.suppress(OSError, ValueError):
+        remove_artifact(config_path, alias, target)
+
+
+def _page_words(message: str) -> str:
+    """An import's refusal for the page, which has no --name or --folder: another file name."""
+    return re.sub(r"give (another )?--name( or --folder)?|give another --folder", "rename the file", message)
 
 
 def comment_json(comment: Comment) -> dict[str, Any]:
@@ -485,6 +510,8 @@ class ArtifactRuntime:
     # The project folder, which image paths are read from.
     project_dir: Path | None = None
     build_error: str | None = None
+    # Whether the last build ran past BUILD_SECONDS and was stopped.
+    build_timed_out: bool = False
     revision: int = 1
     layout_revision: int | None = None
     layout_errors: list[str] = field(default_factory=list)
@@ -599,23 +626,33 @@ class ArtifactRuntime:
         return (self.stamp(self.content_file) != self.seen_content
                 or self.stamp(self.main_file) != self.seen_main)
 
+    # How long a build may run.
+    BUILD_SECONDS = 120.0
+
     def build(self) -> None:
+        self.build_timed_out = False
         builder = self.template_dir / "build.py" if self.template_dir else None
         if builder is None or not builder.is_file():
             self.build_error = f"template builder not found: {builder}"
             return
-        result = subprocess.run(
+        try:
+            result = subprocess.run(
             # In UTF-8 mode, which the output is read in: elsewhere Windows writes and reads a
             # child's output in its code page, which most often has no letter of a Korean name.
-            [sys.executable, "-X", "utf8", str(builder), str(self.content_file), str(self.main_file)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            # The pour reads image paths from the project folder, as the page does.
-            env={**os.environ, "HTML_MCP_PROJECT": str(self.project_dir)} if self.project_dir else None,
-        )
+                [sys.executable, "-X", "utf8", str(builder), str(self.content_file), str(self.main_file)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.BUILD_SECONDS,
+                # The pour reads image paths from the project folder, as the page does.
+                env={**os.environ, "HTML_MCP_PROJECT": str(self.project_dir)} if self.project_dir else None,
+            )
+        except subprocess.TimeoutExpired:
+            # Reported on the artifact like any failed build; raised, it answered the request a 500.
+            self.build_timed_out = True
+            self.build_error = f"the build took longer than {self.BUILD_SECONDS:g} s and was stopped"
+            return
         self.build_error = None if result.returncode == 0 else (result.stderr or result.stdout).strip()[-2000:]
 
 
@@ -651,6 +688,10 @@ class HtmlReviewServer:
         # entry it writes is taken back if it fails, and must not be built or served meanwhile.
         self.importing = False
         self.config_held = False
+        # The builds that failed and are not run again until their content changes, by content
+        # file: its stamp and the error. A build stopped for its time took that time again at every
+        # change to the config, on the loop.
+        self.failed_builds: dict[Path, tuple[tuple[int, int] | None, str]] = {}
         self.generated_paths: set[Path] = set()
         # The renders this server saved into the project, as each file looked once written.
         self.saved_renders: dict[Path, tuple[int, int]] = {}
@@ -686,25 +727,40 @@ class HtmlReviewServer:
         self.artifacts = self._create_artifacts(config, build=False)
         self.watcher = self._create_watcher(config)
 
+    def _runtime_of(self, config: Config, alias: str) -> ArtifactRuntime:
+        comment_path = self.project_dir / ".html-mcp-web" / "comments" / f"{alias_file_name(alias)}.json"
+        return ArtifactRuntime(
+            alias=alias,
+            config=config.artifacts[alias],
+            main_file=get_main_file(config, alias).resolve(),
+            content_file=(get_content_file(config, alias).resolve()
+                          if get_content_file(config, alias) is not None else None),
+            template_dir=get_template_dir(config, alias),
+            store=CommentStore(comment_path),
+            project_dir=self.project_dir,
+        )
+
+    def _note_build(self, runtime: ArtifactRuntime, failed: bool) -> None:
+        """Keep *runtime*'s build error, when *failed*, for the content it was built from."""
+        if failed and runtime.build_error is not None:
+            self.failed_builds[runtime.content_file] = (runtime.built_from, runtime.build_error)
+        else:
+            self.failed_builds.pop(runtime.content_file, None)
+
     def _create_artifacts(self, config: Config, build: bool = True) -> dict[str, ArtifactRuntime]:
         runtimes: dict[str, ArtifactRuntime] = {}
-        for alias, artifact in config.artifacts.items():
-            comment_path = self.project_dir / ".html-mcp-web" / "comments" / f"{alias_file_name(alias)}.json"
-            runtime = ArtifactRuntime(
-                alias=alias,
-                config=artifact,
-                main_file=get_main_file(config, alias).resolve(),
-                content_file=(get_content_file(config, alias).resolve()
-                              if get_content_file(config, alias) is not None else None),
-                template_dir=get_template_dir(config, alias),
-                store=CommentStore(comment_path),
-                project_dir=self.project_dir,
-            )
+        for alias in config.artifacts:
+            runtime = self._runtime_of(config, alias)
             stale = runtime.content_file is not None and runtime.content_file.is_file() and (
                 not runtime.main_file.is_file()
                 or runtime.content_file.stat().st_mtime > runtime.main_file.stat().st_mtime)
-            if stale and build:
+            failed = self.failed_builds.get(runtime.content_file) if runtime.content_file is not None else None
+            if stale and build and failed is not None and failed[0] == runtime.stamp(runtime.content_file):
+                # Not built again until the content changes.
+                runtime.build_error = failed[1]
+            elif stale and build:
                 runtime.rebuild()
+                self._note_build(runtime, runtime.build_timed_out)
             # A missing main is reported on the artifact (state carries the error), not
             # raised: raising here took the whole server down over one artifact while the
             # reviewer was renaming its file, and blocked every healthy one with it.
@@ -1030,8 +1086,10 @@ class HtmlReviewServer:
         try:
             return json.loads(out.decode("utf-8"))
         except ValueError:
-            reason = err.decode("utf-8", "replace").strip()[-2000:]
-            raise ChildFailed(reason or f"its process ended with {process.returncode}") from None
+            # What it printed is for the log: a traceback names the server's files.
+            logger.warning("%s ended with %s: %s", job["do"], process.returncode,
+                           err.decode("utf-8", "replace").strip()[-2000:])
+            raise ChildFailed(f"its process ended with {process.returncode}") from None
 
     @staticmethod
     async def _end_child(process: asyncio.subprocess.Process) -> None:
@@ -1056,32 +1114,34 @@ class HtmlReviewServer:
         if kind != received:
             raise web.HTTPBadRequest(text=f"an imported document exports only to its received format, {received}")
         folder = runtime.content_file.parent
-        if out.parent == folder and fnmatch.fnmatchcase(out.name, "received.*"):
+        # Whatever the case, as a file system that ignores it would open the received file.
+        if (str(out.parent).casefold() == str(folder).casefold()
+                and fnmatch.fnmatchcase(out.name.casefold(), "received.*")):
             raise web.HTTPBadRequest(text="out must not overwrite the received file")
-        # Deepest first, so each is empty once the one inside it is gone.
-        made = [parent for parent in (out.parent, *out.parent.parents) if not parent.exists()]
-        scratch = out.parent / f".{uuid.uuid4().hex}.tmp"
-        try:
-            scratch.mkdir(parents=True)
-            async with self.received_lock:
+        # The folders are made once the export's turn has come, so one queued behind another
+        # leaves nothing in the project meanwhile.
+        async with self.received_lock:
+            # Deepest first, so each is empty once the one inside it is gone.
+            made = [parent for parent in (out.parent, *out.parent.parents) if not parent.exists()]
+            scratch = out.parent / f".{uuid.uuid4().hex}.tmp"
+            try:
+                scratch.mkdir(parents=True)
                 answer = await self._received_child(
                     {"do": "export", "folder": str(folder), "content": str(runtime.content_file),
                      "out": str(scratch / out.name)})
-            if "result" in answer:
-                await asyncio.get_running_loop().run_in_executor(None, _replace, scratch / out.name, out)
-                return {**answer["result"], "path": str(out)}
-        except ChildFailed as error:
-            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from None
-        except OSError as error:
-            raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from error
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-            if not out.exists():
-                for parent in made:
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
+                if "result" in answer:
+                    await asyncio.get_running_loop().run_in_executor(None, _replace, scratch / out.name, out)
+                    return {**answer["result"], "path": str(out)}
+            except (ChildFailed, OSError) as error:
+                raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {error}") from None
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+                if not out.exists():
+                    for parent in made:
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
         if "refused" in answer:
             raise web.HTTPBadRequest(text=answer["refused"])
         raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {answer.get('failed')}")
@@ -1161,35 +1221,41 @@ class HtmlReviewServer:
         process of its own, then the config applied, which builds it. 200 {alias, report,
         build_error}; 409 {needs_confirmation, lines} for an .hwp not yet accepted; 400 with the
         reason the file or name is refused; 503 when the import could not finish."""
-        file_name = unquote(request.headers.get("X-File-Name", ""))
+        from .received.importer import file_stem
+
+        try:
+            file_name = unquote(request.headers.get("X-File-Name", ""), errors="strict")
+        except UnicodeDecodeError:
+            file_name = ""
         if not file_name or "\x00" in file_name:
-            raise web.HTTPBadRequest(text="X-File-Name must name the received file")
+            raise web.HTTPBadRequest(text="X-File-Name must name the received file, percent-encoded as UTF-8")
         name = request.query.get("name") or None
         data = await request.read()
         config_path = self.config.config_path
-        alias = name if name is not None else (file_name.rpartition(".")[0] or file_name)
+        # The alias and folder the importer takes, so a take-back names what the child wrote.
+        alias = name if name is not None else file_stem(file_name)
+        build_error = None
         # The file goes to the child in a folder removed once it has ended.
         with tempfile.TemporaryDirectory(prefix="html_mcp_import_") as folder:
             received = Path(folder) / "received"
             received.write_bytes(data)
             del data
             async with self.received_lock:
-                # What an import that ends without an answer is taken back to: the config as it
-                # is now and the first folder it would make.
-                made = None
-                if not cannot_name_an_artifact(alias):
-                    missing = self.project_dir / "artifacts" / alias_file_name(alias)
-                    while not missing.exists():
-                        made, missing = missing, missing.parent
-                config_before = config_path.read_bytes()
+                # The folders an import that ends without an answer made, deepest first.
+                target = self.project_dir / "artifacts" / alias_file_name(alias)
+                made = [] if cannot_name_an_artifact(alias) else [
+                    path for path in (target, *target.parents) if not path.exists()]
                 self.importing = True
                 try:
                     answer = await self._received_child(
                         {"do": "import", "project": str(self.project_dir), "config": str(config_path),
                          "data": str(received), "file_name": file_name, "alias": name,
                          "accept_loss": request.query.get("accept_loss") == "1", "port": self.config.port})
+                    if "result" in answer:
+                        build_error = await self._build_imported(answer["result"]["alias"])
                 except ChildFailed as error:
-                    _taken_back(config_path, config_before, made)
+                    if not cannot_name_an_artifact(alias):
+                        _taken_back(config_path, alias, target, made)
                     answer = {"failed": str(error)}
                 finally:
                     self.importing = False
@@ -1200,15 +1266,24 @@ class HtmlReviewServer:
             except (FileNotFoundError, TypeError, ValueError, yaml.YAMLError) as error:
                 await self.broadcast({"type": "config_error", "error": str(error), **self.project_state()})
         if "result" in answer:
-            alias = answer["result"]["alias"]
-            runtime = self.artifacts.get(alias)
-            return web.json_response({"alias": alias, "report": answer["result"]["report"],
-                                      "build_error": runtime.build_error if runtime is not None else None})
+            return web.json_response({"alias": answer["result"]["alias"], "report": answer["result"]["report"],
+                                      "build_error": build_error})
         if answer.get("needs_confirmation"):
             return web.json_response({"needs_confirmation": True, "lines": answer["lines"]}, status=409)
         if "refused" in answer:
-            raise web.HTTPBadRequest(text=answer["refused"])
+            raise web.HTTPBadRequest(text=_page_words(answer["refused"]))
         raise web.HTTPServiceUnavailable(text=f"import failed: {answer.get('failed')}")
+
+    async def _build_imported(self, alias: str) -> str | None:
+        """Build the imported artifact *alias* off the loop, before the config is applied, which
+        then finds it built (C13); its error, which is kept so the config does not build it again."""
+        try:
+            runtime = self._runtime_of(load_config(self.config.config_path), alias)
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
+            return str(error)
+        await asyncio.get_running_loop().run_in_executor(None, runtime.rebuild)
+        self._note_build(runtime, True)
+        return runtime.build_error
 
     async def stop_received(self, app: web.Application) -> None:
         """End an export or import still running as the server stops; its request answers 503."""

@@ -1,7 +1,8 @@
 // Import DOCX, HWPX or HWP in the ⋯ menu, the owner's alone: the received file the reviewer picks
 // is posted to /import, which makes a document artifact of it; the page then opens it. An .hwp is
 // imported only once the reviewer accepts, in confirm(), what its conversion to .hwpx loses; a file
-// or name the server refuses is named under the menu, where an export's notes go.
+// or name the server refuses, and an import that did not build, is named under the menu, where an
+// export's notes go.
 // attachImport({ project }) wires the button and its file input; the page it opens is read afresh,
 // so the project shown now is not asked.
 
@@ -34,7 +35,12 @@ export function attachImport({ project }) {
         response = await post(file, true);
       }
       if (!response.ok) throw new Error(await response.text());
-      const { alias } = await response.json();
+      const { alias, build_error: failed } = await response.json();
+      // An import that did not build stays on this page, its reason under the menu; its tab is there.
+      if (failed) {
+        notice.replaceChildren(h("span", {}, `${alias} was imported, but it did not build: ${failed}`));
+        return;
+      }
       // The server has applied its config before it answers, so the page opened on the new
       // artifact finds it.
       location.assign(`?artifact=${encodeURIComponent(alias)}`);
