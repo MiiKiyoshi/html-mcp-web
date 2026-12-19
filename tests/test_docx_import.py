@@ -824,9 +824,9 @@ def nested(paragraphs: int, depth: int = 250) -> bytes:
 def test_html_past_its_limit_is_refused_as_it_is_written(monkeypatch):
     """Important 5. Catches: a bound checked only after all of the HTML is built: under a small
     limit the import stops at the paragraph that passes it and names its address."""
-    from html_mcp_web.received import docx_import
+    from html_mcp_web.received import docx_import, importing
 
-    monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 100_000)
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", 100_000)
     calls = []
     original = docx_import._Importer.paragraph
     monkeypatch.setattr(docx_import._Importer, "paragraph", lambda self, *args: calls.append(1) or original(self, *args))
@@ -937,7 +937,7 @@ def test_text_that_expands_is_refused_before_its_html_is_built(text, body, tag):
 def test_the_size_check_counts_what_the_writer_writes():
     """Catches: the pre-check's cost of a text differing from the bytes text_html writes, so a
     text passes the check and still expands past the limit (or a fitting one is refused)."""
-    from html_mcp_web.received.docx_import import _html_bytes
+    from html_mcp_web.received.importing import html_bytes as _html_bytes
     from html_mcp_web.received.markup import text_html
 
     rng = random.Random(5)
@@ -1455,26 +1455,26 @@ def test_field_attributes_read_back_whatever_they_hold():
 def test_field_writers_are_counted_before_they_write(monkeypatch):
     """Catches: a field or checkbox written without the size check, so the import passes its
     limit there without naming the field."""
-    from html_mcp_web.received import docx_import
+    from html_mcp_web.received import importing
 
     name = control('<w:alias w:val="' + "n" * 400 + '"/>', "<w:r><w:t>v</w:t></w:r>")
     box = form_field('<w:name w:val="' + "n" * 400 + '"/><w:checkBox><w:sizeAuto/></w:checkBox>', "FORMCHECKBOX")
     for body, src in ((f"<w:p>{name}</w:p>", "/0/0/0"), (f"<w:p>{box}</w:p>", "/0/0/0-2")):
-        monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 300)
+        monkeypatch.setattr(importing, "MAX_HTML_BYTES", 300)
         with pytest.raises(ReceivedFileError, match=f"passes 0 MiB at {src};"):
             import_docx(Package.open(word_docx(body)), "t")
-        monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", 64 * 1024 * 1024)
+        monkeypatch.setattr(importing, "MAX_HTML_BYTES", 64 * 1024 * 1024)
         imported(word_docx(body))
 
 
 def test_form_fields_are_counted_as_they_are_written(monkeypatch):
     """Important 1. Catches: a form field's HTML not counted against the limit, so each field
     passes the check alone and any number of them write past it."""
-    from html_mcp_web.received import docx_import
+    from html_mcp_web.received import importing
 
     one = form_field('<w:name w:val="' + "n" * 2000 + '"/><w:checkBox><w:sizeAuto/></w:checkBox>', "FORMCHECKBOX")
     single = len(import_docx(Package.open(word_docx(f"<w:p>{one}</w:p>")), "t").html.encode())
-    monkeypatch.setattr(docx_import, "MAX_HTML_BYTES", single + 1000)
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", single + 1000)
     import_docx(Package.open(word_docx(f"<w:p>{one}</w:p>")), "t")
     with pytest.raises(ReceivedFileError, match="passes 0 MiB at /0/0/3-5;"):
         import_docx(Package.open(word_docx(f"<w:p>{one}{one}</w:p>")), "t")
@@ -1484,7 +1484,7 @@ def test_the_field_size_check_counts_what_the_writers_write():
     """Catches: the pre-check's cost of a field or checkbox differing from the bytes field_html
     and checkbox_html write (quotes in attributes, JSON escapes in choices, a line feed in a
     value), so a field passes the check and still writes past the limit."""
-    from html_mcp_web.received.docx_import import _checkbox_bytes, _field_bytes
+    from html_mcp_web.received.importing import checkbox_bytes as _checkbox_bytes, field_bytes as _field_bytes
     from html_mcp_web.received.markup import checkbox_html, field_html
 
     rng = random.Random(6)

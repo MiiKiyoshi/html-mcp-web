@@ -29,9 +29,10 @@ from PIL import Image  # noqa: E402
 
 from html_mcp_web.received.address import element_at, parse_address  # noqa: E402
 from html_mcp_web.received.diff import compare  # noqa: E402
-from html_mcp_web.received.docx_import import Imported  # noqa: E402
+from html_mcp_web.received.importing import Imported  # noqa: E402
 from html_mcp_web.received.hwpx_import import import_hwpx  # noqa: E402
-from html_mcp_web.received.markup import Field, Locked, Para, Piece, Tab, TableBlock, Text, read_content  # noqa: E402
+from html_mcp_web.received.markup import (  # noqa: E402
+    Field, Locked, Para, Piece, Tab, TableBlock, Text, locked_text, read_content)
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from tests.received import HEADER, SECT_PR, _char_pr, hangul_hwpx  # noqa: E402
 
@@ -84,8 +85,8 @@ def tbl(rows: list[str], columns: int) -> str:
             + "".join(f"<hp:tr>{row}</hp:tr>" for row in rows) + "</hp:tbl>")
 
 
-def click_here(id: str, name: str, direction: str = "") -> str:
-    return (f'<hp:ctrl><hp:fieldBegin id="{id}" type="CLICK_HERE" name="{name}" editable="1" dirty="0" zorder="-1" '
+def click_here(id: str, name: str, direction: str = "", dirty: str = "0", editable: str = "1") -> str:
+    return (f'<hp:ctrl><hp:fieldBegin id="{id}" type="CLICK_HERE" name="{name}" editable="{editable}" dirty="{dirty}" zorder="-1" '
             f'fieldid="627272811"><hp:parameters cnt="3" name=""><hp:integerParam name="Prop">9</hp:integerParam>'
             f'<hp:stringParam name="Command">Clickhere:set:0:Direction:wstring:0:</hp:stringParam>'
             f'<hp:stringParam name="Direction">{direction}</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>')
@@ -95,6 +96,18 @@ def field_begin(id: str, kind: str = "HYPERLINK") -> str:
     return (f'<hp:ctrl><hp:fieldBegin id="{id}" type="{kind}" name="" editable="0" dirty="0" zorder="-1" fieldid="1">'
             '<hp:parameters cnt="1" name=""><hp:stringParam name="Command">x</hp:stringParam></hp:parameters>'
             '</hp:fieldBegin></hp:ctrl>')
+
+
+def memo(id: str, text: str) -> str:
+    """A memo as Hancom keeps it: its text in the fieldBegin's own hp:subList."""
+    return (f'<hp:ctrl><hp:fieldBegin id="{id}" type="MEMO" name="" editable="0" dirty="0" zorder="-1" fieldid="2">'
+            '<hp:parameters cnt="1" name=""><hp:stringParam name="Author">검토자</hp:stringParam></hp:parameters>'
+            f'{SUBLIST}{p(r(t(text)))}</hp:subList></hp:fieldBegin></hp:ctrl>')
+
+
+def footnote(text: str = "각주 글") -> str:
+    return (f'<hp:ctrl><hp:footNote number="1" suffixChar="41" instId="1">{SUBLIST}' + p(r(PAGE_NUMBER + t(text)))
+            + "</hp:subList></hp:footNote></hp:ctrl>")
 
 
 def field_end(id: str) -> str:
@@ -185,6 +198,8 @@ def story_ctrl(ctrl) -> bool:
 
 def table_only(paragraph) -> bool:
     """A paragraph holding tables and nothing shown besides them."""
+    if paragraph.get("pageBreak") == "1" or paragraph.get("columnBreak") == "1":
+        return False
     tables = 0
     for child in kids(paragraph):
         if local(child) == "linesegarray":
@@ -221,7 +236,67 @@ def rewritten(data: bytes, name: str, change) -> bytes:
     return buffer.getvalue()
 
 
+def note_numbers(package: Package) -> dict:
+    """Each footnote's and endnote's number in document order, restarted where a section's
+    numbering is ON_SECTION, from its newNum."""
+    numbers, counters = {}, {"footNote": 0, "endNote": 0}
+    for at, part in enumerate(package.sections):
+        root = package.xml(part)
+        section = next(root.iter(f"{{{HP}}}secPr"), None)
+        for kind in counters:
+            numbering = section.find(f"{{{HP}}}{kind}Pr/{{{HP}}}numbering") if section is not None else None
+            if numbering is not None and (at == 0 or numbering.get("type") == "ON_SECTION"):
+                counters[kind] = int(numbering.get("newNum", "1")) - 1
+        for note in root.iter(f"{{{HP}}}footNote", f"{{{HP}}}endNote"):
+            counters[local(note)] += 1
+            numbers[note] = str(counters[local(note)])
+    return numbers
+
+
+def shows(element, numbers: dict, tables: bool = True) -> str:
+    """What a locked item over *element* shows, read with lxml: text, a note's number, an
+    automatic number, a script, a caption or textart's text, a memo's text; never a header,
+    settings, a field's parameters or a hidden comment. Line breaks and tabs read as spaces."""
+    name = local(element)
+    if name in ("header", "footer", "linesegarray", "secPr", "parameters", "fieldEnd", "hiddenComment") or (
+            not tables and name == "tbl"):
+        return ""
+    if name == "t":
+        out = [(element.text or "")]
+        for child in element:
+            out.append({"tab": " ", "lineBreak": " ", "nbSpace": "\u00a0", "fwSpace": "\u3000",
+                        "hyphen": "\u00ad"}.get(local(child), ""))
+            out.append(child.tail or "")
+        return "".join(out).replace("\r", " ").replace("\n", " ")
+    if name in ("fwSpace", "hyphen"):
+        return {"fwSpace": "\u3000", "hyphen": "\u00ad"}[name]
+    if name in ("footNote", "endNote"):
+        return numbers[element]
+    if name == "autoNum":
+        return element.get("num", "")
+    if name == "script":
+        return element.text or ""
+    if name in ("btn", "radioBtn", "checkBtn"):
+        return element.get("caption", "")
+    if name == "fieldBegin" and element.get("type") != "MEMO":
+        return ""
+    own = element.get("text", "") if name == "textart" else ""
+    if name == "pic":
+        children = [child for child in kids(element) if local(child) == "caption"]
+    else:
+        children = kids(element)
+    return own + "".join(shows(child, numbers, tables) for child in children)
+
+
+def same_text(actual: str, expected: str) -> bool:
+    """Locked text against the lxml read, pictures' labels left out and spaces folded (the
+    importer puts a line break between paragraphs where the read joins them)."""
+    actual = re.sub(r"picture \([^)]*\)", "", actual)
+    return re.sub(r"\s+", "", actual) == re.sub(r"\s+", "", expected)
+
+
 def oracle(package: Package, content, result: Imported) -> None:
+    numbers = note_numbers(package)
     blocks_seen: list[str] = []
     items_seen: list[str] = []
     inners = {html.unescape(src): inner for src, inner in
@@ -241,8 +316,30 @@ def oracle(package: Package, content, result: Imported) -> None:
                 own.add(item.src)
                 found = parse_address(item.src, package.main)
                 assert found.part == address.part and found.path[:len(address.path)] == address.path, item.src
-                assert len(found.path) - len(address.path) in (1, 2, 3), item.src
+                assert len(found.path) - len(address.path) in (1, 2, 3) or (
+                    isinstance(item, Locked) and item.src == para.src
+                    and (element.get("pageBreak") == "1" or element.get("columnBreak") == "1")), item.src
                 target = resolve(package, item.src)[0]
+            if isinstance(item, Locked) and item.src != para.src:
+                begin = only(target, "fieldBegin")
+                if begin is not None and begin.get("type") == "CLICK_HERE":
+                    at = next(k for k, (_, child) in enumerate(slots) if child is target)
+                    end = next((k for k in range(at + 1, len(slots))
+                                if only(slots[k][1], "fieldEnd") is not None
+                                and only(slots[k][1], "fieldEnd").get("beginIDRef") == begin.get("id")), None)
+                    whole = end is not None and all(
+                        local(child) == "t" and all(local(m) == "nbSpace" for m in kids(child))
+                        for _, child in slots[at + 1:end])
+                    if whole and begin.get("editable") == "0":
+                        consumed.update(id(child) for _, child in slots[at + 1:end + 1])
+                        expected = "".join(text_of(child) for _, child in slots[at + 1:end])
+                    else:
+                        expected = begin.get("name", "")
+                elif local(target) == "tbl":
+                    expected = ""  # a table's place; the table is its own block
+                else:
+                    expected = shows(target, numbers)
+                assert same_text(locked_text(item), expected), (item.src, locked_text(item), expected)
             if isinstance(item, Field) and item.kind == "text":
                 begin = only(target, "fieldBegin")
                 assert begin is not None and begin.get("type") == "CLICK_HERE", item.src
@@ -252,10 +349,13 @@ def oracle(package: Package, content, result: Imported) -> None:
                            and only(slots[k][1], "fieldEnd").get("beginIDRef") == begin.get("id"))
                 between = [child for _, child in slots[at + 1:end]]
                 assert all(local(child) == "t" for child in between), item.src
-                assert item.value == "".join(text_of(child) for child in between)
-                assert item.name == begin.get("name", "")
                 direction = begin.find(f".//{{{HP}}}stringParam[@name='Direction']")
-                assert item.placeholder == (direction.text or "" if direction is not None else "")
+                prompt = direction.text or "" if direction is not None else ""
+                text = "".join(text_of(child) for child in between)
+                # Between an empty field's begin and end Hancom saves its 안내문 (dirty="0").
+                assert item.value == ("" if begin.get("dirty") != "1" and text == prompt else text)
+                assert item.name == begin.get("name", "")
+                assert item.placeholder == prompt
                 consumed.update(id(child) for _, child in slots[at + 1:end + 1])
             elif isinstance(item, Field):
                 assert local(target) == "checkBtn", item.src
@@ -273,7 +373,9 @@ def oracle(package: Package, content, result: Imported) -> None:
             expected = "".join(text_of(child) for element in runs for child in kids(element)
                                if local(child) == "t" and id(child) not in consumed)
             assert "".join(parts) == expected, run
-        # Every run child and mark is shown somewhere.
+        # Every run child and mark is shown somewhere, and a paragraph's break.
+        if element.get("pageBreak") == "1" or element.get("columnBreak") == "1":
+            assert para.src in own, f"{para.src}'s break is not shown"
         for index, child in enumerate(kids(element)):
             if local(child) == "linesegarray":
                 continue
@@ -306,6 +408,7 @@ def oracle(package: Package, content, result: Imported) -> None:
             if isinstance(block, Locked):
                 element = resolve(package, block.src)[0]
                 assert local(element) == "p" and block.kind == "tracked change"
+                assert same_text(locked_text(block), shows(element, numbers, tables=False)), block.src
                 assert any(local(mark) in TRACKED for run in kids(element) if local(run) == "run"
                            for child in kids(run) if local(child) == "t" for mark in kids(child))
             elif isinstance(block, TableBlock):
@@ -589,7 +692,7 @@ def test_a_click_here_field_the_export_cannot_fill_is_locked(body):
     field (the export would replace what it holds), or the text after it blanked."""
     _, result = imported(hangul_hwpx(body))
     assert [f for f in fields(result) if f.kind == "text"] == []
-    assert locked_kinds(result).count("field") >= 1
+    assert re.search(r'data-src="/0/0/\d+" data-locked="field">a</span>', result.html), "the begin shows its name"
     for word in ("넘어가는", "값", "뒤", "끝 없는", "더", "다음 문단", "그림", "앞"):
         if word in body:
             assert word in result.html
@@ -747,6 +850,92 @@ def test_a_file_that_is_not_hwpx_is_refused():
         import_hwpx(Package.open(word_docx("<w:p/>")), "t")
 
 
+# Fix round 1.
+
+def test_an_empty_click_here_field_shows_its_prompt_as_its_placeholder():
+    """Important 2. Catches: the 안내문 Hancom saves between an empty 누름틀's begin and end
+    (dirty="0") read as the field's value, so the field looks filled with its own prompt; a filled
+    field (dirty="1") whose text happens to equal the prompt emptied."""
+    body = p(r(click_here("3", "성명", "이름을 쓰세요") + t("이름을 쓰세요") + field_end("3")),
+             r(click_here("4", "주소", "주소") + t("주소") + field_end("4"), "1"),
+             r(click_here("5", "전화", "번호", dirty="1") + t("번호") + field_end("5")))
+    _, result = imported(hangul_hwpx(body))
+    assert [(f.value, f.name, f.placeholder) for f in fields(result)] == [
+        ("", "성명", "이름을 쓰세요"), ("", "주소", "주소"), ("번호", "전화", "번호")]
+
+
+def test_a_memo_is_a_locked_comment_showing_its_text():
+    """Important 3. Catches: a memo's text, kept in its fieldBegin's hp:subList, dropped from the
+    page and the report as an empty field."""
+    _, result = imported(hangul_hwpx(p(r(memo("5", "REVIEWER SAYS FIX THIS") + t("anchored text") + field_end("5")))))
+    assert result.html == (
+        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">'
+        '<span data-src="/0/0/0" data-locked="comment">REVIEWER SAYS FIX THIS</span>anchored text'
+        '<span data-src="/0/0/2" data-locked="comment"></span></span></p>')
+    assert result.report == ["1 paragraph; locked: 2 comments"]
+
+
+def test_aliased_picture_items_are_read_and_sniffed_once(monkeypatch):
+    """Important 1. Catches: the picture cache keyed by manifest id, so each of many ids naming
+    one BinData entry reads, sniffs and hashes it again (2,000 aliases of one 16 MiB photo: 22 s
+    from 32 KB)."""
+    from html_mcp_web.received import importing
+
+    calls = []
+    original = importing.image_format
+    monkeypatch.setattr(importing, "image_format", lambda data: calls.append(1) or original(data))
+    items = "".join(f'<opf:item id="a{i}" href="BinData/image1.png" media-type="image/png" isEmbeded="1"/>'
+                    for i in range(50)).encode()
+    data = rewritten(hangul_hwpx(p(r("".join(pic(f"a{i}") for i in range(50)))), media={"image1.png": png()}),
+                     "Contents/content.hpf", lambda b: b.replace(b'<opf:item id="settings"', items + b'<opf:item id="settings"'))
+    _, result = imported(data)
+    assert result.report[0] == "1 paragraph, 50 pictures" and len(calls) == 1
+
+
+def test_a_click_here_field_the_owner_cannot_edit_is_locked_whole():
+    """Minor 2. Catches: a 누름틀 with editable="0" (not fillable in a protected form) made a
+    fill-in field, or its text shown again as an editable span."""
+    body = p(r(t("앞") + click_here("1", "잠금", editable="0") + t("고정 값") + field_end("1") + t("뒤")))
+    _, result = imported(hangul_hwpx(body))
+    assert fields(result) == []
+    assert result.html == (
+        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">앞'
+        '<span data-src="/0/0/1" data-locked="field">고정 값</span>뒤</span></p>')
+
+
+def test_paragraph_breaks_textart_and_hidden_comments_are_items():
+    """Minors 3, 4, 5. Catches: a paragraph's pageBreak or columnBreak neither shown nor kept as an
+    item, textart's text (an attribute) dropped, a hidden comment's text shown on the page."""
+    broken = ('<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="1" columnBreak="0" merged="0">'
+              + r(t("새 쪽")) + "</hp:p>"
+              '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="1" merged="0">'
+              + r(t("새 단")) + "</hp:p>")
+    art = '<hp:textart id="9" zOrder="0" text="BIG TITLE"><hp:sz width="1" height="1"/></hp:textart>'
+    hidden = f'<hp:ctrl><hp:hiddenComment>{SUBLIST}{p(r(t("secret")))}</hp:subList></hp:hiddenComment></hp:ctrl>'
+    _, result = imported(hangul_hwpx(p(r(t("a"))) + broken + p(r(art + hidden + t("b")))))
+    lines = body_of(result)
+    assert lines[1] == ('<p data-src="/1" style="text-align: justify"><span data-src="/1" data-locked="page break"></span>'
+                        '<span data-run="/1/0">새 쪽</span></p>')
+    assert lines[2].startswith('<p data-src="/2" style="text-align: justify"><span data-src="/2" data-locked="mark">')
+    assert ('<span data-src="/3/0/0" data-locked="drawing">BIG TITLE</span>'
+            '<span data-src="/3/0/1" data-locked="comment"></span>b') in lines[3]
+    assert "secret" not in result.html
+
+
+def test_notes_are_numbered_in_document_order_restarting_where_a_section_says():
+    """Minor 7. Catches: notes numbered in the order items are written (a note in a table anchored
+    early in a paragraph numbered after a later one), a section that restarts its numbering
+    continuing, a ctrl holding a field and a footnote losing the footnote."""
+    restart = SECT_PR.replace('<hp:numbering type="CONTINUOUS" newNum="1"/>', '<hp:numbering type="ON_SECTION" newNum="1"/>', 1)
+    grid = tbl([cell(0, 0, p(r(t("칸") + footnote())))], 1)
+    both = ('<hp:ctrl><hp:fieldBegin id="8" type="HYPERLINK" name="" editable="0" dirty="0" zorder="-1" fieldid="1"/>'
+            f'<hp:footNote number="1" suffixChar="41" instId="3">{SUBLIST}{p(r(t("c")))}</hp:subList></hp:footNote></hp:ctrl>')
+    body = p(r(SECT_PR + t("x")), r(grid), r(t("뒤") + footnote() + both))
+    _, result = imported(hangul_hwpx(body, sections=[p(r(restart + t("둘째") + footnote()))]))
+    assert re.findall(r'data-locked="(footnote|field)">(\d)<', result.html) == [
+        ("footnote", "2"), ("field", "3"), ("footnote", "1"), ("footnote", "1")]
+
+
 # Seeded documents.
 
 TEXTS = ["가나다", "a &amp; b", " 앞뒤 공백 ", "&lt;x&gt;", "", "tab<hp:tab/>in", "줄<hp:lineBreak/>바꿈",
@@ -843,11 +1032,11 @@ def test_many_pictures_read_the_manifest_once():
 def test_a_picture_used_many_times_is_read_and_sniffed_once(monkeypatch):
     """Catches: a picture's bytes read, sniffed and hashed again at each place it is shown (a
     large photo in every row of a form)."""
-    from html_mcp_web.received import hwpx_import
+    from html_mcp_web.received import importing
 
     calls = []
-    original = hwpx_import._image_format
-    monkeypatch.setattr(hwpx_import, "_image_format", lambda data: calls.append(1) or original(data))
+    original = importing.image_format
+    monkeypatch.setattr(importing, "image_format", lambda data: calls.append(1) or original(data))
     _, result = imported(hangul_hwpx(p(r(pic() * 300)), media={"image1.png": png()}))
     assert result.report[0] == "1 paragraph, 300 pictures" and len(calls) == 1
 
@@ -855,14 +1044,14 @@ def test_a_picture_used_many_times_is_read_and_sniffed_once(monkeypatch):
 def test_fields_and_checkboxes_are_refused_before_their_html_is_built(monkeypatch):
     """Catches: a 누름틀's or checkbox's HTML built before its size is checked (a placeholder of
     millions of quotes is six times its size in HTML)."""
-    from html_mcp_web.received import hwpx_import
+    from html_mcp_web.received import hwpx_import, importing
 
     def built(*_, **__):
         raise AssertionError("built before it was counted")
 
     monkeypatch.setattr(hwpx_import, "field_html", built)
     monkeypatch.setattr(hwpx_import, "checkbox_html", built)
-    monkeypatch.setattr(hwpx_import, "MAX_HTML_BYTES", 300)
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", 300)
     for body in (p(r(click_here("1", "a", '"' * 400) + field_end("1"))),
                  p(r(f'<hp:checkBtn caption="{"n" * 400}" value="CHECKED"/>'))):
         with pytest.raises(ReceivedFileError, match="passes 0 MiB at /0/0/0;"):
@@ -905,9 +1094,9 @@ def nested_tables(depth: int, paragraphs: int) -> bytes:
 def test_html_past_its_limit_is_refused_as_it_is_written(monkeypatch):
     """Catches: a bound checked only after all of the HTML is built: under a small limit the
     import stops near the paragraph that passes it and names its address."""
-    from html_mcp_web.received import hwpx_import
+    from html_mcp_web.received import hwpx_import, importing
 
-    monkeypatch.setattr(hwpx_import, "MAX_HTML_BYTES", 50_000)
+    monkeypatch.setattr(importing, "MAX_HTML_BYTES", 50_000)
     calls = []
     original = hwpx_import._Importer.paragraph
     monkeypatch.setattr(hwpx_import._Importer, "paragraph", lambda self, *a: calls.append(1) or original(self, *a))
@@ -930,15 +1119,15 @@ def test_deep_tables_are_refused_in_reasonable_time():
 def test_fields_and_checkboxes_are_counted_before_they_write(monkeypatch):
     """Catches: a 누름틀 or checkbox written without the size check, so the import passes its
     limit there without naming it."""
-    from html_mcp_web.received import hwpx_import
+    from html_mcp_web.received import importing
 
     long_name = "n" * 400
     for body, src in ((p(r(click_here("1", long_name) + t("v") + field_end("1"))), "/0/0/0"),
                       (p(r(f'<hp:checkBtn caption="{long_name}" value="CHECKED"/>')), "/0/0/0")):
-        monkeypatch.setattr(hwpx_import, "MAX_HTML_BYTES", 300)
+        monkeypatch.setattr(importing, "MAX_HTML_BYTES", 300)
         with pytest.raises(ReceivedFileError, match=f"passes 0 MiB at {src};"):
             import_hwpx(Package.open(hangul_hwpx(body)), "t")
-        monkeypatch.setattr(hwpx_import, "MAX_HTML_BYTES", 64 * 1024 * 1024)
+        monkeypatch.setattr(importing, "MAX_HTML_BYTES", 64 * 1024 * 1024)
         imported(hangul_hwpx(body))
 
 

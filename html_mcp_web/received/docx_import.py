@@ -11,20 +11,17 @@ paragraph inside a text box or a cell continuing a vertical merge is never shown
 Nothing outside the zip is read: a picture's bytes come from the package, its file name is its
 hash and its format is sniffed from the bytes; a linked picture is only named. Every cost is
 bounded by the received file's tags: relationships, style chains and pictures are resolved once,
-and the HTML is refused past MAX_HTML_BYTES as it is written.
+and the HTML is refused past importing.MAX_HTML_BYTES as it is written.
 """
 from __future__ import annotations
 
-import hashlib
 import html
-import io
 import json
-import re
-import warnings
 from collections import Counter
-from dataclasses import dataclass
 
 from html_mcp_web.received.address import Address, element_children, format_address
+from html_mcp_web.received.importing import (
+    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
 from html_mcp_web.received.markup import (
     Marks, checkbox_html, field_html, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
@@ -58,9 +55,6 @@ _NOT_BLOCKS = {f"{{{W}}}{name}" for name in (
 #: Children of a block container that are its own settings.
 _SETTINGS = {f"{{{W}}}{name}" for name in ("sectPr", "tcPr", "sdtPr", "sdtEndPr", "tblPr", "tblGrid", "trPr",
                                             "tblPrEx")}
-_SHOWN_FORMATS = {"PNG": "png", "JPEG": "jpg", "GIF": "gif", "BMP": "bmp", "WEBP": "webp"}
-#: Formats Pillow names that a browser shows as one of the above: a phone's multi-picture JPEG.
-_SAME_FORMAT = {"MPO": "JPEG"}
 #: Distinct names of unknown block elements the report names; the rest are "other element".
 _NAMED_UNKNOWN = 8
 _ALIGN = {"center": "center", "right": "right", "end": "right", "both": "justify", "distribute": "justify"}
@@ -87,25 +81,6 @@ _TEXT_CONTROLS = {f"{{{W}}}{name}" for name in ("text", "date", "comboBox", "dro
 #: What a fill-in control's content or a form field's result may hold besides plain runs: the
 #: export replaces them with one run, and a spelling mark is the only thing that may go.
 _FIELD_EXTRAS = {f"{{{W}}}proofErr"}
-#: What a field's name, placeholder and choices turn into a space, as field_html does its value:
-#: a C0 control character other than tab.
-_ATTRIBUTE_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f]")
-#: The most bytes of HTML an import may write, read at each call: an address repeats its whole
-#: path, so a few KB of deeply nested blocks would otherwise write gigabytes.
-MAX_HTML_BYTES = 64 * 1024 * 1024
-
-
-@dataclass
-class Imported:
-    """The inner HTML of the content's body (header, blocks, footer), the pictures by file name
-    for the media folder, the body's data-page value and the import report's lines."""
-
-    html: str
-    media: dict[str, bytes]
-    page: str
-    report: list[str]
-
-
 def import_docx(package: Package, title: str, media_dir: str = "media") -> Imported:
     """The received Word file *package* as imported HTML. *title* is the document's, written
     around the body by the caller; a picture's src is *media_dir*/<file name>, the path the
@@ -144,29 +119,6 @@ def _plural(count: int, word: str) -> str:
     if count == 1:
         return f"1 {word}"
     return f"{count} {word}es" if word.endswith(("x", "s", "ch")) else f"{count} {word}s"
-
-
-def _image_format(data: bytes) -> str:
-    """PNG, JPEG, GIF, BMP or WEBP as Pillow reads the header; else EMF, WMF or TIFF by their
-    signatures, else "unknown format". Pillow only opens the header and never decodes."""
-    from PIL import Image
-
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            with Image.open(io.BytesIO(data), formats=list(_SHOWN_FORMATS)) as image:
-                found = _SAME_FORMAT.get(image.format, image.format)
-                if found in _SHOWN_FORMATS:
-                    return found
-    except Exception:  # noqa: BLE001 - Pillow raises many kinds on a damaged or hostile header
-        pass
-    if data[40:44] == b" EMF":
-        return "EMF"
-    if data[:4] == bytes.fromhex("d7cdc69a") or data[:4] in (b"\x01\x00\x09\x00", b"\x02\x00\x09\x00"):
-        return "WMF"
-    if data[:4] in (b"II*\x00", b"MM\x00*"):
-        return "TIFF"
-    return "unknown format"
 
 
 class _Styles:
@@ -369,53 +321,6 @@ _UNSHOWN = {f"{{{MC}}}Fallback", f"{{{W}}}instrText", f"{{{W}}}delInstrText", f"
             f"{{{W}}}sectPr", f"{{{W}}}tblPr", f"{{{W}}}tcPr", f"{{{W}}}trPr"}
 
 
-def _html_bytes(text: str) -> int:
-    """The UTF-8 bytes text_html writes for *text*: a tab becomes the 22-byte tab span, a line
-    feed <br>, and <, > and & their 4- or 5-byte references."""
-    return (len(text.encode("utf-8")) + 21 * text.count("\t") + 3 * text.count("\n")
-            + 3 * (text.count("<") + text.count(">")) + 4 * text.count("&"))
-
-
-def _attribute_bytes(text: str) -> int:
-    """The UTF-8 bytes of *text* escaped as an attribute value: &, <, >, " and '."""
-    return (len(text.encode("utf-8")) + 4 * text.count("&") + 3 * (text.count("<") + text.count(">"))
-            + 5 * (text.count('"') + text.count("'")))
-
-
-#: JSON's two-character escapes; every other C0 character is written as \u00XX.
-_JSON_SHORT = "\b\t\n\f\r"
-
-
-def _choice_bytes(choice: str) -> int:
-    """The bytes a choice adds to data-choices once json.dumps (ensure_ascii off) and the
-    attribute escape have written it, without its quotes: a quote becomes a backslash and &quot;."""
-    controls = sum(choice.count(chr(code)) for code in range(0x20))
-    short = sum(choice.count(char) for char in _JSON_SHORT)
-    return _attribute_bytes(choice) + choice.count('"') + choice.count("\\") + short + 5 * (controls - short)
-
-
-def _field_bytes(src: str, value: str, name: str = "", placeholder: str = "", choices: list[str] | None = None) -> int:
-    """The UTF-8 bytes field_html writes for these arguments."""
-    size = len('<span data-src="" data-field="text">') + _attribute_bytes(src) + len("</span>")
-    if name:
-        size += len(' data-name=""') + _attribute_bytes(name)
-    if placeholder:
-        size += len(' data-placeholder=""') + _attribute_bytes(placeholder)
-    if choices is not None:
-        # [ "a", "b" ]: the brackets, ", " between and each choice's two quotes as &quot;.
-        size += len(' data-choices=""') + 2 + 2 * max(0, len(choices) - 1)
-        size += sum(12 + _choice_bytes(choice) for choice in choices)
-    return size + len(value.encode("utf-8")) + 4 * value.count("&") + 3 * (value.count("<") + value.count(">"))
-
-
-def _checkbox_bytes(src: str, checked: bool, name: str = "") -> int:
-    """The UTF-8 bytes checkbox_html writes for these arguments."""
-    size = len('<input type="checkbox" data-src="" data-field="checkbox">') + _attribute_bytes(src)
-    if name:
-        size += len(' data-name=""') + _attribute_bytes(name)
-    return size + (len(" checked") if checked else 0)
-
-
 def _symbol(sym) -> str:
     """A w:sym's character when it is a character of its own, not one in a symbol font's private
     use area (U+E000 to U+F8FF), which only that font draws."""
@@ -459,7 +364,7 @@ def _run_kind(run) -> str:
     return "mark"
 
 
-class _Importer:
+class _Importer(HtmlBudget):
     def __init__(self, package: Package, media_dir: str) -> None:
         self.package = package
         self.main = package.main
@@ -473,7 +378,6 @@ class _Importer:
         self.not_shown: Counter[str] = Counter()
         self.notes = {"footnote": 0, "endnote": 0}
         self.unknown_names: set[str] = set()
-        self.written = 0
         # A complex field open across runs: its nesting depth, the begin fldChar of each level
         # and whether its outermost result has begun. A begin no end matches in its story is in
         # unclosed: it begins nothing (the elements are held, so lxml keeps their proxies).
@@ -495,29 +399,6 @@ class _Importer:
 
     def address(self, part: str, path: tuple[int, ...], last: int | None = None) -> str:
         return format_address(Address(part, path, last), self.main)
-
-    def fits(self, texts: list[str], src: str) -> None:
-        """Refuse before writing *texts* when their HTML would pass MAX_HTML_BYTES: a tab is
-        written as a 22-byte span, so a little XML can expand many times over."""
-        self.fits_bytes(sum(_html_bytes(text) for text in texts), src)
-
-    def fits_bytes(self, size: int, src: str) -> None:
-        """Refuse before writing *size* bytes of HTML that would pass MAX_HTML_BYTES."""
-        if self.written + size > MAX_HTML_BYTES:
-            raise self.too_large(src)
-
-    def wrote(self, text: str, src: str) -> str:
-        """*text*, counted against MAX_HTML_BYTES as it is written."""
-        self.written += len(text.encode("utf-8"))
-        if self.written > MAX_HTML_BYTES:
-            raise self.too_large(src)
-        return text
-
-    @staticmethod
-    def too_large(src: str) -> ReceivedFileError:
-        return ReceivedFileError(
-            f"the received file's HTML passes {MAX_HTML_BYTES // (1024 * 1024)} MiB at {shown(src, 80)}; it holds "
-            "too many blocks, or blocks nested too deep, to import")
 
     def run(self) -> Imported:
         document = self.package.xml(self.main)
@@ -778,15 +659,15 @@ class _Importer:
 
     def text_field(self, src: str, value: str, name: str = "", placeholder: str = "",
                    choices: list[str] | None = None) -> str:
-        name, placeholder = _ATTRIBUTE_CONTROL.sub(" ", name), _ATTRIBUTE_CONTROL.sub(" ", placeholder)
+        name, placeholder = ATTRIBUTE_CONTROL.sub(" ", name), ATTRIBUTE_CONTROL.sub(" ", placeholder)
         if choices is not None:
-            choices = [_ATTRIBUTE_CONTROL.sub(" ", choice) for choice in choices]
-        self.fits_bytes(_field_bytes(src, value, name, placeholder, choices), src)
+            choices = [ATTRIBUTE_CONTROL.sub(" ", choice) for choice in choices]
+        self.fits_bytes(field_bytes(src, value, name, placeholder, choices), src)
         return field_html(src, value, name, placeholder, choices)
 
     def checkbox(self, src: str, checked: bool, name: str) -> str:
-        name = _ATTRIBUTE_CONTROL.sub(" ", name)
-        self.fits_bytes(_checkbox_bytes(src, checked, name), src)
+        name = ATTRIBUTE_CONTROL.sub(" ", name)
+        self.fits_bytes(checkbox_bytes(src, checked, name), src)
         return checkbox_html(src, checked, name)
 
     def control(self, sdt, src: str, part: str) -> str:
@@ -868,7 +749,7 @@ class _Importer:
         chosen = 0 if result is None else _integer(result.get(f"{{{W}}}val"))
         if chosen is None or not 0 <= chosen < len(entries):
             return None
-        return self.text_field(src, _ATTRIBUTE_CONTROL.sub(" ", entries[chosen]), name, "", entries), end
+        return self.text_field(src, ATTRIBUTE_CONTROL.sub(" ", entries[chosen]), name, "", entries), end
 
     def locked_paragraph(self, paragraph, path: tuple[int, ...], part: str) -> str:
         """A paragraph locked whole as a field, showing what it holds; the fields begun or ended
@@ -1018,13 +899,10 @@ class _Importer:
             key = target[1]
             if key not in self.pictures:
                 data = self.package.read(target[1])
-                found = _image_format(data)
-                if found in _SHOWN_FORMATS:
-                    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{_SHOWN_FORMATS[found]}"
+                name, found = picture_file(data)
+                if name is not None:
                     self.media[name] = data
-                    self.pictures[key] = (name, found)
-                else:
-                    self.pictures[key] = (None, found)
+                self.pictures[key] = (name, found)
             name, found = self.pictures[key]
             if name is not None:
                 self.counts["picture"] += 1

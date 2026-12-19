@@ -15,19 +15,18 @@ so does this reader. Nothing outside the zip is read: a picture's bytes come fro
 through the manifest, its file name is its hash and its format is sniffed from the bytes. Every
 cost is bounded by the received file's tags: shapes, the manifest and pictures are resolved once
 each, a 누름틀's end is found through one map per paragraph, and the HTML is refused past
-MAX_HTML_BYTES as it is written.
+importing.MAX_HTML_BYTES as it is written.
 """
 from __future__ import annotations
 
-import hashlib
 import html
 import re
 from bisect import bisect_right
 from collections import Counter
 
 from html_mcp_web.received.address import Address, element_children, format_address
-from html_mcp_web.received.docx_import import (
-    _ATTRIBUTE_CONTROL, _SHOWN_FORMATS, Imported, _checkbox_bytes, _field_bytes, _html_bytes, _image_format)
+from html_mcp_web.received.importing import (
+    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
 from html_mcp_web.received.markup import (
     Marks, checkbox_html, field_html, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
 from html_mcp_web.received.package import HWPX_CONTENT, Package, ReceivedFileError, shown
@@ -49,10 +48,10 @@ _FORMS = {"btn", "radioBtn", "comboBox", "listBox", "edit", "scrollBar"}
 _RUN_KINDS = {"secPr": "section settings", "ole": "OLE object", "chart": "chart", "equation": "equation",
               **{name: "form control" for name in _FORMS}}
 _CTRL_KINDS = {"colPr": "section settings", "footNote": "footnote", "endNote": "endnote", "autoNum": "field",
-               "fieldBegin": "field", "fieldEnd": "field", "bookmark": "bookmark"}
+               "fieldBegin": "field", "fieldEnd": "field", "bookmark": "bookmark", "hiddenComment": "comment"}
 #: What a locked item never shows: the stories shown or counted on their own, settings, a
 #: field's parameters.
-_UNSHOWN = {"header", "footer", "linesegarray", "secPr", "parameters"}
+_UNSHOWN = {"header", "footer", "linesegarray", "secPr", "parameters", "fieldEnd", "hiddenComment"}
 _ALIGN = {"JUSTIFY": "justify", "CENTER": "center", "RIGHT": "right", "DISTRIBUTE": "justify",
           "DISTRIBUTE_SPACE": "justify"}
 #: The page of Hangul's new document (A4, its default margins), for a section that names none.
@@ -63,9 +62,6 @@ _MAX_INDENT = 158_400  # 22 inches, as the Word reader clamps
 _MAX_SPAN = 9999
 #: Distinct names of unknown block elements the report names; the rest are "other element".
 _NAMED_UNKNOWN = 8
-#: The most bytes of HTML an import may write, read at each call: an address repeats its whole
-#: path, so a small file of nested tables would otherwise write gigabytes.
-MAX_HTML_BYTES = 64 * 1024 * 1024
 
 
 def import_hwpx(package: Package, title: str, media_dir: str = "media") -> Imported:
@@ -161,7 +157,7 @@ def _span(value: str | None) -> int:
     return 1 if found is None else max(1, min(_MAX_SPAN, found))
 
 
-class _Importer:
+class _Importer(HtmlBudget):
     def __init__(self, package: Package, media_dir: str) -> None:
         from hwpx.opc.relationships import is_header_part_name, normalize_part_name
 
@@ -173,12 +169,12 @@ class _Importer:
         self.locked_kinds: Counter[str] = Counter()
         self.not_shown: Counter[str] = Counter()
         self.unknown_names: set[str] = set()
-        self.notes = {"footNote": 0, "endNote": 0}
-        self.written = 0
         self.normalize = normalize_part_name
         self.names = {normalize_part_name(name): name for name in package.names}
         # The manifest, read once: each item's href and whether it is embedded.
         self.manifest: dict[str, tuple[str, str | None]] = {}
+        # Each item's part in the package, None when it is not there.
+        self.parts: dict[str, str | None] = {}
         header_part = None
         for holder in package.xml(HWPX_CONTENT):
             if _local(holder) != "manifest":
@@ -186,8 +182,10 @@ class _Importer:
             for item in holder:
                 if _local(item) != "item" or item.get("id") is None:
                     continue
-                self.manifest.setdefault(item.get("id"), (item.get("href", ""), item.get("isEmbeded")))
                 name = self.resolve(item.get("href", ""))
+                if item.get("id") not in self.manifest:
+                    self.manifest[item.get("id")] = (item.get("href", ""), item.get("isEmbeded"))
+                    self.parts[item.get("id")] = name
                 if header_part is None and name is not None and is_header_part_name(name):
                     header_part = name
         if header_part is None and "Contents/header.xml" in package.names:
@@ -208,10 +206,35 @@ class _Importer:
                 self.doubled = float(package.xml("version.xml").get("xmlVersion", "")) < 1.31
             except ValueError:
                 self.doubled = False
+        self.note_numbers = self.number_notes()
+        # Each field begin's type by its section and id, so a memo's end is known as one.
+        self.begin_types = {(part, begin.get("id")): begin.get("type") for part in package.sections
+                            for begin in package.xml(part).iter(f"{{{HP}}}fieldBegin")}
         self.marks_cache: dict[str | None, Marks] = {}
         self.css_cache: dict[str | None, dict[str, str]] = {}
-        # Each picture's (file name, or None when not shown, and its label) by its item id.
-        self.pictures: dict[str | None, tuple[str | None, str]] = {}
+        # Each picture's (file name, or None when not shown, and its label) by its part, so
+        # many manifest ids naming one entry read, sniff and hash it once.
+        self.pictures: dict[str, tuple[str | None, str]] = {}
+
+    def number_notes(self) -> dict:
+        """Each footnote's and endnote's number, counted in document order: from its newNum in
+        the first section and in a section whose numbering is ON_SECTION, on from the section
+        before otherwise. (A page-by-page count and hp:newNum are not followed.)"""
+        numbers: dict = {}
+        counters = {"footNote": 0, "endNote": 0}
+        for at, part in enumerate(self.package.sections):
+            root = self.package.xml(part)
+            section = next(root.iter(f"{{{HP}}}secPr"), None)
+            for kind in counters:
+                numbering = section.find(f"{{{HP}}}{kind}Pr/{{{HP}}}numbering") if section is not None else None
+                start = _integer(numbering.get("newNum")) if numbering is not None else None
+                if start is not None and (at == 0 or numbering.get("type") == "ON_SECTION"):
+                    counters[kind] = max(0, min(10 ** 6, start)) - 1
+            for note in root.iter(f"{{{HP}}}footNote", f"{{{HP}}}endNote"):
+                kind = _local(note)
+                counters[kind] += 1
+                numbers[note] = str(counters[kind])
+        return numbers
 
     @staticmethod
     def definitions(head, holder: str, name: str) -> list:
@@ -238,28 +261,6 @@ class _Importer:
 
     def address(self, part: str, path: tuple[int, ...], last: int | None = None) -> str:
         return format_address(Address(part, path, last), self.main)
-
-    def fits(self, texts: list[str], src: str) -> None:
-        """Refuse before writing *texts* when their HTML would pass MAX_HTML_BYTES: a tab is
-        written as a 22-byte span, so a little XML can expand many times over."""
-        self.fits_bytes(sum(_html_bytes(text) for text in texts), src)
-
-    def fits_bytes(self, size: int, src: str) -> None:
-        if self.written + size > MAX_HTML_BYTES:
-            raise self.too_large(src)
-
-    def wrote(self, text: str, src: str) -> str:
-        """*text*, counted against MAX_HTML_BYTES as it is written."""
-        self.written += len(text.encode("utf-8"))
-        if self.written > MAX_HTML_BYTES:
-            raise self.too_large(src)
-        return text
-
-    @staticmethod
-    def too_large(src: str) -> ReceivedFileError:
-        return ReceivedFileError(
-            f"the received file's HTML passes {MAX_HTML_BYTES // (1024 * 1024)} MiB at {shown(src, 80)}; it holds "
-            "too many blocks, or blocks nested too deep, to import")
 
     # The document.
 
@@ -479,6 +480,13 @@ class _Importer:
                       for c_index, item in enumerate(element_children(run)) if item.tag == TBL]
         else:
             items, substance = self.items(children, path, part, tables)
+            # A page or column break before the paragraph is its own attribute: an item at the
+            # paragraph's address, first in it (a column break is a mark, as in a Word file).
+            kind = ("page break" if paragraph.get("pageBreak") == "1"
+                    else "mark" if paragraph.get("columnBreak") == "1" else None)
+            if kind is not None:
+                items.insert(0, self.wrote(self.locked(src, kind, []), src))
+                substance = True
             if substance or not tables:
                 self.counts["paragraph"] += 1
                 if tables:
@@ -597,9 +605,15 @@ class _Importer:
             elif at in fields:
                 begin = _only(element, "fieldBegin")
                 value = "".join(_t_text(slots[between]) for between in range(at + 1, fields[at]))
+                if begin.get("editable") == "0":
+                    # Not fillable in a protected form, as Word's content-locked control.
+                    add(self.locked(here_src, "field", [value]), here_src)
+                    continue
                 direction = next((param for param in begin.iter(f"{{{HP}}}stringParam")
                                   if param.get("name") == "Direction"), None)
-                placeholder = direction.text or "" if direction is not None else ""
+                placeholder = _clean(direction.text) if direction is not None else ""
+                if begin.get("dirty") != "1" and value == placeholder:
+                    value = ""  # the 안내문 Hancom shows in an empty field, not a value
                 add(self.text_field(here_src, value, begin.get("name", ""), placeholder), here_src)
             elif element.tag == TBL:
                 # Counted as a locked item only when the paragraph is written (paragraph()).
@@ -609,10 +623,7 @@ class _Importer:
             elif element.tag == CTRL:
                 if _story_ctrl(element):
                     continue
-                kids = element_children(element)
-                name = _local(kids[0]) if kids else ""
-                parts = [] if name in ("fieldBegin", "fieldEnd") else self.shown(element)
-                add(self.locked(here_src, _CTRL_KINDS.get(name, "mark"), parts), here_src)
+                add(self.locked(here_src, self.ctrl_kind(element, part), self.ctrl_parts(element)), here_src)
             elif element.tag == f"{{{HP}}}checkBtn":
                 add(self.checkbox(here_src, element.get("value") == "CHECKED",
                                   element.get("caption") or element.get("name") or ""), here_src)
@@ -637,19 +648,37 @@ class _Importer:
 
     # Items.
 
+    def ctrl_kind(self, ctrl, part: str) -> str:
+        """A control's kind, from its first child: a memo's begin and end are comments."""
+        kids = element_children(ctrl)
+        first = kids[0] if kids else None
+        name = _local(first) if first is not None else ""
+        if name == "fieldBegin" and first.get("type") == "MEMO" or name == "fieldEnd" and self.begin_types.get(
+                (part, first.get("beginIDRef"))) == "MEMO":
+            return "comment"
+        return _CTRL_KINDS.get(name, "mark")
+
+    def ctrl_parts(self, ctrl) -> list:
+        """What a control shows: a 누름틀 the export cannot fill shows its name before the rest."""
+        kids = element_children(ctrl)
+        first = kids[0] if kids else None
+        named = [] if first is None or first.tag != f"{{{HP}}}fieldBegin" or first.get("type") != "CLICK_HERE" else [
+            _clean(first.get("name", ""))]
+        return named + self.shown(ctrl)
+
     def locked(self, src: str, kind: str, parts: list) -> str:
         self.fits([part for part in parts if isinstance(part, str)], src)
         self.locked_kinds[kind] += 1
         return locked_parts_html(src, kind, parts)
 
     def text_field(self, src: str, value: str, name: str, placeholder: str) -> str:
-        name, placeholder = _ATTRIBUTE_CONTROL.sub(" ", name), _ATTRIBUTE_CONTROL.sub(" ", placeholder)
-        self.fits_bytes(_field_bytes(src, value, name, placeholder), src)
+        name, placeholder = ATTRIBUTE_CONTROL.sub(" ", name), ATTRIBUTE_CONTROL.sub(" ", placeholder)
+        self.fits_bytes(field_bytes(src, value, name, placeholder), src)
         return field_html(src, value, name, placeholder)
 
     def checkbox(self, src: str, checked: bool, name: str) -> str:
-        name = _ATTRIBUTE_CONTROL.sub(" ", name)
-        self.fits_bytes(_checkbox_bytes(src, checked, name), src)
+        name = ATTRIBUTE_CONTROL.sub(" ", name)
+        self.fits_bytes(checkbox_bytes(src, checked, name), src)
         return checkbox_html(src, checked, name)
 
     def shown(self, element, tables: bool = True) -> list:
@@ -672,9 +701,11 @@ class _Importer:
                 if paragraphs[0] > 1:
                     out.append("\n")
                 walk(child)
+            elif name == "fieldBegin":
+                if child.get("type") == "MEMO":
+                    walk(child)  # a memo's text is its own hp:subList
             elif name in ("footNote", "endNote"):
-                self.notes[name] += 1
-                out.append(str(self.notes[name]))
+                out.append(self.note_numbers.get(child, ""))
             elif name == "autoNum":
                 out.append(_clean(child.get("num", "")))
             elif name == "script":
@@ -686,6 +717,8 @@ class _Importer:
             elif name in ("btn", "radioBtn", "checkBtn"):
                 out.append(_clean(child.get("caption", "")))
             else:
+                if name == "textart":
+                    out.append(_clean(child.get("text", "")))
                 walk(child)
 
         def walk(parent) -> None:
@@ -705,23 +738,20 @@ class _Importer:
             height = max(0, min(10 ** 9, _integer(size.get("height")) or 0)) / 100
         image = next(picture.iter(f"{{{HC}}}img"), None)
         ref = image.get("binaryItemIDRef") if image is not None else None
-        if ref not in self.pictures:
-            item = self.manifest.get(ref) if ref is not None else None
-            name = self.resolve(item[0]) if item is not None else None
-            if item is None:
-                self.pictures[ref] = (None, "missing")
-            elif name is None:
-                self.pictures[ref] = (None, "linked" if item[1] == "0" else "missing")
-            else:
+        item = self.manifest.get(ref) if ref is not None else None
+        name = self.parts.get(ref) if item is not None else None
+        if item is None:
+            file, label = None, "missing"
+        elif name is None:
+            file, label = None, "linked" if item[1] == "0" else "missing"
+        else:
+            if name not in self.pictures:
                 data = self.package.read(name)
-                found = _image_format(data)
-                if found in _SHOWN_FORMATS:
-                    file = f"{hashlib.sha256(data).hexdigest()[:16]}.{_SHOWN_FORMATS[found]}"
+                file, found = picture_file(data)
+                if file is not None:
                     self.media[file] = data
-                    self.pictures[ref] = (file, found)
-                else:
-                    self.pictures[ref] = (None, found)
-        file, label = self.pictures[ref]
+                self.pictures[name] = (file, found)
+            file, label = self.pictures[name]
         if file is None:
             return f"picture ({label})"
         self.counts["picture"] += 1
