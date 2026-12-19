@@ -1,0 +1,692 @@
+"""Importing a received Word file into the imported-HTML vocabulary.
+
+Every document here is checked by `imported`: its HTML reads back with read_content, compares
+as no change with itself, and an oracle written apart from the importer resolves each address
+to the element it names and finds every received paragraph, table, row and cell exactly once.
+Each test names the mutation of docx_import.py it catches.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import random
+import re
+import zipfile
+
+import pytest
+
+pytest.importorskip("hwpx")
+
+from lxml import etree  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from html_mcp_web.received.address import element_at, parse_address  # noqa: E402
+from html_mcp_web.received.diff import compare  # noqa: E402
+from html_mcp_web.received.docx_import import Imported, import_docx  # noqa: E402
+from html_mcp_web.received.markup import (  # noqa: E402
+    Locked, Marks, Para, Piece, Tab, TableBlock, Text, read_content)
+from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
+from tests.received import DATE, entries, word_docx  # noqa: E402
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+MAIN = "word/document.xml"
+IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+HYPERLINK = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+HEADER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+FOOTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+PIC = 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
+LETTER = ('<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" '
+          'w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+
+
+def png(size=(2, 2), kind="PNG") -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(buffer, kind)
+    return buffer.getvalue()
+
+
+def emf() -> bytes:
+    """The header of an EMF file: record type 1, size 108, the " EMF" signature at 40."""
+    data = bytearray(108)
+    data[0:4] = (1).to_bytes(4, "little")
+    data[4:8] = (108).to_bytes(4, "little")
+    data[40:44] = b" EMF"
+    return bytes(data)
+
+
+def hashed(data: bytes, extension: str) -> str:
+    return f"{hashlib.sha256(data).hexdigest()[:16]}.{extension}"
+
+
+def with_entries(data: bytes, extra: dict[str, bytes]) -> bytes:
+    """*data* with the entries *extra* written after its own."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for info, payload in entries(data).values():
+            archive.writestr(info, payload)
+        for name, payload in extra.items():
+            info = zipfile.ZipInfo(name, DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, payload)
+    return buffer.getvalue()
+
+
+def word_part(root: str, inner: str) -> bytes:
+    from tests.received import WORD_DECLARATION, WORD_NAMESPACES
+    return f"{WORD_DECLARATION}<{root} {WORD_NAMESPACES}>{inner}</{root}>".encode()
+
+
+def rel(rid: str, kind: str, target: str, external: bool = False) -> str:
+    mode = ' TargetMode="External"' if external else ""
+    return f'<Relationship Id="{rid}" Type="{kind}" Target="{target}"{mode}/>'
+
+
+def inline_picture(rid: str, cx: int = 914400, cy: int = 457200, attribute: str = "r:embed") -> str:
+    return (
+        '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+        f'<wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="1" name="Picture 1"/>'
+        f'<a:graphic {A}><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        f'<pic:pic {PIC}><pic:nvPicPr><pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip {attribute}="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        '<pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
+
+
+#: A text box as Word writes it: the wps shape in mc:Choice, the VML one in mc:Fallback, each
+#: holding a paragraph of its own that the page must not show as a block.
+TEXT_BOX = (
+    '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>'
+    '<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="1" behindDoc="0" '
+    'locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:extent cx="914400" cy="457200"/>'
+    f'<wp:docPr id="2" name="Text Box 2"/><a:graphic {A}>'
+    '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:txbx>'
+    '<w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>'
+    '</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape>'
+    '<v:textbox><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></v:textbox>'
+    '</v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>')
+
+
+def page_html(result: Imported) -> str:
+    return f'<!doctype html><html><head><title>t</title></head><body data-page="{result.page}">\n{result.html}\n</body></html>'
+
+
+def imported(data: bytes, media_dir: str = "media") -> tuple[Package, Imported]:
+    """The import of *data*, after the checks every import must pass: it reads back, compares as
+    no change with itself, and the oracle finds each address where it points and each received
+    block once."""
+    package = Package.open(data)
+    result = import_docx(package, "Letter", media_dir=media_dir)
+    document = page_html(result)
+    diff = compare(document, document)
+    assert (diff.changes, diff.errors, diff.locked_errors, diff.locked_edited) == ([], [], [], set())
+    oracle(package, read_content(document))
+    return package, result
+
+
+# The oracle: written apart from the importer, over the read-back model and lxml's own walk.
+
+def local(element) -> str:
+    return etree.QName(element).localname
+
+
+def resolve(package: Package, src: str):
+    address = parse_address(src, package.main)
+    element = element_at(package.xml(address.part), address.path)
+    if address.last is None:
+        return [element]
+    parent = element.getparent()
+    siblings = [child for child in parent if isinstance(child.tag, str)]
+    return siblings[address.path[-1]:address.last + 1]
+
+
+def run_text(run) -> str:
+    out = []
+    for child in run:
+        name = local(child) if isinstance(child.tag, str) else ""
+        if name == "t":
+            out.append(re.sub(r"[\x00-\x08\x0a-\x1f]", " ", child.text or ""))
+        elif name == "tab":
+            out.append("\t")
+        elif name in ("br", "cr"):
+            out.append("\n")
+    return "".join(out)
+
+
+def oracle(package: Package, content) -> None:
+    seen: list[str] = []
+
+    def blocks(items):
+        for block in items:
+            seen.append(block.src)
+            if isinstance(block, Locked):
+                continue
+            if isinstance(block, TableBlock):
+                assert [local(e) for e in resolve(package, block.src)] == ["tbl"]
+                for row in block.rows:
+                    seen.append(row.src)
+                    assert [local(e) for e in resolve(package, row.src)] == ["tr"]
+                    for cell in row.cells:
+                        seen.append(cell.src)
+                        assert [local(e) for e in resolve(package, cell.src)] == ["tc"]
+                        blocks(cell.blocks)
+                continue
+            assert [local(e) for e in resolve(package, block.src)] == ["p"]
+            texts: dict[str, list[str]] = {}
+            for item in block.items:
+                if isinstance(item, Locked):
+                    seen.append(item.src)
+                    assert item.src.startswith(block.src + "/")
+                    resolve(package, item.src)
+                elif isinstance(item, Piece):
+                    assert item.run is not None and item.run.startswith(block.src + "/")
+                    piece = item.item
+                    texts.setdefault(item.run, []).append(
+                        piece.text if isinstance(piece, Text) else "\t" if isinstance(piece, Tab) else "\n")
+            for run, parts in texts.items():
+                runs = resolve(package, run)
+                assert {local(r) for r in runs} == {"r"}
+                properties = {etree.tostring(r.find(f"{{{W}}}rPr"), method="c14n", exclusive=True)
+                              if r.find(f"{{{W}}}rPr") is not None else b"" for r in runs}
+                assert len(properties) == 1, f"run group {run} joins runs that look different"
+                assert "".join(parts) == "".join(run_text(r) for r in runs)
+
+    for story in (content.header, content.body, content.footer):
+        if story is None:
+            continue
+        if story.src is not None:
+            seen.append(story.src)
+            assert local(resolve(package, story.src)[0]) in ("hdr", "ftr")
+        blocks(story.blocks)
+    assert len(seen) == len(set(seen)), "an address is written twice"
+
+    # Every received paragraph, table, row and cell once, found by lxml's own walk of each story.
+    # A cell continuing a vertical merge may be left out, with what it holds; the merge tests
+    # say which.
+    hidden = {"txbxContent", "AlternateContent", "pict", "drawing", "object"}
+    roots = [package.xml(MAIN).find(f"{{{W}}}body")] + [
+        resolve(package, story.src)[0] for story in (content.header, content.footer) if story is not None]
+    expected, optional = set(), set()
+    for root in roots:
+        for element in root.iter(f"{{{W}}}p", f"{{{W}}}tbl", f"{{{W}}}tr", f"{{{W}}}tc"):
+            if {local(a) for a in element.iterancestors()} & hidden:
+                continue
+            if any(continued(a) for a in [element, *element.iterancestors()]):
+                optional.add(element)
+            else:
+                expected.add(element)
+    found = set()
+    for src in seen:
+        address = parse_address(src, package.main)
+        if address.last is None and address.path:
+            element = element_at(package.xml(address.part), address.path)
+            if local(element) in ("p", "tbl", "tr", "tc"):
+                found.add(element)
+    assert expected <= found <= expected | optional
+
+
+def continued(element) -> bool:
+    """A cell that continues a vertical merge (its paragraphs are not shown)."""
+    if local(element) != "tc":
+        return False
+    merge = element.find(f"{{{W}}}tcPr/{{{W}}}vMerge")
+    return merge is not None and merge.get(f"{{{W}}}val") in (None, "continue")
+
+
+def paragraphs(result: Imported) -> list[str]:
+    return re.findall(r"<p [^>]*>.*?</p>", result.html)
+
+
+# The brief's tests.
+
+STRONG = ('<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:basedOn w:val="Emphasis"/>'
+          '<w:rPr><w:b/></w:rPr></w:style>'
+          '<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/></w:style>')
+
+
+def test_paragraphs_and_runs_carry_their_addresses_and_look():
+    """Catches: run addresses counted without w:pPr, a character style's marks left out, w:sz
+    read as points, w:jc ignored."""
+    body = ('<w:p w:rsidR="00A1"><w:pPr><w:jc w:val="center"/></w:pPr>'
+            '<w:r><w:t xml:space="preserve">Plain </w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:t>Bold</w:t></w:r>'
+            '<w:r><w:rPr><w:color w:val="FF0000"/><w:sz w:val="28"/></w:rPr><w:t>Red</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body, styles=STRONG))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0" style="text-align: center"><span data-run="/0/0/1">Plain </span>'
+        '<span data-run="/0/0/2" style="font-weight: 700">Bold</span>'
+        '<span data-run="/0/0/3" style="color: #FF0000; font-size: 14pt">Red</span></p>']
+
+
+def test_runs_word_split_are_one_span():
+    """Review Focus. Catches: runs grouped by w:rsidR, a group that takes a run of another look,
+    a group carried across a proofing mark."""
+    runs = "".join(f'<w:r w:rsidR="00A1B2C{i:X}"><w:rPr><w:rFonts w:hint="eastAsia"/><w:lang w:val="en-GB"/></w:rPr>'
+                   f'<w:t xml:space="preserve">word{i} </w:t></w:r>' for i in range(12))
+    bold = '<w:r><w:rPr><w:b/><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>bold</w:t></w:r>'
+    tail = ('<w:proofErr w:type="spellStart"/><w:r><w:t>Teh</w:t></w:r><w:proofErr w:type="spellEnd"/>'
+            '<w:r><w:t xml:space="preserve"> end</w:t></w:r>')
+    body = f'<w:p w:rsidR="00A1" w:rsidRDefault="00A1"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>{runs}{bold}{tail}</w:p>'
+    _, result = imported(word_docx(body))
+    text = "".join(f"word{i} " for i in range(12))
+    assert paragraphs(result) == [
+        f'<p data-src="/0/0"><span data-run="/0/0/1-12">{text}</span>'
+        '<span data-run="/0/0/13" style="font-weight: 700">bold</span>'
+        '<span data-src="/0/0/14" data-locked="mark"></span><span data-run="/0/0/15">Teh</span>'
+        '<span data-src="/0/0/16" data-locked="mark"></span><span data-run="/0/0/17"> end</span></p>']
+
+
+def test_tabs_breaks_and_escaped_text():
+    """Review Focus. Catches: text written unescaped, a tab or break dropped, a carriage return
+    or line feed in w:t written as a break, a page break taken for a line break."""
+    body = ('<w:p><w:r><w:t xml:space="preserve">a&lt;b &amp; "c"</w:t><w:tab/><w:t>d</w:t><w:br/>'
+            '<w:t>e&#13;f&#10;</w:t><w:br w:type="textWrapping"/><w:cr/><w:t>g</w:t><w:lastRenderedPageBreak/></w:r>'
+            '<w:r><w:br w:type="page"/></w:r></w:p>')
+    package, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">a&lt;b &amp; "c"<span data-tab></span>d<br>e f <br><br>g</span>'
+        '<span data-src="/0/0/1" data-locked="page break"></span></p>']
+    # The page shows a space; the received XML keeps its carriage return.
+    assert "e\rf" in "".join(package.xml(MAIN).itertext())
+
+
+def test_marks_and_locked_objects_keep_their_place():
+    """Catches: a mark dropped or moved, a field shown as its instruction or split into runs, a
+    picture written without its bytes or at the wrong size, an EMF given a src, an anchored text
+    box's paragraph shown as a block, the media folder not the one passed."""
+    picture, metafile = png(), emf()
+    body = (
+        '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr>'
+        '<w:bookmarkStart w:id="0" w:name="here"/><w:r><w:t>Text</w:t></w:r><w:bookmarkEnd w:id="0"/>'
+        '<w:commentRangeStart w:id="1"/><w:r><w:t xml:space="preserve"> commented</w:t></w:r>'
+        '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>'
+        '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>'
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        '<w:hyperlink r:id="rId12" w:history="1"><w:r><w:t>site</w:t></w:r></w:hyperlink>'
+        + inline_picture("rId10") + TEXT_BOX + inline_picture("rId11", 635000, 635000)
+        + '<w:r><w:footnoteReference w:id="2"/></w:r>'
+        '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></w:p>')
+    rels = (rel("rId10", IMAGE, "media/image1.png") + rel("rId11", IMAGE, "media/image2.emf")
+            + rel("rId12", HYPERLINK, "https://example.com/", external=True))
+    _, result = imported(word_docx(body, media={"image1.png": picture, "image2.emf": metafile}, rels=rels),
+                         media_dir="letter/media")
+    name = hashed(picture, "png")
+    assert paragraphs(result) == [
+        '<p data-src="/0/0">'
+        '<span data-src="/0/0/1" data-locked="bookmark"></span><span data-run="/0/0/2">Text</span>'
+        '<span data-src="/0/0/3" data-locked="bookmark"></span>'
+        '<span data-src="/0/0/4" data-locked="comment"></span><span data-run="/0/0/5"> commented</span>'
+        '<span data-src="/0/0/6" data-locked="comment"></span><span data-src="/0/0/7" data-locked="comment"></span>'
+        '<span data-src="/0/0/8" data-locked="footnote">1</span>'
+        '<span data-src="/0/0/9-13" data-locked="field">3</span>'
+        '<span data-src="/0/0/14" data-locked="link">site</span>'
+        f'<img data-src="/0/0/15" data-locked="picture" src="letter/media/{name}" style="width: 72pt; height: 36pt">'
+        '<span data-src="/0/0/16" data-locked="text box"></span>'
+        '<span data-src="/0/0/17" data-locked="picture">picture (EMF)</span>'
+        '<span data-src="/0/0/18" data-locked="footnote">2</span>'
+        '<span data-src="/0/0/19" data-locked="equation"></span></p>']
+    assert result.media == {name: picture}
+    assert result.report[0] == ("1 paragraph, 1 picture; locked: 2 bookmarks, 3 comments, 2 footnotes, 1 field, "
+                                "1 link, 1 text box, 1 picture, 1 equation")
+
+
+def cell(text: str, properties: str = "") -> str:
+    return f"<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/>{properties}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+
+
+def table(rows: list[str], columns: int = 3) -> str:
+    grid = "".join('<w:gridCol w:w="2000"/>' for _ in range(columns))
+    return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr>'
+            f'<w:tblGrid>{grid}</w:tblGrid>' + "".join(f"<w:tr>{row}</w:tr>" for row in rows) + "</w:tbl>")
+
+
+def shape(result: Imported, index: int = 0):
+    """Each row of the body's table *index* as (src, [(cell src, colspan, rowspan, text)])."""
+    content = read_content(page_html(result))
+    tables = [block for block in content.body.blocks if isinstance(block, TableBlock)]
+    return [(row.src, [(c.src, c.span[0], c.span[1], " ".join(b.text for b in c.blocks if isinstance(b, Para)))
+                       for c in row.cells]) for row in tables[index].rows]
+
+
+def test_tables_keep_merges():
+    """Catches: gridSpan ignored, a rowspan not counted, a continuation cell written, a nested
+    table flattened into its cell's paragraphs."""
+    nested = table([cell("n1") + cell("n2")], 2)
+    rows = [cell("A1", '<w:gridSpan w:val="2"/>') + cell("C1"),
+            cell("A2", '<w:vMerge w:val="restart"/>') + cell("B2") + cell("C2"),
+            cell("", "<w:vMerge/>") + cell("B3")
+            + f'<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>C3</w:t></w:r></w:p>{nested}<w:p/></w:tc>']
+    _, result = imported(word_docx(table(rows) + "<w:p/>"))
+    assert shape(result) == [
+        ("/0/0/2", [("/0/0/2/0", 2, 1, "A1"), ("/0/0/2/1", 1, 1, "C1")]),
+        ("/0/0/3", [("/0/0/3/0", 1, 2, "A2"), ("/0/0/3/1", 1, 1, "B2"), ("/0/0/3/2", 1, 1, "C2")]),
+        ("/0/0/4", [("/0/0/4/1", 1, 1, "B3"), ("/0/0/4/2", 1, 1, "C3 ")])]
+    assert ('<td data-src="/0/0/4/2"><p data-src="/0/0/4/2/1"><span data-run="/0/0/4/2/1/0">C3</span></p>\n'
+            '<table data-src="/0/0/4/2/2">') in result.html
+    assert result.report[0] == "11 paragraphs, 2 tables of 9 cells"
+
+
+def test_merges_follow_the_grid_column():
+    """Catches: rowspan counted by cell index rather than grid column (gridBefore and gridSpan
+    shift a cell's column), a continuation in another column taken as this one's, gridBefore
+    written as a cell."""
+    rows = [cell("A1") + cell("B1", '<w:vMerge w:val="restart"/>') + cell("C1"),
+            '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell("", "<w:vMerge/>") + cell("C2"),
+            cell("A3", '<w:gridSpan w:val="2"/>') + cell("C3", "<w:vMerge/>"),
+            '<w:trPr><w:gridAfter w:val="1"/></w:trPr>' + cell("A4") + cell("", '<w:vMerge w:val="continue"/>')]
+    _, result = imported(word_docx(table(rows)))
+    assert shape(result) == [
+        ("/0/0/2", [("/0/0/2/0", 1, 1, "A1"), ("/0/0/2/1", 1, 2, "B1"), ("/0/0/2/2", 1, 1, "C1")]),
+        ("/0/0/3", [("/0/0/3/2", 1, 1, "C2")]),
+        # C3's continuation has no restart above it in its column: Word shows it as a cell.
+        ("/0/0/4", [("/0/0/4/0", 2, 1, "A3"), ("/0/0/4/1", 1, 1, "C3")]),
+        # A4's neighbour continues nothing: B3 lies under A3's span, which is not merged down.
+        ("/0/0/5", [("/0/0/5/1", 1, 1, "A4"), ("/0/0/5/2", 1, 1, "")])]
+
+
+def test_tracked_changes_show_as_locked_marks():
+    """Catches: an insertion's runs shown as plain spans, a deletion's w:delText left out, a
+    tracked change split into its runs."""
+    body = ('<w:p><w:r><w:t xml:space="preserve">Kept </w:t></w:r>'
+            '<w:ins w:id="1" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:r><w:t>added</w:t></w:r>'
+            '<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> bold</w:t></w:r></w:ins>'
+            '<w:del w:id="2" w:author="Kim"><w:r><w:delText>gone</w:delText></w:r></w:del>'
+            '<w:moveFrom w:id="3" w:author="Kim"><w:r><w:delText>from</w:delText></w:r></w:moveFrom>'
+            '<w:moveTo w:id="4" w:author="Kim"><w:r><w:t>to</w:t></w:r></w:moveTo></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">Kept </span>'
+        '<span data-src="/0/0/1" data-locked="tracked change">added bold</span>'
+        '<span data-src="/0/0/2" data-locked="tracked change">gone</span>'
+        '<span data-src="/0/0/3" data-locked="tracked change">from</span>'
+        '<span data-src="/0/0/4" data-locked="tracked change">to</span></p>']
+    assert result.report[0] == "1 paragraph; locked: 4 tracked changes"
+
+
+def test_page_header_and_footer_come_from_the_first_section():
+    """Catches: the page read from the body's section when a paragraph's comes first, twips
+    converted wrongly, the header part's addresses written as the main part's, a first-page
+    header shown or left out of the report."""
+    first = ('<w:sectPr><w:headerReference w:type="first" r:id="rId20"/>'
+             '<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>'
+             '<w:footerReference w:type="even" r:id="rId21"/><w:pgSz w:w="12240" w:h="15840"/>'
+             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" '
+             'w:gutter="0"/><w:titlePg/></w:sectPr>')
+    second = ('<w:sectPr><w:headerReference w:type="default" r:id="rId22"/><w:pgSz w:w="11906" w:h="16838"/>'
+              '<w:pgMar w:top="1701" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" '
+              'w:gutter="0"/></w:sectPr>')
+    body = (f'<w:p><w:pPr>{first}</w:pPr><w:r><w:t>Letter page</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>A4 page</w:t></w:r></w:p>')
+    rels = (rel("rId20", HEADER, "header2.xml") + rel("rId21", FOOTER, "footer2.xml")
+            + rel("rId22", HEADER, "header3.xml"))
+    data = word_docx(body, header='<w:p><w:r><w:t>Head &amp; title</w:t></w:r></w:p>',
+                     footer='<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>Foot</w:t></w:r></w:p>',
+                     rels=rels, section=second)
+    data = with_entries(data, {
+        "word/header2.xml": word_part("w:hdr", "<w:p><w:r><w:t>First page only</w:t></w:r></w:p>"),
+        "word/footer2.xml": word_part("w:ftr", "<w:p><w:r><w:t>Even footer</w:t></w:r></w:p>"),
+        "word/header3.xml": word_part("w:hdr", "<w:p><w:r><w:t>Second section</w:t></w:r></w:p>")})
+    _, result = imported(data)
+    assert result.page == "215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7"
+    assert result.html.startswith(
+        '<header data-src="word/header1.xml#/"><p data-src="word/header1.xml#/0">'
+        '<span data-run="word/header1.xml#/0/0">Head &amp; title</span></p></header>\n')
+    assert result.html.endswith(
+        '<footer data-src="word/footer1.xml#/"><p data-src="word/footer1.xml#/0" style="text-align: right">'
+        '<span data-run="word/footer1.xml#/0/1">Foot</span></p></footer>')
+    assert "First page only" not in result.html and "Second section" not in result.html
+    assert result.report == ["4 paragraphs", "kept as received and not shown: 2 headers, 1 footer"]
+
+
+def test_a4_from_the_body_section():
+    """Catches: the page rounded so that A4 does not read as 210 by 297 mm, no page when the
+    first section is the body's."""
+    _, result = imported(word_docx("<w:p/>"))
+    assert result.page == "210 297 30 25.4 25.4 25.4 15 17.5"
+
+
+def test_nothing_outside_the_media_folder_is_written():
+    """Catches: the media name taken from the zip or relationship name, the extension taken
+    from the name instead of the bytes, the same picture written twice. A zip entry named
+    ../x.png never reaches the importer: Package refuses it."""
+    picture, photo = png(), png((3, 3), "JPEG")
+    body = ('<w:p>' + inline_picture("rId10") + inline_picture("rId11") + inline_picture("rId12") + '</w:p>')
+    rels = (rel("rId10", IMAGE, "../../x.png") + rel("rId11", IMAGE, "media/evil&quot;&lt;b.png")
+            + rel("rId12", IMAGE, "media/photo.png"))
+    data = with_entries(word_docx(body, media={'evil"<b.png': picture, "photo.png": photo}, rels=rels),
+                        {"x.png": picture})
+    _, result = imported(data)
+    name, jpeg = hashed(picture, "png"), hashed(photo, "jpg")
+    assert re.findall(r' src="([^"]*)"', result.html) == [f"media/{name}", f"media/{name}", f"media/{jpeg}"]
+    assert result.media == {name: picture, jpeg: photo}
+    hostile = with_entries(word_docx("<w:p/>"), {"../x.png": picture})
+    with pytest.raises(ReceivedFileError, match="unsafe ZIP member path"):
+        Package.open(hostile)
+
+
+# More shapes Word writes, and odd ones.
+
+def test_linked_missing_and_unknown_pictures_are_named_boxes(monkeypatch):
+    """Catches: a linked picture fetched or read from the zip under its external name, a missing
+    target raising, a TIFF or WMF given a src."""
+    import socket
+    import urllib.request
+
+    def refused(*_, **__):
+        raise AssertionError("the import reached the network")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    tiff = png(kind="TIFF")
+    wmf = bytes.fromhex("d7cdc69a") + bytes(40)
+    body = ('<w:p>' + inline_picture("rId10", attribute="r:link") + inline_picture("rId11")
+            + inline_picture("rId12") + inline_picture("rId13") + inline_picture("rId99") + inline_picture("rId14")
+            + '</w:p>')
+    rels = (rel("rId10", IMAGE, "https://example.com/a.png", external=True) + rel("rId11", IMAGE, "media/a.png")
+            + rel("rId14", IMAGE, "media/a.png", external=True)
+            + rel("rId12", IMAGE, "media/b.png") + rel("rId13", IMAGE, "media/gone.png"))
+    _, result = imported(word_docx(body, media={"a.png": tiff, "b.png": wmf}, rels=rels))
+    assert re.findall(r'data-locked="picture">([^<]*)<', result.html) == [
+        "picture (linked)", "picture (TIFF)", "picture (WMF)", "picture (missing)", "picture (missing)",
+        "picture (linked)"]
+    assert result.media == {} and " src=" not in result.html
+
+
+def test_marks_come_from_defaults_styles_and_the_run():
+    """Catches: docDefaults ignored, the basedOn chain read leaf only, the default paragraph
+    style left out, a toggle turned off by w:val read as on, w:color auto written, w:u none
+    read as underline, vertAlign ignored, a basedOn cycle looping, a comment in w:rPr raising."""
+    styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault>'
+        '<w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
+        '<w:rPr><w:color w:val="333333"/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Base"><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr>'
+        '<w:rPr><w:i/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Quote"><w:basedOn w:val="Base"/>'
+        '<w:pPr><w:ind w:left="720" w:hanging="360"/><w:spacing w:before="240"/></w:pPr><w:rPr><w:sz w:val="24"/>'
+        '</w:rPr></w:style>'
+        '<w:style w:type="character" w:styleId="Loop1"><w:basedOn w:val="Loop2"/><w:rPr><w:u w:val="single"/></w:rPr></w:style>'
+        '<w:style w:type="character" w:styleId="Loop2"><w:basedOn w:val="Loop1"/><w:rPr><w:b/></w:rPr></w:style>')
+    body = ('<w:p><w:r><w:rPr><!-- a comment --></w:rPr><w:t>normal</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="Quote"/><w:ind w:firstLine="180"/></w:pPr>'
+            '<w:r><w:t>quote</w:t></w:r>'
+            '<w:r><w:rPr><w:i w:val="0"/><w:color w:val="auto"/></w:rPr><w:t>upright</w:t></w:r>'
+            '<w:r><w:rPr><w:rStyle w:val="Loop1"/><w:u w:val="none"/><w:vertAlign w:val="superscript"/></w:rPr>'
+            '<w:t>loop</w:t></w:r>'
+            '<w:r><w:rPr><w:b w:val="false"/><w:i w:val="off"/><w:sz w:val="7"/><w:color w:val="00ff00"/>'
+            '<w:vertAlign w:val="subscript"/></w:rPr><w:t>small</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body, styles=styles))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0" style="color: #333333; font-size: 11pt">normal</span></p>',
+        '<p data-src="/0/1" style="text-align: justify; margin-left: 36pt; text-indent: 9pt; margin-top: 12pt">'
+        '<span data-run="/0/1/1" style="font-style: italic; color: #333333; font-size: 12pt">quote</span>'
+        '<span data-run="/0/1/2" style="font-size: 12pt">upright</span>'
+        '<span data-run="/0/1/3" style="font-weight: 700; font-style: italic; color: #333333; font-size: 12pt; '
+        'vertical-align: super">loop</span>'
+        '<span data-run="/0/1/4" style="color: #00FF00; font-size: 3.5pt; vertical-align: sub">small</span></p>']
+
+
+def test_values_out_of_range_still_read_back():
+    """Catches: a huge w:sz, a gridSpan past four digits, a colour that is not hex or twips that
+    are not numbers written as they are, so that read_content refuses the import's own HTML."""
+    body = ('<w:p><w:pPr><w:ind w:left="1in" w:hanging="x"/><w:spacing w:before="99999999"/></w:pPr>'
+            '<w:r><w:rPr><w:sz w:val="99999"/><w:color w:val="red"/></w:rPr><w:t>big</w:t></w:r>'
+            '<w:r><w:rPr><w:sz w:val="14pt"/><w:color w:val="12345"/></w:rPr><w:t>odd</w:t></w:r></w:p>'
+            + table([cell("wide", '<w:gridSpan w:val="123456"/>'), cell("x", '<w:gridSpan w:val="-2"/>')], 2))
+    _, result = imported(word_docx(body, section='<w:sectPr><w:pgSz w:w="abc" w:h="-15840"/></w:sectPr>'))
+    assert 'style="font-size: 1638pt"' in result.html
+    assert 'colspan="9999"' in result.html
+    assert result.page == "215.9 279.4 25.4 25.4 25.4 25.4 12.7 12.7"
+
+
+def test_containers_and_markers_between_blocks():
+    """Catches: a block content control's or custom XML's paragraphs left out or given the
+    container's address, an XML comment between paragraphs counted in an address, a body-level
+    bookmark shown as a block, a paragraph-level section shown."""
+    body = ('<w:bookmarkStart w:id="5" w:name="top"/>'
+            '<w:p><w:r><w:t>one</w:t></w:r></w:p><!-- a comment Word does not write -->'
+            '<w:sdt><w:sdtPr><w:alias w:val="block"/></w:sdtPr><w:sdtEndPr/><w:sdtContent>'
+            '<w:p><w:r><w:t>in control</w:t></w:r></w:p>'
+            '<w:customXml w:element="item"><w:p><w:r><w:t>in custom</w:t></w:r></w:p></w:customXml>'
+            f'{table([cell("cell")], 1)}</w:sdtContent></w:sdt>'
+            '<w:bookmarkEnd w:id="5"/>'
+            '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>'
+            '<w:altChunk r:id="rId30"/>')
+    _, result = imported(word_docx(body))
+    srcs = re.findall(r'<(?:p|table) data-src="([^"]*)"', result.html)
+    assert srcs == ["/0/1", "/0/2/2/0", "/0/2/2/1/0", "/0/2/2/2", "/0/2/2/2/2/0/1", "/0/4"]
+    assert result.report == ["5 paragraphs, 1 table of 1 cell",
+                             "kept as received and not shown: 2 bookmarks, 1 altChunk"]
+
+
+def test_a_field_across_paragraphs_is_locked_in_each():
+    """Catches: a field whose end lies in a later paragraph left open (the rest of the story
+    locked) or closed at the paragraph's end (its other paragraphs shown as editable runs),
+    nested fields closing the outer one."""
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    separate = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    body = (f'<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{begin}'
+            '<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText></w:r>'
+            f'{separate}<w:hyperlink w:anchor="_Toc1"><w:r><w:t>Intro</w:t></w:r></w:hyperlink></w:p>'
+            f'<w:p><w:r><w:t xml:space="preserve">Body </w:t></w:r>{begin}'
+            f'<w:r><w:instrText>PAGEREF _Toc1</w:instrText></w:r>{separate}<w:r><w:t>2</w:t></w:r>{end}</w:p>'
+            f'<w:p>{end}<w:r><w:t xml:space="preserve"> after</w:t></w:r></w:p>')
+    _, result = imported(word_docx(body))
+    assert paragraphs(result) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">Before </span>'
+        '<span data-src="/0/0/1-4" data-locked="field">Intro</span></p>',
+        '<p data-src="/0/1"><span data-src="/0/1/0-5" data-locked="field">Body 2</span></p>',
+        '<p data-src="/0/2"><span data-src="/0/2/0" data-locked="field"></span>'
+        '<span data-run="/0/2/1"> after</span></p>']
+
+
+def test_odd_runs_and_paragraph_children_are_locked():
+    """Catches: a run holding a symbol, a column break, a soft hyphen or a stray field end shown
+    as editable text, a smart tag's or content control's runs shown as spans, a run with a
+    custom footnote mark numbered."""
+    body = ('<w:p><w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r><w:r><w:br w:type="column"/></w:r>'
+            '<w:r><w:t>co</w:t><w:softHyphen/><w:t>op</w:t></w:r>'
+            '<w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>Seoul</w:t></w:r></w:smartTag>'
+            '<w:sdt><w:sdtPr><w:tag w:val="t"/></w:sdtPr><w:sdtContent><w:r><w:t>control</w:t></w:r></w:sdtContent></w:sdt>'
+            '<w:fldSimple w:instr=" DATE "><w:r><w:t>2026-12-19</w:t></w:r></w:fldSimple>'
+            '<w:r><w:footnoteReference w:customMarkFollows="1" w:id="3"/><w:t>*</w:t></w:r>'
+            '<w:r><w:endnoteReference w:id="4"/></w:r><w:r><w:object><v:shape/></w:object></w:r>'
+            '<w:r><w:pict><v:rect/></w:pict></w:r><w:permStart w:id="1" w:edGrp="everyone"/><w:permEnd w:id="1"/>'
+            '<w:dir w:val="rtl"><w:r><w:t>abc</w:t></w:r></w:dir><m:oMathPara><m:oMath/></m:oMathPara></w:p>')
+    _, result = imported(word_docx(body))
+    kinds = re.findall(r'data-locked="([^"]*)">([^<]*)<', result.html)
+    assert kinds == [("mark", ""), ("mark", ""), ("mark", "coop"), ("mark", "Seoul"), ("mark", "control"),
+                     ("field", "2026-12-19"), ("footnote", "*"), ("endnote", "1"), ("OLE object", ""),
+                     ("drawing", ""), ("mark", ""), ("mark", ""), ("mark", "abc"), ("equation", "")]
+    assert "data-run" not in result.html
+
+
+def test_a_strict_open_xml_file_is_refused_with_a_message():
+    """Catches: a document in another namespace imported as empty."""
+    strict = entries(word_docx("<w:p/>"))
+    document = strict[MAIN][1].replace(b"http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                                       b"http://purl.oclc.org/ooxml/wordprocessingml/main")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, (info, payload) in strict.items():
+            archive.writestr(info, document if name == MAIN else payload)
+    with pytest.raises(ReceivedFileError, match="w:body"):
+        import_docx(Package.open(buffer.getvalue()), "x")
+
+
+# Seeded documents: every one must pass `imported`'s checks.
+
+RPRS = ["", "<w:rPr><w:b/></w:rPr>", '<w:rPr><w:color w:val="C00000"/><w:sz w:val="28"/></w:rPr>',
+        '<w:rPr><w:i/><w:lang w:val="ko-KR"/></w:rPr>', "<w:rPr/>"]
+TEXTS = ["plain", 'a&lt;b &amp; "c"', " lead", "trail ", "가나다", " nbsp", "x&#13;y", ""]
+MARKERS = ['<w:bookmarkStart w:id="9" w:name="b"/>', '<w:bookmarkEnd w:id="9"/>', '<w:proofErr w:type="gramStart"/>',
+           '<w:commentRangeStart w:id="2"/>', '<w:r><w:commentReference w:id="2"/></w:r>',
+           '<w:r><w:footnoteReference w:id="1"/></w:r>', '<w:r><w:br w:type="page"/></w:r>',
+           '<w:ins w:id="7" w:author="A"><w:r><w:t>ins</w:t></w:r></w:ins>',
+           '<w:hyperlink w:anchor="x"><w:r><w:t>link</w:t></w:r></w:hyperlink>']
+
+
+def random_run(rng: random.Random) -> str:
+    rid = f' w:rsidR="00{rng.randrange(16 ** 6):06X}"' if rng.random() < 0.5 else ""
+    inner = "".join(rng.choice([f'<w:t xml:space="preserve">{rng.choice(TEXTS)}</w:t>',
+                                "<w:tab/>", "<w:br/>", "<w:lastRenderedPageBreak/>"]) for _ in range(rng.randint(0, 3)))
+    return f"<w:r{rid}>{rng.choice(RPRS)}{inner}</w:r>"
+
+
+def random_paragraph(rng: random.Random) -> str:
+    items = []
+    for _ in range(rng.randint(0, 8)):
+        roll = rng.random()
+        if roll < 0.6:
+            items.append(random_run(rng))
+        elif roll < 0.85:
+            items.append(rng.choice(MARKERS))
+        else:
+            items.append('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>'
+                         '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4</w:t></w:r>'
+                         '<w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    ppr = rng.choice(["", '<w:pPr><w:jc w:val="center"/></w:pPr>', '<w:pPr><w:ind w:left="360"/></w:pPr>'])
+    return f"<w:p>{ppr}{''.join(items)}</w:p>"
+
+
+def random_table(rng: random.Random, depth: int) -> str:
+    columns = rng.randint(1, 4)
+    rows, merged = [], [False] * columns
+    for _ in range(rng.randint(1, 4)):
+        cells, column = [], 0
+        while column < columns:
+            span = rng.randint(1, columns - column)
+            merge = ""
+            if span == 1 and rng.random() < 0.3:
+                merge = '<w:vMerge w:val="restart"/>' if not merged[column] or rng.random() < 0.5 else "<w:vMerge/>"
+                merged[column] = True
+            properties = (f'<w:gridSpan w:val="{span}"/>' if span > 1 else "") + merge
+            inner = "".join(random_paragraph(rng) for _ in range(rng.randint(1, 2)))
+            if depth < 1 and rng.random() < 0.15:
+                inner += random_table(rng, depth + 1) + "<w:p/>"
+            cells.append(f"<w:tc><w:tcPr>{properties}</w:tcPr>{inner}</w:tc>")
+            column += span
+        rows.append("".join(cells))
+    return table(rows, columns)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_seeded_documents_import_and_read_back(seed):
+    """Catches, over mixed runs, marks, fields and merged tables: an address off by one, a block
+    written twice or left out, a group of unequal runs, text that does not read back."""
+    rng = random.Random(seed)
+    blocks = [random_table(rng, 0) if rng.random() < 0.25 else random_paragraph(rng) for _ in range(rng.randint(1, 8))]
+    header = random_paragraph(rng) if rng.random() < 0.5 else None
+    imported(word_docx("".join(blocks), header=header, section=LETTER if rng.random() < 0.5 else
+                       '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>'))
+
+
+def test_marks_match_the_vocabulary_defaults():
+    """Catches: a document with no styles part or no docDefaults given a size other than Marks'
+    10 pt default, so every span carries font-size."""
+    assert Marks().size == 10.0
+    _, result = imported(word_docx("<w:p><w:r><w:t>x</w:t></w:r></w:p>"))
+    assert paragraphs(result) == ['<p data-src="/0/0"><span data-run="/0/0/0">x</span></p>']
