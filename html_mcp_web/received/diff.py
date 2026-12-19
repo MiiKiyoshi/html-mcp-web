@@ -41,7 +41,7 @@ class Change:
 
     For an added block, src is the received block it is cloned from and anchor the received
     block it follows (None: first in its container). container is the address of the story,
-    cell or table the block stands in (None: the body), or of the paragraph holding a field."""
+    cell or table the block stands in (None: the body, and for a field or checkbox change)."""
 
     kind: str
     what: str
@@ -136,10 +136,14 @@ class _Compare:
         self.imported = imported
         self.diff = Diff([], set(), set(), [], [])
         self.addresses: set[str] = set()
+        # The container each received block or row was received in.
+        self.homes: dict[str, str | None] = {}
         for story in _stories(imported):
             if story.src is not None:
                 self.address(story.src)
-            self.index(story.blocks)
+            self.index(story.blocks, story.src)
+        # The containers each address stands in, in the content.
+        self.present: dict[str, set[str | None]] = {}
         # Content paragraphs kept in place, by id, with the imported paragraph they stand for.
         self.kept: dict[int, Para] = {}
 
@@ -148,20 +152,38 @@ class _Compare:
             raise ReceivedFileError(f"the imported HTML repeats {shown(src)}; import the file again")
         self.addresses.add(src)
 
-    def index(self, blocks) -> None:
+    def index(self, blocks, key: str | None) -> None:
         for block in blocks:
             self.address(block.src)
+            self.homes[block.src] = key
             if isinstance(block, TableBlock):
                 for row in block.rows:
                     self.address(row.src)
+                    self.homes[row.src] = block.src
                     for cell in row.cells:
                         self.address(cell.src)
-                        self.index(cell.blocks)
+                        self.index(cell.blocks, cell.src)
+
+    def place(self, blocks, key: str | None) -> None:
+        for block in blocks:
+            if block.src is not None:
+                self.present.setdefault(block.src, set()).add(key)
+            if isinstance(block, TableBlock):
+                for row in block.rows:
+                    if row.src is not None:
+                        self.present.setdefault(row.src, set()).add(block.src)
+                    for cell in row.cells:
+                        self.place(cell.blocks, cell.src)
 
     def error(self, message: str) -> None:
         self.diff.errors.append(message)
 
     def run(self, content: Content) -> Diff:
+        for story in _stories(content):
+            self.place(story.blocks, story.src)
+        if content.page != self.imported.page:
+            self.error(f'the page setting changed (body data-page="{shown(content.page, 80)}"); a received file keeps '
+                       f'its page size and margins: restore data-page="{self.imported.page}"')
         self.story("header", content.header, self.imported.header)
         self.container("the body", None, content.body.blocks, self.imported.body.blocks)
         self.story("footer", content.footer, self.imported.footer)
@@ -185,6 +207,7 @@ class _Compare:
         """Compare one container's blocks (or a table's rows) and say whether all are unchanged."""
         index = {block.src: n for n, block in enumerate(received)}
         positions: list[tuple[int, int]] = []
+        moved: set[int] = set()
         same = len(blocks) == len(received)
         for pos, block in enumerate(blocks):
             if block.src is None:
@@ -192,20 +215,23 @@ class _Compare:
             n = index.get(block.src)
             if n is None:
                 same = False
-                if block.src in self.addresses:
+                if block.src in self.homes and self.homes[block.src] in self.present.get(block.src, ()):
+                    self.error(f"{where}: {_label(block)} is a copy of a block received in another place; remove "
+                               "its data-src to write it as new")
+                elif block.src in self.addresses:
                     self.error(MOVED.format(where=where, label=_label(block)))
                 else:
                     self.error(f"{where}: {_label(block)} names no received block; remove its data-src to write it "
                                "as new")
             elif type(block) is not type(received[n]):
                 same = False
+                moved.add(n)
                 self.error(f"{where}: {_label(block)} is no longer a {_what(received[n])}; an imported document "
                            "keeps its blocks as received")
             else:
                 positions.append((pos, n))
         kept = _increasing(positions)
         kept_indices = {n for pos, n in positions if pos in kept}
-        moved: set[int] = set()
         for pos, n in positions:
             if pos not in kept and n not in kept_indices and n not in moved:
                 moved.add(n)
@@ -224,10 +250,11 @@ class _Compare:
                 anchor = block.src
             elif block.src is None or index.get(block.src) in kept_indices:
                 same = False
+                copied = received[index[block.src]] if block.src is not None else None
                 if rows:
-                    self.added_row(where, key, block, anchor, pos, blocks, received_at, received)
+                    self.added_row(where, key, block, anchor, pos, blocks, received_at, received, copied)
                 else:
-                    self.added(where, key, block, anchor, pos, blocks, received_at, received)
+                    self.added(where, key, block, anchor, pos, blocks, received_at, received, copied)
         for gone in range(last + 1, len(received)):
             same = False
             self.deleted(where, key, received[gone], gone in moved)
@@ -251,17 +278,14 @@ class _Compare:
         return None
 
     def added(self, where: str, key: str | None, block, anchor: str | None, pos: int, blocks: list,
-              received_at: dict[int, int], received: list) -> None:
+              received_at: dict[int, int], received: list, copied) -> None:
         if not isinstance(block, Para):
             what = "a table" if isinstance(block, TableBlock) else "a locked item"
             self.error(f"{where}: {_label(block)} is repeated; {what} cannot be added to an imported document; add "
                        "paragraphs or rows")
             return
         name = label("paragraph", None, block.text)
-        if block.src is not None:
-            source = received[[b.src for b in received].index(block.src)]
-        else:
-            source = self.source(pos, blocks, received_at, received, Para)
+        source = copied or self.source(pos, blocks, received_at, received, Para)
         if source is None:
             self.error(f"{where}: {name} has no received paragraph in {where} to take its format from; keep one of "
                        "the received paragraphs there")
@@ -272,25 +296,53 @@ class _Compare:
             self.diff.changes.append(Change("added", "paragraph", source.src, anchor, block.text, key))
 
     def added_row(self, where: str, key: str | None, row: Row, anchor: str | None, pos: int, rows: list,
-                  received_at: dict[int, int], received: list) -> None:
+                  received_at: dict[int, int], received: list, copied) -> None:
         name = label("row", None, block_text(row))
-        if row.src is not None:
-            source = received[[r.src for r in received].index(row.src)]
-        else:
-            source = self.source(pos, rows, received_at, received, Row)
+        source = copied or self.source(pos, rows, received_at, received, Row)
         if source is None:
             self.error(f"{where}: {name} has no received row in {where} to take its format from; keep one of the "
                        "received rows there")
         elif [cell.span for cell in row.cells] != [cell.span for cell in source.cells]:
-            self.error(SHAPE.format(where=where, label=f"{name}, cloned from row {source.src},"))
-        else:
+            self.error(SHAPE.format(where=where, label=f"{name} (cloned from row {source.src})"))
+        elif self.new_cells(where, name, row, source):
             self.diff.changes.append(Change("added", "row", source.src, anchor, block_text(row), key))
+
+    def new_cells(self, where: str, name: str, row: Row, source: Row) -> bool:
+        """A new row's cells hold new paragraphs, or copies of the paragraphs of the source row's
+        cell at their place, each in the format of the paragraph it is cloned from."""
+        errors = len(self.diff.errors)
+        for cell, received in zip(row.cells, source.cells):
+            if cell.src is not None and cell.src != received.src:
+                self.error(f"{where}: {name}: its cell {shown(cell.src)} is not the cell of row {source.src} at its "
+                           "place; write a new row's cells without data-src")
+                continue
+            paragraphs = {block.src: block for block in received.blocks if isinstance(block, Para)}
+            first = next(iter(paragraphs.values()), None)
+            for block in cell.blocks:
+                if block.src is not None and not (isinstance(block, Para) and block.src in paragraphs):
+                    self.error(f"{where}: {name}: {_label(block)} cannot stand in a new row; write a new row's "
+                               "paragraphs without data-src")
+                    continue
+                clone = paragraphs[block.src] if block.src is not None else first
+                if clone is None:
+                    self.error(f"{where}: {name}: cell {received.src} of row {source.src} holds no paragraph to take "
+                               "a new paragraph's format from")
+                elif block.style != clone.style:
+                    self.error(f"{where}: {name}: {label('paragraph', None, block.text)} takes its format from "
+                               f"paragraph {clone.src}, so its alignment, indent or spacing must be that paragraph's: "
+                               f'style="{clone.style}"')
+        return len(self.diff.errors) == errors
 
     def pair(self, where: str, key: str | None, block, received) -> bool:
         if isinstance(block, Para):
             self.kept[id(block)] = received
             if block.style != received.style:
                 self.error(STYLE.format(where=where, label=_label(received)))
+                return False
+            if block.label and block.label != received.label:
+                self.error(f'{where}: {_label(received)}: its list label "{shown(block.label, 40)}" is not the '
+                           f'received "{shown(received.label, 40)}"; the export keeps the received numbering: undo the '
+                           "edit")
                 return False
             if frame(block) != frame(received):
                 self.diff.changes.append(Change("changed", "paragraph", block.src, None, block.text, key))
@@ -389,4 +441,4 @@ class _Compare:
             elif item.value != was.value:
                 text = ("checked" if item.value else "unchecked") if item.kind == "checkbox" else item.value
                 what = "checkbox" if item.kind == "checkbox" else "field"
-                self.diff.changes.append(Change("changed", what, src, None, text, holder.src))
+                self.diff.changes.append(Change("changed", what, src, None, text))

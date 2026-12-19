@@ -40,16 +40,19 @@ ROW2 = ('<tr data-src="/0/3/3">'
         '<td data-src="/0/3/3/0"><p data-src="/0/3/3/0/1"><span data-run="/0/3/3/0/1/1">A2</span></p></td>'
         '<td data-src="/0/3/3/1"><p data-src="/0/3/3/1/1"><span data-run="/0/3/3/1/1/1">B2</span></p></td></tr>\n')
 TABLE = f'<table data-src="/0/3">\n{ROW1}{ROW2}</table>\n'
+P4 = '<p data-src="/0/4" data-locked="tracked change">Old <s>text</s> kept</p>\n'
 TAIL = '</body></html>\n'
 
 
-def document(*, header: str = HEADER, p1: str = P1, p2: str = P2, p3: str = P3, table: str = TABLE) -> str:
-    return HEAD + PAGE + header + p1 + p2 + p3 + table + TAIL
+def document(*, header: str = HEADER, p1: str = P1, p2: str = P2, p3: str = P3, table: str = TABLE,
+             p4: str = P4) -> str:
+    return HEAD + PAGE + header + p1 + p2 + p3 + table + p4 + TAIL
 
 
 IMPORTED = document()
 BLOCKS = {"word/header1.xml#/", "word/header1.xml#/0", "/0/0", "/0/1", "/0/2", "/0/3", "/0/3/2", "/0/3/3",
-          "/0/3/2/0", "/0/3/2/1", "/0/3/3/0", "/0/3/3/1", "/0/3/2/0/1", "/0/3/2/1/1", "/0/3/3/0/1", "/0/3/3/1/1"}
+          "/0/3/2/0", "/0/3/2/1", "/0/3/3/0", "/0/3/3/1", "/0/3/2/0/1", "/0/3/2/1/1", "/0/3/3/0/1", "/0/3/3/1/1",
+          "/0/4"}
 
 
 def rewrapped(paragraph: str) -> str:
@@ -68,6 +71,10 @@ def test_nothing_changed_is_no_change():
     content = document(p1=rewrapped(P1), p2=rewrapped(P2), p3=rewrapped(P3))
     assert content.count("\n") > IMPORTED.count("\n") + 8
     assert compare(content, IMPORTED) == Diff([], BLOCKS, set(), [], [])
+    inside = document(p1=P1.replace('"footnote">1<', '"footnote">\n          1\n        <'),
+                      table=TABLE.replace(">Kim<", ">\n          Kim\n        <"),
+                      p4=P4.replace(">Old ", ">\n      Old ").replace("</p>", "\n    </p>"))
+    assert compare(inside, IMPORTED) == Diff([], BLOCKS, set(), [], [])
 
 
 def test_a_changed_run_changes_its_paragraph_only():
@@ -114,11 +121,36 @@ def test_field_and_checkbox_values_are_changes_of_their_own():
     whole), and a checkbox's state not compared at all (a silent loss)."""
     table = TABLE.replace(">Kim<", ">Lee<").replace(" checked>", ">")
     diff = compare(document(table=table), IMPORTED)
-    assert diff.changes == [Change("changed", "field", "/0/3/2/0/1/2", None, "Lee", "/0/3/2/0/1"),
-                            Change("changed", "checkbox", "/0/3/2/1/1/1", None, "unchecked", "/0/3/2/1/1")]
+    assert diff.changes == [Change("changed", "field", "/0/3/2/0/1/2", None, "Lee"),
+                            Change("changed", "checkbox", "/0/3/2/1/1/1", None, "unchecked")]
     assert not [change for change in diff.changes if change.what == "paragraph"]
     assert diff.errors == []
     assert diff.unchanged == BLOCKS - {"/0/3", "/0/3/2", "/0/3/2/0", "/0/3/2/1", "/0/3/2/0/1", "/0/3/2/1/1"}
+
+
+def test_a_locked_paragraph_is_kept_whole():
+    """Catches: a locked paragraph never compared (its edit would be lost), deleted as an
+    ordinary paragraph, or copied as one."""
+    edited = compare(document(p4=P4.replace("kept", "changed")), IMPORTED)
+    assert (edited.changes, edited.errors, edited.locked_edited) == ([], [], {"/0/4"})
+    assert len(edited.locked_errors) == 1 and "locked tracked change /0/4" in edited.locked_errors[0]
+    assert "/0/4" not in edited.unchanged
+    assert "/0/4 \"Old text kept\" was removed" in errors(document(p4=""))
+    assert "/0/4 \"Old text kept\" is repeated" in errors(document(p4=P4 + P4))
+
+
+def test_a_copy_away_from_its_original_is_cloned_from_its_own_address():
+    """Catches: a copy cloned from the block before it instead of the paragraph it copies."""
+    diff = compare(document(p3=P3 + P2), IMPORTED)
+    assert diff.errors == []
+    assert diff.changes == [Change("added", "paragraph", "/0/1", "/0/2", "The second paragraph has a few words")]
+
+
+def test_a_paragraph_turned_locked_is_an_error_and_not_a_deletion():
+    """Catches: a block changing kind let through, and a stray deletion reported beside the error."""
+    diff = compare(document(p3='<p data-src="/0/2" data-locked="mark">Third</p>\n'), IMPORTED)
+    assert any("is no longer a paragraph" in message for message in diff.errors)
+    assert [change for change in diff.changes if change.kind == "deleted"] == []
 
 
 def test_an_edited_locked_item_is_marked_and_does_not_stop_the_build():
@@ -130,6 +162,12 @@ def test_an_edited_locked_item_is_marked_and_does_not_stop_the_build():
     assert len(diff.locked_errors) == 1
     assert "/0/0/4" in diff.locked_errors[0] and "paragraph /0/0" in diff.locked_errors[0]
     assert "/0/0" not in diff.unchanged
+
+
+def new_row(*cells: str) -> str:
+    row = "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>\n"
+    return document(table=TABLE.replace("</table>", row + "</table>"))
+
 
 
 def errors(content: str) -> str:
@@ -144,7 +182,7 @@ def errors(content: str) -> str:
      "their received order: delete it and write it again where it belongs"),
     (document(p1=P1.replace('<span data-src="/0/0/2" data-locked="bookmark"></span>', "")),
      'paragraph /0/0 "First paragraph, plain tail1": its locked bookmark /0/0/2 was removed'),
-    (document(p1=P1 + P1.replace('data-src="/0/0"', "")), "locked bookmark /0/0/2 .*is repeated"),
+    (document(p1=P1 + P1), "locked bookmark /0/0/2 .*is repeated"),
     (document(p1=P1.replace('<span data-src="/0/0/4" data-locked="footnote">1</span>', ""),
               p2=P2.replace("</p>", '<span data-src="/0/0/4" data-locked="footnote">1</span></p>')),
      'paragraph /0/0 "First paragraph, plain tail1": its locked footnote /0/0/4 "1" moved out of the paragraph'),
@@ -171,8 +209,40 @@ def errors(content: str) -> str:
     (document(p2=P2.replace('<p data-src="/0/1">', '<p data-src="/0/1" class="lead">')), "paragraph /0/1 .*class"),
     (document(p2=P2.replace("few", '<b title="t">few</b>')), "paragraph /0/1 .*title"),
     (document(p2=P2.replace("</span>", '</span><span data-locked="mark">x</span>')), "paragraph /0/1 .*data-src"),
-    (document(p1=P1 + P2.replace("/0/1", "/0/3/3/0/1")), "names a block of another place|moved"),
+    (document(p1=P1 + P2.replace("/0/1", "/0/3/3/0/1")),
+     "is a copy of a block received in another place; remove its data-src"),
     (document(header=""), "the header word/header1.xml#/ was removed"),
+    (document(header=HEADER.replace('<header data-src="word/header1.xml#/"', '<header data-src="word/header2.xml#/"')),
+     "the header word/header2.xml#/ is not the received header word/header1.xml#/"),
+    (document(p1=P1.replace("<span data-label>1.</span>", "<span data-label>2.</span>")),
+     'paragraph /0/0 "First paragraph, plain tail1": its list label "2." is not the received "1."'),
+    (document(p2=P2.replace("words</span>", "</span><span data-label>words</span>")),
+     "paragraph /0/1 .*a list label .* stands only first in its paragraph"),
+    (document(p2=P2.replace('<span data-run="/0/1/0-2">The', '<span data-run="/0/1/0-2"><span data-label>x</span>The')),
+     "stands only first in its paragraph"),
+    (document(p1=P1.replace("<span data-label>1.</span>", "<span data-label>1.<b>x</b></span>")),
+     "a list label holds text only"),
+    (new_row(P4, "<p>B3</p>"), "the new row .*locked tracked change /0/4 .*cannot stand in a new row"),
+    (new_row(TABLE, "<p>B3</p>"), "the new row .*table /0/3 .*cannot stand in a new row"),
+    (new_row('<p data-src="/9/9">A3</p>', "<p>B3</p>"), 'paragraph /9/9 "A3" cannot stand in a new row'),
+    (new_row('<p data-src="/0/1">A3</p>', "<p>B3</p>"), 'paragraph /0/1 "A3" cannot stand in a new row'),
+    (new_row('<p style="text-align: right">A3</p>', "<p>B3</p>"),
+     'the new row "A3 B3": the new paragraph "A3" takes its format from paragraph /0/3/3/0/1'),
+    (new_row("<p>A3</p>", "<p>B3</p>").replace("<td><p>A3</p></td><td><p>B3</p></td>",
+                                               '<td colspan="2"><p>A3</p></td>'),
+     "the new row \"A3\" \\(cloned from row /0/3/3\\): its cells changed shape"),
+    (document(table=TABLE.replace('<td data-src="/0/3/3/0">', '<td data-src="/0/3/3/9">')),
+     'table /0/3: cell /0/3/3/9 "A2" moved'),
+    (IMPORTED.replace("210 297", "216 279"), 'the page setting changed .*restore data-page="210 297'),
+    (IMPORTED + "<body><p>x</p></body>", "a second <body>"),
+    (IMPORTED.replace("</body></html>", "</body><p>x</p></html>"), "<p> stands outside the body"),
+    (IMPORTED.replace("</head>", "<p>x</p></head>"), "<p> stands in the head"),
+    (IMPORTED.replace("</body></html>", "</body>loose</html>"), "text outside the body"),
+    (document(p3=P3.replace("Third", "Th&#13;ird")), "paragraph /0/2 .*control character \\(U\\+000D\\)"),
+    (document(p3=P3.replace("Third", "Th&#10;ird")), "control character \\(U\\+000A\\)"),
+    (document(p3=P3.replace("Third", "Th\x01ird")), "control character \\(U\\+0001\\)"),
+    (document(p3=P3.replace('data-run="/0/2/1"', 'data-run="/0/1/9"')), "run /0/1/9 is not a run of this paragraph"),
+    (document(p3=P3 + '<p><span data-run="/0/2/1">New</span></p>'), "run /0/2/1 stands in a new paragraph"),
     (document(p2=P2.replace("</p>", "")), "closing tag|unclosed"),
 ])
 def test_what_cannot_be_written_back_is_an_error(content, message):
@@ -191,11 +261,11 @@ def test_text_is_escaped_and_read_back():
     assert [piece.item for piece in para.items] == [Text('a<b & "c"'), Tab(), Text("d"), Break(), Text("e")]
     assert {piece.run for piece in para.items} == {"/0/0/0"}
     assert para.text == 'a<b & "c"\td\ne'
-    referenced = read_content(HEAD + PAGE + '<p data-src="/0/0">a&#10;  b&#x20;\n c</p>' + TAIL).body.blocks[0]
-    assert referenced.items == [Piece(Text("a\n  b  c"), Marks(), None)]
-    locked = read_content(HEAD + PAGE + '<p data-src="/0/0"><span data-src="/0/0/1" data-locked="mark">a&#10;b\n c'
+    referenced = read_content(HEAD + PAGE + '<p data-src="/0/0">a&#9;  b&#x20;\n c</p>' + TAIL).body.blocks[0]
+    assert referenced.items == [Piece(Text("a\t  b  c"), Marks(), None)]
+    locked = read_content(HEAD + PAGE + '<p data-src="/0/0"><span data-src="/0/0/1" data-locked="mark">a&#9;b\n c'
                           '</span></p>' + TAIL).body.blocks[0].items[0]
-    assert locked.html == '<span data-locked="mark" data-src="/0/0/1">a\nb c</span>'
+    assert locked.html == '<span data-locked="mark" data-src="/0/0/1">a\tb c</span>'
 
 
 def test_the_writers_escape_every_received_string():
@@ -254,11 +324,14 @@ def test_the_vocabulary_reads_into_the_model():
     assert (content.title, content.page) == ("Letter", "210 297 25.4 25.4 25.4 25.4 12.7 12.7")
     assert content.header.src == "word/header1.xml#/" and content.footer is None
     assert content.body.src is None
-    first, _, _, table = content.body.blocks
+    first, _, _, table, locked = content.body.blocks
     assert isinstance(first, Para) and first.style == "text-align: center"
     assert [type(item) for item in first.items] == [Piece, Locked, Piece, Locked]
     assert first.items[3] == Locked("/0/0/4", "footnote", '<span data-locked="footnote" data-src="/0/0/4">1</span>')
     assert isinstance(table, TableBlock) and [cell.span for cell in table.rows[0].cells] == [(1, 1), (1, 1)]
+    assert locked == Locked("/0/4", "tracked change",
+                            '<p data-locked="tracked change" data-src="/0/4">Old <s>text</s> kept</p>')
+    assert first.label == "1."
 
 
 def test_diff_and_markup_load_without_lxml():
@@ -576,8 +649,10 @@ def mutate(doc: GDoc, rng: random.Random):
         at = rng.randrange(len(table.rows))
         row = table.rows[at]
         if kind == "row":
-            new = GRow(None, [GCell(None, [GPara(None, {}, [GRun(None, Marks(), "N")])]) for _ in row.cells])
             place = rng.choice([at, at + 1])
+            model = table.rows[place - 1] if place else row
+            new = GRow(None, [GCell(None, [GPara(None, dict(cell.blocks[0].style), [GRun(None, Marks(), "N")])])
+                              for cell in model.cells])
             table.rows.insert(place, new)
             anchor = table.rows[place - 1].src if place else None
             source = anchor or table.rows[place + 1].src
@@ -605,7 +680,7 @@ def mutate(doc: GDoc, rng: random.Random):
             return None
         item = rng.choice(fields)
         item.value += " filled"
-        return kind, [Change("changed", "field", item.src, None, item.value, para.src)], every - chain, None, set()
+        return kind, [Change("changed", "field", item.src, None, item.value)], every - chain, None, set()
     if kind == "box":
         boxes = [item for item in items if isinstance(item, GBox)]
         if not boxes:
@@ -613,7 +688,7 @@ def mutate(doc: GDoc, rng: random.Random):
         item = rng.choice(boxes)
         item.checked = not item.checked
         state = "checked" if item.checked else "unchecked"
-        return kind, [Change("changed", "checkbox", item.src, None, state, para.src)], every - chain, None, set()
+        return kind, [Change("changed", "checkbox", item.src, None, state)], every - chain, None, set()
     if kind == "style":
         para.style = {"text-align": "right"} if para.style != {"text-align": "right"} else {}
         return kind, None, None, "its alignment, indent or spacing changed", set()

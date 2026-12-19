@@ -14,7 +14,8 @@ this is the one place the vocabulary is defined:
   picture: each is compared whole and never written from the HTML.
 - <span data-src="A" data-field="text" ...>value</span> a fill-in field and <input
   type="checkbox" data-src="A" data-field="checkbox" ...> a checkbox.
-- <span data-label>1.</span> a list label for the page only, never compared.
+- <span data-label>1.</span> a list label for the page only, first in its paragraph and holding
+  text; left out of the canonical form (the diff refuses a received label changed, not removed).
 - <table>, <tr>, <td> holding blocks, <header> and <footer> holding paragraphs, each with
   data-src; <body data-page="W H T R B L HD FT"> in mm.
 
@@ -40,8 +41,13 @@ RUN_STYLE = ("font-weight", "font-style", "text-decoration", "color", "font-size
 #: Whitespace holding a newline, with the spaces and tabs around it.
 _SOFT = re.compile(r"[ \t\r]*\n[ \t\r\n]*")
 _BLANK = re.compile(r"[ \t\r\n]*")
+_SOFT_START = re.compile(r"^[ \t\r]*\n[ \t\r\n]*")
+_SOFT_END = re.compile(r"[ \t\r]*\n[ \t\r\n]*$")
+#: Control characters other than tab: the page shows none of them as the export would write them.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 _SIZE = re.compile(r"(\d{1,4}(?:\.\d{1,4})?)pt")
 _COLOR = re.compile(r"#([0-9A-Fa-f]{6})")
+_HEAD = {"title", "meta", "link", "style", "script", "base", "noscript", "template"}
 _NEW_BLOCK = "a new {tag} cannot be added to an imported document; add paragraphs or rows"
 
 
@@ -233,6 +239,8 @@ class Para:
     items: list[Piece | Locked | Field]
     text: str
     canonical: str
+    # The list label shown before the paragraph, "" when there is none; never in canonical.
+    label: str = ""
 
 
 @dataclass
@@ -319,6 +327,34 @@ def _soft(text: str) -> str:
     return text if isinstance(text, _Decoded) else _SOFT.sub(" ", text)
 
 
+def _no_control(text: str) -> str:
+    match = _CONTROL.search(text)
+    if match:
+        raise ReceivedFileError(f"a control character (U+{ord(match.group()):04X}) cannot be written back; write <br> "
+                                "for a line break and leave other control characters out")
+    return text
+
+
+def _texts(element: Element, trim: bool) -> list[str | Element]:
+    """The element's children without comments, text read as the page shows it (newline whitespace
+    as one space, dropped at the element's start and end when *trim*); a control character raises."""
+    children = [child for child in element.children if not isinstance(child, _Comment)]
+    found: list[str | Element] = []
+    for at, child in enumerate(children):
+        if isinstance(child, str):
+            if not isinstance(child, _Decoded):
+                text = str(child)
+                if trim and at == 0:
+                    text = _SOFT_START.sub("", text)
+                if trim and at == len(children) - 1:
+                    text = _SOFT_END.sub("", text)
+                child = _SOFT.sub(" ", text)
+            found.append(_no_control(str(child)))
+        else:
+            found.append(child)
+    return found
+
+
 def _plain(element: Element) -> str:
     """The element's text for a message, labels and comments left out."""
     parts = []
@@ -332,9 +368,10 @@ def _plain(element: Element) -> str:
     return "".join(parts).strip(" ")
 
 
-def _canonical(element: Element) -> str:
+def _canonical(element: Element, trim: bool = False) -> str:
     """The element written with its attributes sorted, style declarations normalised, text
-    escaped, comments and labels dropped and newline whitespace read as one space."""
+    escaped, comments and labels dropped and newline whitespace read as one space (dropped at
+    its start and end when *trim*)."""
     attributes = ""
     for name in sorted(element.attributes):
         value = element.attributes[name]
@@ -344,11 +381,9 @@ def _canonical(element: Element) -> str:
     if element.tag in VOID_ELEMENTS:
         return f"<{element.tag}{attributes}>"
     inner = []
-    for child in element.children:
-        if isinstance(child, _Comment):
-            continue
+    for child in _texts(element, trim):
         if isinstance(child, str):
-            inner.append(html.escape(_soft(child), quote=False))
+            inner.append(html.escape(child, quote=False))
         elif "data-label" not in child.attributes:
             inner.append(_canonical(child))
     return f"<{element.tag}{attributes}>{''.join(inner)}</{element.tag}>"
@@ -386,15 +421,17 @@ _RESTYLE = {"b": {"bold": True}, "strong": {"bold": True}, "i": {"italic": True}
 class _ParagraphReader:
     def __init__(self, element: Element, src: str | None) -> None:
         self.element = element
+        self.src = src
         self.where = label("paragraph", src, _plain(element))
         self.entries: list = []
+        self.label: str | None = None
 
     def fail(self, message: str) -> ReceivedFileError:
         return ReceivedFileError(f"{self.where}: {message}")
 
     def read(self) -> list[Piece | Locked | Field]:
         try:
-            self.inline(self.element, Marks(), None)
+            self.inline(self.element, Marks(), None, top=True)
         except ReceivedFileError as error:
             if str(error).startswith(self.where):
                 raise
@@ -425,25 +462,38 @@ class _ParagraphReader:
 
     def text(self, data: str, marks: Marks, run: str | None) -> None:
         if isinstance(data, _Decoded):
-            self.entries.append(("text", str(data), marks, run))
+            self.entries.append(("text", _no_control(str(data)), marks, run))
             return
         position = 0
         for match in _SOFT.finditer(data):
             if match.start() > position:
-                self.entries.append(("text", data[position:match.start()], marks, run))
+                self.entries.append(("text", _no_control(data[position:match.start()]), marks, run))
             self.entries.append(("soft", marks, run))
             position = match.end()
         if position < len(data):
-            self.entries.append(("text", data[position:], marks, run))
+            self.entries.append(("text", _no_control(data[position:]), marks, run))
 
-    def inline(self, element: Element, marks: Marks, run: str | None) -> None:
+    def inline(self, element: Element, marks: Marks, run: str | None, top: bool = False) -> None:
         for child in element.children:
             if isinstance(child, _Comment):
                 continue
             if isinstance(child, str):
                 self.text(child, marks, run)
                 continue
+            if "data-label" in child.attributes and child.tag == "span":
+                self.list_label(child, top)
+                continue
             self.element_item(child, marks, run)
+
+    def list_label(self, child: Element, top: bool) -> None:
+        """A list label: the paragraph's first child, holding text only."""
+        _check_attributes(child, {"data-label"}, self.where)
+        if not top or self.label is not None or any(entry[0] != "soft" for entry in self.entries):
+            raise self.fail("a list label (<span data-label>) stands only first in its paragraph")
+        texts = _texts(child, trim=True)
+        if any(not isinstance(text, str) for text in texts):
+            raise self.fail("a list label holds text only")
+        self.label = "".join(texts)
 
     def element_item(self, child: Element, marks: Marks, run: str | None) -> None:
         tag, attributes = child.tag, child.attributes
@@ -460,8 +510,6 @@ class _ParagraphReader:
         elif tag != "span":
             raise self.fail(f"<{tag}> is not part of an imported document's HTML; write text, <br>, <b>, <i>, <u>, "
                             "<sup>, <sub> or a span with a style")
-        elif "data-label" in attributes:
-            _check_attributes(child, {"data-label"}, self.where)
         elif "data-tab" in attributes:
             _check_attributes(child, {"data-tab"}, self.where)
             if any(not isinstance(inner, _Comment) for inner in child.children):
@@ -471,6 +519,12 @@ class _ParagraphReader:
             _check_attributes(child, {"data-run", "style"}, self.where)
             if run is not None:
                 raise self.fail(f"run {attributes['data-run']} stands inside run {run}; a run holds no run")
+            if self.src is None:
+                raise self.fail(f"run {shown(attributes['data-run'])} stands in a new paragraph; write a new "
+                                "paragraph's text without data-run")
+            if not attributes["data-run"].startswith(self.src + "/"):
+                raise self.fail(f"run {shown(attributes['data-run'])} is not a run of this paragraph; write the text "
+                                "without data-run")
             self.inline(child, Marks.from_css(attributes.get("style", ""), marks), attributes["data-run"])
         elif "data-locked" in attributes:
             self.locked(child, {"data-src", "data-locked"})
@@ -486,7 +540,8 @@ class _ParagraphReader:
                             "imported document")
         _check_attributes(child, allowed, self.where)
         attributes = child.attributes
-        self.entries.append(("item", Locked(attributes["data-src"], attributes["data-locked"], _canonical(child))))
+        self.entries.append(("item", Locked(attributes["data-src"], attributes["data-locked"],
+                                            _canonical(child, trim=True))))
 
     def field(self, child: Element) -> None:
         attributes = child.attributes
@@ -495,12 +550,10 @@ class _ParagraphReader:
         _check_attributes(child, {"data-src", "data-field", "data-name", "data-placeholder", "data-choices"},
                           self.where)
         value = []
-        for inner in child.children:
-            if isinstance(inner, _Comment):
-                continue
+        for inner in _texts(child, trim=True):
             if not isinstance(inner, str):
                 raise self.fail(f"<{inner.tag}> inside a field; a field holds text only")
-            value.append(_soft(inner))
+            value.append(inner)
         choices = None
         if "data-choices" in attributes:
             try:
@@ -566,13 +619,14 @@ def _para(element: Element, where: str) -> Para:
     plain = label("paragraph", src, _plain(element))
     _check_attributes(element, {"data-src", "style"}, f"{where}: {plain}")
     style = _paragraph_style(element.attributes.get("style", ""), f"{where}: {plain}")
-    items = _ParagraphReader(element, src).read()
+    reader = _ParagraphReader(element, src)
+    items = reader.read()
     text = "".join(
         (item.item.text if isinstance(item.item, Text) else "\t" if isinstance(item.item, Tab) else "\n")
         if isinstance(item, Piece) else locked_text(item) if isinstance(item, Locked)
         else item.value if item.kind == "text" else "" for item in items)
     head = (_attribute("data-src", src) if src is not None else "") + _attribute("style", style)
-    return Para(src, style, items, text, f"<p{head}>{_items_canonical(items)}</p>")
+    return Para(src, style, items, text, f"<p{head}>{_items_canonical(items)}</p>", reader.label or "")
 
 
 def _locked_block(element: Element, where: str) -> Locked:
@@ -580,7 +634,7 @@ def _locked_block(element: Element, where: str) -> Locked:
     if src is None:
         raise ReceivedFileError(f"{where}: {_NEW_BLOCK.format(tag='locked paragraph')}")
     _check_attributes(element, {"data-src", "data-locked", "style"}, f"{where}: paragraph {src}")
-    return Locked(src, element.attributes["data-locked"], _canonical(element))
+    return Locked(src, element.attributes["data-locked"], _canonical(element, trim=True))
 
 
 def _blocks(element: Element, where: str) -> list[Para | TableBlock | Locked]:
@@ -655,6 +709,45 @@ def _find(element: Element, tag: str) -> Element | None:
     return None
 
 
+def _outside_body(root: Element) -> list[Element]:
+    """The bodies of the document; an element or text outside the body and the head's own
+    children raises, since the page would show what the export cannot write."""
+    html_elements = [child for child in root.children if isinstance(child, Element) and child.tag == "html"]
+    heads = [child for parent in [root] + html_elements for child in parent.children
+             if isinstance(child, Element) and child.tag == "head"]
+    for head in heads:
+        for child in head.children:
+            if isinstance(child, Element) and child.tag not in _HEAD:
+                raise ReceivedFileError(f"<{child.tag}> stands in the head, where the page shows it in the body; an "
+                                        "imported document's content is all in its <body>")
+            if isinstance(child, str) and not isinstance(child, _Comment) and (
+                    isinstance(child, _Decoded) or not _BLANK.fullmatch(child)):
+                raise ReceivedFileError(f'text in the head, "{shown(child.strip(), 40)}"; an imported document\'s '
+                                        "content is all in its <body>")
+    for parent in [root] + html_elements:
+        for child in parent.children:
+            if isinstance(child, _Comment):
+                continue
+            if isinstance(child, str):
+                if isinstance(child, _Decoded) or not _BLANK.fullmatch(child):
+                    raise ReceivedFileError(f'text outside the body, "{shown(child.strip(), 40)}"; an imported '
+                                            "document's content is all in its <body>")
+            elif not (child.tag in ("head", "body") or child.tag == "html" and parent is root):
+                raise ReceivedFileError(f"<{child.tag}> stands outside the body; an imported document's content is "
+                                        "all in its <body>")
+    return _all(root, "body")
+
+
+def _all(element: Element, tag: str) -> list[Element]:
+    found = []
+    for child in element.children:
+        if isinstance(child, Element):
+            if child.tag == tag:
+                found.append(child)
+            found.extend(_all(child, tag))
+    return found
+
+
 def _story(element: Element) -> Story:
     src = element.attributes.get("data-src")
     if src is None:
@@ -672,9 +765,11 @@ def read_content(html_text: str) -> Content:
         raise
     except (ValueError, AssertionError) as error:
         raise ReceivedFileError(f"the content is not well-formed HTML: {shown(str(error), 120)}") from None
-    body = _find(parser.root, "body")
-    if body is None:
-        raise ReceivedFileError("the content has no <body>")
+    bodies = _outside_body(parser.root)
+    if len(bodies) != 1:
+        raise ReceivedFileError("the content has no <body>" if not bodies else
+                                "the content has a second <body>; an imported document has one")
+    body = bodies[0]
     title_element = _find(parser.root, "title")
     title = "".join(str(child) for child in title_element.children if isinstance(child, str)
                     and not isinstance(child, _Comment)) if title_element is not None else ""
