@@ -313,10 +313,34 @@ def test_marks_read_from_css_and_restyling_tags():
                      ("f", replace(base, color="00FF00")), ("g", replace(base, bold=True, italic=True))]
 
 
-def test_labels_and_comments_are_never_compared():
-    """Catches: a page-only list label or a comment taken for text."""
-    content = document(p1=P1.replace("<span data-label>1.</span>", "").replace("First", "First<!-- note -->"))
-    assert compare(content, IMPORTED).changes == []
+def test_comments_are_never_compared_and_labels_are_kept():
+    """Catches: a comment taken for text, and a received list label removed without a word (the
+    export keeps the received numbering, so the page would lose a label the file still has)."""
+    commented = document(p1=P1.replace("First", "First<!-- note -->"))
+    assert compare(commented, IMPORTED) == Diff([], BLOCKS, set(), [], [])
+    removed = compare(document(p1=P1.replace("<span data-label>1.</span>", "")), IMPORTED)
+    assert removed.errors == ['the body: paragraph /0/0 "First paragraph, plain tail1": its list label "1." was removed; '
+                              "the export keeps the received numbering: restore <span data-label>1.</span>"]
+
+
+def test_a_new_paragraph_takes_a_label_only_from_a_labelled_source():
+    """Catches: a label on a new paragraph the export will not number."""
+    labelled = compare(document(p1=P1 + '<p style="text-align: center"><span data-label>2.</span>New</p>'), IMPORTED)
+    assert labelled.errors == [] and labelled.changes == [Change("added", "paragraph", "/0/0", "/0/0", "New")]
+    bare = errors(document(p2=P2 + "<p><span data-label>2.</span>New</p>"))
+    assert 'the new paragraph "New": its list label "2." has no numbering to come from: paragraph /0/1' in bare
+
+
+def test_received_control_characters_are_written_so_they_read_back():
+    """Catches: a writer that passes a control character the reader refuses, so the import of a
+    file holding one could not be read back; C1 characters are legal XML and stay."""
+    for text in ("a\x85b", "\x7f", "a\rb", "a\x0bb", "\x01"):
+        inner = (run_html("/0/0/1", Marks(), text_html(text)) + locked_html("/0/0/2", "mark", text)
+                 + field_html("/0/0/3", text))
+        items = read_content(HEAD + PAGE + paragraph_html("/0/0", {}, inner) + TAIL).body.blocks[0].items
+        shown_text = "".join(" " if 0 < ord(c) < 32 else c for c in text)
+        assert items[0].item == Text(shown_text) and items[2].value == shown_text, repr(text)
+        assert items[1].html == f'<span data-locked="mark" data-src="/0/0/2">{shown_text}</span>'
 
 
 def test_the_vocabulary_reads_into_the_model():
@@ -483,7 +507,7 @@ def reversed_attributes(match: re.Match) -> str:
 
 
 def r_para(para: GPara, rng: random.Random | None) -> str:
-    inner = (label_html(para.label) if para.label and (rng is None or rng.random() < 0.5) else "")
+    inner = label_html(para.label) if para.label else ""
     parts = [r_item(item, rng) for item in para.items]
     if rng is not None and len(parts) > 1 and rng.random() < 0.2:
         parts.insert(rng.randint(1, len(parts) - 1), "<!-- an agent's note -->")

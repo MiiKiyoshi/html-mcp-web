@@ -43,8 +43,11 @@ _SOFT = re.compile(r"[ \t\r]*\n[ \t\r\n]*")
 _BLANK = re.compile(r"[ \t\r\n]*")
 _SOFT_START = re.compile(r"^[ \t\r]*\n[ \t\r\n]*")
 _SOFT_END = re.compile(r"[ \t\r]*\n[ \t\r\n]*$")
-#: Control characters other than tab: the page shows none of them as the export would write them.
-_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+#: C0 control characters other than tab: the page shows none of them as the export would write
+#: them. C1 characters (U+007F to U+009F) are legal XML and Word files written in cp1252 hold them.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f]")
+#: What the writers turn into a space, so that whatever the import writes reads back.
+_UNWRITABLE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 _SIZE = re.compile(r"(\d{1,4}(?:\.\d{1,4})?)pt")
 _COLOR = re.compile(r"#([0-9A-Fa-f]{6})")
 _HEAD = {"title", "meta", "link", "style", "script", "base", "noscript", "template"}
@@ -134,9 +137,10 @@ def _attribute(name: str, value: str) -> str:
 # Writers: every received string is escaped.
 
 def text_html(text: str) -> str:
-    """Received text as HTML: a tab as the tab span, a line feed as <br>."""
+    """Received text as HTML: a tab as the tab span, a line feed as <br>, any other C0 control
+    character as a space."""
     lines = []
-    for line in text.split("\n"):
+    for line in _UNWRITABLE.sub(" ", text).split("\n"):
         lines.append(TAB.join(html.escape(part, quote=False) for part in line.split("\t")))
     return "<br>".join(lines)
 
@@ -156,7 +160,7 @@ def paragraph_html(src: str, style: dict[str, str], inner: str) -> str:
 
 def locked_html(src: str, kind: str, shown_text: str) -> str:
     attributes = _attribute("data-src", src) + _attribute("data-locked", kind)
-    return f"<span{attributes}>{html.escape(shown_text, quote=False)}</span>"
+    return f"<span{attributes}>{html.escape(_CONTROL.sub(' ', shown_text), quote=False)}</span>"
 
 
 def picture_html(src: str, file: str, width: float, height: float) -> str:
@@ -173,7 +177,7 @@ def field_html(src: str, value: str, name: str = "", placeholder: str = "", choi
         attributes += _attribute("data-placeholder", placeholder)
     if choices is not None:
         attributes += _attribute("data-choices", json.dumps(choices, ensure_ascii=False))
-    return f"<span{attributes}>{html.escape(value, quote=False)}</span>"
+    return f"<span{attributes}>{html.escape(_CONTROL.sub(' ', value), quote=False)}</span>"
 
 
 def checkbox_html(src: str, checked: bool, name: str = "") -> str:

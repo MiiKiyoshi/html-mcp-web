@@ -292,6 +292,8 @@ class _Compare:
         elif block.style != source.style:
             self.error(f'{where}: {name} takes its format from paragraph {source.src}, so its alignment, indent or '
                        f'spacing must be that paragraph\'s: style="{source.style}"')
+        elif not self.label_fits(where, name, block, source):
+            pass
         else:
             self.diff.changes.append(Change("added", "paragraph", source.src, anchor, block.text, key))
 
@@ -331,7 +333,18 @@ class _Compare:
                     self.error(f"{where}: {name}: {label('paragraph', None, block.text)} takes its format from "
                                f"paragraph {clone.src}, so its alignment, indent or spacing must be that paragraph's: "
                                f'style="{clone.style}"')
+                else:
+                    self.label_fits(f"{where}: {name}", label("paragraph", None, block.text), block, clone)
         return len(self.diff.errors) == errors
+
+    def label_fits(self, where: str, name: str, block: Para, source: Para) -> bool:
+        """A new paragraph shows a list label only when the paragraph it is cloned from has one,
+        since the clone carries that paragraph's numbering and nothing else does."""
+        if block.label and not source.label:
+            self.error(f'{where}: {name}: its list label "{shown(block.label, 40)}" has no numbering to come from: '
+                       f"paragraph {source.src}, whose format it takes, has none; remove the label")
+            return False
+        return True
 
     def pair(self, where: str, key: str | None, block, received) -> bool:
         if isinstance(block, Para):
@@ -339,10 +352,15 @@ class _Compare:
             if block.style != received.style:
                 self.error(STYLE.format(where=where, label=_label(received)))
                 return False
-            if block.label and block.label != received.label:
-                self.error(f'{where}: {_label(received)}: its list label "{shown(block.label, 40)}" is not the '
-                           f'received "{shown(received.label, 40)}"; the export keeps the received numbering: undo the '
-                           "edit")
+            if block.label != received.label:
+                if block.label:
+                    self.error(f'{where}: {_label(received)}: its list label "{shown(block.label, 40)}" is not the '
+                               f'received "{shown(received.label, 40)}"; the export keeps the received numbering: '
+                               "undo the edit")
+                else:
+                    self.error(f'{where}: {_label(received)}: its list label "{shown(received.label, 40)}" was '
+                               "removed; the export keeps the received numbering: restore "
+                               f"<span data-label>{shown(received.label, 40)}</span>")
                 return False
             if frame(block) != frame(received):
                 self.diff.changes.append(Change("changed", "paragraph", block.src, None, block.text, key))
