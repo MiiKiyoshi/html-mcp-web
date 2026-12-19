@@ -703,3 +703,64 @@ return {
     assert look["placeholder"] == ['"Type a name"', "rgb(136, 136, 136)"]
     assert look["tab"] == ["inline-block", pytest.approx(2, abs=0.01)]
     assert look["label"] == pytest.approx(0.5, abs=0.01)
+
+
+WORD_DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+                 '<w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>')
+LOOK_STYLE = """
+const look = (element) => {
+  const style = getComputedStyle(element);
+  return [style.fontFamily.split(',')[0], style.fontSize, style.lineHeight, style.marginBottom, style.textAlign];
+};
+const parts = (selector) => Array.from(document.querySelectorAll(selector), look);
+return {body: parts('.column > p[data-block="0"]'), edited: parts('.column > p[data-block="1"]'),
+        cell: parts('.column td p'), cellBox: parts('.column td'), header: parts('.page-header p'),
+        serif: getComputedStyle(document.documentElement).getPropertyValue('--serif').split(',')[0].trim()};"""
+
+
+@needs_browser
+@pytest.mark.parametrize(("half_points", "look", "size", "line"), [
+    # 10pt is 13.33px and 1.24 x 13.33px is 16.53px; 11pt, which a table's 10pt would hide not.
+    ("20", "serif 10 1.24 0 8 left", "13.3333px", "16.5333px"),
+    ("22", "serif 11 1.24 0 8 left", "14.6667px", "18.1867px"),
+])
+def test_a_received_document_is_drawn_in_its_own_defaults(tmp_path: Path, half_points: str, look: str, size: str,
+                                                         line: str) -> None:
+    """Read from the built page's computed style: a Word file whose defaults are 10pt, Word's
+    1.08 lines and 8pt after draws its paragraphs, its cells and its header in them, left
+    aligned and in the serif face; a paragraph the agent edited keeps the same look as its
+    received neighbour. Mutations caught: the look scoped to [data-received], the skeleton's
+    11pt, 16.5pt pitch, justification, 10pt tables or 9pt sans header kept."""
+    from tests.received import word_docx
+
+    body = (word_paragraphs(word_text(SENTENCE), word_text("Edited " + SENTENCE))
+            + "<w:tbl><w:tr><w:tc>" + word_paragraphs(word_text("Cell")) + "</w:tc></w:tr></w:tbl>")
+    styles = WORD_DEFAULTS.replace('<w:sz w:val="20"/>', f'<w:sz w:val="{half_points}"/>')
+    folder = import_into(tmp_path, word_docx(body, styles=styles, header=word_paragraphs(word_text("Head"))),
+                         "memo.docx")
+    assert f'data-look="{look}"' in (folder / "content.html").read_text(encoding="utf-8")
+    edit_content(folder, "Edited The", "Edited, the")
+    found = open_built(build_import(folder), LOOK_STYLE)
+
+    # 8pt after is 10.67px.
+    expected = [found["serif"], size, line, "10.6667px", "left"]
+    assert found["body"] == [expected] and found["edited"] == [expected], found
+    assert found["cell"] == [expected], found
+    assert found["cellBox"][0][1:3] == [size, line], found
+    assert found["header"] and all(look[:3] == expected[:3] for look in found["header"]), found
+
+
+@needs_browser
+def test_a_received_hangul_document_is_drawn_in_its_own_defaults(tmp_path: Path) -> None:
+    """A Hangul file whose 바탕글 is 10pt at 160% and justified draws its text so. Mutation
+    caught: Hangul's percent read as Word's multiple of a single line."""
+    from tests.received import SECT_PR, hangul_hwpx
+
+    column = '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>'
+    text = "위원회는 매달 첫 월요일에 모여 지난 회의록을 읽고 나서 새 안건을 다룬다. " * 3
+    data = hangul_hwpx("".join(
+        '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+        f'<hp:run charPrIDRef="0">{inner}<hp:t>{text}</hp:t></hp:run></hp:p>' for inner in (SECT_PR + column, "")))
+    found = open_built(build_import(import_into(tmp_path, data, "양식.hwpx")), LOOK_STYLE)
+
+    assert found["body"] == [[found["serif"], "13.3333px", "21.3333px", "0px", "justify"]], found

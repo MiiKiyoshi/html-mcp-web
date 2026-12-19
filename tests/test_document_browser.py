@@ -370,12 +370,19 @@ RECEIVED_TEXT = ("The committee meets on the first Monday of each month and read
                  "meeting before it takes up new business, so every member knows what was decided. ")
 
 
+# Word's own defaults for a new document: 11pt, 1.08 lines, 8pt after each paragraph.
+WORD_DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>'
+                 '<w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+                 '<w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>')
+
+
 def letter_docx(first: str = "") -> bytes:
-    """Twelve long paragraphs on US Letter, the first ending in *first*."""
+    """Twelve long paragraphs on US Letter in Word's defaults, the first ending in *first*."""
     from tests.received import word_docx
 
     return word_docx("".join(f'<w:p><w:r><w:t xml:space="preserve">{index} {RECEIVED_TEXT * (2 + index % 3)}</w:t></w:r>'
-                             f'{first if index == 0 else ""}</w:p>' for index in range(12)), section=LETTER_SECTION)
+                             f'{first if index == 0 else ""}</w:p>' for index in range(12)), section=LETTER_SECTION,
+                     styles=WORD_DEFAULTS)
 
 
 def build_and_check(tmp_path: Path, data: bytes, name: str, edit=lambda content: content):
@@ -413,7 +420,8 @@ def a4_hwpx() -> bytes:
     column = ('<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/>'
               "</hp:ctrl>")
     text = "위원회는 매달 첫 월요일에 모여 지난 회의록을 읽고 나서 새 안건을 다루므로, 모든 위원이 무엇이 정해졌는지 안다. "
-    paragraphs = [f"{SECT_PR}{column}<hp:t>{text * 3}</hp:t>"] + [f"<hp:t>{index} {text * 3}</hp:t>"
+    # Paragraphs of one to twelve sentences, so one is cut at a page's foot.
+    paragraphs = [f"{SECT_PR}{column}<hp:t>{text * 3}</hp:t>"] + [f"<hp:t>{index} {text * (1 + index)}</hp:t>"
                                                                    for index in range(1, 12)]
     return hangul_hwpx("".join(
         '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'

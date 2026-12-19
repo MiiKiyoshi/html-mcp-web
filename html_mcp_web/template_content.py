@@ -276,6 +276,25 @@ class DocumentContent:
     # The page of an imported document, from the body's data-page, in mm: width, height, the
     # top, right, bottom and left margins and the header and footer distances. None: A4.
     page: tuple[float, ...] | None = None
+    # The received document's defaults, from the body's data-look. None: the skeleton's.
+    look: Look | None = None
+
+
+@dataclass(frozen=True)
+class Look:
+    """A received document's defaults: its face's family (serif or sans), size in pt, line
+    pitch as a ratio of the size, space before and after a paragraph in pt and alignment."""
+
+    family: str
+    size: float
+    pitch: float
+    before: float
+    after: float
+    align: str
+
+    def __str__(self) -> str:
+        numbers = (format(round(value, 2), "g") for value in (self.size, self.pitch, self.before, self.after))
+        return " ".join((self.family, *numbers, self.align))
 
 
 # One length of a page in mm, as the importers write it.
@@ -301,9 +320,28 @@ def read_page(value: str) -> tuple[float, ...]:
     return page
 
 
+LOOK_FORMAT = ("body data-look is the received defaults: serif or sans, the size in pt, the line pitch as a ratio of "
+               "the size, the space before and after in pt, and left, center, right or justify")
+_FAMILIES = ("serif", "sans")
+_ALIGNS = ("left", "center", "right", "justify")
+
+
+def read_look(value: str) -> Look:
+    """An imported document's data-look; anything else raises ValueError. The importers, the
+    reader of an import's content and the build read it alike."""
+    values = value.split()
+    if len(values) != 6 or values[0] not in _FAMILIES or values[5] not in _ALIGNS \
+            or not all(_MM.fullmatch(item) for item in values[1:5]):
+        raise ValueError(LOOK_FORMAT)
+    size, pitch, before, after = (float(item) for item in values[1:5])
+    if not (0 < size <= 4096 and 0 < pitch <= 10 and before <= 1584 and after <= 1584):
+        raise ValueError(LOOK_FORMAT)
+    return Look(values[0], size, pitch, before, after, values[5])
+
+
 def parse_document_content(path: Path, imported: bool = False) -> DocumentContent:
     """The document content at *path*; *imported*: it is an import's, whose body carries the
-    received page (data-page)."""
+    received page (data-page) and defaults (data-look)."""
     parser = ContentParser()
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
@@ -346,6 +384,9 @@ def parse_document_content(path: Path, imported: bool = False) -> DocumentConten
     page = body.attributes.get("data-page")
     if page is not None:
         page = read_page(page)
+    look = body.attributes.get("data-look")
+    if look is not None:
+        look = read_look(look)
     _group_head_rows(body)
     _mark_shifted_rows(body)
     return DocumentContent(
@@ -356,4 +397,5 @@ def parse_document_content(path: Path, imported: bool = False) -> DocumentConten
         footer=footers[0] if footers else None,
         blocks=[child for child in children if child.tag not in {"header", "footer"}],
         page=page,
+        look=look,
     )

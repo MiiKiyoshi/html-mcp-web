@@ -26,12 +26,13 @@ from collections import Counter
 
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.importing import (
-    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
+    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, family, field_bytes, picture_file)
 from html_mcp_web.received.labels import hwpx_labels
 from html_mcp_web.received.markup import (
     Marks, checkbox_html, field_html, label_html, locked_parts_html, paragraph_html, picture_html, run_html,
     text_html)
 from html_mcp_web.received.package import HWPX_CONTENT, Package, ReceivedFileError, shown
+from html_mcp_web.template_content import Look
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -201,6 +202,11 @@ class _Importer(HtmlBudget):
         place = _place(style.get("charPrIDRef")) if style is not None else None
         if place is not None and place < len(self.char_shapes):
             self.char_height = _integer(self.char_shapes[place].get("height")) or 1000
+        # 바탕글's shapes are the document's defaults, its look.
+        self.default_char = style.get("charPrIDRef") if style is not None else None
+        self.default_para = style.get("paraPrIDRef") if style is not None else None
+        self.fonts = {font.get("id"): font.get("face", "") for faces in self.definitions(head, "fontfaces", "fontface")
+                      if faces.get("lang") == "HANGUL" for font in faces if _local(font) == "font"}
         # Hancom reads a margin outside hp:switch doubled in a file an older Hangul saved.
         self.doubled = False
         if "version.xml" in package.names:
@@ -214,6 +220,7 @@ class _Importer(HtmlBudget):
                             for begin in package.xml(part).iter(f"{{{HP}}}fieldBegin")}
         self.marks_cache: dict[str | None, Marks] = {}
         self.css_cache: dict[str | None, dict[str, str]] = {}
+        self.look = self.read_look()
         # Each picture's (file name, or None when not shown, and its label) by its part, so
         # many manifest ids naming one entry read, sniff and hash it once.
         self.pictures: dict[str, tuple[str | None, str]] = {}
@@ -287,7 +294,8 @@ class _Importer(HtmlBudget):
             if total:
                 self.not_shown[name] += total
         parts = [stories["header"], "\n".join(body), stories["footer"]]
-        return Imported("\n".join(part for part in parts if part), self.media, self.page(first), self.report())
+        return Imported("\n".join(part for part in parts if part), self.media, self.page(first), self.report(),
+                        str(self.look))
 
     def story(self, root, name: str):
         """The first section's header or footer of BOTH pages, else of odd pages, as (element,
@@ -372,38 +380,78 @@ class _Importer(HtmlBudget):
             amount = amount * self.char_height // 200
         return amount // 2 if halve else amount
 
+    def para_shape(self, ref: str | None):
+        place = _place(ref)
+        return self.para_shapes[place] if place is not None and place < len(self.para_shapes) else None
+
+    def shape_margin(self, shape) -> tuple:
+        """The paragraph shape's hh:margin and whether to halve it: from hp:switch/hp:case
+        (HWPUNIT) when present, else as written (doubled in an older file)."""
+        margin, halve = None, False
+        for switch in shape.findall(f"{{{HP}}}switch"):
+            margin = switch.find(f"{{{HP}}}case/{{{HH}}}margin")
+            if margin is not None:
+                break
+        if margin is None:
+            margin, halve = shape.find(f"{{{HH}}}margin"), self.doubled
+        if margin is None:
+            margin, halve = shape.find(f"{{{HP}}}switch/{{{HP}}}default/{{{HH}}}margin"), True
+        return margin, halve
+
+    def paragraph_format(self, ref: str | None) -> dict[str, str]:
+        """The paragraph shape at the place *ref* names: its alignment, space before and, where
+        not zero, its left margin and first-line indent."""
+        shape = self.para_shape(ref)
+        if shape is None:
+            return {"text-align": "left", "margin-top": "0pt"}
+        align = shape.find(f"{{{HH}}}align")
+        css = {"text-align": _ALIGN.get(align.get("horizontal", "") if align is not None else "", "left")}
+        margin, halve = self.shape_margin(shape)
+        intent = self.margin(margin, "intent", halve)
+        left = self.margin(margin, "left", halve)
+        before = self.margin(margin, "prev", halve)
+        # A negative indent (내어쓰기) keeps the first line at the margin and indents the rest.
+        left += max(0, -intent)
+        for name, value in (("margin-left", left), ("text-indent", intent), ("margin-top", before)):
+            if value or name == "margin-top":
+                css[name] = f"{_number(max(-_MAX_INDENT, min(_MAX_INDENT, value)) / 100)}pt"
+        return css
+
     def paragraph_css(self, ref: str | None) -> dict[str, str]:
-        """The paragraph shape at the place *ref* names: its alignment, and its margins from
-        hp:switch/hp:case (HWPUNIT) when present, else as written (doubled in an older file)."""
+        """The paragraph's format where it differs from the document's defaults (its look)."""
         if ref in self.css_cache:
             return self.css_cache[ref]
-        place = _place(ref)
-        shape = self.para_shapes[place] if place is not None and place < len(self.para_shapes) else None
-        css: dict[str, str] = {}
-        if shape is not None:
-            align = shape.find(f"{{{HH}}}align")
-            found = _ALIGN.get(align.get("horizontal", "") if align is not None else "")
-            if found:
-                css["text-align"] = found
-            margin, halve = None, False
-            for switch in shape.findall(f"{{{HP}}}switch"):
-                margin = switch.find(f"{{{HP}}}case/{{{HH}}}margin")
-                if margin is not None:
-                    break
-            if margin is None:
-                margin, halve = shape.find(f"{{{HH}}}margin"), self.doubled
-            if margin is None:
-                margin, halve = shape.find(f"{{{HP}}}switch/{{{HP}}}default/{{{HH}}}margin"), True
-            intent = self.margin(margin, "intent", halve)
-            left = self.margin(margin, "left", halve)
-            before = self.margin(margin, "prev", halve)
-            # A negative indent (내어쓰기) keeps the first line at the margin and indents the rest.
-            left += max(0, -intent)
-            for name, value in (("margin-left", left), ("text-indent", intent), ("margin-top", before)):
-                if value:
-                    css[name] = f"{_number(max(-_MAX_INDENT, min(_MAX_INDENT, value)) / 100)}pt"
+        default = self.paragraph_format(self.default_para)
+        # A place no shape holds has the defaults.
+        css = {} if self.para_shape(ref) is None else {
+            name: value for name, value in self.paragraph_format(ref).items()
+            if name not in ("text-align", "margin-top") or value != default[name]}
         self.css_cache[ref] = css
         return css
+
+    def read_look(self) -> Look:
+        """The document's defaults: 바탕글's character and paragraph shapes."""
+        marks = self.marks(self.default_char)
+        place = _place(self.default_char)
+        shape = self.char_shapes[place] if place is not None and place < len(self.char_shapes) else None
+        font = shape.find(f"{{{HH}}}fontRef") if shape is not None else None
+        face = self.fonts.get(font.get("hangul") if font is not None else None, "")
+        pitch, before, after = 1.6, 0, 0
+        paragraph = self.para_shape(self.default_para)
+        if paragraph is not None:
+            margin, halve = self.shape_margin(paragraph)
+            before, after = self.margin(margin, "prev", halve), self.margin(margin, "next", halve)
+            spacing = margin.getparent().find(f"{{{HH}}}lineSpacing") if margin is not None else None
+            value = _integer(spacing.get("value")) if spacing is not None else None
+            if value is not None and value > 0:
+                kind = spacing.get("type", "PERCENT")
+                # Hangul's percent is of the character size; a fixed or least spacing is a
+                # length in HWPUNIT, and between-lines spacing a length added to the size.
+                pitch = (value / 100 if kind == "PERCENT" else (marks.size + value / 100) / marks.size
+                         if kind == "BETWEEN_LINES" else value / 100 / marks.size)
+        align = self.paragraph_format(self.default_para)["text-align"]
+        return Look(family(face or "바탕"), marks.size, round(min(10.0, max(0.01, pitch)), 2),
+                    min(1584.0, max(0, before) / 100), min(1584.0, max(0, after) / 100), align)
 
     # Blocks.
 
@@ -556,7 +604,8 @@ class _Importer(HtmlBudget):
                     text = "".join(_t_text(t) for run in children[index:last + 1] for t in element_children(run))
                     src = self.address(part, (*path, index), last if last > index else None)
                     self.fits([text], src)
-                    items.append(self.wrote(run_html(src, self.marks(child.get("charPrIDRef")), text_html(text)), src))
+                    items.append(self.wrote(run_html(src, self.marks(child.get("charPrIDRef")), text_html(text),
+                                                     self.look.size), src))
                     substance = substance or bool(text)
                     index = last + 1
                     continue
@@ -650,8 +699,8 @@ class _Importer(HtmlBudget):
                 add(self.locked(here_src, kind, self.shown(element)), here_src)
         flush()
         marks = self.marks(run.get("charPrIDRef"))
-        self.wrote(run_html(src, marks, ""), src)
-        return run_html(src, marks, "".join(inner)), shows
+        self.wrote(run_html(src, marks, "", self.look.size), src)
+        return run_html(src, marks, "".join(inner), self.look.size), shows
 
     # Items.
 

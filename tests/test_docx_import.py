@@ -112,7 +112,7 @@ TEXT_BOX = (
 
 
 def page_html(result: Imported) -> str:
-    return f'<!doctype html><html><head><title>t</title></head><body data-page="{result.page}">\n{result.html}\n</body></html>'
+    return f'<!doctype html><html><head><title>t</title></head><body data-page="{result.page}" data-look="{result.look}">\n{result.html}\n</body></html>'
 
 
 def imported(data: bytes, media_dir: str = "media") -> tuple[Package, Imported]:
@@ -562,8 +562,10 @@ def test_marks_come_from_defaults_styles_and_the_run():
             '<w:r><w:rPr><w:b w:val="false"/><w:i w:val="off"/><w:sz w:val="7"/><w:color w:val="00ff00"/>'
             '<w:vertAlign w:val="subscript"/></w:rPr><w:t>small</w:t></w:r></w:p>')
     _, result = imported(word_docx(body, styles=styles))
+    # docDefaults' 11pt is the document's size, in its look, which a run of that size leaves out.
+    assert result.look == "serif 11 1.15 0 8 left"
     assert paragraphs(result) == [
-        '<p data-src="/0/0"><span data-run="/0/0/0" style="color: #333333; font-size: 11pt">normal</span></p>',
+        '<p data-src="/0/0"><span data-run="/0/0/0" style="color: #333333">normal</span></p>',
         '<p data-src="/0/1" style="text-align: justify; margin-left: 36pt; text-indent: 9pt; margin-top: 12pt">'
         '<span data-run="/0/1/1" style="font-style: italic; color: #333333; font-size: 12pt">quote</span>'
         '<span data-run="/0/1/2" style="font-size: 12pt">upright</span>'
@@ -1549,3 +1551,37 @@ def test_a_field_that_expands_is_refused_before_its_html_is_built(body):
     assert int(zipped) < 300_000
     assert "passes 64 MiB" in outcome, outcome
     assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+
+
+DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>'
+            '<w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+            '<w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>')
+NORMAL = ('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
+          '<w:pPr><w:spacing w:before="120"/><w:jc w:val="both"/></w:pPr>'
+          '<w:rPr><w:rFonts w:ascii="Batang" w:hAnsi="Batang"/></w:rPr></w:style>')
+
+
+def test_the_documents_defaults_are_its_look():
+    """The body's data-look holds the file's defaults (docDefaults, then the Normal style): the
+    face's family, size, line pitch (Word's auto multiple of a 1.15 single line), space before
+    and after and alignment; a paragraph or run writes only what differs from them, a left
+    paragraph in a justified file and a 10pt run in an 11pt one included. Mutations caught: the
+    Normal style left out of the defaults, a look written whatever the defaults, a paragraph's
+    alignment or space before written only when truthy, the run size compared with 10pt."""
+    run = lambda text, rpr="": f'<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r>'
+    body = ("<w:p>" + run("Default") + "</w:p>"
+            + "<w:p>" + run("Small", '<w:rPr><w:sz w:val="20"/></w:rPr>') + "</w:p>"
+            + '<w:p><w:pPr><w:jc w:val="left"/><w:spacing w:before="0"/></w:pPr>' + run("Left") + "</w:p>")
+    _, plain = imported(word_docx(body, styles=DEFAULTS))
+    assert plain.look == "sans 11 1.24 0 8 left"
+    assert paragraphs(plain) == [
+        '<p data-src="/0/0"><span data-run="/0/0/0">Default</span></p>',
+        '<p data-src="/0/1"><span data-run="/0/1/0" style="font-size: 10pt">Small</span></p>',
+        '<p data-src="/0/2"><span data-run="/0/2/1">Left</span></p>']
+    _, normal = imported(word_docx(body, styles=DEFAULTS + NORMAL))
+    assert normal.look == "serif 11 1.24 6 8 justify"
+    assert paragraphs(normal)[2] == ('<p data-src="/0/2" style="text-align: left; margin-top: 0pt">'
+                                     '<span data-run="/0/2/1">Left</span></p>')
+    _, bare = imported(word_docx(body))
+    assert bare.look == "serif 10 1.15 0 0 left"
+    assert paragraphs(bare)[1] == '<p data-src="/0/1"><span data-run="/0/1/0">Small</span></p>'

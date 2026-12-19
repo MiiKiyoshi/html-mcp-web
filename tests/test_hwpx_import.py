@@ -138,7 +138,7 @@ def hashed(data: bytes, extension: str) -> str:
 
 
 def page_html(result: Imported) -> str:
-    return f'<!doctype html><html><head><title>t</title></head><body data-page="{result.page}">\n{result.html}\n</body></html>'
+    return f'<!doctype html><html><head><title>t</title></head><body data-page="{result.page}" data-look="{result.look}">\n{result.html}\n</body></html>'
 
 
 def imported(data: bytes, media_dir: str = "media") -> tuple[Package, Imported]:
@@ -511,7 +511,7 @@ def test_the_first_paragraph_keeps_its_section_settings_locked():
     split into spans, the page read in the wrong unit or without the header and footer areas."""
     _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("제목")))))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">'
+        '<p data-src="/0"><span data-run="/0/0">'
         '<span data-src="/0/0/0" data-locked="section settings"></span>'
         '<span data-src="/0/0/1" data-locked="section settings"></span>제목</span></p>')
     assert result.page == "210.0 297.0 35.0 30.0 30.0 30.0 20.0 15.0"
@@ -535,7 +535,7 @@ def test_runs_take_their_look_from_the_place_their_id_names():
              para="0")
     _, result = imported(hangul_hwpx(body, header=header))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0-1" style="color: #FF0000">빨강도</span>'
+        '<p data-src="/0"><span data-run="/0/0-1" style="color: #FF0000">빨강도</span>'
         '<span data-run="/0/2">보통</span><span data-run="/0/3" style="font-weight: 700">굵게</span>'
         '<span data-run="/0/4" style="font-style: italic; text-decoration: underline; color: #0000FF; font-size: 14pt; '
         'vertical-align: super">x</span><span data-run="/0/5">?</span></p>')
@@ -549,8 +549,8 @@ def test_text_controls_and_escapes():
     _, result = imported(hangul_hwpx(p(r(t(text))) + p(r(t(text + "<hp:fwSpace/>g")))))
     shown = 'a&lt;b &amp; "c"<br>d<span data-tab></span>e\u00a0f'
     assert body_of(result) == [
-        f'<p data-src="/0" style="text-align: justify"><span data-run="/0/0">{shown}</span></p>',
-        f'<p data-src="/1" style="text-align: justify"><span data-run="/1/0">{shown}'
+        f'<p data-src="/0"><span data-run="/0/0">{shown}</span></p>',
+        f'<p data-src="/1"><span data-run="/1/0">{shown}'
         '<span data-src="/1/0/0/3" data-locked="mark">\u3000</span>g</span></p>']
 
 
@@ -567,10 +567,10 @@ def test_tables_stand_after_their_paragraph():
     assert re.findall(r'<td data-src="([^"]*)"([^>]*)>', first) == [
         ("/0/0/0/4/1", ' rowspan="2"'), ("/0/0/0/4/2", ""), ("/0/0/0/4/0", ""), ("/0/0/0/5/0", ""), ("/0/0/0/5/1", "")]
     lines = [line for line in result.html.split("\n") if line.startswith(("<p data-src=\"/1\"", "<table data-src=\"/1"))]
-    assert lines[0] == ('<p data-src="/1" style="text-align: justify"><span data-run="/1/0">표 1'
+    assert lines[0] == ('<p data-src="/1"><span data-run="/1/0">표 1'
                         '<span data-src="/1/0/1" data-locked="table"></span></span></p>')
     assert lines[1].startswith('<table data-src="/1/0/1"><tr data-src="/1/0/1/4"><td data-src="/1/0/1/4/1" rowspan="2">'
-                               '<p data-src="/1/0/1/4/1/0/0" style="text-align: justify">')
+                               '<p data-src="/1/0/1/4/1/0/0">')
     assert result.report == ["11 paragraphs, 2 tables of 10 cells; locked: 1 table"]
 
 
@@ -601,7 +601,7 @@ def test_a_tracked_change_locks_its_paragraph():
     _, result = imported(hangul_hwpx(p(r(change)) + p(r(t("표") + inner))))
     lines = body_of(result)
     assert lines[0] == '<p data-src="/0" data-locked="tracked change">보존새 글지운 글</p>'
-    assert lines[1].startswith('<p data-src="/1" style="text-align: justify"><span data-run="/1/0">표')
+    assert lines[1].startswith('<p data-src="/1"><span data-run="/1/0">표')
     assert '<p data-src="/1/0/1/4/0/0/0" data-locked="tracked change">보존새 글지운 글</p>' in lines[2]
 
 
@@ -613,7 +613,7 @@ def test_pictures_are_extracted():
     _, result = imported(hangul_hwpx(body, media={"image1.png": image}), media_dir="artifacts/a/media")
     name = hashed(image, "png")
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">앞'
+        '<p data-src="/0"><span data-run="/0/0">앞'
         f'<img data-src="/0/0/1" data-locked="picture" src="artifacts/a/media/{name}" style="width: 72pt; height: 36pt">'
         f'<img data-src="/0/0/2" data-locked="picture" src="artifacts/a/media/{name}" style="width: 72pt; height: 36pt">'
         '</span></p>')
@@ -630,11 +630,11 @@ def test_header_and_footer_come_from_the_first_section():
     _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + head + even + t("본문"))),
                                      sections=[p(r(SECT_PR + later + t("둘째")))]))
     assert result.html.split("\n")[0] == (
-        '<header data-src="/0/0/2/0"><p data-src="/0/0/2/0/0/0" style="text-align: justify">'
+        '<header data-src="/0/0/2/0"><p data-src="/0/0/2/0/0/0">'
         '<span data-run="/0/0/2/0/0/0/0">머리 <span data-src="/0/0/2/0/0/0/0/1" data-locked="field">1</span></span>'
         '</p></header>')
     assert "<footer" not in result.html and "짝수" not in result.html and "둘째 구역" not in result.html
-    assert '<p data-src="Contents/section1.xml#/0" style="text-align: justify">' in result.html
+    assert '<p data-src="Contents/section1.xml#/0">' in result.html
     assert result.report[-1] == "kept as received and not shown: 1 header, 1 footer"
 
 
@@ -654,7 +654,7 @@ def test_a_footer_of_odd_pages_stands_in_for_both():
     heads = story("header", "ODD", p(r(t("홀수 머리")))) + story("header", "BOTH", p(r(t("양쪽 머리"))))
     _, result = imported(hangul_hwpx(p(r(SECT_PR + odd + heads + t("본문")))))
     assert "양쪽 머리" in result.html.split("\n")[0] and "홀수 머리" not in result.html
-    assert result.html.endswith('<footer data-src="/0/0/1/0"><p data-src="/0/0/1/0/0/0" style="text-align: justify">'
+    assert result.html.endswith('<footer data-src="/0/0/1/0"><p data-src="/0/0/1/0/0/0">'
                                 '<span data-run="/0/0/1/0/0/0/0">홀수</span></p></footer>')
 
 
@@ -664,7 +664,7 @@ def test_other_fields_are_empty_items_around_editable_text():
     body = p(r(field_begin("7") + t("링크 글") + field_end("7") + t(" 뒤")), r(field_end("99") + t("남은 글")))
     _, result = imported(hangul_hwpx(body))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0"><span data-src="/0/0/0" data-locked="field">'
+        '<p data-src="/0"><span data-run="/0/0"><span data-src="/0/0/0" data-locked="field">'
         '</span>링크 글<span data-src="/0/0/2" data-locked="field"></span> 뒤</span><span data-run="/0/1">'
         '<span data-src="/0/1/0" data-locked="field"></span>남은 글</span></p>')
 
@@ -675,7 +675,7 @@ def test_a_click_here_field_across_runs_keeps_the_runs_around_it():
     body = p(r(t("앞") + click_here("1", "이름")), r(t("가"), "1"), r(t("나"), "1"), r(field_end("1") + t("뒤")))
     _, result = imported(hangul_hwpx(body))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">앞'
+        '<p data-src="/0"><span data-run="/0/0">앞'
         '<span data-src="/0/0/1" data-field="text" data-name="이름">가나</span></span>'
         '<span data-run="/0/3">뒤</span></p>')
 
@@ -717,7 +717,7 @@ def test_notes_equations_shapes_and_controls_are_locked_showing_what_they_show()
     body = p(r(t("본문") + note + end_note + equation + box + shape + two + odd))
     _, result = imported(hangul_hwpx(body))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">본문'
+        '<p data-src="/0"><span data-run="/0/0">본문'
         '<span data-src="/0/0/1" data-locked="footnote">1</span><span data-src="/0/0/2" data-locked="endnote">1</span>'
         '<span data-src="/0/0/3" data-locked="equation">a over b</span>'
         '<span data-src="/0/0/4" data-locked="text box">상자 글</span><span data-src="/0/0/5" data-locked="drawing"></span>'
@@ -743,7 +743,7 @@ def test_nested_tables_and_cells_out_of_order():
                  '<hp:tc><hp:subList>' + p(r(t("주소 없음"))) + "</hp:subList></hp:tc>"], 2)
     _, result = imported(hangul_hwpx(p(r(outer))))
     assert result.html.startswith('<table data-src="/0/0/0"><tr data-src="/0/0/0/4"><td data-src="/0/0/0/4/1">'
-                                  '<p data-src="/0/0/0/4/1/0/0" style="text-align: justify">')
+                                  '<p data-src="/0/0/0/4/1/0/0">')
     assert '<table data-src="/0/0/0/4/1/0/0/1/0">' in result.html
     for word in ("안", "쪽", "셋", "같은 자리", "주소 없음"):
         assert word in result.html
@@ -772,7 +772,8 @@ PARA_SHAPES = (
 
 def test_paragraph_shapes_by_place_with_hanging_indents():
     """Catches: the hp:default branch read (doubled values), a hanging indent pulling the first
-    line out past the margin, a CHAR margin read as HWPUNIT, LEFT written as an alignment."""
+    line out past the margin, a CHAR margin read as HWPUNIT, LEFT left unwritten in a justified
+    document (the page would justify it), a place no shape holds given a format of its own."""
     start, end = HEADER.index("<hh:paraProperties"), HEADER.index("</hh:paraProperties>")
     shapes = HEADER[start:end].replace('itemCnt="1"', 'itemCnt="4"') + PARA_SHAPES
     header = HEADER[:start] + shapes + HEADER[end:]
@@ -780,7 +781,7 @@ def test_paragraph_shapes_by_place_with_hanging_indents():
     _, result = imported(hangul_hwpx(body, header=header))
     assert re.findall(r'<p data-src="[^"]*"( style="[^"]*")?>', result.html) == [
         ' style="text-align: center; margin-left: 30pt; text-indent: -10pt; margin-top: 5pt"',
-        ' style="margin-left: 2pt; text-indent: 10pt"', ' style="text-align: justify"', ""]
+        ' style="text-align: left; margin-left: 2pt; text-indent: 10pt"', '', ""]
 
 
 def test_old_files_keep_their_margins_doubled():
@@ -822,10 +823,14 @@ def test_odd_values_still_read_back():
     section = SECT_PR.replace('width="59528"', 'width="abc"')
     body = p(r(section + t("a"), "0"), r(t("b"), "1"), r(t("c"), "-1"), r(t("d"), "x"), r(grid))
     _, result = imported(hangul_hwpx(body, header=header))
-    assert '<span data-run="/0/0" style="font-size: 4096pt">' in result.html
+    # The default shape (place 0) is 4096pt, the document's size, which its runs leave out;
+    # a run naming no shape is Hangul's 10pt.
+    assert result.look.startswith("serif 4096 ")
+    assert '<span data-run="/0/0">' in result.html
     assert 'data-locked="section settings"></span>a</span>' in result.html
     assert '<span data-run="/0/1" style="font-weight: 700; font-size: 1pt">b</span>' in result.html
-    assert '<span data-run="/0/2">c</span><span data-run="/0/3">d</span>' in result.html
+    assert ('<span data-run="/0/2" style="font-size: 10pt">c</span>'
+            '<span data-run="/0/3" style="font-size: 10pt">d</span>') in result.html
     assert 'colspan="9999"' in result.html and "rowspan" not in result.html
     assert result.page.startswith("210.0 297.0")
 
@@ -869,7 +874,7 @@ def test_a_memo_is_a_locked_comment_showing_its_text():
     page and the report as an empty field."""
     _, result = imported(hangul_hwpx(p(r(memo("5", "REVIEWER SAYS FIX THIS") + t("anchored text") + field_end("5")))))
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">'
+        '<p data-src="/0"><span data-run="/0/0">'
         '<span data-src="/0/0/0" data-locked="comment">REVIEWER SAYS FIX THIS</span>anchored text'
         '<span data-src="/0/0/2" data-locked="comment"></span></span></p>')
     assert result.report == ["1 paragraph; locked: 2 comments"]
@@ -899,7 +904,7 @@ def test_a_click_here_field_the_owner_cannot_edit_is_locked_whole():
     _, result = imported(hangul_hwpx(body))
     assert fields(result) == []
     assert result.html == (
-        '<p data-src="/0" style="text-align: justify"><span data-run="/0/0">앞'
+        '<p data-src="/0"><span data-run="/0/0">앞'
         '<span data-src="/0/0/1" data-locked="field">고정 값</span>뒤</span></p>')
 
 
@@ -914,9 +919,9 @@ def test_paragraph_breaks_textart_and_hidden_comments_are_items():
     hidden = f'<hp:ctrl><hp:hiddenComment>{SUBLIST}{p(r(t("secret")))}</hp:subList></hp:hiddenComment></hp:ctrl>'
     _, result = imported(hangul_hwpx(p(r(t("a"))) + broken + p(r(art + hidden + t("b")))))
     lines = body_of(result)
-    assert lines[1] == ('<p data-src="/1" style="text-align: justify"><span data-src="/1" data-locked="page break"></span>'
+    assert lines[1] == ('<p data-src="/1"><span data-src="/1" data-locked="page break"></span>'
                         '<span data-run="/1/0">새 쪽</span></p>')
-    assert lines[2].startswith('<p data-src="/2" style="text-align: justify"><span data-src="/2" data-locked="mark">')
+    assert lines[2].startswith('<p data-src="/2"><span data-src="/2" data-locked="mark">')
     assert ('<span data-src="/3/0/0" data-locked="drawing">BIG TITLE</span>'
             '<span data-src="/3/0/1" data-locked="comment"></span>b') in lines[3]
     assert "secret" not in result.html
@@ -1186,3 +1191,28 @@ def test_many_marks_in_one_paragraph_are_bounded():
     result, seconds = timed(import_hwpx, package, "t")
     assert locked_kinds(result).count("field") == 40000
     assert seconds < 8, seconds
+
+
+_LEFT_MARGIN = ('<hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/>'
+                '<hc:right value="0" unit="HWPUNIT"/><hc:prev value="500" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/>'
+                '</hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>')
+PARA_LEFT = ('<hh:paraPr id="1" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" '
+             'checked="0" textDir="LTR"><hh:align horizontal="LEFT" vertical="BASELINE"/>'
+             '<hh:heading type="NONE" idRef="0" level="0"/>'
+             f'<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar">{_LEFT_MARGIN}'
+             f'</hp:case><hp:default>{_LEFT_MARGIN}</hp:default></hp:switch></hh:paraPr>')
+
+
+def test_the_documents_defaults_are_its_look():
+    """The body's data-look holds the 바탕글 style's paragraph and character shapes: the face's
+    family, size, line pitch (Hangul's percent of the size), space before and after and
+    alignment; a paragraph writes only what differs, so a justified one writes nothing and a
+    left one with space before writes both. Mutations caught: the look not read from the
+    default shapes, text-align written when it is the default, LEFT read as no alignment."""
+    left = (HEADER.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="2">')
+            .replace("</hh:paraPr></hh:paraProperties>", "</hh:paraPr>" + PARA_LEFT + "</hh:paraProperties>"))
+    _, result = imported(hangul_hwpx(p(r(SECT_PR + COLPR + t("기본"))) + p(r(t("왼쪽")), para="1"), header=left))
+    assert result.look == "serif 10 1.6 0 0 justify"
+    assert re.findall(r"<p [^>]*>", result.html) == ['<p data-src="/0">',
+                                                     '<p data-src="/1" '
+                                                     'style="text-align: left; margin-top: 5pt">']

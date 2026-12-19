@@ -20,7 +20,7 @@ from typing import Any, Callable
 import yaml
 
 from ..config import DEFAULT_PORT, add_artifact, cannot_name_an_artifact, alias_file_name, write_bytes_atomically
-from ..template_content import read_page
+from ..template_content import read_look, read_page
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
 from .package import Package, ReceivedFileError, convert_hwp, sniff
@@ -86,10 +86,11 @@ def _loss_lines(conversion: dict[str, dict[str, int]]) -> list[str]:
     return lines
 
 
-def _content(title: str, imported_html: str, page: str) -> str:
+def _content(title: str, imported_html: str, page: str, look: str) -> str:
     lang = "ko" if _HANGUL.search(_TAG.sub("", imported_html)) else "en"
     return (f'<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>{html.escape(title)}</title>\n'
-            f'</head>\n<body data-lang="{lang}" data-page="{html.escape(page)}">\n{imported_html}\n</body>\n</html>\n')
+            f'</head>\n<body data-lang="{lang}" data-page="{html.escape(page)}" data-look="{html.escape(look)}">\n'
+            f'{imported_html}\n</body>\n</html>\n')
 
 
 def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: str, alias: str | None = None,
@@ -147,9 +148,10 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=f"{folder}/media")
     try:
         read_page(imported.page)
+        read_look(imported.look)
     except ValueError as error:
         raise ReceivedFileError(f"{file_name}: {error}") from None
-    content = _content(stem, imported.html, imported.page)
+    content = _content(stem, imported.html, imported.page, imported.look)
     received = f"received.{kind}"
     record = ImportRecord(
         format=kind, received=received, source_name=file_name, sha256=hashlib.sha256(data).hexdigest(),

@@ -31,12 +31,30 @@ _JSON_SHORT = "\b\t\n\f\r"
 @dataclass
 class Imported:
     """The inner HTML of the content's body (header, blocks, footer), the pictures by file name
-    for the media folder, the body's data-page value and the import report's lines."""
+    for the media folder, the body's data-page value, the import report's lines and the body's
+    data-look value."""
 
     html: str
     media: dict[str, bytes]
     page: str
     report: list[str]
+    look: str
+
+
+#: Words naming a sans face, read first ("Microsoft Sans Serif" is sans), then words naming a serif
+#: face; a face named by neither is sans, as most faces a file names are.
+_SANS = ("sans", "gothic", "고딕", "돋움", "굴림", "arial", "helvetica", "calibri", "aptos", "verdana", "segoe")
+_SERIF = ("serif", "times", "roman", "cambria", "georgia", "garamond", "palatino", "book", "minion", "batang",
+          "바탕", "명조", "myeongjo", "mincho", "明朝", "song", "宋", "궁서", "gungsuh")
+
+
+def family(face: str) -> str:
+    """serif or sans: the family a received face's name says it is of, which the page draws in
+    its own face of that family."""
+    name = face.lower()
+    if any(word in name for word in _SANS):
+        return "sans"
+    return "serif" if any(word in name for word in _SERIF) else "sans"
 
 
 def image_format(data: bytes) -> str:

@@ -19,7 +19,9 @@ this is the one place the vocabulary is defined:
   text; left out of the canonical form (the diff refuses a received label changed or removed, and
   a label on a new paragraph whose clone source has none).
 - <table>, <tr>, <td> holding blocks, <header> and <footer> holding paragraphs, each with
-  data-src; <body data-page="W H T R B L HD FT"> in mm.
+  data-src; <body data-page="W H T R B L HD FT"> in mm and data-look="FAMILY SIZE PITCH BEFORE AFTER
+  ALIGN", the document's defaults: a run with no font-size has its SIZE, a paragraph with no
+  text-align or margin-top its ALIGN and BEFORE.
 
 Text is read exactly as written, entity references decoded, except for whitespace that holds a
 newline: it reads as one space inside a paragraph and is dropped at a block's start and end and
@@ -32,10 +34,11 @@ from __future__ import annotations
 import html
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from html_mcp_web.received.package import ReceivedFileError, shown
-from html_mcp_web.template_content import VOID_ELEMENTS, ContentParser, Element
+from html_mcp_web.template_content import VOID_ELEMENTS, ContentParser, Element, read_look
 
 TAB = "<span data-tab></span>"
 PARAGRAPH_STYLE = ("text-align", "margin-left", "text-indent", "margin-top")
@@ -71,8 +74,9 @@ class Marks:
     size: float = 10.0
     script: str | None = None
 
-    def css(self) -> str:
-        """The run's style: each property whose value is not the default, in RUN_STYLE order."""
+    def css(self, size: float = 10.0) -> str:
+        """The run's style: each property whose value is not the default, in RUN_STYLE order;
+        *size* is the document's own (its data-look), which a run of that size leaves out."""
         parts = []
         if self.bold:
             parts.append("font-weight: 700")
@@ -82,7 +86,7 @@ class Marks:
             parts.append("text-decoration: underline")
         if self.color != "000000":
             parts.append(f"color: #{self.color}")
-        if self.size != 10.0:
+        if self.size != size:
             parts.append(f"font-size: {_number(self.size)}pt")
         if self.script:
             parts.append(f"vertical-align: {self.script}")
@@ -147,8 +151,9 @@ def text_html(text: str) -> str:
     return "<br>".join(lines)
 
 
-def run_html(src: str, marks: Marks, inner: str) -> str:
-    css = marks.css()
+def run_html(src: str, marks: Marks, inner: str, size: float = 10.0) -> str:
+    """A run; *size* is the document's own, which its data-look names."""
+    css = marks.css(size)
     return f'<span{_attribute("data-run", src)}{_attribute("style", css) if css else ""}>{inner}</span>'
 
 
@@ -294,6 +299,8 @@ class Story:
 class Content:
     title: str
     page: str
+    # The body's data-look as written, "" when there is none.
+    look: str
     body: Story
     header: Story | None
     footer: Story | None
@@ -453,6 +460,11 @@ _RESTYLE = {"b": {"bold": True}, "strong": {"bold": True}, "i": {"italic": True}
             "u": {"underline": True}, "sup": {"script": "super"}, "sub": {"script": "sub"}}
 
 
+#: The size of a run with no font-size: the document's own, from its body's data-look, while
+#: read_content reads it.
+_BASE_SIZE: ContextVar[float] = ContextVar("_BASE_SIZE", default=10.0)
+
+
 class _ParagraphReader:
     def __init__(self, element: Element, src: str | None) -> None:
         self.element = element
@@ -466,7 +478,7 @@ class _ParagraphReader:
 
     def read(self) -> list[Piece | Locked | Field]:
         try:
-            self.inline(self.element, Marks(), None, top=True)
+            self.inline(self.element, Marks(size=_BASE_SIZE.get()), None, top=True)
         except ReceivedFileError as error:
             if str(error).startswith(self.where):
                 raise
@@ -808,6 +820,22 @@ def read_content(html_text: str) -> Content:
     title_element = _find(parser.root, "title")
     title = "".join(str(child) for child in title_element.children if isinstance(child, str)
                     and not isinstance(child, _Comment)) if title_element is not None else ""
+    look = body.attributes.get("data-look", "")
+    if look:
+        try:
+            size = read_look(look).size
+        except ValueError as error:
+            raise ReceivedFileError(str(error)) from None
+    else:
+        size = 10.0
+    token = _BASE_SIZE.set(size)
+    try:
+        return _content(title, body, look)
+    finally:
+        _BASE_SIZE.reset(token)
+
+
+def _content(title: str, body: Element, look: str) -> Content:
     header = footer = None
     kept = Element("body", {})
     for child in body.children:
@@ -821,5 +849,6 @@ def read_content(html_text: str) -> Content:
                 footer = story
         else:
             kept.children.append(child)
-    return Content(title, body.attributes.get("data-page", ""), Story(None, _blocks(kept, "the body")), header, footer)
+    return Content(title, body.attributes.get("data-page", ""), look, Story(None, _blocks(kept, "the body")), header,
+                   footer)
 

@@ -774,3 +774,39 @@ def test_a_reference_reads_as_the_page_draws_it():
         diff = compare(content, IMPORTED)
         assert diff.errors == [], (written, diff.errors)
         assert [change.text for change in diff.changes] == [f"Th{read}ird <one>"], written
+
+
+LOOK = '<body data-lang="en" data-page="210 297 25.4 25.4 25.4 25.4 12.7 12.7" data-look="sans 11 1.24 0 8 left">\n'
+SMALL = '<p data-src="/0/1"><span data-run="/0/1/0-2" style="font-size: 10pt">The second paragraph has a few words</span></p>\n'
+
+
+def test_a_run_with_no_size_has_the_documents_size():
+    """Under data-look a run with no font-size is the document's size, not 10pt: removing a
+    received 10pt run's size in an 11pt document is a change, and writing 11pt on a run with
+    none is not. Mutation caught: the reader starting every run at 10pt whatever the look."""
+    imported = document(p2=SMALL).replace(PAGE, LOOK)
+    removed = compare(document().replace(PAGE, LOOK), imported)
+    assert [(change.kind, change.src) for change in removed.changes] == [("changed", "/0/1")], removed
+    same = document(p2=SMALL, p3=P3.replace('<span data-run="/0/2/1">', '<span data-run="/0/2/1" style="font-size: 11pt">'))
+    assert compare(same.replace(PAGE, LOOK), imported).changes == []
+
+
+@pytest.mark.parametrize(("look", "message"), [
+    ('data-look="sans 12 1.24 0 8 left"', 'the page setting changed \\(body data-look="sans 12 1.24 0 8 left"\\)'),
+    ("", 'the page setting changed \\(body data-look=""\\)'),
+    ('data-look="sans 11 1.24 0 8 left;}"', "body data-look is the received defaults"),
+    ('data-look="cursive 11 1.24 0 8 left"', "body data-look is the received defaults"),
+])
+def test_the_look_is_a_page_setting(look: str, message: str):
+    """data-look is read like data-page: its grammar is checked, and a change to it is a page
+    setting the export cannot write. Mutation caught: data-look not compared, or read unchecked."""
+    imported = document().replace(PAGE, LOOK)
+    content = document().replace(PAGE, LOOK.replace('data-look="sans 11 1.24 0 8 left"', look))
+    assert re.search(message, errors_of(content, imported)), errors_of(content, imported)
+
+
+def errors_of(content: str, imported: str) -> str:
+    try:
+        return "\n".join(compare(content, imported).errors)
+    except ReceivedFileError as error:
+        return str(error)

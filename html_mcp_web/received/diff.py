@@ -181,6 +181,9 @@ class _Compare:
     def run(self, content: Content) -> Diff:
         for story in _stories(content):
             self.place(story.blocks, story.src)
+        if content.look != self.imported.look:
+            self.error(f'the page setting changed (body data-look="{shown(content.look, 80)}"); a received file keeps '
+                       f'its defaults: restore data-look="{self.imported.look}"')
         if content.page != self.imported.page:
             self.error(f'the page setting changed (body data-page="{shown(content.page, 80)}"); a received file keeps '
                        f'its page size and margins: restore data-page="{self.imported.page}"')

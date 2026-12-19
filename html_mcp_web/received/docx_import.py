@@ -21,12 +21,13 @@ from collections import Counter
 
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.importing import (
-    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
+    ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, family, field_bytes, picture_file)
 from html_mcp_web.received.labels import docx_labels
 from html_mcp_web.received.markup import (
     Marks, checkbox_html, field_html, label_html, locked_parts_html, paragraph_html, picture_html, run_html,
     text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
+from html_mcp_web.template_content import Look
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -174,6 +175,16 @@ class _Styles:
         own = run.find(f"{{{W}}}rPr")
         run_style = own.find(f"{{{W}}}rStyle") if own is not None else None
         character = run_style.get(f"{{{W}}}val") if run_style is not None else None
+        values = dict(self.run_base(paragraph_style, character))
+        if own is not None:
+            _apply_run(own, values)
+        marks = Marks(**values)
+        self.marks[paragraph_style, key] = marks
+        return marks
+
+    def run_base(self, paragraph_style: str | None, character: str | None) -> dict:
+        """The marks a run of *character* style in a paragraph of *paragraph_style* has before its
+        own properties."""
         if (paragraph_style, character) not in self.run_bases:
             values = {"bold": False, "italic": False, "underline": False, "color": "000000", "size": 10.0,
                       "script": None}
@@ -185,31 +196,63 @@ class _Styles:
                 if layer is not None:
                     _apply_run(layer, values)
             self.run_bases[paragraph_style, character] = values
-        values = dict(self.run_bases[paragraph_style, character])
-        if own is not None:
-            _apply_run(own, values)
-        marks = Marks(**values)
-        self.marks[paragraph_style, key] = marks
-        return marks
+        return self.run_bases[paragraph_style, character]
 
-    def paragraph_css(self, paragraph, style_id: str | None) -> dict[str, str]:
+    def paragraph_base(self, style_id: str | None) -> tuple:
         if style_id not in self.paragraph_bases:
-            state = (None, 0, 0, 0)
+            state = ("left", 0, 0, 0)
             for layer in [self.paragraph_defaults] + [style.find(f"{{{W}}}pPr")
                                                       for style in self.chain("paragraph", style_id)]:
                 state = _apply_paragraph(layer, state)
             self.paragraph_bases[style_id] = state
-        align, left, indent, before = _apply_paragraph(paragraph.find(f"{{{W}}}pPr"), self.paragraph_bases[style_id])
+        return self.paragraph_bases[style_id]
+
+    def paragraph_css(self, paragraph, style_id: str | None) -> dict[str, str]:
+        """The paragraph's format where it differs from the document's defaults (its look)."""
+        align, left, indent, before = _apply_paragraph(paragraph.find(f"{{{W}}}pPr"), self.paragraph_base(style_id))
+        default_align, _, _, default_before = self.paragraph_base(self.default_paragraph)
         css = {}
-        if align:
+        if align != default_align:
             css["text-align"] = align
         if left:
             css["margin-left"] = _pt(left)
         if indent:
             css["text-indent"] = _pt(indent)
-        if before:
+        if before != default_before:
             css["margin-top"] = _pt(before)
         return css
+
+    def look(self) -> Look:
+        """The document's defaults: docDefaults, then the default paragraph style's chain."""
+        layers = [self.paragraph_defaults] + [style.find(f"{{{W}}}pPr")
+                                              for style in self.chain("paragraph", self.default_paragraph)]
+        fonts = [self.run_defaults] + [style.find(f"{{{W}}}rPr")
+                                       for style in self.chain("paragraph", self.default_paragraph)]
+        size = self.run_base(self.default_paragraph, None)["size"]
+        line, rule, after = 240, "auto", 0
+        for layer in layers:
+            spacing = layer.find(f"{{{W}}}spacing") if layer is not None else None
+            if spacing is None:
+                continue
+            line = _integer(spacing.get(f"{{{W}}}line")) or line
+            rule = spacing.get(f"{{{W}}}lineRule", rule)
+            after = _integer(spacing.get(f"{{{W}}}after")) if spacing.get(f"{{{W}}}after") is not None else after
+        # Word's auto line is a multiple of the face's single line, about 1.15 times its size;
+        # an exact or at-least line is a length.
+        pitch = line / 240 * 1.15 if rule == "auto" else line / 20 / size
+        face = "Times New Roman"
+        for layer in fonts:
+            rfonts = layer.find(f"{{{W}}}rFonts") if layer is not None else None
+            if rfonts is None:
+                continue
+            if rfonts.get(f"{{{W}}}ascii") or rfonts.get(f"{{{W}}}hAnsi"):
+                face = rfonts.get(f"{{{W}}}ascii") or rfonts.get(f"{{{W}}}hAnsi")
+            elif rfonts.get(f"{{{W}}}asciiTheme") or rfonts.get(f"{{{W}}}hAnsiTheme"):
+                # Office's theme faces (Calibri, Aptos and their headings) are sans.
+                face = "theme sans"
+        align, _, _, before = self.paragraph_base(self.default_paragraph)
+        return Look(family(face), size, round(min(10.0, max(0.01, pitch)), 2),
+                    min(1584.0, max(0, before) / 20), min(1584.0, max(0, after or 0) / 20), align)
 
 
 def _apply_paragraph(layer, state: tuple) -> tuple:
@@ -219,7 +262,7 @@ def _apply_paragraph(layer, state: tuple) -> tuple:
     align, left, indent, before = state
     jc = layer.find(f"{{{W}}}jc")
     if jc is not None:
-        align = _ALIGN.get(jc.get(f"{{{W}}}val", ""))
+        align = _ALIGN.get(jc.get(f"{{{W}}}val", ""), "left")
     ind = layer.find(f"{{{W}}}ind")
     if ind is not None:
         value = _integer(ind.get(f"{{{W}}}left", ind.get(f"{{{W}}}start")))
@@ -393,6 +436,7 @@ class _Importer(HtmlBudget):
                 styles = package.xml(target)
                 break
         self.styles = _Styles(styles)
+        self.look = self.styles.look()
         self.labels = docx_labels(package)
 
     def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
@@ -426,7 +470,8 @@ class _Importer(HtmlBudget):
                 stories[name] = f'<{name} data-src="{html.escape(self.address(part, ()), quote=True)}">{inner}</{name}>'
         self.count_hidden_stories(body, shown_parts)
         parts = [stories["header"], body_html, stories["footer"]]
-        return Imported("\n".join(part for part in parts if part), self.media, self.page(section), self.report())
+        return Imported("\n".join(part for part in parts if part), self.media, self.page(section), self.report(),
+                        str(self.look))
 
     # Sections, page, header and footer.
 
@@ -647,7 +692,7 @@ class _Importer(HtmlBudget):
                 marks = self.styles.run_marks(style_id, child, keys[index])
                 src = self.address(part, (*path, index), last if last > index else None)
                 self.fits([text], src)
-                items.append(self.wrote(run_html(src, marks, text_html(text)), src))
+                items.append(self.wrote(run_html(src, marks, text_html(text), self.look.size), src))
                 index = last + 1
             elif child.tag == f"{{{W}}}sdt":
                 src = self.address(part, (*path, index))
