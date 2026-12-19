@@ -647,8 +647,8 @@ class HtmlReviewServer:
         self.received_worker = self.RECEIVED_WORKER
         self.received_seconds = self.RECEIVED_SECONDS
         self.received_children: set[asyncio.subprocess.Process] = set()
-        # While an import runs, a change to the config is held for the import to apply once it
-        # ends: the entry it writes is taken back if it fails, and must not be built meanwhile.
+        # While an import runs, the config is not applied: the import applies it once it ends. The
+        # entry it writes is taken back if it fails, and must not be built or served meanwhile.
         self.importing = False
         self.config_held = False
         self.generated_paths: set[Path] = set()
@@ -790,9 +790,6 @@ class HtmlReviewServer:
 
     async def on_project_change(self, path: str) -> None:
         changed = Path(path).resolve()
-        if changed == self.config.config_path and self.importing:
-            self.config_held = True
-            return
         if changed == self.config.config_path:
             try:
                 await self.apply_config()
@@ -1529,6 +1526,10 @@ class HtmlReviewServer:
         return web.json_response(self.project_state())
 
     async def apply_config(self) -> None:
+        if self.importing:
+            # Applied by the import once it ends (import_received).
+            self.config_held = True
+            return
         config = load_config(self.config.config_path)
         if config.port != self.config.port:
             raise ValueError(

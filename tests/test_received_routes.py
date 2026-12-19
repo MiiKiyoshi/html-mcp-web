@@ -20,7 +20,8 @@ hwpx = pytest.importorskip("hwpx")
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from tests.documents import call, post_bytes, serve_project  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
-from tests.received import word_docx  # noqa: E402
+from tests.received import SECT_PR, hangul_hwpx, word_docx  # noqa: E402
+from tests.test_hwpx_import import COLPR, p, r, t  # noqa: E402
 from tests.test_browser import available_port, get_json, slides_html, wait_until  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -102,6 +103,25 @@ def test_an_imported_document_exports_only_its_format(tmp_path: Path) -> None:
         status, message = refused(call, f"{base}/download/docx")
         assert status == 400 and "moved" in message, message
         assert snapshot(tmp_path) == before
+    finally:
+        shared.stop()
+
+
+def test_an_imported_hangul_file_exports_only_to_hwpx(tmp_path: Path) -> None:
+    """The Hangul export, the costliest, through its child: its open check prints nothing into
+    the answer. Catches: Export DOCX of a Hangul file; an answer the server cannot read."""
+    data = hangul_hwpx(p(r(SECT_PR + COLPR + t("첫 문단"))) + p(r(t("둘째 문단"))))
+    shared, port, folder = imported_project(tmp_path, data, "양식.hwpx", built=False)
+    base = f"http://127.0.0.1:{port}/artifacts/{urllib.parse.quote('양식')}"
+    try:
+        assert refused(call, f"{base}/export/docx", {}) == (
+            400, "an imported document exports only to its received format, hwpx")
+        edit(folder, ">둘째 문단<", ">셋째 문단<")
+        with call(f"{base}/export/hwpx", {"out": "export/양식.hwpx"}) as response:
+            result = json.loads(response.read())
+        assert result["notes"] == ["1 paragraph changed; Contents/section0.xml rewritten, every other part kept as received"]
+        with zipfile.ZipFile(tmp_path / "export" / "양식.hwpx") as package:
+            assert "셋째 문단" in package.read("Contents/section0.xml").decode("utf-8")
     finally:
         shared.stop()
 
@@ -286,17 +306,20 @@ def test_an_exports_memory_does_not_stay_in_the_server(tmp_path: Path) -> None:
     """Catches: the export of an imported document run inside the server's own process, whose
     peak (here some 200 MiB for 20,000 paragraphs, 1.7 GiB at the budget) the server then keeps.
     The server runs in a process of its own, so its peak is its own."""
-    port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
     # Paragraphs as test_docx_patch's cost test writes them: a bold run, then a plain one.
     body = "".join(f'<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">'
                    f'Paragraph {n} has </w:t></w:r><w:r><w:t>some words</w:t></w:r></w:p>' for n in range(PARAGRAPHS))
-    folder = tmp_path / import_file(tmp_path, config_path, word_docx(body), "big.docx", port=port)["folder"]
+    folder = tmp_path / import_file(tmp_path, config_path, word_docx(body), "big.docx")["folder"]
     del body
     target = f'<span data-run="/0/{PARAGRAPHS // 2}/2">some words</span>'
     edit(folder, target, target.replace("some", "other"))
     # A main file newer than the content, so the server builds nothing.
     (folder / "document.html").write_text("<!doctype html><body></body>", "utf-8")
+    # The port taken last, so no other test's server takes it while the document is made.
+    port = available_port()
+    config = yaml.safe_load(config_path.read_text("utf-8"))
+    config_path.write_text(yaml.safe_dump({**config, "port": port}, sort_keys=False, allow_unicode=True), "utf-8")
     server = subprocess.Popen([sys.executable, "-c", SERVE, str(config_path), str(REPO)], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True)
     try:
