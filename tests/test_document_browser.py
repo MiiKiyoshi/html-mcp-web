@@ -289,15 +289,16 @@ def test_export_pdf_closes_the_menu_as_before_and_a_tabbed_focus_is_kept(tmp_pat
         shared.stop()
 
 
-def checked_document(tmp_path: Path, page: str) -> dict:
-    """The layout check of *page*, served as the document artifact "paper"."""
+def checked_document(tmp_path: Path, page: str, layout: str = "document", guideline: str | None = None) -> dict:
+    """The layout check of *page*, served as the artifact "paper" in *layout*, under *guideline*."""
     (tmp_path / "paper.html").write_text(page, encoding="utf-8")
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
     config_path.write_text(yaml.safe_dump({
-        "artifacts": {"paper": {"layout": "document", "main": "paper.html"}},
+        "artifacts": {"paper": {"layout": layout, "main": "paper.html"}},
         "watch": ["*.html"],
         "port": port,
+        **({"guideline": guideline} if guideline else {}),
     }, sort_keys=False), encoding="utf-8")
     shared = SharedProjectServer(load_config(config_path))
     try:
@@ -474,3 +475,104 @@ def test_a_built_import_reports_its_edited_locked_item(tmp_path: Path) -> None:
                                     "the export keeps it as received"), errors
     finally:
         shared.stop()
+
+
+# A one-pixel PNG, drawn at whatever size its style gives it.
+DOT = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+
+
+def word_picture(inches: float) -> str:
+    """A run holding an inline picture *inches* wide and one inch tall, its part rId10."""
+    return ('<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+            f'<wp:extent cx="{round(inches * 914400)}" cy="914400"/><wp:docPr id="1" name="Picture 1"/>'
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr>'
+            '<pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId10"/>'
+            '<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>'
+            "</wp:inline></w:drawing></w:r>")
+
+
+@needs_browser
+def test_a_received_picture_wider_than_its_text_is_no_fault(tmp_path: Path) -> None:
+    """A received picture wider than the text area stands into the margin, as the sender's
+    file draws it, and neither the agent nor the owner can shrink it: an unedited import
+    holding a 7in picture on a page whose text is 6.5in wide reports nothing. Mutation
+    caught: the content-area overflow judged on received content."""
+    from tests.documents import png_bytes
+    from tests.received import word_docx
+
+    data = word_docx(f"<w:p>{word_picture(7)}</w:p><w:p><w:r><w:t>After the picture.</w:t></w:r></w:p>",
+                     section=LETTER_SECTION, media={"image1.png": png_bytes()},
+                     rels=f'<Relationship Id="rId10" Type="{IMAGE}" Target="media/image1.png"/>')
+    artifact, shared, _, _ = build_and_check(tmp_path, data, "wide.docx")
+    try:
+        assert artifact.get("build_error") is None, artifact["build_error"]
+        assert artifact["layout_check"]["errors"] == [], artifact["layout_check"]
+    finally:
+        shared.stop()
+
+
+@needs_browser
+def test_overflow_is_judged_on_what_the_agent_added(tmp_path: Path) -> None:
+    """Overflow is dropped only when everything that crosses the edge is received or a
+    received picture left as it was: a received paragraph's wide picture, and a locked picture
+    in a paragraph the agent edited, pass; a picture in a paragraph the agent added, text that
+    runs out of an added paragraph (no element crosses, only its text), and an edited locked
+    picture are reported. An agent cannot add a received picture (compare refuses a
+    locked item in a new paragraph), so the added one is a plain img on a written page.
+    Mutations caught: the finding dropped whenever anything received crosses, an edited
+    locked picture exempted, no crossing element counted as all received."""
+    wide = f'style="width: 400px; height: 40px" src="{DOT}"'
+    check = checked_document(tmp_path, one_column(
+        f'<p data-src="/0/0" data-received><img data-src="/0/0/0" data-locked="picture" {wide}></p>',
+        f'<p data-src="/0/1">Edited. <img data-src="/0/1/0" data-locked="picture" {wide}></p>',
+        f'<p data-src="/0/2" data-received><img data-src="/0/2/0" data-locked="picture" {wide}></p>'
+        f"<p>Added. <img {wide}></p>",
+        f'<p data-src="/0/3"><img data-src="/0/3/0" data-locked="picture" data-locked-edited {wide}></p>',
+        '<p style="white-space: nowrap">An added line of text that runs far past the edge of its column.</p>'))
+
+    overflows = [error for error in check["errors"] if "overflows its content area" in error]
+    assert [error.split(" content")[0] for error in overflows] == ["page 3", "page 4", "page 5"], check["errors"]
+
+
+@needs_browser
+def test_the_semicolon_and_stretched_text_findings_count_only_the_agents_text(tmp_path: Path) -> None:
+    """The two findings that gather a page's places into one message leave received text out
+    before they count: a received semicolon ahead of the agent's one does not hide it or add
+    to its count, and the same for text stretched by a transform. Mutations caught: either
+    list left unfiltered (the count reads 2 and the quote the received text), or filtered
+    whole by its first place."""
+    stretched = "transform: scaleX(1.5); transform-origin: 0 0"
+    check = checked_document(tmp_path, one_column(
+        '<p data-src="/0/0" data-received>Received; first.</p><p>Added; second.</p>'
+        f'<div data-src="/0/1" data-received style="{stretched}">received words</div>'
+        f'<div style="{stretched}">added words</div>'), guideline="neutral-document")
+
+    errors = check["errors"]
+    semicolons = [error for error in errors if "semicolon" in error]
+    assert len(semicolons) == 1 and 'uses 1 semicolon, first in "Added; second."' in semicolons[0], errors
+    transformed = [error for error in errors if "stretched by a CSS transform" in error]
+    assert len(transformed) == 1 and "text in 1 place" in transformed[0], errors
+
+
+@needs_browser
+def test_a_warning_on_received_content_is_dropped(tmp_path: Path) -> None:
+    """addWarning leaves received content alone as addError does. The one warning a page can
+    give, a report column ending above the foot, is driven on a written report page whose
+    first column is marked received: only the second is reported. Mutation caught: no filter
+    in addWarning."""
+    column = '<div class="column" data-layout-guard style="height: 380px"{}><p>Short.</p></div>'
+    page = ('<!doctype html><html><head><meta charset="utf-8"><title>Report</title></head><body>'
+            '<main class="pages">'
+            '<section class="page" style="width: 700px; height: 400px; font: 12px serif">'
+            '<div class="columns" style="display: grid; grid-template-columns: 300px 300px; gap: 20px">'
+            + column.format(' data-received') + column.format("") + "</div></section>"
+            '<section class="page" style="width: 700px; height: 400px; font: 12px serif">'
+            '<div class="columns"><div class="column" data-layout-guard style="height: 380px"><p>End.</p></div></div>'
+            "</section></main></body></html>")
+    check = checked_document(tmp_path, page, layout="report")
+
+    short = [warning for warning in check["warnings"] if "above the foot of the text area" in warning]
+    assert len(short) == 1 and short[0].startswith("page 1 column 2 ends"), check["warnings"]

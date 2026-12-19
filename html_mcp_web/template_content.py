@@ -280,9 +280,30 @@ class DocumentContent:
 
 # One length of a page in mm, as the importers write it.
 _MM = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,4})?")
+#: What a body attribute only an import writes says when a new document carries it.
+_IMPORTS_OWN = ("body {name} is an imported document's own, written by html-mcp-web import beside received.json; "
+                "a new document is set on A4: remove it")
 
 
-def parse_document_content(path: Path) -> DocumentContent:
+def read_page(value: str) -> tuple[float, ...]:
+    """An imported document's data-page in mm: width, height, the top, right, bottom and left
+    margins and the header and footer distances. Anything else, and a page whose margins leave
+    no room for text, raises ValueError; the import and the build refuse both alike."""
+    values = value.split()
+    if len(values) != 8 or not all(_MM.fullmatch(item) for item in values) \
+            or float(values[0]) == 0 or float(values[1]) == 0:
+        raise ValueError("body data-page is eight lengths in mm: width height top right bottom left header footer")
+    page = tuple(float(item) for item in values)
+    width, height, top, right, bottom, left = page[:6]
+    if width <= left + right or height <= top + bottom:
+        raise ValueError(f"the page leaves no room for text: on its {width:g} x {height:g} mm sheet the margins take "
+                         f"{left:g} + {right:g} mm across and {top:g} + {bottom:g} mm down")
+    return page
+
+
+def parse_document_content(path: Path, imported: bool = False) -> DocumentContent:
+    """The document content at *path*; *imported*: it is an import's, whose body carries the
+    received page (data-page)."""
     parser = ContentParser()
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
@@ -318,13 +339,13 @@ def parse_document_content(path: Path) -> DocumentContent:
     tables = body.attributes.get("data-tables", "").strip()
     if tables not in {"", "plain"}:
         raise ValueError(f'body data-tables is "plain" or left out, not "{tables}"')
+    if not imported:
+        for name in ("data-page", "data-look"):
+            if name in body.attributes:
+                raise ValueError(_IMPORTS_OWN.format(name=name))
     page = body.attributes.get("data-page")
     if page is not None:
-        values = page.split()
-        if len(values) != 8 or not all(_MM.fullmatch(value) for value in values) \
-                or float(values[0]) == 0 or float(values[1]) == 0:
-            raise ValueError("body data-page is eight lengths in mm: width height top right bottom left header footer")
-        page = tuple(float(value) for value in values)
+        page = read_page(page)
     _group_head_rows(body)
     _mark_shifted_rows(body)
     return DocumentContent(

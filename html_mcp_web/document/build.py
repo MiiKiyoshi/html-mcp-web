@@ -22,9 +22,14 @@ RECEIVED = HERE / "received.css"
 
 
 def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
-    content = parse_document_content(content_path)
+    # An import is compared with what the import wrote before anything else is read, so a
+    # mistake in it is named as the import's.
+    diff = _received_diff(content_path)
+    imported = diff is not None
+    content = parse_document_content(content_path, imported=imported)
     lang = content.lang
-    imported = _mark_received(content, content_path)
+    if imported:
+        _mark_received(content, diff)
     # The pour keeps every part of a block it cuts under the block's own number.
     for index, block in enumerate(content.blocks):
         block.attributes["data-block"] = str(index)
@@ -80,23 +85,30 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     print(f"{output_path}: {len(content.blocks)} blocks")
 
 
-def _mark_received(content: DocumentContent, content_path: Path) -> bool:
-    """Whether the content is an import: a record of one (received.json) lies beside it. Then
-    the content is compared with what the import wrote, and a change the export cannot write
-    stops the build, which the agent sees before the owner presses Export; otherwise each
-    block left as received is marked data-received, which the layout check leaves alone, and
-    each edited locked item data-locked-edited, which it reports."""
+def _received_diff(content_path: Path):
+    """For an import (a record of one, received.json, beside the content), the content compared
+    with what the import wrote; None for a new document. The received file must still be the
+    one the record names, and a change the export cannot write stops the build, which the agent
+    sees before the owner presses Export."""
     from ..received.record import RECORD
 
     folder = content_path.parent
     if not (folder / RECORD).exists():
-        return False
+        return None
     from ..received.diff import compare
-    from ..received.record import read_record
+    from ..received.record import check_received, read_record
 
-    diff = compare(content_path.read_text(encoding="utf-8"), read_record(folder).content)
+    record = read_record(folder)
+    check_received(folder, record)
+    diff = compare(content_path.read_text(encoding="utf-8"), record.content)
     if diff.errors:
         raise ValueError("\n".join(diff.errors))
+    return diff
+
+
+def _mark_received(content: DocumentContent, diff) -> None:
+    """Mark each block left as received data-received, which the layout check leaves alone,
+    and each edited locked item data-locked-edited, which it reports."""
     for part in [*content.blocks, content.header, content.footer]:
         if part is None:
             continue
@@ -106,7 +118,6 @@ def _mark_received(content: DocumentContent, content_path: Path) -> bool:
                 node.attributes["data-received"] = ""
             if src in diff.locked_edited and "data-locked" in node.attributes:
                 node.attributes["data-locked-edited"] = ""
-    return True
 
 
 def _page_style(page: tuple[float, ...] | None) -> str:

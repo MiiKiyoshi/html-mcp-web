@@ -338,10 +338,24 @@ class _Parser(ContentParser):
         self.stack[-1].children.append(_Decoded(html.unescape(f"&{name};")))
 
     def handle_charref(self, name: str) -> None:
-        self.stack[-1].children.append(_Decoded(html.unescape(f"&#{name};")))
+        self.stack[-1].children.append(_Decoded(_reference(name)))
 
     def handle_comment(self, data: str) -> None:
         self.stack[-1].children.append(_Comment(data))
+
+
+def _reference(name: str) -> str:
+    """A numeric reference as the page draws it. html.unescape maps 0 and 0x80 to 0x9F as a
+    browser does but drops a control character or a noncharacter the browser keeps, so those
+    are read as written, and the reader then refuses a control character as it refuses one
+    written out."""
+    decoded = html.unescape(f"&#{name};")
+    if decoded:
+        return decoded
+    try:
+        return chr(int(name[1:], 16) if name[:1] in "xX" else int(name))
+    except (ValueError, OverflowError):
+        return "\ufffd"
 
 
 def _soft(text: str) -> str:

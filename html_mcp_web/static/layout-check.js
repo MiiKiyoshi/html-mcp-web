@@ -298,6 +298,23 @@ export function createLayoutChecks(dependencies) {
     // A locked item edited in an imported document is reported once, on the page its first
     // part stands on, whatever block holds it.
     const lockedEdited = new Set();
+    // Whether what runs past *box*'s right or bottom edge is all an imported document's own:
+    // a received picture or table wider or taller than the text area stands into the margin
+    // as the sender's file draws it, and neither the agent nor the owner can make it smaller.
+    // Only the innermost elements that cross count, so a line holding a received picture is
+    // judged by the picture; a locked picture left as received counts as received wherever
+    // it stands. Nothing found to cross keeps the finding.
+    const onlyReceivedCrosses = (box, wide, tall) => {
+      const edge = box.getBoundingClientRect();
+      const crosses = (element) => {
+        const rect = element.getBoundingClientRect();
+        return (wide && rect.right > edge.right + 1) || (tall && rect.bottom > edge.bottom + 1);
+      };
+      const crossing = Array.from(box.querySelectorAll("*")).filter(crosses);
+      const innermost = crossing.filter((element) => !crossing.some((other) => other !== element && element.contains(other)));
+      return innermost.length > 0 && innermost.every((element) => element.closest("[data-locked-edited]") === null
+        && (received(element) || element.matches('img[data-locked="picture"]')));
+    };
     if (extra.length > 0) {
       addError(`artifact body must contain only <main class="pages">: found ${extra.map(describeElement).join(", ")}`, extra[0]);
     }
@@ -337,7 +354,7 @@ export function createLayoutChecks(dependencies) {
     for (const [index, page] of pages.entries()) {
       const horizontal = page.scrollWidth > page.clientWidth + 1;
       const vertical = page.scrollHeight > page.clientHeight + 1;
-      if (horizontal || vertical) {
+      if ((horizontal || vertical) && !onlyReceivedCrosses(page, horizontal, vertical)) {
         const axes = [horizontal ? "width" : null, vertical ? "height" : null].filter((value) => value !== null).join(" and ");
         addError(`page ${index + 1} exceeds the ${state.artifact.layout} ${axes}`, page);
       }
@@ -353,7 +370,7 @@ export function createLayoutChecks(dependencies) {
       for (const guard of page.querySelectorAll("[data-layout-guard]")) {
         const gh = guard.scrollHeight > guard.clientHeight + 1;
         const gw = guard.scrollWidth > guard.clientWidth + 1;
-        if (gh || gw) {
+        if ((gh || gw) && !onlyReceivedCrosses(guard, gw, gh)) {
           const axes = [gw ? "width" : null, gh ? "height" : null].filter((value) => value !== null).join(" and ");
           const over = gh ? ` by ${guard.scrollHeight - guard.clientHeight}px` : "";
           addError(`page ${index + 1} content overflows its content area (${axes}${over})`, guard);

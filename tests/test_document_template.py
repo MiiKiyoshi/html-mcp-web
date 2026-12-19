@@ -360,23 +360,53 @@ def word_text(text: str) -> str:
     return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
 
 
+def build_import(folder: Path) -> Path:
+    """Build the imported document in *folder* with the neutral skin; return the built file."""
+    output = folder / "document.html"
+    importlib.import_module("html_mcp_web.document.build").build(folder / "content.html", output, SKIN)
+    return output
+
+
+def open_built(document: Path, script: str):
+    browser = launch()
+    try:
+        browser.set_window_rect(width=1200, height=900)
+        browser.navigate(document.as_uri())
+        for _ in range(50):
+            if browser.execute_script("return document.fonts.status === 'loaded'"):
+                break
+            time.sleep(0.2)
+        return browser.execute_script(script)
+    finally:
+        browser.quit()
+
+
 @needs_browser
 def test_a_received_page_size_sets_the_page(tmp_path: Path) -> None:
-    """A Letter data-page sets the page, its margins and distances, the flow's width and the
-    printed sheet. Mutations caught: the page rule losing to the skeleton's
-    `main.pages section.page` (written as `section.page`), the margins or the flow left at A4's,
-    no @page rule."""
-    html = (f'<!doctype html>\n<title>Letter</title>\n<body data-page="{LETTER}">\n'
-            f"<header><p>Running head</p></header>\n<p>{SENTENCE * 6}</p>\n</body>\n")
-    result = run_in_document(tmp_path, html, """
-const page = document.querySelector('main.pages > section.page');
-const sheet = page.getBoundingClientRect();
+    """A Word file on Letter sets the page, its margins and distances, the flow's width and the
+    printed sheet, and its header and footer, left as received, are marked received on every
+    page. Mutations caught: the page rule losing to the skeleton's `main.pages section.page`
+    (written as `section.page`), the body, header, footer or flow left at A4's, no @page rule,
+    the header and footer left out of the received marking."""
+    from tests.received import word_docx
+
+    data = word_docx(word_paragraphs(*(word_text(f"{index} {SENTENCE * 4}") for index in range(12))),
+                     section=LETTER_SECTION, header=word_paragraphs(word_text("Running head")),
+                     footer=word_paragraphs(word_text("Page foot")))
+    document = build_import(import_into(tmp_path, data, "letter.docx"))
+    result = open_built(document, """
+const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
+const sheet = pages[0].getBoundingClientRect();
 const at = (selector) => {
-  const box = document.querySelector(selector).getBoundingClientRect();
+  const box = pages[0].querySelector(selector).getBoundingClientRect();
   return [box.left - sheet.left, box.top - sheet.top, box.width, box.height];
 };
-return {style: document.querySelector('style[data-page]')?.textContent ?? null,
-        page: [page.offsetWidth, page.offsetHeight], body: at('.page-body'), header: at('.page-header')};""")
+const running = Array.from(document.querySelectorAll('.page-header p, .page-footer p'));
+return {style: document.querySelector('style[data-page]')?.textContent ?? null, pages: pages.length,
+        page: [pages[0].offsetWidth, pages[0].offsetHeight], body: at('.page-body'), header: at('.page-header'),
+        footer: sheet.bottom - pages[0].querySelector('.page-footer').getBoundingClientRect().bottom,
+        flow: getComputedStyle(document.querySelector('#report-flow')).width,
+        running: running.length, unmarked: running.filter((p) => !p.hasAttribute('data-received')).length};""")
 
     style = result["style"]
     assert style is not None
@@ -388,6 +418,9 @@ return {style: document.querySelector('style[data-page]')?.textContent ?? null,
     # 215.9 - 2 x 25.4 = 165.1mm wide, 279.4 - 2 x 25.4 = 228.6mm tall.
     assert (width, height) == (pytest.approx(624.0, abs=0.5), pytest.approx(864.0, abs=0.5))
     assert result["header"][:3] == [pytest.approx(96, abs=0.5), pytest.approx(48, abs=0.5), pytest.approx(624.0, abs=0.5)]
+    assert result["footer"] == pytest.approx(48, abs=0.5)
+    assert result["flow"] == "624px"
+    assert result["pages"] > 1 and result["running"] == 2 * result["pages"] and result["unmarked"] == 0, result
 
 
 @pytest.mark.parametrize("page", [
@@ -408,7 +441,7 @@ def test_a_bad_page_value_stops_the_build(tmp_path: Path, page: str) -> None:
     content.write_text(f'<!doctype html>\n<title>Letter</title>\n<body data-page="{page}">\n<p>Text.</p>\n</body>\n',
                        encoding="utf-8")
     with pytest.raises(ValueError, match=re.escape(BAD_PAGE)):
-        parse_document_content(content)
+        parse_document_content(content, imported=True)
 
 
 def test_an_edit_that_cannot_be_written_back_stops_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,3 +532,174 @@ def test_received_dollars_stay_text(tmp_path: Path) -> None:
     finally:
         browser.quit()
     assert result == {"math": 0, "text": "가격 $100, 할인 $20"}
+
+
+@pytest.mark.parametrize("attribute", ["data-page", "data-look"])
+def test_a_page_setting_is_an_imports_alone(tmp_path: Path, attribute: str) -> None:
+    """data-page and data-look describe a received file's sheet and defaults; a document
+    written for html-mcp is set on A4 and exports on A4, so either on its body stops the build.
+    Mutation caught: the attribute read whatever the content is."""
+    from html_mcp_web.template_content import parse_document_content
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<!doctype html>\n<title>Memo</title>\n<body {attribute}="x">\n<p>Text.</p>\n</body>\n',
+                       encoding="utf-8")
+    with pytest.raises(ValueError, match=f"body {attribute} is an imported document's own"):
+        parse_document_content(content)
+
+
+@pytest.mark.parametrize("page", ["215.9 279.4 25.4 100 25.4 115.9 12.7 12.7", "215.9 279.4 140 25.4 139.4 25.4 5 5"])
+def test_a_page_with_no_text_area_stops_the_build(tmp_path: Path, page: str) -> None:
+    """Margins that leave no width or no height for text are refused, never written as a
+    negative width the browser drops for A4's. Mutation caught: the room check left out or
+    made strict (a text area of exactly zero accepted)."""
+    from html_mcp_web.template_content import parse_document_content
+
+    content = tmp_path / "content.html"
+    content.write_text(f'<!doctype html>\n<title>Letter</title>\n<body data-page="{page}">\n<p>Text.</p>\n</body>\n',
+                       encoding="utf-8")
+    with pytest.raises(ValueError, match="the page leaves no room for text"):
+        parse_document_content(content, imported=True)
+
+
+NUMBERING = ('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+             '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+
+
+def refused_import(tmp_path: Path) -> Path:
+    """An import holding a numbered paragraph, a field, a tracked insertion and a plain one."""
+    from tests.received import word_docx
+
+    body = ('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+            + word_text("Numbered") + "</w:p>"
+            + "<w:p>" + word_text("Name: ") + '<w:sdt><w:sdtPr><w:tag w:val="name"/></w:sdtPr><w:sdtContent>'
+            + word_text("Kim") + "</w:sdtContent></w:sdt></w:p>"
+            + "<w:p>" + word_text("Holds ") + '<w:ins w:id="1" w:author="Kim"><w:r><w:t>added</w:t></w:r></w:ins></w:p>'
+            + word_paragraphs(word_text("Plain one."), word_text("Plain two.")))
+    return import_into(tmp_path, word_docx(body, numbering=NUMBERING), "memo.docx")
+
+
+def edit_content(folder: Path, old: str, new: str) -> None:
+    content = folder / "content.html"
+    text = content.read_text(encoding="utf-8")
+    assert old in text, old
+    content.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    (lambda folder: edit_content(folder, "<span data-label>1.</span>", ""), "list label \"1.\" was removed"),
+    (lambda folder: edit_content(folder, 'data-page="210 297', 'data-page="211 297'), "the page setting changed"),
+    (lambda folder: edit_content(folder, 'data-field="text" data-name="name">Kim', 'data-locked="field">Kim'),
+     "became a locked item"),
+    (lambda folder: edit_content(folder, 'data-locked="tracked insertion">added', 'data-field="text">added'),
+     "became a field"),
+    (lambda folder: edit_content(folder, "</body>", "</body>\nloose"), "text outside the body"),
+    (lambda folder: edit_content(folder, "Plain one.", "Plain&#1;one."), "control character \\(U\\+0001\\)"),
+    (lambda folder: edit_content(folder, "Plain one.", "Plain\x01one."), "control character \\(U\\+0001\\)"),
+    # A new-document mistake in an import is reported as the import's: compare reads first.
+    (lambda folder: edit_content(folder, "</body>", '<section data-title="Part"><p>x</p></section>\n</body>'),
+     "a new section cannot be added to an imported document"),
+    (lambda folder: edit_content(folder, "</body>", "<hr>\n</body>"), "a new hr cannot be added to an imported document"),
+    (lambda folder: (folder / "received.json").write_text("{", encoding="utf-8"), "is missing or damaged"),
+    (lambda folder: (folder / "received.docx").write_bytes((folder / "received.docx").read_bytes() + b"\0"),
+     "received.docx changed since it was imported"),
+])
+def test_each_refusal_stops_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change, message) -> None:
+    """Every class of change the export cannot write stops the build with its own message, and
+    nothing is written: a label, the page, a field or locked item swapped, text outside the
+    body, a control character written or referenced, a block a new document may hold, a
+    damaged record and a received file replaced since the import. Mutations caught: the
+    received file not checked against its sha256, parse_document_content's new-document
+    advice given before compare's."""
+    engine = importlib.import_module("html_mcp_web.document.build")
+    monkeypatch.setattr(engine, "set_pages", lambda document: document.read_text(encoding="utf-8"))
+    folder = refused_import(tmp_path)
+    change(folder)
+    output = folder / "document.html"
+
+    with pytest.raises(ValueError, match=message):
+        engine.build(folder / "content.html", output, SKIN)
+    assert not output.exists()
+
+
+def narrow_docx() -> bytes:
+    from tests.received import word_docx
+
+    return word_docx(word_paragraphs(word_text("Text.")), section=LETTER_SECTION.replace('w:left="1440"', 'w:left="11000"'))
+
+
+def narrow_hwpx() -> bytes:
+    from tests.received import SECT_PR, hangul_hwpx
+
+    section = SECT_PR.replace('left="8504"', 'left="60000"')
+    return hangul_hwpx('<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+                       f'<hp:run charPrIDRef="0">{section}<hp:t>글.</hp:t></hp:run></hp:p>')
+
+
+@pytest.mark.parametrize(("make", "name"), [(narrow_docx, "narrow.docx"), (narrow_hwpx, "narrow.hwpx")])
+def test_a_page_with_no_text_area_is_refused_by_an_import(tmp_path: Path, make, name: str) -> None:
+    """A received Word or Hangul file whose margins leave no width for text is refused before
+    the import writes anything. Mutation caught: the import writing a page the build then
+    refuses."""
+    from html_mcp_web.received.package import ReceivedFileError
+
+    with pytest.raises(ReceivedFileError, match=f"{name}: the page leaves no room for text"):
+        import_into(tmp_path, make(), name)
+    assert not (tmp_path / "artifacts").exists()
+
+
+@needs_browser
+def test_the_received_vocabulary_has_its_look(tmp_path: Path) -> None:
+    """Read from the built page's computed style: a locked item stands in a dashed grey box with
+    grey text, a tracked deletion is struck through and an insertion is not, a picture keeps
+    its size and takes no border, a field has its yellow ground and an empty one shows its
+    placeholder, a tab is 2em wide and a label stands 0.5em before its text. Mutations caught:
+    any rule of received.css dropped or given another value, :not(img) dropped."""
+    from tests.documents import png_bytes
+    from tests.received import word_docx
+
+    image = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    picture = ('<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="1828800" '
+               'cy="914400"/><wp:docPr id="1" name="Picture 1"/><a:graphic '
+               'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData '
+               'uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic '
+               'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" '
+               'name="a.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId10"/><a:stretch>'
+               '<a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>'
+               "</wp:inline></w:drawing></w:r>")
+    body = ('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>' + word_text("Item")
+            + "</w:p><w:p>" + word_text("Before ")
+            + '<w:ins w:id="1" w:author="Kim"><w:r><w:t>added</w:t></w:r></w:ins>'
+            + '<w:del w:id="2" w:author="Kim"><w:r><w:delText>gone</w:delText></w:r></w:del>'
+            + '<w:r><w:tab/><w:t>after</w:t></w:r></w:p><w:p>'
+            + '<w:sdt><w:sdtPr><w:tag w:val="t"/></w:sdtPr><w:sdtContent>' + word_text("filled")
+            + '</w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:tag w:val="n"/><w:placeholder><w:docPart w:val="X"/>'
+            + "</w:placeholder><w:showingPlcHdr/></w:sdtPr><w:sdtContent>" + word_text("Type a name")
+            + f"</w:sdtContent></w:sdt></w:p><w:p>{picture}</w:p>")
+    data = word_docx(body, numbering=NUMBERING, media={"image1.png": png_bytes()},
+                     rels=f'<Relationship Id="rId10" Type="{image}" Target="media/image1.png"/>')
+    document = build_import(import_into(tmp_path, data, "look.docx"))
+    look = open_built(document, """
+const one = (selector) => getComputedStyle(document.querySelector(selector));
+const kind = (name) => one(`.column [data-locked="${name}"]`);
+const size = parseFloat(one('.column p').fontSize);
+const picture = document.querySelector('.column img[data-locked="picture"]');
+const empty = document.querySelector('.column [data-field][data-placeholder]');
+return {
+  deletion: [kind('tracked deletion').textDecorationLine, kind('tracked deletion').borderTopStyle,
+             kind('tracked deletion').borderTopColor, kind('tracked deletion').color],
+  insertion: [kind('tracked insertion').textDecorationLine, kind('tracked insertion').borderTopWidth],
+  picture: [picture.offsetWidth, picture.offsetHeight, getComputedStyle(picture).borderTopStyle],
+  field: one('.column [data-field]').backgroundColor,
+  placeholder: [getComputedStyle(empty, '::before').content, getComputedStyle(empty, '::before').color],
+  tab: [one('.column [data-tab]').display, parseFloat(one('.column [data-tab]').width) / size],
+  label: parseFloat(one('.column [data-label]').marginRight) / size,
+};""")
+
+    assert look["deletion"] == ["line-through", "dashed", "rgb(153, 153, 153)", "rgb(102, 102, 102)"]
+    assert look["insertion"] == ["none", "1px"]
+    assert look["picture"] == [192, 96, "none"]
+    assert look["field"] == "rgb(255, 246, 194)"
+    assert look["placeholder"] == ['"Type a name"', "rgb(136, 136, 136)"]
+    assert look["tab"] == ["inline-block", pytest.approx(2, abs=0.01)]
+    assert look["label"] == pytest.approx(0.5, abs=0.01)

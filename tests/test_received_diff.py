@@ -241,6 +241,11 @@ def errors(content: str) -> str:
     (document(p3=P3.replace("Third", "Th&#13;ird")), "paragraph /0/2 .*control character \\(U\\+000D\\)"),
     (document(p3=P3.replace("Third", "Th&#10;ird")), "control character \\(U\\+000A\\)"),
     (document(p3=P3.replace("Third", "Th\x01ird")), "control character \\(U\\+0001\\)"),
+    # A reference to a control character the page draws but html.unescape drops (Task 10).
+    (document(p3=P3.replace("Third", "Th&#1;ird")), "control character \\(U\\+0001\\)"),
+    (document(p3=P3.replace("Third", "Th&#x1;ird")), "control character \\(U\\+0001\\)"),
+    (document(p3=P3.replace("Third", "Th&#1 ird")), "control character \\(U\\+0001\\)"),
+    (document(p3=P3.replace("Third", "Th&#11;ird")), "control character \\(U\\+000B\\)"),
     (document(p3=P3.replace('data-run="/0/2/1"', 'data-run="/0/1/9"')), "run /0/1/9 is not a run of this paragraph"),
     (document(p3=P3 + '<p><span data-run="/0/2/1">New</span></p>'), "run /0/2/1 stands in a new paragraph"),
     (document(p2=P2.replace("</p>", "")), "closing tag|unclosed"),
@@ -757,3 +762,15 @@ def test_every_single_edit_is_reported_as_itself(seed):
     assert got == changes and len(diff.changes) == len(changes), (name, diff.changes)
     assert diff.locked_edited == locked and len(diff.locked_errors) == len(locked), name
     assert diff.unchanged == unchanged, (name, diff.unchanged ^ unchanged)
+
+
+def test_a_reference_reads_as_the_page_draws_it():
+    """A numeric reference html.unescape drops (DEL, a noncharacter) reads as the character the
+    page draws, so the page and the export cannot disagree by an invisible character; one it
+    maps (cp1252 for 0x80 to 0x9F, U+FFFD for 0) reads as mapped, as the page draws it too.
+    Mutation caught: html.unescape kept for every reference."""
+    for written, read in (("&#127;", "\x7f"), ("&#x7F;", "\x7f"), ("&#128;", "\u20ac"), ("&#0;", "\ufffd")):
+        content = document(p3=P3.replace("Third", f"Th{written}ird"))
+        diff = compare(content, IMPORTED)
+        assert diff.errors == [], (written, diff.errors)
+        assert [change.text for change in diff.changes] == [f"Th{read}ird <one>"], written
