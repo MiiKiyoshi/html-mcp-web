@@ -22,8 +22,10 @@ from collections import Counter
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.importing import (
     ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
+from html_mcp_web.received.labels import docx_labels
 from html_mcp_web.received.markup import (
-    Marks, checkbox_html, field_html, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
+    Marks, checkbox_html, field_html, label_html, locked_parts_html, paragraph_html, picture_html, run_html,
+    text_html)
 from html_mcp_web.received.package import Package, ReceivedFileError, shown
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -391,6 +393,7 @@ class _Importer(HtmlBudget):
                 styles = package.xml(target)
                 break
         self.styles = _Styles(styles)
+        self.labels = docx_labels(package)
 
     def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
         if part not in self.relationship_cache:
@@ -621,6 +624,11 @@ class _Importer(HtmlBudget):
         plain = [child.tag == f"{{{W}}}r" and _plain(child) for child in children]
         keys = [_rpr_key(child) if is_plain else None for child, is_plain in zip(children, plain)]
         items: list[str] = []
+        label = self.labels(paragraph)
+        if label is not None:
+            src = self.address(part, path)
+            self.fits([label], src)
+            items.append(self.wrote(label_html(label), src))
         index = 0
         while index < len(children):
             child = children[index]
@@ -756,6 +764,7 @@ class _Importer(HtmlBudget):
         in it still step the story's field state."""
         self.counts["paragraph"] += 1
         src = self.address(part, path)
+        self.labels(paragraph)  # shown in no locked paragraph, but counted so the next numbers hold
         for char in paragraph.iter(f"{{{W}}}fldChar"):
             self.field_char(char)
         span = self.locked(src, "field", self.shown(paragraph, part))

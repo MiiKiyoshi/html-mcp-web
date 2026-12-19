@@ -27,8 +27,10 @@ from collections import Counter
 from html_mcp_web.received.address import Address, element_children, format_address
 from html_mcp_web.received.importing import (
     ATTRIBUTE_CONTROL, HtmlBudget, Imported, checkbox_bytes, field_bytes, picture_file)
+from html_mcp_web.received.labels import hwpx_labels
 from html_mcp_web.received.markup import (
-    Marks, checkbox_html, field_html, locked_parts_html, paragraph_html, picture_html, run_html, text_html)
+    Marks, checkbox_html, field_html, label_html, locked_parts_html, paragraph_html, picture_html, run_html,
+    text_html)
 from html_mcp_web.received.package import HWPX_CONTENT, Package, ReceivedFileError, shown
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -215,6 +217,7 @@ class _Importer(HtmlBudget):
         # Each picture's (file name, or None when not shown, and its label) by its part, so
         # many manifest ids naming one entry read, sniff and hash it once.
         self.pictures: dict[str, tuple[str | None, str]] = {}
+        self.labels = hwpx_labels(package)
 
     def number_notes(self) -> dict:
         """Each footnote's and endnote's number, counted in document order: from its newNum in
@@ -470,6 +473,8 @@ class _Importer(HtmlBudget):
         src = self.address(part, path)
         tables: list[tuple] = []
         out: list[str] = []
+        # Counted for every paragraph so the next numbers hold; shown in no paragraph locked whole.
+        label = self.labels(paragraph)
         tracked = any(mark.tag in _TRACKED for run in children if run.tag == RUN
                       for t in element_children(run) if t.tag == T for mark in element_children(t))
         if tracked:
@@ -488,6 +493,9 @@ class _Importer(HtmlBudget):
                 items.insert(0, self.wrote(self.locked(src, kind, []), src))
                 substance = True
             if substance or not tables:
+                if label is not None:
+                    self.fits([label], src)
+                    items.insert(0, self.wrote(label_html(label), src))
                 self.counts["paragraph"] += 1
                 if tables:
                     self.locked_kinds["table"] += len(tables)

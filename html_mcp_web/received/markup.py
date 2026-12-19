@@ -200,7 +200,7 @@ def checkbox_html(src: str, checked: bool, name: str = "") -> str:
 
 
 def label_html(text: str) -> str:
-    return f"<span data-label>{html.escape(text, quote=False)}</span>"
+    return f"<span data-label>{html.escape(_CONTROL.sub(' ', text), quote=False)}</span>"
 
 
 # The reading model.
