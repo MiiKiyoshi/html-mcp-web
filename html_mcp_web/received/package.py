@@ -17,6 +17,7 @@ import contextlib
 import io
 import posixpath
 import re
+import unicodedata
 import warnings
 import zipfile
 import zlib
@@ -32,6 +33,10 @@ MAX_PART_BYTES = 64 * 1024 * 1024
 #: call. lxml's tree takes about thirty times the bytes it parses, and a part of tens of MiB
 #: inflates from an upload of tens of KiB.
 MAX_PACKAGE_XML_BYTES = 128 * 1024 * 1024
+#: The most tags one received file may have parsed, summed over its parts and counted as "<"
+#: in the bytes before parsing, read at each call. Bytes alone do not bound the tree: 32 MiB
+#: of empty paragraphs is 5.6 million elements and about 1 GiB in lxml.
+MAX_PACKAGE_XML_TAGS = 2_500_000
 
 OLE_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 HWPX_MIMETYPE = b"application/hwp+zip"
@@ -47,10 +52,12 @@ class ReceivedFileError(ValueError):
 
 
 def shown(text: str, limit: int = 120) -> str:
-    """*text*, which may come from the received file, fit for a message: control characters
-    escaped and cut to *limit* characters."""
-    escaped = "".join(f"\\x{ord(character):02x}" if ord(character) < 32 or 127 <= ord(character) < 160
-                      else character for character in text)
+    """*text*, which may come from the received file, fit for a message: control, format and
+    line or paragraph separator characters escaped and cut to *limit* characters."""
+    escaped = "".join(
+        f"\\x{ord(character):02x}" if ord(character) < 32 or 127 <= ord(character) < 160
+        else f"\\u{ord(character):04x}" if unicodedata.category(character) in ("Cf", "Zl", "Zp")
+        else character for character in text)
     return escaped if len(escaped) <= limit else escaped[:limit - 1] + "\u2026"
 
 
@@ -124,6 +131,7 @@ class Package:
         self._bytes: dict[str, bytes] = {}
         self._xml: dict[str, etree._Element] = {}
         self._parsed = 0
+        self._tags = 0
         try:
             with _reading("the received file is refused: "):
                 self._reader = ArchiveReader(io.BytesIO(data), duplicates="reject")
@@ -184,7 +192,13 @@ class Package:
                 raise ReceivedFileError(
                     f"{shown(name)}: the XML parts of the received file pass {MAX_PACKAGE_XML_BYTES} bytes together, "
                     "more than is read from one file")
+            tags = data.count(b"<")
+            if self._tags + tags > MAX_PACKAGE_XML_TAGS:
+                raise ReceivedFileError(
+                    f"{shown(name)}: the XML parts of the received file hold more than {MAX_PACKAGE_XML_TAGS} tags "
+                    "together, more than is read from one file")
             self._parsed += len(data)
+            self._tags += tags
             self._xml[name] = parse_xml(data, name)
         return self._xml[name]
 

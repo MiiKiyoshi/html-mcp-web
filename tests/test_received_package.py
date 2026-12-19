@@ -266,6 +266,7 @@ def test_the_parser_reads_no_entity_even_past_the_byte_guard(tmp_path, monkeypat
     def refused(*_, **__):
         pytest.fail("the parser reached outside the part")
 
+    # libxml2 opens files in C, so this patch does not reach it; the DTD and entity checks below do.
     monkeypatch.setattr(builtins, "open", refused)
     monkeypatch.setattr(socket.socket, "connect", refused)
     for declaration, reference in (
@@ -309,3 +310,22 @@ def test_hostile_names_are_shown_short_and_escaped():
     message = str(raised.value)
     assert len(message) < 400
     assert "\n" not in message
+    assert received_package.shown("a\u202eb\u2028c\u2029d\u200be") == "a\\u202eb\\u2028c\\u2029d\\u200be"
+
+
+def test_xml_parts_share_one_tag_budget(monkeypatch):
+    package = Package.open(word_docx("<w:p/>" * 100, styles="<w:style/>" * 100))
+    tags = package.read(MAIN).count(b"<") + package.read(CONTENT_TYPES).count(b"<")
+    monkeypatch.setattr(received_package, "MAX_PACKAGE_XML_TAGS", tags + 50)
+    package = Package.open(word_docx("<w:p/>" * 100, styles="<w:style/>" * 100))
+    package.xml(MAIN)
+    with pytest.raises(ReceivedFileError, match="word/styles.xml: the XML parts of the received file hold more than"):
+        package.xml("word/styles.xml")
+
+
+def test_a_part_of_millions_of_tags_is_refused_before_it_is_parsed():
+    """32 MiB of empty paragraphs, a 50 KiB upload, would cost lxml about 1 GiB."""
+    package = Package.open(word_docx("<w:p/>" * (32 * 1024 * 1024 // 6)))
+    assert len(package.data) < 100_000
+    with pytest.raises(ReceivedFileError, match="word/document.xml: .* more than 2500000 tags"):
+        package.xml(MAIN)
