@@ -1,0 +1,233 @@
+"""Read a received .docx, .hwpx or .hwp under python-hwpx's input guards.
+
+A received file is hostile input. The archive is opened through python-hwpx's ArchiveReader,
+which refuses unsafe member names, repeated names, encrypted members and sizes or ratios
+past its limits, and counts every byte inflated; each XML part passes python-hwpx's byte
+guard (size, DTD) before lxml parses it with entities, DTDs and the network off, and its
+depth guard after. Nothing outside the zip is read or fetched: a relationship target is
+resolved inside the package's names, and an external one is only named. Every failure the
+file causes is a ReceivedFileError with a message.
+
+lxml and python-hwpx are imported inside the functions, so a module that needs only
+ReceivedFileError loads without them.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import posixpath
+import re
+import warnings
+import zipfile
+import zlib
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from lxml import etree
+
+#: The most bytes one XML part may hold, read at each call. It equals python-hwpx's
+#: hwpx.opc.security.MAX_XML_BYTES, whose default is bound when python-hwpx loads.
+MAX_PART_BYTES = 64 * 1024 * 1024
+
+OLE_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
+HWPX_MIMETYPE = b"application/hwp+zip"
+DOCX_MAIN = "word/document.xml"
+CONTENT_TYPES = "[Content_Types].xml"
+HWPX_CONTENT = "Contents/content.hpf"
+NOT_RECEIVABLE = "not a .docx, .hwpx or .hwp file"
+_DECLARED_ENCODING = re.compile(rb'<\?xml[^>]*?\sencoding\s*=\s*["\']([^"\']*)["\']')
+
+
+class ReceivedFileError(ValueError):
+    """A failure caused by the received file, or by an edit that cannot be written back."""
+
+
+def _failures() -> tuple[type[BaseException], ...]:
+    """What a damaged or hostile file makes the readers raise: python-hwpx's guards and value
+    errors and a name that is not UTF-8 are ValueErrors; zipfile raises NotImplementedError for
+    a method or version it does not know and OSError or ValueError for a seek its offsets make
+    impossible."""
+    from lxml import etree
+
+    return (ValueError, NotImplementedError, OSError, zipfile.BadZipFile, zlib.error, EOFError, KeyError,
+            etree.XMLSyntaxError)
+
+
+@contextlib.contextmanager
+def _reading(prefix: str):
+    """Turn what reading the file raises into a ReceivedFileError whose message starts with *prefix*."""
+    try:
+        yield
+    except ReceivedFileError:
+        raise
+    except _failures() as error:
+        raise ReceivedFileError(f"{prefix}{error}") from error
+
+
+def _local(element: etree._Element) -> str:
+    return element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else ""
+
+
+def parse_xml(data: bytes, part: str) -> etree._Element:
+    """The root of the XML part *part*, parsed under python-hwpx's guards with entities,
+    DTDs and the network off."""
+    from hwpx.opc.security import guard_xml_bytes, guard_xml_depth
+    from lxml import etree
+
+    with _reading(f"{part}: "):
+        _refuse_other_encodings(data, part)
+        guard_xml_bytes(data, part_name=part, max_xml_bytes=MAX_PART_BYTES)
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False,
+                                 remove_blank_text=False)
+        root = etree.fromstring(data, parser)
+        guard_xml_depth(root, part_name=part)
+    return root
+
+
+def _refuse_other_encodings(data: bytes, part: str) -> None:
+    """Word and Hangul write UTF-8, and python-hwpx's guards read the bytes as such."""
+    declared = _DECLARED_ENCODING.match(data.removeprefix(b"\xef\xbb\xbf"))
+    if (data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in data[:4]
+            or declared and declared.group(1).lower().replace(b"_", b"-") not in (b"utf-8", b"utf8")):
+        raise ReceivedFileError(f"{part} is not UTF-8; open the file in Word or Hangul and save it again")
+
+
+def sniff(data: bytes) -> str:
+    """"hwp", "hwpx" or "docx": what the received bytes are."""
+    if data[:8] == OLE_MAGIC:
+        return "hwp"
+    return Package(data).format
+
+
+class Package:
+    """A received .docx or .hwpx: its entries read once each under one budget, its XML parts
+    parsed once each."""
+
+    def __init__(self, data: bytes):
+        """Open the archive and tell its format; Package.open also finds its main parts."""
+        from hwpx.opc.security import MAX_ZIP_MIMETYPE_BYTES, ArchiveReader
+
+        self.data = data
+        self._bytes: dict[str, bytes] = {}
+        self._xml: dict[str, etree._Element] = {}
+        try:
+            with _reading("the received file is refused: "):
+                self._reader = ArchiveReader(io.BytesIO(data), duplicates="reject")
+        except ReceivedFileError as error:
+            if isinstance(error.__cause__, zipfile.BadZipFile):
+                raise ReceivedFileError(NOT_RECEIVABLE) from error
+            raise
+        with _reading("the received file is refused: "):
+            self.names: list[str] = self._reader.names()
+        if "mimetype" in self.names and self.read("mimetype", limit=MAX_ZIP_MIMETYPE_BYTES).strip() == HWPX_MIMETYPE:
+            self.format = "hwpx"
+        elif CONTENT_TYPES in self.names and any(
+                _local(item) == "Override" and item.get("PartName") == f"/{DOCX_MAIN}"
+                for item in self.xml(CONTENT_TYPES)):
+            self.format = "docx"
+        else:
+            raise ReceivedFileError(NOT_RECEIVABLE)
+        self.main = ""
+        self.sections: list[str] = []
+
+    @classmethod
+    def open(cls, data: bytes) -> Package:
+        if data[:8] == OLE_MAGIC:
+            raise ReceivedFileError("an .hwp file is converted to .hwpx before it is read")
+        package = cls(data)
+        if package.format == "docx":
+            if DOCX_MAIN not in package.names:
+                raise ReceivedFileError(f"{DOCX_MAIN} is missing from the received file")
+            package.sections = [DOCX_MAIN]
+        else:
+            package.sections = package._spine_sections()
+        package.main = package.sections[0]
+        return package
+
+    def read(self, name: str, *, limit: int | None = None) -> bytes:
+        """The uncompressed bytes of the entry *name*, read once."""
+        if name not in self._bytes:
+            if name not in self.names:
+                raise ReceivedFileError(f"{name} is missing from the received file")
+            with _reading(f"{name}: "):
+                self._bytes[name] = self._reader.read(name, limit=limit)
+        return self._bytes[name]
+
+    def xml(self, name: str) -> etree._Element:
+        """The root of the XML part *name*, parsed once."""
+        if name not in self._xml:
+            self._xml[name] = parse_xml(self.read(name), name)
+        return self._xml[name]
+
+    def manifest(self) -> dict[str, str]:
+        """An .hwpx's opf:item ids and their hrefs as written; nothing for a .docx."""
+        if self.format != "hwpx":
+            return {}
+        return {item.get("id", ""): item.get("href", "")
+                for part in self.xml(HWPX_CONTENT) if _local(part) == "manifest"
+                for item in part if _local(item) == "item"}
+
+    def _spine_sections(self) -> list[str]:
+        """The section parts in content.hpf's spine order, picked and resolved as python-hwpx does."""
+        from hwpx.opc.relationships import is_section_part_name, resolve_part_name
+
+        manifest = self.manifest()
+        sections: list[str] = []
+        for spine in self.xml(HWPX_CONTENT):
+            if _local(spine) != "spine":
+                continue
+            for item in spine:
+                if _local(item) != "itemref":
+                    continue
+                idref = item.get("idref", "")
+                if idref not in manifest:
+                    raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {idref!r}, which the manifest does not hold")
+                name = resolve_part_name(HWPX_CONTENT, manifest[idref], known_parts=self.names)
+                if is_section_part_name(name) and name not in sections:
+                    if name not in self.names:
+                        raise ReceivedFileError(f"{HWPX_CONTENT}: the spine names {name}, which the file does not hold")
+                    sections.append(name)
+        if not sections:
+            raise ReceivedFileError(f"{HWPX_CONTENT} names no section")
+        return sections
+
+    def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
+        """A .docx part's relationships: each id's type, its target and whether that target is
+        external. An internal target is resolved against the part's folder and kept inside the
+        package; an external one is only named. Nothing for a part with none or an .hwpx."""
+        folder, base = posixpath.split(part)
+        rels = posixpath.join(folder, "_rels", f"{base}.rels")
+        if self.format != "docx" or rels not in self.names:
+            return {}
+        found: dict[str, tuple[str, str, bool]] = {}
+        for item in self.xml(rels):
+            if _local(item) != "Relationship":
+                continue
+            rid, kind, target = item.get("Id"), item.get("Type"), item.get("Target")
+            if rid is None or kind is None or target is None:
+                raise ReceivedFileError(f"{rels}: a relationship lacks its Id, Type or Target")
+            external = item.get("TargetMode") == "External"
+            if not external:
+                target = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+            found[rid] = (kind, target, external)
+        return found
+
+
+def convert_hwp(data: bytes) -> tuple[bytes, dict[str, dict[str, int]]]:
+    """An .hwp converted by python-hwpx: the .hwpx bytes and what the conversion left out, as
+    its report counts it."""
+    import hwpx
+    from hwpx.errors import Hwp5ConversionWarning, HwpxError
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Hwp5ConversionWarning)
+            document = hwpx.HwpxDocument.open(data)
+            converted = document.to_bytes()
+    except (HwpxError, *_failures()) as error:
+        raise ReceivedFileError(
+            f"not a readable HWP 5.0 file: {error}. A password-protected Word file is an OLE file too; "
+            "remove its password in Word") from error
+    report = document.conversion_report
+    return converted, {"unconverted": dict(report.unconverted), "dropped": dict(report.dropped),
+                       "damaged": dict(report.damaged)}
