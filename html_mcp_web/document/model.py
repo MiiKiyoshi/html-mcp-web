@@ -516,10 +516,12 @@ _MARKS = ("bold", "italic", "underline", "color", "size", "face", "link", "sup",
 
 
 def _project_file(src: str, project_dir: Path) -> Path:
-    """The file an img points at, which must be inside the project."""
+    """The file an img points at, which must be inside the project. Its path is read from the
+    project folder, as the page reads it (its base is /project/), wherever the document is."""
     source = (project_dir / src.split("?", 1)[0].split("#", 1)[0]).resolve()
     if not source.is_relative_to(project_dir.resolve()) or not source.is_file():
-        raise FileNotFoundError(f"image {src!r} is not a file inside the project")
+        raise FileNotFoundError(f"image {src!r} is not a file inside the project "
+                                "(an image's path is read from the project folder)")
     return source
 
 
