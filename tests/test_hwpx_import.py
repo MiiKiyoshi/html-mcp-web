@@ -968,6 +968,26 @@ def test_paragraph_breaks_textart_and_hidden_comments_are_items():
     assert "secret" not in result.html
 
 
+def test_a_tracked_change_paragraph_shows_its_break():
+    """Catches: a page or column break on a paragraph locked whole for its tracked change shown
+    nowhere, while an ordinary paragraph's break is an item at its address."""
+    from html_mcp_web.received.diff import compare
+    from html_mcp_web.received.importer import _content
+
+    change = t('보존<hp:insertBegin Id="1" TcId="1" paraend="0"/>새 글<hp:insertEnd Id="1" TcId="1" paraend="0"/>')
+    body = "".join(f'<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="{page}" columnBreak="{column}" '
+                   f'merged="0">{r(change)}</hp:p>' for page, column in (("1", "0"), ("0", "1")))
+    _, result = imported(hangul_hwpx(body))
+    lines = body_of(result)
+    assert lines[0] == ('<p data-src="/0" data-locked="tracked change"><span data-src="/0" data-locked="page break">'
+                        '</span>보존새 글</p>')
+    assert lines[1] == ('<p data-src="/1" data-locked="tracked change"><span data-src="/1" data-locked="mark">'
+                        '</span>보존새 글</p>')
+    content = _content("t", result.html, result.page, result.look)
+    diff = compare(content, content)
+    assert (diff.changes, diff.errors) == ([], [])
+
+
 def test_notes_are_numbered_in_document_order_restarting_where_a_section_says():
     """Minor 7. Catches: notes numbered in the order items are written (a note in a table anchored
     early in a paragraph numbered after a later one), a section that restarts its numbering

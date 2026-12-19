@@ -558,18 +558,22 @@ class _Importer(HtmlBudget):
         label = self.labels(paragraph)
         tracked = any(mark.tag in _TRACKED for run in children if run.tag == RUN
                       for t in element_children(run) if t.tag == T for mark in element_children(t))
+        # A page or column break before the paragraph is its own attribute: an item at the
+        # paragraph's address, first in it (a column break is a mark, as in a Word file).
+        kind = ("page break" if paragraph.get("pageBreak") == "1"
+                else "mark" if paragraph.get("columnBreak") == "1" else None)
         if tracked:
             self.counts["paragraph"] += 1
             span = self.locked(src, "tracked change", self.shown(paragraph, tables=False))
-            out.append(self.wrote(f"<p{span[len('<span'):-len('</span>')]}</p>", src))
+            inner = span[len('<span'):-len('</span>')]
+            if kind is not None:
+                cut = inner.index(">") + 1
+                inner = inner[:cut] + self.locked(src, kind, []) + inner[cut:]
+            out.append(self.wrote(f"<p{inner}</p>", src))
             tables = [(item, (*path, r_index, c_index)) for r_index, run in enumerate(children) if run.tag == RUN
                       for c_index, item in enumerate(element_children(run)) if item.tag == TBL]
         else:
             items, substance = self.items(children, path, part, tables)
-            # A page or column break before the paragraph is its own attribute: an item at the
-            # paragraph's address, first in it (a column break is a mark, as in a Word file).
-            kind = ("page break" if paragraph.get("pageBreak") == "1"
-                    else "mark" if paragraph.get("columnBreak") == "1" else None)
             if kind is not None:
                 items.insert(0, self.wrote(self.locked(src, kind, []), src))
                 substance = True
