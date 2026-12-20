@@ -1004,3 +1004,167 @@ def test_a_refusal_names_the_block_as_the_file_has_it():
         hwpx(o, both)
     with pytest.raises(ReceivedFileError, match=r"^b0 \('공문 제목'\): the editor changed the page setup, "):
         hwpx(o, lambda root: first(root, "pagePr", HP).set("landscape", "NARROWLY"))
+
+
+# Task 3b fix round (task-3b-review.md)
+
+def test_a_new_table_carries_no_tracked_change():
+    o = word_part([word_p("Title", "1A000001"), word_p("Closing paragraph", "1A000002")])
+    changes = {"tblPr": "<w:tblPrChange w:id='9' w:author='x'><w:tblPr/></w:tblPrChange>",
+               "tblGrid": "<w:tblGridChange w:id='9'><w:tblGrid/></w:tblGridChange>",
+               "tcPr": "<w:tcPrChange w:id='9' w:author='x'><w:tcPr/></w:tcPrChange>",
+               "cell": "<w:cellIns w:id='9' w:author='x'/>"}
+    for where, change in changes.items():
+        table = (NEW_TABLE.replace("</w:tblPr>", change + "</w:tblPr>", 1) if where == "tblPr"
+                 else NEW_TABLE.replace("</w:tblGrid>", change + "</w:tblGrid>", 1) if where == "tblGrid"
+                 else NEW_TABLE.replace("</w:tcPr>", change + "</w:tcPr>", 1))
+        with pytest.raises(ReceivedFileError, match=r"^b0 \('Title'\): the editor put a tracked change after it, "):
+            docx(o, lambda root, table=table: root[0].insert(1, etree.fromstring(table)))
+    for inner in ("<w:tblPrEx><w:tblPrExChange w:id='9' w:author='x'><w:tblPrEx/></w:tblPrExChange></w:tblPrEx>",
+                  "<w:trPr><w:trPrChange w:id='9' w:author='x'><w:trPr/></w:trPrChange></w:trPr>"):
+        table = NEW_TABLE.replace("<w:tr>", "<w:tr>" + inner, 1)
+        with pytest.raises(ReceivedFileError, match="the editor put a tracked change after it, "):
+            docx(o, lambda root, table=table: root[0].insert(1, etree.fromstring(table)))
+    marked = NEW_TABLE.replace("<w:p w14:paraId='304126C2' w14:textId='304126C2'/>",
+                               "<w:p><w:moveFromRangeStart w:id='9' w:name='m'/></w:p>")
+    with pytest.raises(ReceivedFileError, match="the editor put a tracked change after it, "):
+        docx(o, lambda root: root[0].insert(1, etree.fromstring(marked)))
+
+
+def test_enter_does_not_take_a_content_control_with_a_field_it_moves():
+    """A PAGE field inside a content control: Enter moves the field runs into the new paragraph
+    and the control is gone. The control was not moved, so the save is refused."""
+    o = word_part([word_p("Title", "1A000001"),
+                   "<w:p w14:paraId='1A000002'><w:r><w:t xml:space='preserve'>Price </w:t></w:r><w:sdt><w:sdtPr>"
+                   f"<w:alias w:val='Price'/></w:sdtPr><w:sdtContent>{PAGE_FIELD}</w:sdtContent></w:sdt></w:p>"])
+
+    def enter(root):
+        p = root[0][1]
+        control = p.find(f"{{{W}}}sdt")
+        p.remove(control)
+        new = etree.SubElement(root[0], f"{{{W}}}p")
+        for run in list(control.find(f"{{{W}}}sdtContent")):
+            new.append(run)
+        p.addnext(new)
+
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('Price 1'\): the editor changed a content control, "):
+        docx(o, enter)
+
+
+def test_a_field_moved_by_enter_keeps_its_settings():
+    """A hyperlink field moved into the new paragraph with another target is refused, as it is in place."""
+    link = ("<hp:ctrl><hp:fieldBegin id='8' type='HYPERLINK' name='' editable='0' dirty='0' fieldid='9'>"
+            "<hp:parameters cnt='1' name=''><hp:stringParam name='Path'>https://example.com</hp:stringParam>"
+            "</hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>링크</hp:t>"
+            "<hp:ctrl><hp:fieldEnd beginIDRef='8' fieldid='9'/></hp:ctrl>")
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름</hp:t>" + FIELD_END
+                                                   + "<hp:t>, </hp:t>" + link)),
+                     hangul_p(3, hangul_run("<hp:t>마지막</hp:t>"))])
+    assert len(list(tree(hwpx(o, split_after(", ", 1))).iter(f"{{{HP}}}fieldBegin"))) == 2
+
+    def retarget(root):
+        split_after(", ", 1)(root)
+        next(param for param in root.iter(f"{{{HP}}}stringParam") if param.get("name") == "Path").text = "file://x/y"
+
+    with pytest.raises(ReceivedFileError, match="the editor put a field after it, "):
+        hwpx(o, retarget)
+
+
+def test_a_guarded_element_that_stays_cannot_also_enter_the_new_paragraph():
+    o = word_part([word_p("Title", "1A000001"),
+                   "<w:p w14:paraId='1A000002'><w:r><w:t xml:space='preserve'>Note line </w:t></w:r>"
+                   "<w:r><w:footnoteReference w:id='1'/></w:r>"
+                   "<w:r><w:t xml:space='preserve'> after end</w:t></w:r></w:p>"])
+
+    def twice(root):
+        split_after(" after end", 6)(root)
+        new = root[0][2]
+        new.insert(0, copy.deepcopy(next(root.iter(f"{{{W}}}footnoteReference")).getparent()))
+
+    with pytest.raises(ReceivedFileError, match="the editor put a note reference after it, "):
+        docx(o, twice)
+    hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름</hp:t>"
+                                                        + FIELD_END + "<hp:t> (인)</hp:t>"))])
+
+    def copied_field(root):
+        split_after(" (인)", 1)(root)
+        root[2][0].insert(0, copy.deepcopy(next(root.iter(f"{{{HP}}}fieldBegin")).getparent()))
+
+    with pytest.raises(ReceivedFileError, match="the editor put a field after it, "):
+        hwpx(hangul, copied_field)
+
+
+def test_a_moved_element_needs_the_files_own():
+    """An element the editor holds and the file does not (made on load) cannot move into the file
+    with Enter, nor leave a paragraph written whole."""
+    o = word_part([word_p("Title", "1A000001"), word_p("Note line after end", "1A000002")])
+    n0 = edited(as_word_editor_writes(o), lambda root: root[0][1].insert(1, etree.fromstring(
+        f"<w:r xmlns:w='{W}'><w:footnoteReference w:id='1'/></w:r>")))
+    with pytest.raises(ReceivedFileError, match="note reference"):
+        docx(o, lambda root: (root[0][1].remove(root[0][1][1]), root[0][1].addnext(etree.fromstring(
+            f"<w:p xmlns:w='{W}'><w:r><w:footnoteReference w:id='1'/></w:r></w:p>"))), n0)
+
+
+def test_a_field_and_an_element_only_the_editor_holds_do_not_move_together():
+    """The file's paragraph holds a field; the editor's holds that field and a note reference it
+    made on load. Enter between them: the reference cannot enter the new paragraph, which the
+    field's own paragraph does not hold in the file."""
+    o = word_part([word_p("Title", "1A000001"),
+                   f"<w:p w14:paraId='1A000002'><w:r><w:t>A</w:t></w:r>{PAGE_FIELD}<w:r><w:t>B</w:t></w:r></w:p>"])
+    n0 = edited(as_word_editor_writes(o), lambda root: root[0][1].append(etree.fromstring(
+        f"<w:r xmlns:w='{W}'><w:footnoteReference w:id='1'/></w:r>")))
+
+    def enter(root):
+        p = root[0][1]
+        new = etree.Element(f"{{{W}}}p")
+        for run in list(p)[-2:]:
+            new.append(run)
+        p.addnext(new)
+
+    with pytest.raises(ReceivedFileError, match="the editor put a note reference after it, "):
+        docx(o, enter, n0)
+
+
+def test_a_picture_has_a_size_word_reads_and_a_link_shows_text():
+    o = word_part([word_p("Title", "1A000001"), word_p("Closing paragraph of the letter.", "1A000002")])
+    for extent in ("cx='-5' cy='285750'", "cx='571500' cy='99999999999999999'", "cx='a' cy='1'"):
+        def put(root, extent=extent):
+            picture_after("Closing")(root)
+            size = list(root.iter(f"{{{WP}}}extent"))[-1]
+            cx, cy = (part.split("=")[1].strip("'") for part in extent.split())
+            size.set("cx", cx)
+            size.set("cy", cy)
+        with pytest.raises(ReceivedFileError, match="the editor changed a drawing, "):
+            docx(o, put)
+    with pytest.raises(ReceivedFileError, match="the editor changed a hyperlink's settings, "):
+        docx(o, lambda root: root[0][1].append(etree.Element(f"{{{W}}}hyperlink", {f"{{{R_NS}}}id": "rId11"})))
+
+
+def test_a_deleted_picture_is_judged_by_its_media():
+    """With what each side's picture shows (the bytes its own link names), a picture deleted is
+    written when the file's and the editor's show the same image, item by item and in a paragraph
+    written whole; refused when they differ or one cannot be read (the save's resolver, in
+    test_received_save, reads the package)."""
+    o = word_part([word_p("Title", "1A000001"), WORD_PICTURE.replace(
+        "<w:r><w:t xml:space='preserve'>A picture", "<w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>"
+        "A picture").replace("<wp:inline>", f"<wp:inline xmlns:a='{A_NS}' xmlns:pic='{PIC_NS}'>").replace(
+        "</wp:inline>", f"<a:graphic><a:graphicData uri='{PIC_NS}'><pic:pic><pic:blipFill><a:blip xmlns:r='{R_NS}' "
+        "r:embed='rId10'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline>")])
+
+    def rules(media):
+        found = DocxRules()
+        found.media = lambda side, drawing: media.get(side)
+        return found
+
+    def drop(root):
+        drawing = first(root, "drawing")
+        drawing.getparent().remove(drawing)
+
+    for n0 in (as_word_editor_writes(o), without_proofing(o)):
+        out = graft(o, n0, edited(n0, drop), DOCX_MAIN, "docx", "editor", rules=rules({"o": "a", "n0": "a"})).data
+        assert b"<w:drawing" not in out
+        for media in ({"o": "a", "n0": "b"}, {"o": None, "n0": "a"}, {"o": "a", "n0": None}):
+            with pytest.raises(ReceivedFileError, match=r"^b1 \('A picture: '\): the editor changed a drawing, "):
+                graft(o, n0, edited(n0, drop), DOCX_MAIN, "docx", "editor", rules=rules(media))
+        with pytest.raises(ReceivedFileError, match="the editor changed a drawing, "):
+            graft(o, n0, edited(n0, drop), DOCX_MAIN, "docx", "editor", rules=DocxRules())

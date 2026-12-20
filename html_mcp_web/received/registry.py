@@ -70,12 +70,13 @@ _TARGET_TYPES = {f"{_OFFICE_RELS}/{name}": (lambda content, suffix=suffix: conte
                  for name, suffix in (("header", ".header+xml"), ("footer", ".footer+xml"),
                                       ("numbering", ".numbering+xml"), ("styles", ".styles+xml"))}
 _TARGET_TYPES[f"{_OFFICE_RELS}/image"] = lambda content: content in _PICTURE_TYPES.values()
-#: The pictures a save adds, by extension, with their content type and how their bytes begin.
-_PICTURE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp"}
-_PICTURE_MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",),
-                  "gif": (b"GIF87a", b"GIF89a"), "bmp": (b"BM",)}
-_IMAGES = frozenset(("png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "emf", "wmf", "tif", "tiff", "ico", "heic"))
-#: The largest picture a save adds.
+#: The pictures a save adds, by the kind their bytes say (how they begin): the content type and
+#: the extensions of each. Nothing else is a picture a save adds, whatever its name (svg, emf, wmf
+#: and their zipped forms can carry scripts or links).
+_PICTURE_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif"}
+_PICTURE_MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpeg": (b"\xff\xd8\xff",), "gif": (b"GIF87a", b"GIF89a")}
+_PICTURE_EXTENSIONS = {"png": ("png",), "jpeg": ("jpg", "jpeg"), "gif": ("gif",)}
+#: The largest part a save adds.
 MAX_PICTURE_BYTES = 32 * 1024 * 1024
 #: Where a Hangul picture's bytes are, and the list of the package's parts that must name it.
 _BIN_DATA = "BinData/"
@@ -486,10 +487,11 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     kind, or be a hyperlink to an http(s) or mailto address; a new part needs a content type. Only
     the parts that change are returned; a part n1 adds whole is new_parts', not merged here."""
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
-    parts = {name.lower() for name in [*o_parts, *new_parts(list(o_parts), list(n0_parts), n1_parts, "docx")]}
+    added = new_parts(list(o_parts), list(n0_parts), n1_parts, "docx")
+    parts = {name.lower(): data for name, data in [*o_parts.items(), *added.items()]}
     content_type = _content_type_of(o_parts, n1_parts)
     tables: dict[str, _Table] = {}
-    for name in [_NUMBERING, _STYLES, *sorted(name for name in n1_parts if name.endswith(".rels"))]:
+    for name in [_NUMBERING, _STYLES, *sorted(name for name in n1_parts if _rels(name))]:
         if name not in n1_parts or name not in n0_parts or n0_parts[name] == n1_parts[name]:
             continue
         if name not in o_parts:
@@ -521,7 +523,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                 _remap_attribute(pointer, _w("val"), maps.get("styleId"))
             pending.append((styles, new, last, []))
     for name, table in tables.items():
-        if name.endswith(".rels"):
+        if _rels(name):
             relationship = f"{{{_PACKAGE_RELS}}}Relationship"
             table.others_unchanged({relationship}, "a relationship's settings")
             kind = f"rId:{_rels_source(name)}"
@@ -537,13 +539,19 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                 kinds.append(new.get("Type"))
                 pending.append((table, new, last, []))
     # A relationships part the editor added whole (the first picture or link of a header) is
-    # new_parts', but each of its relationships is one a save adds, checked the same way.
-    for name, data in new_parts(list(o_parts), list(n0_parts), n1_parts, "docx").items():
-        if name.endswith(".rels"):
+    # new_parts', but each of its relationships is one a save adds, checked the same way, and it
+    # is named as Word names a part's relationships (part names ignore case, so another spelling
+    # would be read as that part's too).
+    names = {*o_parts, *added}
+    for name, data in added.items():
+        if _rels(name):
             kinds: list[str] = []
             for entry in parse_xml(data, name).iter(f"{{{_PACKAGE_RELS}}}Relationship"):
                 _check_relationship(name, entry, parts, content_type, kinds)
                 kinds.append(entry.get("Type"))
+            folder, _, base = name.rpartition("/")
+            if not (folder.endswith("_rels") and base.endswith(".rels") and _rels_source(name) in names):
+                raise ReceivedFileError(say("part added", part=name, why=say("why: bad name")))
     for table, new, after, before in pending:
         if table.name in (_NUMBERING, _STYLES):
             remap(new, maps, "docx")  # a style's numbering, a level's paragraph style
@@ -574,11 +582,23 @@ def _content_type_of(o_parts: dict[str, bytes], n1_parts: dict[str, bytes]):
     return content_type
 
 
-def _check_relationship(rels: str, entry: etree._Element, parts: set[str], content_type, kinds: list[str]) -> None:
+def _rels(name: str) -> bool:
+    """Whether *name* is a relationships part (part names ignore case)."""
+    return name.lower().endswith(".rels")
+
+
+def sniffed(data: bytes) -> str | None:
+    """The picture kind a save adds that *data* is by its first bytes ("png", "jpeg", "gif"), else None."""
+    return next((kind for kind, starts in _PICTURE_MAGIC.items() if data.startswith(starts)), None)
+
+
+def _check_relationship(rels: str, entry: etree._Element, parts: dict[str, bytes], content_type,
+                        kinds: list[str]) -> None:
     """Refuse a relationship the editor added unless its type is one a save may add, the part has
     none of that type yet where it may have one (styles, numbering), and its target is a part of
-    the package (*parts*, lowercase) of the kind the type names (by *content_type*), or, for a
-    hyperlink, an http(s) or mailto address."""
+    the package (*parts*, by lowercase name) of the kind the type names (by *content_type*; a
+    picture's bytes must be that type), or, for a hyperlink, an http(s) or mailto address with no
+    space or control character."""
     kind, target = entry.get("Type", ""), entry.get("Target", "")
     named = kind.rpartition("/")[2]
     if kind not in _NEW_RELATIONSHIPS:
@@ -586,7 +606,8 @@ def _check_relationship(rels: str, entry: etree._Element, parts: set[str], conte
     if kind in _ONCE and kind in kinds:
         raise _link_refused(rels, entry, say("why: second", kind=named))
     if entry.get("TargetMode") == "External":
-        if not target.lower().startswith(_EXTERNAL_SCHEMES.get(kind, ())):
+        if (not target.lower().startswith(_EXTERNAL_SCHEMES.get(kind, ()))
+                or any(ord(character) <= 32 or ord(character) == 127 for character in target)):
             raise _link_refused(rels, entry, say("why: outside"))
         return
     if kind in _EXTERNAL_SCHEMES:
@@ -598,7 +619,10 @@ def _check_relationship(rels: str, entry: etree._Element, parts: set[str], conte
     if "\\" in path or resolved == ".." or resolved.startswith(("../", "/")) or resolved.lower() not in parts:
         raise _link_refused(rels, entry, say("why: no target"))
     expected = _TARGET_TYPES.get(kind)
-    if expected is not None and not expected(content_type(resolved.lower())):
+    declared = content_type(resolved.lower())
+    picture = sniffed(parts[resolved.lower()]) if kind == f"{_OFFICE_RELS}/image" else None
+    if expected is not None and not expected(declared) or picture is not None and declared != _PICTURE_TYPES[picture] \
+            or kind == f"{_OFFICE_RELS}/image" and picture is None:
         raise _link_refused(rels, entry, say("why: wrong target", kind=say(f"target: {named}")))
 
 
@@ -657,9 +681,10 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
 
     Refused: a name the file has (part names ignore case), one that is not a plain relative path
     (empty, absolute, a backslash, a "." or ".." segment), the content types part, a macro or
-    program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part), and a
-    picture that is not a PNG, JPEG, GIF or BMP whose bytes are what its name says, of at most
-    MAX_PICTURE_BYTES. A Hangul file (*fmt* "hwpx") takes only such a picture, under BinData/."""
+    program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part), a part of
+    more than MAX_PICTURE_BYTES, and any part but an XML one (.xml, .rels) that is not a PNG, JPEG
+    or GIF by its bytes under a name of that kind. A Hangul file (*fmt* "hwpx") takes only such a
+    picture, under BinData/."""
     before, file = set(n0_names), {name.lower() for name in o_names}
     out = {}
     for name, data in n1.items():
@@ -677,9 +702,11 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
             why = say("why: content types")
         elif base in _MACROS or extension in _PROGRAMS:
             why = say("why: program")
-        elif fmt == "hwpx" and not (name.startswith(_BIN_DATA) and name.count("/") == 1 and extension in _IMAGES):
+        elif fmt == "hwpx" and not (name.startswith(_BIN_DATA) and name.count("/") == 1):
             why = say("why: hangul part")
-        elif extension in _IMAGES:
+        elif len(data) > MAX_PICTURE_BYTES:
+            why = say("why: picture size", size=str(MAX_PICTURE_BYTES // (1024 * 1024)))
+        elif fmt == "hwpx" or not lowered.endswith((".xml", ".rels")):
             why = _picture_refused(extension, data)
             if why is None:
                 out[name] = data
@@ -692,21 +719,21 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
 
 
 def _picture_refused(extension: str, data: bytes) -> str | None:
-    """Why a new picture part of *extension* holding *data* is refused, or None."""
-    if extension not in _PICTURE_TYPES:
+    """Why a new part of *extension* holding *data*, which must be a picture, is refused, or None."""
+    if not any(extension in names for names in _PICTURE_EXTENSIONS.values()):
         return say("why: picture kind", kind=extension)
-    if len(data) > MAX_PICTURE_BYTES:
-        return say("why: picture size", size=str(MAX_PICTURE_BYTES // (1024 * 1024)))
-    if not data.startswith(_PICTURE_MAGIC[extension]):
+    if extension not in _PICTURE_EXTENSIONS.get(sniffed(data) or "", ()):
         return say("why: not a picture")
     return None
 
 
-def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes]) -> bytes:
+def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes], dropped: frozenset[str] = frozenset()) \
+        -> bytes:
     """Hangul's Contents/content.hpf *o* with an opf:item for each picture *added* (new_parts'),
     copied from n1's: its href the part, its media-type the picture's, embedded, under an id the
-    file does not use. Anything else n1 changed in the list, an item for a part not added, or a
-    part added with no item is refused."""
+    file does not use. The item of a picture part the editor *dropped* (rhwp drops a deleted
+    picture's) stays, as the part does, unused. Anything else n1 changed in the list, an item for
+    a part not added, or a part added with no item is refused."""
     item = f"{{{_OPF}}}item"
     before, after = parse_xml(n0, HWPX_CONTENT), parse_xml(n1, HWPX_CONTENT)
 
@@ -718,7 +745,7 @@ def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes]) -> b
 
     def bare(root):
         copied = copy.deepcopy(root)
-        for kid in [kid for kid in copied.iter(item) if _key(kid) not in known]:
+        for kid in [kid for kid in copied.iter(item) if _key(kid) not in known or kid.get("href") in dropped]:
             kid.getparent().remove(kid)
         return _key(copied)
 
@@ -735,9 +762,9 @@ def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes]) -> b
     ids = {kid.get("id") for kid in edit.root.iter(item)}
     for kid in new:
         name = kid.get("href") or ""
-        extension = name.rpartition(".")[2].lower()
         if (name not in added or kid.get("id") in ids or not kid.get("id") or manifest is None
-                or kid.get("media-type") != _PICTURE_TYPES.get(extension) or kid.get("isEmbeded", "1") != "1"
+                or kid.get("media-type") != _PICTURE_TYPES.get(sniffed(added.get(name, b"")) or "")
+                or kid.get("isEmbeded", "1") != "1"
                 or set(kid.attrib) - {"id", "href", "media-type", "isEmbeded"} or len(kid)):
             raise _refused(HWPX_CONTENT, say("the picture list"))
         copied = copy.deepcopy(kid)
@@ -773,9 +800,10 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
         names = {kind: set(_entries(_holder(header, holder), entry)) if header is not None else set()
                  for holder, entry, kind in _HEADER_LISTS}
         images = None
-        if HWPX_CONTENT in parts:
+        if HWPX_CONTENT in parts:  # a picture names an embedded image the package holds
             images = {kid.get("id") for kid in parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT).iter(f"{{{_OPF}}}item")
-                      if kid.get("href") in parts}
+                      if kid.get("href") in parts and (kid.get("href") or "").startswith(_BIN_DATA)
+                      and (kid.get("media-type") or "").startswith("image/") and kid.get("isEmbeded", "1") == "1"}
         if header is not None:
             fonts = {face.get("lang"): set(_entries(face, "font")) for face in header.iter(f"{{{_HH}}}fontface")}
             for reference in header.iter(f"{{{_HH}}}fontRef"):

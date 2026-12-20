@@ -42,7 +42,7 @@ PHRASES: dict[str, str] = {
               "saved",
     "unreadable": "the editor's output {which} the edit cannot be read: {why}; nothing was saved",
     "other format": "{version} is not a .{fmt} file; nothing was saved",
-    "hangul open check": "the hwpx failed Hangul's open check: {errors}",
+    "hangul open check": "the hwpx failed Hangul's open check: {errors}; nothing was saved",
     "word reopen": "the written Word file does not reopen in python-docx ({why}); nothing was saved",
     "untouched changed": "the written file would change parts the save does not reach; nothing was saved",
     "renumbered": "{part}: relationship {id}, which the editor numbers as the file does not (the file's names "
@@ -127,9 +127,22 @@ PHRASES: dict[str, str] = {
 }
 
 
-def say(key: str, **values: str) -> str:
-    """The phrase *key* with *values* put in."""
-    return PHRASES[key].format(**values)
+class Said(str):
+    """A phrase say() built, which goes into another as it is."""
+
+
+#: The most characters of a value from the file a message shows.
+SHOWN = 80
+
+
+def say(key: str, **values: str) -> Said:
+    """The phrase *key* with *values* put in. A value that is not itself a phrase came from the
+    file or the editor (a name, an id, a target): it is shown with its control characters
+    escaped and cut to SHOWN characters, however it was passed."""
+    from html_mcp_web.received.package import shown
+
+    return Said(PHRASES[key].format(**{name: value if isinstance(value, Said) else shown(str(value), SHOWN)
+                                       for name, value in values.items()}))
 
 
 #: Elements named by what they are, where the rules have no class of their own for them.
@@ -146,6 +159,8 @@ _THINGS = {
         ("tab", "a tab"), ("ctrl", "a control"), ("cellSpan", "the table's layout"),
         ("cellAddr", "the table's layout"), ("cellSz", "the table's layout"), ("cellMargin", "the table's layout"),
         ("cellzoneList", "the table's layout"), ("header", "a header or footer"), ("footer", "a header or footer"),
+        ("parameters", "a field's settings"), ("stringParam", "a field's settings"),
+        ("integerParam", "a field's settings"),
         ("autoNum", "a page number"), ("pageNum", "a page number"), ("bookmark", "a bookmark"),
         ("tbl", "a table"))},
 }

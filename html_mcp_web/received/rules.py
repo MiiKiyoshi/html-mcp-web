@@ -128,6 +128,11 @@ class _Rules:
         #: The moved elements of each insert let through, for moving().
         self.moves: dict[etree._Element, list] = {}
         self.pending: list = []  # what decide() records when it answers "copy"
+        #: What a picture shows, for a deleted one: media(side, element) gives the sha256 of the
+        #: bytes the picture *element* of o ("o") or n0 ("n0") names through that side's own
+        #: package, or None (a picture linked from outside, a part missing). The save sets it;
+        #: without it no picture is deleted.
+        self.media = None
 
     def decide(self, o, n0, n1, part) -> Answer:
         self.pending = []
@@ -148,9 +153,12 @@ class _Rules:
         element = o if o is not None else n1
         chain = _chain(element)
         new = o is None and n0 is None and self.new_object(element)  # a picture inserted
-        for node in (chain[1:] if new else chain):
+        gone = n1 is None and n0 is not None and self.same_picture(o, n0)  # one deleted, the file's as n0 showed it
+        for node in (chain[1:] if new or gone else chain):
             if node.tag in self.refused:
                 return "refuse", say(self.refused[node.tag])
+        if gone:
+            return "copy", ""
         if new:
             inside = self.refused_inside(o, n0, n1)
             return ("refuse", inside) if inside else ("copy", "")
@@ -163,8 +171,8 @@ class _Rules:
         if holder is not None and (holder is element or holder.tag in self.properties):
             inside = self.refused_inside(o, n0, n1)
             return ("refuse", inside) if inside else ("copy", "")
-        inner = next(element.iter(*self.refused, *self.guarded), None)  # what a control holds names it
-        if inner is not None:
+        inner = next(element.iter(*self.refused, *self.guarded), None) if element.tag == _hp("ctrl") else None
+        if inner is not None:  # a Hangul control is named by what it holds
             return "refuse", say({**self.refused, **self.guarded}[inner.tag])
         return "refuse", thing(element)
 
@@ -175,6 +183,18 @@ class _Rules:
     def new_object(self, element: etree._Element) -> bool:
         """Whether *element*, inserted, is a new object of a kind a save adds (a picture)."""
         return False
+
+    def picture(self, element: etree._Element) -> bool:
+        """Whether *element* is a picture of one embedded image, which may be deleted."""
+        return False
+
+    def same_picture(self, o, n0) -> bool:
+        """Whether the deleted *o* and *n0* are each a picture and show the same bytes, each read
+        through its own side's package (self.media)."""
+        if self.media is None or o is None or n0 is None or not (self.picture(o) and self.picture(n0)):
+            return False
+        mine = self.media("o", o)
+        return mine is not None and mine == self.media("n0", n0)
 
     def whole(self, old, o) -> None:
         return None
@@ -216,14 +236,15 @@ class _Rules:
             return
         before = [node for node in n0.iter(*self.guarded) if node is not n0]
         mine = [node for node in o.iter(*self.guarded) if node is not o] if o is not None else []
-        paired = [node.tag for node in mine] == [node.tag for node in before]
+        if [node.tag for node in mine] != [node.tag for node in before]:
+            return  # what moves must be the file's own: an element only the editor holds does not
         staying = Counter(self.key(node) for node in self.every(n1, self.guarded))
         for index, node in enumerate(before):
             key = self.key(node)
             if staying[key]:
                 staying[key] -= 1
             else:
-                self.credit.append((key, mine[index] if paired else None, node))
+                self.credit.append((key, mine[index], node))
 
     def entering(self, n1: etree._Element) -> list | None:
         """The credit entries the guarded elements of the insert *n1* take, in their order, or None
@@ -252,6 +273,9 @@ class _Rules:
         insert took from that paragraph (Enter moved them), and no refused one; records it."""
         if n0 is None or self.refused_inside(o, n0, None):
             return False
+        kids = [kid for kid in n0 if isinstance(kid.tag, str) and kid.tag not in self.properties]
+        if n0.tag not in self.guarded and not (kids and all(kid.tag in self.guarded for kid in kids)):
+            return False  # a run or control holding only them: anything else (a content control) stays
         paragraph = next((node for node in _chain(n0) if node.tag == self.paragraph), None)
         gone = [n0] if n0.tag in self.guarded else []
         gone += self.every(n0, self.guarded)
@@ -288,14 +312,15 @@ class _Rules:
                 if found:
                     return say(tags[found[0].tag])
                 continue
-            if n1 is None:  # a delete may take a guarded one with its paragraph, not a refused one
-                found = find(o, tags) if tags is self.refused else []
+            if n1 is None:  # a delete may take a guarded one with its paragraph, not a refused one but a picture
+                found = self.without_gone(o, n0, tags) if tags is self.refused else []
                 if found:
                     return say(tags[found[0].tag])
                 continue
             mine, before, after = (find(side, tags) for side in (o, n0, n1))
             if tags is self.refused:
                 after = self.without_new(before, after, key)
+                mine, before = self.without_deleted(mine, before, after, key)
             else:
                 mine, before = self.without_departed(n0, mine, before)
             differing = _differing(mine, before, lambda element: element.tag)
@@ -316,6 +341,30 @@ class _Rules:
             elif not self.new_object(element):
                 kept.append(element)
         return kept
+
+    def without_gone(self, o, n0, tags) -> list:
+        """The refused elements of the deleted *o* but the pictures that show what n0's in their
+        place show."""
+        mine = self.outermost(o, tags)
+        before = self.outermost(n0, tags) if n0 is not None else []
+        if [node.tag for node in mine] != [node.tag for node in before]:
+            return mine
+        return [node for node, theirs in zip(mine, before) if not self.same_picture(node, theirs)]
+
+    def without_deleted(self, mine: list, before: list, after: list, key) -> tuple[list, list]:
+        """o's and n0's refused elements without the pictures n1 no longer holds that show the same
+        bytes on both sides (a picture the owner deleted from a paragraph written whole)."""
+        if [node.tag for node in mine] != [node.tag for node in before]:
+            return mine, before
+        staying = Counter(key(element) for element in after)
+        keep = []
+        for index, (node, theirs) in enumerate(zip(mine, before)):
+            if staying[key(theirs)]:
+                staying[key(theirs)] -= 1
+                keep.append(index)
+            elif not self.same_picture(node, theirs):
+                keep.append(index)
+        return [mine[index] for index in keep], [before[index] for index in keep]
 
     def without_departed(self, n0, mine: list, before: list) -> tuple[list, list]:
         """o's and n0's guarded elements of the paragraph *n0* without those an insert took from it."""
@@ -433,6 +482,9 @@ def _inline_picture(drawing: etree._Element) -> bool:
     inline = kids[0]
     if any(kid.tag not in _INLINE for kid in inline if isinstance(kid.tag, str)):
         return False
+    extent = inline.find(f"{{{_WP}}}extent")  # ST_PositiveCoordinate, as Word reads a size
+    if extent is None or not all(_coordinate(extent.get(name)) for name in ("cx", "cy")):
+        return False
     data = inline.find(f"{{{_A}}}graphic/{{{_A}}}graphicData")
     if data is None or data.get("uri") != _PIC:
         return False
@@ -443,6 +495,22 @@ def _inline_picture(drawing: etree._Element) -> bool:
     links = [(node.tag, name) for node in drawing.iter(etree.Element) for name in node.attrib
              if name.startswith(f"{{{R}}}")]
     return links == [(f"{{{_A}}}blip", f"{{{R}}}embed")]
+
+
+def _coordinate(value: str | None) -> bool:
+    return value is not None and value.isascii() and value.isdigit() and int(value) <= 27273042316900
+
+
+def _embedded_picture(drawing: etree._Element) -> bool:
+    """Whether the w:drawing *drawing* is an inline picture of one embedded image (one a:blip
+    r:embed, nothing linked): the file's own pictures, which may hold more than a new one."""
+    inline = [kid for kid in drawing if isinstance(kid.tag, str)]
+    if len(inline) != 1 or inline[0].tag != f"{{{_WP}}}inline":
+        return False
+    data = inline[0].find(f"{{{_A}}}graphic/{{{_A}}}graphicData")
+    links = [(node.tag, name) for node in drawing.iter(etree.Element) for name in node.attrib
+             if name.startswith(f"{{{R}}}")]
+    return data is not None and data.get("uri") == _PIC and links == [(f"{{{_A}}}blip", f"{{{R}}}embed")]
 
 
 def _box_name(sdt: etree._Element) -> str | None:
@@ -480,14 +548,23 @@ class DocxRules(_Rules):
                f"{{{_MATH}}}oMath": "an equation", f"{{{_MATH}}}oMathPara": "an equation"}
     guarded = {**{_w(name): "a note reference" for name in ("footnoteReference", "endnoteReference")},
                **{_w(name): "a comment" for name in ("commentReference", "commentRangeStart", "commentRangeEnd")},
-               **{_w(name): "a tracked change" for name in ("ins", "del", "moveFrom", "moveTo", "rPrChange",
-                                                            "pPrChange")},
+               # Every revision mark of WordprocessingML: a new table or paragraph brings none in.
+               **{_w(name): "a tracked change" for name in (
+                   "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "sectPrChange", "tblPrChange",
+                   "tblPrExChange", "trPrChange", "tcPrChange", "tblGridChange", "numberingChange", "cellIns",
+                   "cellDel", "cellMerge", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart",
+                   "moveToRangeEnd", "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart",
+                   "customXmlDelRangeEnd", "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
+                   "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd")},
                **{_w(name): "a field" for name in ("fldSimple", "fldChar", "instrText")},
                _w("dataBinding"): "a content control's data binding",
                _w("subDoc"): "a subdocument", _w("altChunk"): "imported content"}
 
     def new_object(self, element):
         return element.tag == _w("drawing") and _inline_picture(element)
+
+    def picture(self, element):
+        return element.tag == _w("drawing") and _embedded_picture(element)
 
     def start_tag(self, element):
         """As _Rules', but a field's begin is compared with its form field settings (a drop-down's
@@ -513,7 +590,7 @@ class DocxRules(_Rules):
         if any(_content_box(box) and not _glyph_only(box) for box in boxes):
             return "refuse", say("a check box")
         if element.tag == _HYPERLINK:  # a link made, re-aimed or taken off; its target is checked with the package
-            if n1 is not None and (set(n1.attrib) - _HYPERLINK_SETTINGS
+            if n1 is not None and (set(n1.attrib) - _HYPERLINK_SETTINGS or n1.find(f".//{_w('t')}") is None
                                    or n1.get(f"{{{R}}}id") is None and n1.get(_w("anchor")) is None):
                 return "refuse", say("a hyperlink's settings")
             inside = self.refused_inside(o, n0, n1)
@@ -634,6 +711,19 @@ class HwpxRules(_Rules):
 
     def new_object(self, element):
         return _new_picture(element)
+
+    def picture(self, element):
+        images = element.findall(f"{{{HC}}}img") if element.tag == _hp("pic") else []
+        return len(images) == 1 and bool(images[0].get("binaryItemIDRef"))
+
+    def key(self, element):
+        """As _Rules', but a field moved by Enter is compared whole, its settings with it (a link
+        field's target), as in place; only its dirty flag is not."""
+        if element.tag != _FIELD_BEGIN:
+            return super().key(element)
+        bare = copy.deepcopy(element)
+        bare.attrib.pop("dirty", None)
+        return element.tag, canonical(bare, self.fmt)
 
     def compared(self, element: etree._Element) -> dict[str, str]:
         """As _Rules', but a field's dirty flag, which Hangul sets when it is filled, is not compared."""

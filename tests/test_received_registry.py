@@ -318,8 +318,10 @@ def test_the_package_takes_only_parts_and_relationships_a_save_makes():
                           ("word/media/run.exe", "a macro or program")):
         with pytest.raises(ReceivedFileError, match=f"the editor added .*, .*{refused}"):
             new_parts(list(o), list(o), {**o, name: b"x"})
-    with pytest.raises(ReceivedFileError, match="^the editor added word/media/data.bin9, with no content type, "):
-        merge_docx_tables(o, o, {**o, "word/media/data.bin9": b"x"})
+    untyped = {**o, "[Content_Types].xml": o["[Content_Types].xml"].replace(
+        b'<Default Extension="xml" ContentType="application/xml"/>', b"")}
+    with pytest.raises(ReceivedFileError, match="^the editor added word/custom.xml, with no content type, "):
+        merge_docx_tables(untyped, untyped, {**untyped, "word/custom.xml": b"<x/>"})
     with pytest.raises(ReceivedFileError, match=r"^the editor added word/media/image9.webp, a picture of a kind a save "
                                                 r"does not add \(webp\); nothing was saved$"):
         merge_docx_tables(o, o, {**o, "word/media/image9.webp": b"x"})
@@ -516,3 +518,109 @@ def test_a_hangul_picture_names_an_item_whose_part_is_there():
     assert unresolved(wrong, "hwpx") == [f"{section} binaryItemIDRef=image9"]
     without = {name: data for name, data in parts.items() if name != "BinData/image1.png"}
     assert unresolved(without, "hwpx") == [f"{section} binaryItemIDRef=image1"]
+
+
+# Task 3b fix round (task-3b-review.md)
+
+GIF = b"GIF89a" + bytes(20)
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+def test_every_new_media_part_is_judged_by_its_bytes():
+    o = ["word/document.xml"]
+    kind = "a picture of a kind a save does not add"
+    for name, data, why in (("word/media/image1.dat", sample_png(), f"{kind} \\(dat\\)"),
+                            ("word/media/image1.svgz", SVG, "a picture of a kind a save does not add \\(svgz\\)"),
+                            ("word/media/image1.emz", b"\x01\x00\x00\x00", "a picture of a kind a save does not add"),
+                            ("word/media/image1.png", GIF, "which is not the picture its name says"),
+                            ("word/media/image1.bmp", b"BM" + bytes(40), f"{kind} \\(bmp\\)"),
+                            ("word/embeddings/x", SVG, "a picture of a kind a save does not add \\(\\)")):
+        with pytest.raises(ReceivedFileError, match=f"^the editor added {re.escape(name)}, {why}"):
+            new_parts(o, o, {name: data}, "docx")
+    assert list(new_parts(o, o, {"word/media/a.gif": GIF, "word/numbering.xml": b"<x/>"}, "docx")) == [
+        "word/media/a.gif", "word/numbering.xml"]
+
+
+def test_a_picture_link_names_a_part_whose_bytes_are_its_content_type():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+
+    def adding(name: str, data: bytes, content_type: str) -> dict[str, bytes]:
+        n1 = {**o, name: data}
+        n1[RELS] = o[RELS].replace(b"</Relationships>", f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" '
+                                   f'Target="{name[5:]}"/></Relationships>'.encode())
+        n1["[Content_Types].xml"] = o["[Content_Types].xml"].replace(
+            b"</Types>", f'<Override PartName="/{name}" ContentType="{content_type}"/></Types>'.encode())
+        return n1
+
+    assert b"rId9" in merge_docx_tables(o, o, adding("word/media/a.png", sample_png(), "image/png"))[0][RELS]
+    with pytest.raises(ReceivedFileError, match="which is not a picture"):
+        merge_docx_tables(o, o, adding("word/media/a.png", sample_png(), "image/gif"))
+
+
+def test_a_relationships_part_in_any_case_goes_through_the_links_a_save_adds():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+    rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="{kind}" Target="{target}" TargetMode="External"/></Relationships>')
+    for kind, target, why in (("attachedTemplate", "http://evil/x.dotm", "a link of a kind a save cannot add"),
+                              ("oleObject", "http://evil/x.bin", "a link of a kind a save cannot add"),
+                              ("frame", "http://evil/", "a link of a kind a save cannot add"),
+                              ("subDocument", "http://evil/x.docx", "a link of a kind a save cannot add"),
+                              ("image", "http://evil/x.png", "an outside address a save cannot add")):
+        for name in ("word/_rels/settings.xml.RELS", "word/_rels/settings.xml.rels"):
+            n1 = {**o, name: rels.format(kind=f"{RELATIONSHIPS}/{kind}", target=target).encode()}
+            with pytest.raises(ReceivedFileError, match=f"^{re.escape(name)}: the editor added a link rId1 to "
+                                                        f"{re.escape(target)}, {why}"):
+                merge_docx_tables(o, o, n1)
+    # A hyperlink is a link a save adds, but not in a part named otherwise than Word names a part's
+    # relationships, nor for a part the package does not have.
+    link = rels.format(kind=f"{RELATIONSHIPS}/hyperlink", target="https://example.com").encode()
+    with pytest.raises(ReceivedFileError, match="^the editor added word/_rels/Document.xml.rels, a part the file "):
+        merge_docx_tables(o, o, {**o, "word/_rels/Document.xml.rels": link})
+    for name in ("word/_rels/header9.xml.rels", "word/_rels/styles.xml.RELS", "word/rels/styles.xml.rels"):
+        with pytest.raises(ReceivedFileError, match=f"^the editor added {re.escape(name)}, a part name that is not "
+                                                    "a plain path"):
+            merge_docx_tables(o, o, {**o, name: link})
+
+
+def test_a_hyperlink_target_holds_no_control_or_space():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+    for target in ("http://&#9;x", "https://x/&#10;javascript:1", "https://x y"):
+        link = (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="{target}" TargetMode="External"/>'
+                "</Relationships>")
+        n1 = {**o, RELS: o[RELS].replace(b"</Relationships>", link.encode())}
+        with pytest.raises(ReceivedFileError, match="an outside address a save cannot add"):
+            merge_docx_tables(o, o, n1)
+
+
+def test_what_the_file_names_is_shown_short_and_without_control_characters():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+    long_id = "rId9&#10;<b>x</b>" + "y" * 3000
+    n1 = {**o, RELS: o[RELS].replace(b"</Relationships>", f'<Relationship Id="{long_id}" Type="{RELATIONSHIPS}/'
+                                     'attachedTemplate" Target="x.dotm"/></Relationships>'.encode().replace(
+                                         b"<b>", b"&lt;b&gt;").replace(b"</b>", b"&lt;/b&gt;"))}
+    with pytest.raises(ReceivedFileError) as refused:
+        merge_docx_tables(o, o, n1)
+    message = str(refused.value)
+    assert "\n" not in message and len(message) < 400 and "yyyy" in message
+    n0 = as_rhwp_writes_header(HANGUL_DECLARATION + HEADER)
+    font = "\x01" + "9" * 500
+    changed = n0.replace('<hh:font id="0"', f'<hh:font id="{font}"', 1)
+    with pytest.raises(ReceivedFileError) as refused:
+        merge_header(O_HEADER, changed.encode(), changed.replace('face="함초롬바탕"', 'face="바탕"', 1).encode())
+    assert "\x01" not in str(refused.value) and len(str(refused.value)) < 400
+
+
+def test_a_hangul_picture_names_an_image_item():
+    from tests.received import hangul_sample
+    parts = parts_of(hangul_sample())
+    section = "Contents/section0.xml"
+    wrong = {**parts, section: parts[section].replace(b'binaryItemIDRef="image1"', b'binaryItemIDRef="section0"')}
+    assert unresolved(wrong, "hwpx") == [f"{section} binaryItemIDRef=section0"]
+    for item in (b'media-type="text/html" isEmbeded="1"', b'media-type="image/png" isEmbeded="0"'):
+        other = {**parts, MANIFEST: parts[MANIFEST].replace(b'media-type="image/png" isEmbeded="1"', item)}
+        assert unresolved(other, "hwpx") == [f"{section} binaryItemIDRef=image1"]
+    o = parts[MANIFEST]
+    n0 = reserialised(o)
+    n1 = n0.replace(b"</opf:manifest>", ITEM.encode() + b"</opf:manifest>")
+    with pytest.raises(ReceivedFileError, match="the file's details"):
+        merge_manifest(o, n0, n1, {"BinData/image2.png": GIF})

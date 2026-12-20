@@ -68,6 +68,7 @@ _WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
 _WORD_CONTENT = (".main+xml", ".header+xml", ".footer+xml", ".footnotes+xml", ".endnotes+xml")
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _ON = ("1", "true", "on")
 
@@ -87,7 +88,7 @@ _XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 def _reference(name: str, fmt: str) -> bool:
     if fmt == "hwpx":
         return name in (_HEADER, _MANIFEST)
-    return name == _CONTENT_TYPES or name in _WORD_TABLES or name.endswith(".rels")
+    return name == _CONTENT_TYPES or name in _WORD_TABLES or name.lower().endswith(".rels")
 
 
 @dataclass(frozen=True)
@@ -211,8 +212,10 @@ class _Save:
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
             if after is None:
-                if self.mode == "file":
-                    continue  # a part the save being undone added: its relationships stay, so it does too
+                if self.mode == "file" or self.fmt == "hwpx" and name in self.dropped_pictures():
+                    # a part the save being undone added: its relationships stay, so it does too; a
+                    # picture rhwp dropped with the picture deleted: its item stays, so it does too
+                    continue
                 raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
                 continue
@@ -237,7 +240,7 @@ class _Save:
         """Whether a reader cannot tell the part's two versions apart: canonical XML, else bytes."""
         from html_mcp_web.received.canon import canonical, fmt_of
 
-        if not name.endswith(_XML_NAMES):
+        if not name.lower().endswith(_XML_NAMES):
             return a == b
         try:
             kind = fmt_of(name, self.fmt)
@@ -259,7 +262,7 @@ class _Save:
                         self.written[_HEADER] = header
                 if all(_MANIFEST in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
                     manifest = merge_manifest(self.o_parts[_MANIFEST], self.n0_parts[_MANIFEST],
-                                              self.n1_parts[_MANIFEST], added)
+                                              self.n1_parts[_MANIFEST], added, self.dropped_pictures())
                     if manifest is not self.o_parts[_MANIFEST]:
                         self.written[_MANIFEST] = manifest
                 elif added:
@@ -281,12 +284,13 @@ class _Save:
         import difflib
 
         from html_mcp_web.received.canon import canonical
-        from html_mcp_web.received.graft import block_text
+        from html_mcp_web.received.graft import block_text, too_large
 
         for name in self.content:
             before, after, mine = self.n0_parts.get(name), self.n1_parts.get(name), self.o_parts[name]
             if before is None or after is None or before == after:
                 continue
+            too_large(name, mine, before, after)  # before anything parses them
             bodies = []
             for data in (before, after, mine):
                 root = parse_xml(data, name)
@@ -320,12 +324,70 @@ class _Save:
             too_large(name, self.o_parts[name], before, after)  # before the remap parses them
             before, after = (self.remapped(data, name, part_maps) for data in (before, after))
         rules = None if self.mode == "file" else DocxRules() if self.fmt == "docx" else HwpxRules()
+        if rules is not None:
+            rules.media = self.media(name, part_maps)
         grafted = graft(self.o_parts[name], before, after, name, self.fmt, self.mode,
                         pristine=self.pristine_part(name), rules=rules)
         if grafted.data is not self.o_parts[name]:
             self.written[name] = grafted.data
             self.placed[name] = grafted.placed
             self.refs[name] = grafted.new_refs
+
+    def dropped_pictures(self) -> frozenset[str]:
+        """The Hangul picture parts (BinData/) the editor's output had before the edit and not after."""
+        return frozenset(name for name in self.n0_parts if name.startswith("BinData/") and name not in self.n1_parts)
+
+    def media(self, name: str, maps: Maps):
+        """What a picture of the content part *name* shows, for the rules (Rules.media): the
+        sha256 of the bytes its own link names through its own side's package, o through the
+        file's relationships and n0 through the editor's (n0's ids, which the maps rewrote to the
+        file's, taken back first), or None for a picture linked from outside or to nothing."""
+        import hashlib
+
+        from html_mcp_web.received.hwpx_import import HC
+        from html_mcp_web.received.registry import HWPX_CONTENT
+
+        sides = {"o": self.o_parts, "n0": self.n0_parts}
+        editor_ids = {value: key for key, value in maps.get("rId", {}).items()}
+        found: dict[tuple, dict] = {}
+
+        def listed(side: str) -> dict:
+            """Each target of the side's links of this part (Word) or items (Hangul): id to the
+            part's name, None when it is outside the package."""
+            if side in found:
+                return found[side]
+            parts, out = sides[side], {}
+            if self.fmt == "docx":
+                folder, _, base = name.rpartition("/")
+                rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+                if rels in parts:
+                    for entry in parse_xml(parts[rels], rels):
+                        target = entry.get("Target", "")
+                        if entry.get("TargetMode") == "External":
+                            out[entry.get("Id")] = None
+                        else:
+                            path = unquote(target)
+                            out[entry.get("Id")] = posixpath.normpath(
+                                path[1:] if path.startswith("/") else posixpath.join(folder, path))
+            elif HWPX_CONTENT in parts:
+                for item in parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT).iter("{http://www.idpf.org/2007/opf/}item"):
+                    out[item.get("id")] = item.get("href") if item.get("isEmbeded", "1") == "1" else None
+            found[side] = out
+            return out
+
+        def shows(side: str, element) -> str | None:
+            if self.fmt == "docx":
+                blips = list(element.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip"))
+                link = blips[0].get(f"{{{_R}}}embed") if len(blips) == 1 else None
+                if side == "n0":
+                    link = editor_ids.get(link, link)
+            else:
+                images = element.findall(f"{{{HC}}}img")
+                link = images[0].get("binaryItemIDRef") if len(images) == 1 else None
+            target = listed(side).get(link)
+            data = sides[side].get(target) if target is not None else None
+            return hashlib.sha256(data).hexdigest() if data is not None else None
+        return shows
 
     def remapped(self, data: bytes, name: str, maps: Maps) -> bytes:
         from lxml import etree
@@ -540,7 +602,7 @@ def _parts(package: Package, label: str, fmt: str | None = None) -> dict[str, by
         raise ReceivedFileError(say("other format", version=label, fmt=fmt))
     out, size, tags = {}, 0, 0
     for name in package.names:
-        if not name.endswith(_XML_NAMES):
+        if not name.lower().endswith(_XML_NAMES):
             out[name] = package.read(name)
             continue
         if size >= limits.MAX_PACKAGE_XML_BYTES:

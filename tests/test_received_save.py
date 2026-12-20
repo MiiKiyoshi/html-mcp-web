@@ -858,3 +858,94 @@ def test_the_xml_parts_of_a_version_are_read_under_one_budget_of_bytes(monkeypat
     with pytest.raises(ReceivedFileError, match=rf"^{re.escape(sizes[3][0])}: the XML parts of the file pass "
                                                 rf"{spent + sizes[2][1]} bytes together, "):
         splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="동의", checked=True)])
+
+
+# Task 3b fix round: a deleted picture is written when it shows what the file's does.
+
+def without_picture(parts: dict[str, bytes]) -> dict[str, bytes]:
+    root = etree.fromstring(parts[DOCUMENT])
+    drawing = next(root.iter(f"{{{W}}}drawing"))
+    drawing.getparent().getparent().remove(drawing.getparent())
+    return {**parts, DOCUMENT: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
+
+
+def test_a_picture_is_deleted_when_the_editor_showed_the_files():
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    # The file's own picture, deleted by the owner.
+    out = saved(o, n0, without_picture(n0))
+    assert out.parts == [DOCUMENT] and b"<w:drawing" not in entries(out.data)[DOCUMENT][1]
+    # The paragraph holding it deleted.
+    root = etree.fromstring(n0[DOCUMENT])
+    holder = next(root.iter(f"{{{W}}}drawing")).getparent().getparent()
+    holder.getparent().remove(holder)
+    gone = saved(o, n0, {**n0, DOCUMENT: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)})
+    assert b"A picture: " not in entries(gone.data)[DOCUMENT][1]
+    # The editor's picture there shows other bytes than the file's: not the same picture.
+    other = {**n0, "word/media/a.png": sample_png().replace(b"IEND", b"IENE")}
+    with pytest.raises(ReceivedFileError, match=r"^b12 \('A picture: '\): the editor changed a drawing, "):
+        saved(o, other, without_picture(other))
+    # A picture linked from outside the file is not deleted on the editor's word.
+    linked = parts_of(o)
+    linked[RELS] = linked[RELS].replace(b'Target="media/a.png"/>', b'Target="http://example.com/a.png" '
+                                                                   b'TargetMode="External"/>')
+    linked_o = zipped(linked)
+    n0 = as_editor_writes(linked_o)
+    with pytest.raises(ReceivedFileError, match="the editor changed a drawing, "):
+        saved(linked_o, n0, without_picture(n0))
+
+
+def test_a_picture_inserted_and_deleted_again_is_written():
+    """The file already uses rId11 (a link), so the editor's rId11 for the new picture is the
+    file's rId12: the next save, deleting it, reads the editor's picture through the editor's id."""
+    from tests.test_received_rules import NEW_PICTURE
+
+    parts = parts_of(word_sample())
+    parts[RELS] = parts[RELS].replace(b"</Relationships>", f'<Relationship Id="rId11" Type="{RELATIONSHIPS}/'
+                                      'hyperlink" Target="https://example.com" TargetMode="External"/>'
+                                      "</Relationships>".encode())
+    o = zipped(parts)
+    n0 = as_editor_writes(o)
+    n0[RELS] = n0[RELS].replace(b'Id="rId11"', b'Id="rId99"')  # the editor numbers the link otherwise
+    picture = edited(n0, DOCUMENT, "<w:t>Closing paragraph of the letter.</w:t>",
+                     "<w:t>Closing</w:t>" + NEW_PICTURE.replace("{id}", "2").replace("'", '"')
+                     + '<w:t xml:space="preserve"> paragraph of the letter.</w:t>')
+    picture = edited(picture, RELS, "</Relationships>", f'<Relationship Id="rId11" Target="media/image1.png" '
+                     f'Type="{RELATIONSHIPS}/image"/></Relationships>')
+    picture = edited(picture, "[Content_Types].xml", "</Types>",
+                     '<Override ContentType="image/png" PartName="/word/media/image1.png"/></Types>')
+    picture["word/media/image1.png"] = sample_png().replace(b"IEND", b"IENF")
+    first = saved(o, n0, picture)
+    assert first.maps == {"rId:word/document.xml": {"rId11": "rId12"}}
+    gone = {**picture, DOCUMENT: n0[DOCUMENT]}
+    later = splice_package(first.data, zipped(picture), zipped(gone), mode="editor", known=first.maps)
+    assert entries(later.data)[DOCUMENT][1].count(b"<w:drawing") == 1
+
+
+def test_a_hangul_picture_is_deleted_when_the_editor_showed_the_files():
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    root = etree.fromstring(n0[SECTION])
+    pic = next(root.iter(f"{{{HP}}}pic"))
+    pic.getparent().remove(pic)
+    n1 = {**n0, SECTION: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
+    out = saved(o, n0, n1)
+    assert b"<hp:pic" not in entries(out.data)[SECTION][1]
+    # As rhwp deletes one: the part and its item dropped too. The file keeps both, unused.
+    dropped = {name: data for name, data in n1.items() if name != "BinData/image1.png"}
+    dropped = edited(dropped, "Contents/content.hpf", '<opf:item id="image1" href="BinData/image1.png" '
+                     'media-type="image/png" isEmbeded="1"/>', "")
+    out = saved(o, n0, dropped)
+    assert out.parts == [SECTION] and entries(out.data)["BinData/image1.png"][1] == entries(o)["BinData/image1.png"][1]
+    other = {**n0, "BinData/image1.png": sample_png().replace(b"IEND", b"IENE")}
+    with pytest.raises(ReceivedFileError, match="the editor changed a picture, "):
+        saved(o, other, {**n1, "BinData/image1.png": other["BinData/image1.png"]})
+
+
+def test_a_table_refusal_counts_tags_before_naming_the_block():
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    big = edited(edited(n0, HEADER, 'name="바탕글"', 'name="본문"'), SECTION, "</hs:sec>",
+                 '<hp:p id="99" paraPrIDRef="0"/>' * 250_001 + "</hs:sec>")
+    with pytest.raises(ReceivedFileError, match=r"^Contents/section0.xml is too large to save from the editor"):
+        saved(o, n0, big)

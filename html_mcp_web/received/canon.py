@@ -45,7 +45,7 @@ _DRAWN_CONTROLS = frozenset(f"{{{HP}}}{name}" for name in ("autoNum", "footNote"
 def fmt_of(part: str, package_format: str) -> str:
     """The canonical form *part* compares by: "opc" (C14N alone) for the package's content
     types and relationships, else *package_format*."""
-    return "opc" if part == "[Content_Types].xml" or part.endswith(".rels") else package_format
+    return "opc" if part == "[Content_Types].xml" or part.lower().endswith(".rels") else package_format
 
 
 def items(p: etree._Element, fmt: str) -> list[tuple[str | None, etree._Element]]:
