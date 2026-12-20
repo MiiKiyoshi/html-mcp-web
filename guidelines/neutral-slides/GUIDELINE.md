@@ -119,7 +119,7 @@ These checks give the explanation a pass or a fail of its own, as a build or a c
 
 5.8 **Line endings.** End a line on the page with the word that carries its meaning. When that word is already a noun, stop there. Add a nominalising ending only to a verb that is not a word without it.
 
-5.9 **Conditions and reasons.** When you attach a condition or an effect to a statement, make sure that relation really holds. Give the reason a choice was actually made for, and state a choice made for the implementation as one. When no source gives the reason, give none: state the property the choice has, as the page shows it. Marking a guess as a guess does not earn it a line.
+5.9 **Conditions and reasons.** When you attach a condition or an effect to a statement, make sure that relation really holds. Give the reason a choice was actually made for, and state a choice made for the implementation as one. When no source gives the reason, give none: state the property the choice has, as the page shows it. Marking a guess as a guess does not earn it a line. A consequence the audience can compute on the page's own example, such as what the alternative design would give there, is such a property and is stated. An inference the source already covers adds nothing and is left out.
 
 ## Article 6. Figures, tables, equations
 
