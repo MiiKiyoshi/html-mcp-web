@@ -1096,3 +1096,33 @@ def test_a_list_numbered_by_callouts_hangs_its_lines_after_the_ring_in_word(tmp_
     assert _abstract_level(document, _num_id(listed[3]), 0)["numFmt"] == "none"
     assert listed[0]._p.find(".//" + qn("w:tab")) is not None
     assert document.settings.element.find(qn("w:compat")).find(qn("w:doNotExpandShiftReturn")) is not None
+
+
+@needs_browser
+@pytest.mark.parametrize("kind", ["document", "report"])
+def test_a_built_document_is_moved_into_place_whole(tmp_path, monkeypatch, kind):
+    """A document or report is written beside its place and moved into it, as a deck is. Written
+    in place, the file stood half written while the build went on, and the page's server, or a
+    test reading the server's build, counted two pages of a document of three."""
+    import importlib
+
+    module = importlib.import_module(f"html_mcp_web.{kind}.build")
+    content = tmp_path / "content.html"
+    body = "<p>Knead the dough and let it rest.</p>"
+    content.write_text("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Bread</title>\n"
+                       "<body data-lang=\"en\" data-author=\"A\" data-meta=\"B\">\n"
+                       + (f'<section data-title="Dough">{body}</section>' if kind == "report" else body)
+                       + "\n</body>\n", encoding="utf-8")
+    out = tmp_path / "built.html"
+    out.write_text("the last build, whole", encoding="utf-8")
+    moved = []
+
+    def replace(source, target):
+        moved.append((Path(source), Path(target), out.read_text(encoding="utf-8")))
+        os.replace(source, target)
+
+    monkeypatch.setattr(module.shared_file, "replace", replace)
+    module.build(content, out, Path(__file__).resolve().parents[1] / "templates" / f"neutral-{kind}")
+    assert [(target, before) for _, target, before in moved] == [(out, "the last build, whole")]
+    assert "Knead the dough" in out.read_text(encoding="utf-8")
+    assert list(tmp_path.glob("*.building")) == []

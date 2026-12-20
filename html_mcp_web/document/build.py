@@ -10,6 +10,7 @@ import html
 from pathlib import Path
 
 from ..kits import COMPONENTS, descendants, document_assets, inline_woff2, prepare_body
+from ..shared import shared_file
 from ..report.build import FAMILIES, PAGINATE_SCRIPT, POUR_HYPHENS, set_pages
 from ..template_content import parse_document_content
 
@@ -63,7 +64,11 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
 </html>
 ''', encoding="utf-8")
     try:
-        output_path.write_text(set_pages(poured), encoding="utf-8", newline="")
+        # Written beside its place and moved into it, as the deck is, so the page's server
+        # never reads a file a build has begun and not finished.
+        staging = output_path.with_name(output_path.name + ".building")
+        staging.write_text(set_pages(poured), encoding="utf-8", newline="")
+        shared_file.replace(staging, output_path)
     finally:
         poured.unlink()
     print(f"{output_path}: {len(content.blocks)} blocks")
