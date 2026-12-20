@@ -596,7 +596,8 @@ class _Graft:
 
     def allowed(self, o, n0, n1, where: etree._Element | None = None) -> bool:
         """Ask the rules about a write: True to write it here, False when they rewrote it. A refusal
-        names the block holding *o*, or *where* (o's element an insert goes into)."""
+        names the block holding *o*, or *where* (o's element an insert goes into), and what the
+        rules say the editor changed there."""
         if self.rules is None:
             return True
         answer = self.rules.decide(o, n0, n1, self.edit.part)
@@ -608,9 +609,8 @@ class _Graft:
             if o is not None:
                 self.mark("changed", o)
             return False
-        element = o if o is not None else n1 if n1 is not None else n0
         ref, text = self.block(o if o is not None else where if where is not None else self.edit.root)
-        raise ReceivedFileError(f"{ref} ('{shown(text[:40])}'): the editor changed {etree.QName(element).localname}, "
+        raise ReceivedFileError(f"{ref} ('{shown(text[:40])}'): the editor changed {self.rules.what(o, n0, n1)}, "
                                 "which html-mcp cannot write into the file yet; nothing was saved")
 
     def merged(self, o, n0, n1) -> tuple[dict[str, str], set[str]] | None:

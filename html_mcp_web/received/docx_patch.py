@@ -167,6 +167,75 @@ def _full_date(value: str, pattern: str) -> str | None:
         return None
 
 
+def _control_box(sdt: etree._Element) -> tuple[etree._Element, etree._Element] | None:
+    """The w14:checkbox of the content control *sdt* and the one run its content draws the box
+    in, or None when it is not a check box html-mcp can write."""
+    properties, content = sdt.find(_q("sdtPr")), sdt.find(_q("sdtContent"))
+    box = properties.find(f"{{{W14}}}checkbox") if properties is not None else None
+    runs = [child for child in element_children(content) if child.tag == _q("r")] if content is not None else []
+    return (box, runs[0]) if box is not None and len(runs) == 1 else None
+
+
+def write_docx_checkbox(edit: PartEdit, box: etree._Element, checked: bool) -> None:
+    """The check box *box* set to *checked* in the file's own form, written into *edit* at once.
+
+    *box* is the w:sdt of a content control: its w14:checked is set (added first in w14:checkbox
+    when missing) and its run shows the glyph its w14:checkedState or w14:uncheckedState names in
+    one w:t. Or *box* is the w:checkBox of a legacy form field: its w:checked is set, or added after
+    w:default (else w:size or w:sizeAuto) as CT_FFCheckBox orders it."""
+    value = "1" if checked else "0"
+    if box.tag == _q("checkBox"):
+        found = box.find(_q("checked"))
+        if found is not None:
+            found.set(_q("val"), value)
+            edit.retagged(found)
+            return
+        after = next((box.find(_q(name)) for name in ("default", "sizeAuto", "size") if box.find(_q(name)) is not None),
+                     None)
+        before = _next_element(after) if after is not None else next(iter(element_children(box)), None)
+        new = box.makeelement(_q("checked"), {_q("val"): value})
+        if before is None:
+            box.append(new)
+        else:
+            before.addprevious(new)
+        edit.added(new)
+        return
+    found = _control_box(box) if box.tag == _q("sdt") else None
+    if found is None:
+        raise ReceivedFileError(f"{shown(edit.part)}: a check box html-mcp cannot write (not a w14:checkbox content "
+                                "control holding one run, nor a legacy w:checkBox); nothing was saved")
+    control, run = found
+    state = control.find(f"{{{W14}}}{'checkedState' if checked else 'uncheckedState'}")
+    try:
+        glyph = chr(int(state.get(f"{{{W14}}}val", ""), 16)) if state is not None else ""
+    except (ValueError, OverflowError):
+        glyph = ""
+    glyph = clean(glyph) or ("☒" if checked else "☐")
+    texts = [child for child in element_children(run) if child.tag != _q("rPr")]
+    flag = control.find(f"{{{W14}}}checked")
+    if flag is None:
+        flag = control.makeelement(f"{{{W14}}}checked", {f"{{{W14}}}val": value})
+        first = next(iter(element_children(control)), None)
+        if first is None:
+            control.append(flag)
+        else:
+            first.addprevious(flag)
+        edit.added(flag)
+    else:
+        flag.set(f"{{{W14}}}val", value)
+        edit.retagged(flag)
+    if len(texts) == 1 and texts[0].tag == _q("t"):
+        texts[0].text = glyph
+        edit.changed(texts[0])
+        return
+    new = run.makeelement(_q("t"), {})
+    new.text = glyph
+    run.append(new)
+    edit.added(new)
+    for text in texts:
+        edit.remove(text)
+
+
 @dataclass
 class _Slot:
     """A received run group (run is its address), locked item or field of a paragraph: its
@@ -1040,43 +1109,9 @@ class Patch:
             raise _mismatch(item.src)
         inner = self.children(content)
         if isinstance(value, bool):
-            box = properties.find(f"{{{W14}}}checkbox")
-            runs = [child for child in inner if child.tag == _q("r")]
-            if box is None or len(runs) != 1:
+            if _control_box(sdt) is None:
                 raise _mismatch(item.src)
-            checked = box.find(f"{{{W14}}}checked")
-            state = box.find(f"{{{W14}}}{'checkedState' if value else 'uncheckedState'}")
-            try:
-                glyph = chr(int(state.get(f"{{{W14}}}val", ""), 16)) if state is not None else ""
-            except (ValueError, OverflowError):
-                glyph = ""
-            glyph = clean(glyph) or ("☒" if value else "☐")
-            texts = [child for child in self.children(runs[0]) if child.tag != _q("rPr")]
-            first_box = next(iter(self.children(box)), None)
-
-            def apply_box() -> None:
-                if checked is None:
-                    new = box.makeelement(f"{{{W14}}}checked", {f"{{{W14}}}val": "1" if value else "0"})
-                    if first_box is None:
-                        box.append(new)
-                    else:
-                        first_box.addprevious(new)
-                    edit.added(new)
-                else:
-                    checked.set(f"{{{W14}}}val", "1" if value else "0")
-                    edit.retagged(checked)
-                if len(texts) == 1 and texts[0].tag == _q("t"):
-                    texts[0].text = glyph
-                    edit.changed(texts[0])
-                else:
-                    new = runs[0].makeelement(_q("t"), {})
-                    new.text = glyph
-                    runs[0].append(new)
-                    edit.added(new)
-                    for text in texts:
-                        edit.remove(text)
-
-            self.fills.append(apply_box)
+            self.fills.append(lambda: write_docx_checkbox(edit, sdt, value))
             return
         kind = next((child for child in self.children(properties)
                      if child.tag in (_q("dropDownList"), _q("comboBox"), _q("date"))), None)
@@ -1162,24 +1197,7 @@ class Patch:
             self.fills.append(apply)
 
     def fill_form_checkbox(self, edit: PartEdit, box, value: bool) -> None:
-        """w:checked set, or added after w:default (else w:size or w:sizeAuto) as CT_FFCheckBox orders it."""
-        checked = box.find(_q("checked"))
-        if checked is not None:
-            self.fill_form_value(edit, box, "checked", "1" if value else "0")
-            return
-        after = next((box.find(_q(name)) for name in ("default", "sizeAuto", "size") if box.find(_q(name)) is not None),
-                     None)
-        before = _next_element(after) if after is not None else next(iter(self.children(box)), None)
-
-        def apply() -> None:
-            new = box.makeelement(_q("checked"), {_q("val"): "1" if value else "0"})
-            if before is None:
-                box.append(new)
-            else:
-                before.addprevious(new)
-            edit.added(new)
-
-        self.fills.append(apply)
+        self.fills.append(lambda: write_docx_checkbox(edit, box, value))
 
     def fill_form_value(self, edit: PartEdit, holder, name: str, value: str) -> None:
         """*holder*'s child *name* given w:val *value*; a missing one is added first."""

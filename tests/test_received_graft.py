@@ -350,6 +350,9 @@ def test_rules_are_asked_before_each_write():
             o.text = n1.text.upper()
             edit.changed(o)
 
+        def what(self, o, n0, n1):
+            return "its text"
+
     copying = Asked("copy")
     assert graft(o, n0, n1, DOCX_MAIN, "docx", "editor", rules=copying).data == graft(
         o, n0, n1, DOCX_MAIN, "docx", "editor").data
@@ -357,7 +360,7 @@ def test_rules_are_asked_before_each_write():
     rewriting = Asked("rewrite")
     assert b"THE BUDGET IS LONG." in graft(o, n0, n1, DOCX_MAIN, "docx", "editor", rules=rewriting).data
     assert rewriting.rewritten == [f"{{{W}}}t"]
-    with pytest.raises(ReceivedFileError, match=r"b1 \('The budget is short.'\): the editor changed"):
+    with pytest.raises(ReceivedFileError, match=r"b1 \('The budget is short.'\): the editor changed its text, "):
         graft(o, n0, n1, DOCX_MAIN, "docx", "editor", rules=Asked("refuse"))
 
 
