@@ -5,6 +5,7 @@ import pytest
 from html_mcp_web import config as config_module
 from html_mcp_web.config import (
     Config,
+    add_artifact,
     create_config,
     find_alias,
     find_config,
@@ -330,3 +331,193 @@ def test_a_document_follows_the_document_guideline_built_on_the_report_one(tmp_p
     config = Config.from_dict({"artifacts": {"memo": artifact("document")}, "guideline": "neutral-document"})
     assert guideline_files_for(config, "report") == [report]
     assert guideline_files_for(config, "slides") == [built_in / "neutral-slides" / "GUIDELINE.md"]
+
+
+def doc(**values) -> dict:
+    return artifact("document", "deck/doc.html", template="neutral-document", content="deck/content.html", **values)
+
+
+def test_a_received_file_belongs_to_a_document_with_a_template() -> None:
+    ok = Config.from_dict({"artifacts": {"letter": doc(received="deck/received.docx")}})
+    entry = ok.artifacts["letter"]
+    assert entry.received == "deck/received.docx"
+    assert list(entry.to_dict()) == ["layout", "main", "template", "content", "received"]
+    assert Config.from_dict({"artifacts": {"letter": entry.to_dict()}}).artifacts["letter"] == entry
+    assert Config.from_dict({"artifacts": {"letter": doc()}}).artifacts["letter"].received is None
+    assert "received" not in Config.from_dict({"artifacts": {"letter": doc()}}).artifacts["letter"].to_dict()
+    assert Config.from_dict({"artifacts": {"letter": doc(received="deck/r.hwpx")}}).artifacts["letter"].received
+
+    with pytest.raises(ValueError, match="artifact 'x' received applies to document artifacts with a template"):
+        Config.from_dict({"artifacts": {"x": artifact("report", "a/m.html", template="neutral-report",
+                                                       content="a/c.html", received="a/r.docx")}})
+    with pytest.raises(ValueError, match="artifact 'x' received applies to document artifacts with a template"):
+        Config.from_dict({"artifacts": {"x": artifact("document", "a/m.html", received="a/r.docx")}})
+    with pytest.raises(ValueError, match="artifact 'x' received must name a .docx or .hwpx file"):
+        Config.from_dict({"artifacts": {"x": {**doc(), "received": "deck/r.hwp"}}})
+    with pytest.raises(ValueError, match="artifact 'x' received must sit in the content's folder"):
+        Config.from_dict({"artifacts": {"x": {**doc(), "received": "other/r.docx"}}})
+
+
+def test_add_artifact_creates_or_extends_the_config(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / ".html-mcp-web.yaml"
+    entry = doc(received="deck/received.docx")
+    assert add_artifact(path, "letter", entry, port=9123) == path
+    written = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert written["port"] == 9123
+    assert written["artifacts"] == {"letter": entry}
+    assert list(written["artifacts"]["letter"]) == ["layout", "main", "template", "content", "received"]
+
+    # an existing config keeps its other artifacts and keys as written, without the defaults
+    path.write_text(
+        "guideline: neutral\nupdate_check: false\nignore: ['*.tmp']\nartifacts:\n  old:\n    layout: slides\n    main: old/s.html\n",
+        encoding="utf-8")
+    second = artifact("document", "two/doc.html", template="neutral-document", content="two/content.html",
+                      received="two/received.hwpx")
+    add_artifact(path, "second", second)
+    written = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert written["guideline"] == "neutral" and written["update_check"] is False and written["ignore"] == ["*.tmp"]
+    assert "port" not in written and "watch" not in written
+    assert written["artifacts"] == {"old": {"layout": "slides", "main": "old/s.html"}, "second": second}
+
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact 'old' already exists"):
+        add_artifact(path, "old", artifact(main="x/s.html"))
+    # a file of another artifact's folder is refused by the folder rule
+    with pytest.raises(ValueError, match="received must sit in the content's folder"):
+        add_artifact(path, "third", {**doc(), "main": "three/doc.html", "content": "three/content.html",
+                                      "received": "two/received.docx"})
+    with pytest.raises(ValueError, match="keep their files in one folder"):
+        add_artifact(path, "fourth", artifact(main="two/other.html"))
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("alias", ["", ".", "..", "a/b", "a\\b", "a\x00b", "a\nb"])
+def test_add_artifact_refuses_an_alias_that_cannot_name_a_folder(tmp_path: Path, alias: str) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    with pytest.raises(ValueError, match="cannot name an artifact"):
+        add_artifact(path, alias, artifact(main="x/s.html"))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("main", ["doc.html", "../x/doc.html", "artifacts/../doc.html", "/abs/x/doc.html"])
+def test_add_artifact_requires_the_folder_strictly_inside_the_project(tmp_path: Path, main: str) -> None:
+    path = tmp_path / "project" / ".html-mcp-web.yaml"
+    path.parent.mkdir()
+    with pytest.raises(ValueError):
+        add_artifact(path, "x", artifact(main=main))
+    assert not path.exists()
+
+
+OWNER = (
+    "# my project\n"
+    "guideline: neutral\n"
+    "\n"
+    "artifacts:\n"
+    "    \ud55c\uad6d\uc5b4 \ubcf4\uace0\uc11c: {layout: slides, main: old/s.html}  # first\n"
+    "    # kept\n"
+    "    deck:\n"
+    "        layout: slides\n"
+    "        main: deck/s.html\n"
+    "\n"
+    "ignore: ['*.tmp']  # trailing\n"
+)
+
+
+def test_add_artifact_keeps_every_byte_of_the_owners_config(tmp_path: Path) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_bytes(OWNER.encode("utf-8"))
+    entry = artifact("document", "deck2/doc.html", template="neutral-document", content="deck2/content.html",
+                     received="deck2/received.docx")
+    add_artifact(path, "\uc0c8 \ubb38\uc11c", entry)
+    text = path.read_bytes().decode("utf-8")
+    assert text.startswith(OWNER.split("\nignore:")[0])
+    assert text.endswith("\nignore: ['*.tmp']  # trailing\n")
+    assert "\uc0c8 \ubb38\uc11c:" in text and "\\u" not in text
+    # nothing but the entry's lines was added, indented as the others are
+    config = Config.from_dict(__import__("yaml").safe_load(text), config_path=path.resolve())
+    assert list(config.artifacts) == ["\ud55c\uad6d\uc5b4 \ubcf4\uace0\uc11c", "deck", "\uc0c8 \ubb38\uc11c"]
+    assert config.artifacts["\uc0c8 \ubb38\uc11c"].received == "deck2/received.docx"
+    assert config.ignore == ["*.tmp"]
+    lines_before = OWNER.splitlines(keepends=True)
+    lines_after = text.splitlines(keepends=True)
+    assert [l for l in lines_after if l in lines_before] == lines_before
+    assert all(l.startswith("    ") for l in lines_after if l not in lines_before)
+
+
+def test_add_artifact_keeps_crlf_and_falls_back_for_a_flow_artifacts_key(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_bytes(b"artifacts:\r\n  a:\r\n    layout: slides\r\n    main: a/s.html\r\nport: 9000")
+    add_artifact(path, "b", artifact(main="b/s.html"))
+    data = path.read_bytes()
+    assert data.startswith(b"artifacts:\r\n  a:\r\n    layout: slides\r\n    main: a/s.html\r\n  b:\r\n")
+    assert data.endswith(b"port: 9000") and data.count(b"\n") == data.count(b"\r\n")
+    assert yaml.safe_load(data)["artifacts"]["b"] == artifact(main="b/s.html")
+
+    flow = tmp_path / "f" / ".html-mcp-web.yaml"
+    flow.parent.mkdir()
+    flow.write_text("artifacts: {a: {layout: slides, main: a/s.html}}\n", encoding="utf-8")
+    add_artifact(flow, "\ud55c", artifact(main="b/s.html"))
+    assert "\ud55c:" in flow.read_text(encoding="utf-8")
+    assert list(yaml.safe_load(flow.read_text(encoding="utf-8"))["artifacts"]) == ["a", "\ud55c"]
+
+
+def test_add_artifact_keeps_the_mode_and_writes_through_a_symlink(tmp_path: Path) -> None:
+    import os
+
+    real = tmp_path / "real.yaml"
+    real.write_text("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n", encoding="utf-8")
+    real.chmod(0o600)
+    link = tmp_path / ".html-mcp-web.yaml"
+    link.symlink_to(real)
+    add_artifact(link, "b", artifact(main="b/s.html"))
+    assert link.is_symlink() and "b:" in real.read_text(encoding="utf-8")
+    # Windows keeps no mode but read-only, which a file being written cannot have.
+    if os.name != "nt":
+        assert os.stat(real).st_mode & 0o777 == 0o600
+
+
+def test_add_artifact_turns_a_broken_yaml_into_a_value_error(tmp_path: Path) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_text("artifacts: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        add_artifact(path, "b", artifact(main="b/s.html"))
+
+
+@pytest.mark.parametrize("main", ["three/../two/doc.html", "artifacts/doc.html", "Two/doc.html", "two/./x.html"])
+def test_add_artifact_refuses_a_folder_that_is_another_artifacts_or_the_artifacts_folder(
+        tmp_path: Path, main: str) -> None:
+    path = tmp_path / ".html-mcp-web.yaml"
+    add_artifact(path, "second", artifact(main="two/doc.html"))
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        add_artifact(path, "third", artifact(main=main))
+    assert path.read_bytes() == before
+
+
+def test_add_artifact_refuses_to_drop_the_owners_comments(tmp_path: Path) -> None:
+    """A config whose artifacts cannot take a new entry line by line (flow style, a quoted key)
+    is written whole only when it holds no comment; one with comments is refused, saying how to
+    write it, and left as it was. Mutation caught: the comments dropped silently."""
+    path = tmp_path / ".html-mcp-web.yaml"
+    owner = "# the owner's notes\nartifacts: {a: {layout: slides, main: a/s.html}}\nport: 9000  # kept\n"
+    path.write_text(owner, encoding="utf-8")
+    with pytest.raises(ValueError, match="comments.*block style"):
+        add_artifact(path, "b", artifact(main="b/s.html"))
+    assert path.read_text(encoding="utf-8") == owner
+
+
+def test_add_artifact_writes_after_the_last_entrys_own_comments(tmp_path: Path) -> None:
+    """A comment indented under the last entry stays with it, above the new entry, and a comment
+    at the margin before the next key stays with that key. Mutation caught: the new entry
+    written between the last entry and its comment."""
+    path = tmp_path / ".html-mcp-web.yaml"
+    path.write_text("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n    # a's tail\n"
+                    "# the port\nport: 9000\n", encoding="utf-8")
+    add_artifact(path, "b", artifact(main="b/s.html"))
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n    # a's tail\n  b:\n")
+    assert text.endswith("# the port\nport: 9000\n")

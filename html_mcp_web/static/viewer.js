@@ -40,6 +40,7 @@ import { createArtifactTabs } from "./page/artifact-tabs.js";
 import { createPanelRoom } from "./page/panel-room.js";
 import { anchorLabel, commentQuote, composeAnchorText } from "./page/comment-places.js";
 import { attachExport } from "./page/export.js";
+import { attachImport } from "./page/import.js";
 import { attachMenu } from "./page/menu.js";
 import { attachTopBar } from "./page/top-bar.js";
 import { attachFrameTheme, markFrameThemes } from "./page/frame-theme.js";
@@ -454,6 +455,7 @@ function attachControls() {
   attachFrameTheme();
   $("#artifact-comment-btn").addEventListener("click", () => commentOn({ kind: "artifact" }));
   attachExport({ base: project.base });
+  attachImport({ project });
   presentation.attach();
   zoom.attach();
   // A device that cannot be watched from where the code is written draws its own touch record

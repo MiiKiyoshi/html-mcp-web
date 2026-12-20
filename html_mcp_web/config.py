@@ -1,7 +1,12 @@
 """Project configuration for html-mcp-web."""
 
+import contextlib
+import os
 import re
+import shutil
 import sys
+import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -27,10 +32,11 @@ class ArtifactConfig:
     main: str
     template: str | None = None
     content: str | None = None
+    received: str | None = None
 
     @classmethod
     def from_dict(cls, alias: str, data: dict[str, Any]) -> "ArtifactConfig":
-        unknown = set(data) - {"layout", "main", "template", "content"}
+        unknown = set(data) - {"layout", "main", "template", "content", "received"}
         if unknown:
             raise ValueError(f"artifact {alias!r} has unknown keys: {', '.join(sorted(unknown))}")
         if not alias.strip() or alias != alias.strip():
@@ -43,6 +49,7 @@ class ArtifactConfig:
         main = str(data["main"])
         template = str(data["template"]) if "template" in data and data["template"] else None
         content = str(data["content"]) if "content" in data and data["content"] else None
+        received = str(data["received"]) if "received" in data and data["received"] else None
         if layout not in LAYOUT_MODES:
             raise ValueError(f"artifact {alias!r} layout must be slides, report or document")
         if not main.endswith((".html", ".htm")):
@@ -56,13 +63,22 @@ class ArtifactConfig:
                 raise ValueError(f"artifact {alias!r} content must name an HTML file")
             if content == main:
                 raise ValueError(f"artifact {alias!r} content and main must differ")
-        return cls(layout=layout, main=main, template=template, content=content)
+        if received is not None:
+            if layout != "document" or template is None:
+                raise ValueError(f"artifact {alias!r} received applies to document artifacts with a template")
+            if not received.endswith((".docx", ".hwpx")):
+                raise ValueError(f"artifact {alias!r} received must name a .docx or .hwpx file")
+            if PurePosixPath(received).parent != PurePosixPath(content).parent:
+                raise ValueError(f"artifact {alias!r} received must sit in the content's folder")
+        return cls(layout=layout, main=main, template=template, content=content, received=received)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"layout": self.layout, "main": self.main}
         if self.template is not None:
             data["template"] = self.template
             data["content"] = self.content
+            if self.received is not None:
+                data["received"] = self.received
         return data
 
 
@@ -108,7 +124,7 @@ class Config:
         # file. Two artifacts with a file in one folder stop the configuration.
         folders: dict[str, str] = {}
         for alias, artifact in artifacts.items():
-            for name in (artifact.main, artifact.content):
+            for name in (artifact.main, artifact.content, artifact.received):
                 if name is None:
                     continue
                 folder = PurePosixPath(name).parent.as_posix()
@@ -121,7 +137,7 @@ class Config:
         if config_path is not None:
             root = config_path.parent.resolve()
             for alias, artifact in artifacts.items():
-                for name in (artifact.main, artifact.content):
+                for name in (artifact.main, artifact.content, artifact.received):
                     if name is not None and not (root / name).resolve().is_relative_to(root):
                         raise ValueError(
                             f"artifact {alias!r} names {name!r} outside {root}. An artifact's files sit in "
@@ -248,6 +264,200 @@ def create_config(
             raise FileNotFoundError(f"configured guideline not found: {guideline_file}")
     target.write_text(yaml.safe_dump(config.to_dict(), sort_keys=False), encoding="utf-8")
     return target
+
+
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
+
+
+def cannot_name_an_artifact(alias: str) -> bool:
+    """Whether alias, which becomes a folder name, is empty, `.` or `..`, holds a separator,
+    a character Windows refuses in a file name (`: * ? " < > |`), a control, format or
+    line-separator character, passes the 255 bytes a file name may hold, ends in a dot or a
+    space, or is a name Windows reserves."""
+    return (not alias or alias in (".", "..") or any(c in alias for c in '/\\:*?"<>|')
+            or len(alias_file_name(alias).encode("utf-8")) > 255
+            or any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in alias)
+            or alias[-1] in ". " or alias.split(".")[0].rstrip(" ").casefold() in _RESERVED_NAMES)
+
+
+def write_bytes_atomically(path: Path, data: bytes, mode_from: Path | None = None) -> None:
+    """Write data to path through a temporary file in its folder, synced, then renamed over it
+    and the folder synced. A symlink is written through to its target, and the mode of the
+    file replaced (or of mode_from) is kept."""
+    target = Path(os.path.realpath(path))
+    handle, temp = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        source = target if target.exists() else mode_from
+        if source is not None and source.exists():
+            shutil.copymode(source, temp)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(temp, 0o666 & ~umask)
+        os.replace(temp, target)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+    with contextlib.suppress(OSError):
+        folder = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
+
+def _with_entry(text: str, alias: str, artifact: dict[str, Any]) -> str | None:
+    """text with the artifact added as the last entry of its block-style `artifacts:` mapping,
+    every other byte as it was, or None when that cannot be done safely."""
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if re.match(r"artifacts\s*:\s*(#.*)?$", line.rstrip("\r\n"))]
+    if len(heads) != 1:
+        return None
+    last, indent = heads[0], None
+    for i in range(heads[0] + 1, len(lines)):
+        line = lines[i].rstrip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        if indent is None:
+            indent = line[:len(line) - len(line.lstrip())]
+            if "\t" in indent:
+                return None
+        last = i
+    if indent is None:
+        return None
+    # A comment indented under the last entry is that entry's; the new entry goes after it.
+    while last + 1 < len(lines) and lines[last + 1][:1].isspace() and lines[last + 1].lstrip().startswith("#"):
+        last += 1
+    ending = (lines[last][len(lines[last].rstrip("\r\n")):]) or next(
+        (line[len(line.rstrip("\r\n")):] for line in lines if line.endswith("\n")), "\n")
+    entry = yaml.safe_dump({alias: artifact}, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    added = "".join(indent + line + ending for line in entry.splitlines())
+    if not lines[last].endswith("\n"):
+        lines[last] += ending
+    lines.insert(last + 1, added)
+    return "".join(lines)
+
+
+def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: int = DEFAULT_PORT) -> Path:
+    """Add an artifact to the config at config_path, creating the config when there is none.
+
+    The whole config is validated first; nothing is written when it is refused. An existing
+    config gets the entry as new lines under its `artifacts:` block and keeps every other byte
+    (a config whose artifacts are not in block style is written whole instead, losing its
+    comments). Each of the artifact's files sits strictly inside the project folder, in a
+    folder of its own: not the project folder, `artifacts/` itself or another artifact's
+    folder, whatever the case of the name or the `..` in the path. An alias is a folder name.
+    """
+    if cannot_name_an_artifact(alias):
+        raise ValueError(f"{alias!r} cannot name an artifact; give a name")
+    config_path = Path(config_path)
+    text = None
+    if config_path.exists():
+        text = config_path.read_bytes().decode("utf-8")
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise ValueError(f"{config_path} is not valid YAML: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"{config_path} must contain a YAML mapping")
+        artifacts = data.get("artifacts")
+        if not isinstance(artifacts, dict):
+            raise ValueError("artifacts must be a non-empty mapping")
+        if alias in artifacts:
+            raise ValueError(f"artifact {alias!r} already exists")
+        data = {**data, "artifacts": {**artifacts, alias: artifact}}
+    else:
+        data = {"artifacts": {alias: artifact}, "watch": list(DEFAULT_WATCH), "ignore": [], "port": port}
+    config = Config.from_dict(data, config_path=config_path.resolve())
+    root = config_path.resolve().parent
+
+    def folders(entry: ArtifactConfig) -> set[str]:
+        return {str((root / name).resolve().parent).casefold()
+                for name in (entry.main, entry.content, entry.received) if name is not None}
+
+    forbidden = {str(root).casefold(), str(root / "artifacts").casefold()}
+    mine = folders(config.artifacts[alias])
+    if mine & forbidden:
+        raise ValueError(f"artifact {alias!r} needs a folder of its own inside {root}, not the project "
+                         f"folder or artifacts/ itself")
+    for other, entry in config.artifacts.items():
+        if other != alias and mine & folders(entry):
+            raise ValueError(f"artifacts {other!r} and {alias!r} keep their files in one folder. "
+                             f"Give each artifact a folder of its own for its content and main files")
+    if text is None:
+        out = yaml.safe_dump(config.to_dict(), sort_keys=False, allow_unicode=True)
+    else:
+        out = _with_entry(text, alias, artifact)
+        if out is not None and yaml.safe_load(out) != data:
+            out = None
+        if out is None:
+            if re.search(r"(?m)(^|\s)#", text):
+                raise ValueError(f"{config_path} holds comments, and its artifacts cannot take a new entry without "
+                                 "writing the whole file again, which loses them: write artifacts: in block style, "
+                                 "one entry under another, or add the entry by hand")
+            out = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    write_bytes_atomically(config_path, out.encode("utf-8"))
+    return config_path
+
+
+def _without_entry(text: str, alias: str) -> str | None:
+    """text with the entry *alias* of its block-style `artifacts:` mapping taken out, every other
+    byte as it was, or None when that cannot be done safely."""
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if re.match(r"artifacts\s*:\s*(#.*)?$", line.rstrip("\r\n"))]
+    if len(heads) != 1:
+        return None
+    key = yaml.safe_dump({alias: {"x": 0}}, sort_keys=False, allow_unicode=True).splitlines()[0]
+    start = end = None
+    for i in range(heads[0] + 1, len(lines)):
+        line = lines[i].rstrip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        indent = len(line) - len(line.lstrip())
+        if start is None and line.lstrip() == key:
+            start, depth = i, indent
+        elif start is not None and end is None and indent <= depth:
+            end = i
+    if start is None:
+        return None
+    if end is None:
+        end = start + 1
+        while end < len(lines) and lines[end].strip() and lines[end][0].isspace() and (
+                len(lines[end]) - len(lines[end].lstrip()) > depth):
+            end += 1
+    return "".join(lines[:start] + lines[end:])
+
+
+def remove_artifact(config_path: Path, alias: str, folder: Path) -> bool:
+    """Take the artifact *alias* out of the config at config_path when its files are in *folder*,
+    as an import that did not finish leaves it, keeping every other byte; whether it did. The
+    config's other entries, however written, stay."""
+    config_path = Path(config_path)
+    text = config_path.read_bytes().decode("utf-8")
+    data = yaml.safe_load(text)
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    entry = artifacts.get(alias) if isinstance(artifacts, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
+        return False
+    root = config_path.resolve().parent
+    if (root / entry["content"]).resolve().parent != Path(folder).resolve():
+        return False
+    rest = {key: value for key, value in artifacts.items() if key != alias}
+    expected = {**data, "artifacts": rest}
+    out = _without_entry(text, alias)
+    if out is None or yaml.safe_load(out) != expected:
+        out = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
+    write_bytes_atomically(config_path, out.encode("utf-8"))
+    return True
 
 
 def get_project_dir(config: Config) -> Path:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -272,9 +273,75 @@ class DocumentContent:
     footer: Element | None
     # The body's element children other than the header and the footer, in order.
     blocks: list[Element]
+    # The page of an imported document, from the body's data-page, in mm: width, height, the
+    # top, right, bottom and left margins and the header and footer distances. None: A4.
+    page: tuple[float, ...] | None = None
+    # The received document's defaults, from the body's data-look. None: the skeleton's.
+    look: Look | None = None
 
 
-def parse_document_content(path: Path) -> DocumentContent:
+@dataclass(frozen=True)
+class Look:
+    """A received document's defaults: its face's family (serif or sans), size in pt, line
+    pitch as a ratio of the size, space before and after a paragraph in pt and alignment."""
+
+    family: str
+    size: float
+    pitch: float
+    before: float
+    after: float
+    align: str
+
+    def __str__(self) -> str:
+        numbers = (format(round(value, 2), "g") for value in (self.size, self.pitch, self.before, self.after))
+        return " ".join((self.family, *numbers, self.align))
+
+
+# One length of a page in mm, as the importers write it.
+_MM = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,4})?")
+#: What a body attribute only an import writes says when a new document carries it.
+_IMPORTS_OWN = ("body {name} is an imported document's own, written by html-mcp-web import beside received.json; "
+                "a new document is set on A4: remove it")
+
+
+def read_page(value: str) -> tuple[float, ...]:
+    """An imported document's data-page in mm: width, height, the top, right, bottom and left
+    margins and the header and footer distances. Anything else, and a page whose margins leave
+    no room for text, raises ValueError; the import and the build refuse both alike."""
+    values = value.split()
+    if len(values) != 8 or not all(_MM.fullmatch(item) for item in values) \
+            or float(values[0]) == 0 or float(values[1]) == 0:
+        raise ValueError("body data-page is eight lengths in mm: width height top right bottom left header footer")
+    page = tuple(float(item) for item in values)
+    width, height, top, right, bottom, left = page[:6]
+    if width <= left + right or height <= top + bottom:
+        raise ValueError(f"the page leaves no room for text: on its {width:g} x {height:g} mm sheet the margins take "
+                         f"{left:g} + {right:g} mm across and {top:g} + {bottom:g} mm down")
+    return page
+
+
+LOOK_FORMAT = ("body data-look is the received defaults: serif or sans, the size in pt, the line pitch as a ratio of "
+               "the size, the space before and after in pt, and left, center, right or justify")
+_FAMILIES = ("serif", "sans")
+_ALIGNS = ("left", "center", "right", "justify")
+
+
+def read_look(value: str) -> Look:
+    """An imported document's data-look; anything else raises ValueError. The importers, the
+    reader of an import's content and the build read it alike."""
+    values = value.split()
+    if len(values) != 6 or values[0] not in _FAMILIES or values[5] not in _ALIGNS \
+            or not all(_MM.fullmatch(item) for item in values[1:5]):
+        raise ValueError(LOOK_FORMAT)
+    size, pitch, before, after = (float(item) for item in values[1:5])
+    if not (0 < size <= 4096 and 0 < pitch <= 10 and before <= 1584 and after <= 1584):
+        raise ValueError(LOOK_FORMAT)
+    return Look(values[0], size, pitch, before, after, values[5])
+
+
+def parse_document_content(path: Path, imported: bool = False) -> DocumentContent:
+    """The document content at *path*; *imported*: it is an import's, whose body carries the
+    received page (data-page) and defaults (data-look)."""
     parser = ContentParser()
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
@@ -310,6 +377,16 @@ def parse_document_content(path: Path) -> DocumentContent:
     tables = body.attributes.get("data-tables", "").strip()
     if tables not in {"", "plain"}:
         raise ValueError(f'body data-tables is "plain" or left out, not "{tables}"')
+    if not imported:
+        for name in ("data-page", "data-look"):
+            if name in body.attributes:
+                raise ValueError(_IMPORTS_OWN.format(name=name))
+    page = body.attributes.get("data-page")
+    if page is not None:
+        page = read_page(page)
+    look = body.attributes.get("data-look")
+    if look is not None:
+        look = read_look(look)
     _group_head_rows(body)
     _mark_shifted_rows(body)
     return DocumentContent(
@@ -319,4 +396,6 @@ def parse_document_content(path: Path) -> DocumentContent:
         header=headers[0] if headers else None,
         footer=footers[0] if footers else None,
         blocks=[child for child in children if child.tag not in {"header", "footer"}],
+        page=page,
+        look=look,
     )

@@ -27,6 +27,20 @@ the text the content gives it, with no section number, no "Figure 1:" or "Table 
 title block, no references heading and no equation number, and every figure and table
 stays where the content puts it.
 
+## An imported document
+
+A document made from a received `.docx`, `.hwpx` or `.hwp` by `html-mcp-web import` or the
+menu's Import keeps the received file's page, look and structure, and exports back to its
+format only, changing only what was edited. Its content follows [KITS.md](../KITS.md) 12.6
+in place of the Content section above: edit text inside the received runs, restyle only with
+the marks 12.6 lists, fill the fields and checkboxes, and add paragraphs and rows beside the
+received ones they should look like, without `data-src` or `data-run`. Leave `data-src`, the
+locked items, the list labels and each paragraph's `style` as received. The layout is Word's
+or Hangul's and the layout check judges only changed blocks, so do not reword received text
+to clear a finding. Keep a form's own numbering and blanks, and answer the owner's comments
+by editing text, never by restyling it. The neutral-document guideline says the same in
+Article 10.
+
 ## Faces
 
 The faces in `fonts/` are Libertinus Serif and Sans, subset to Latin, Greek and the
