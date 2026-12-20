@@ -1363,6 +1363,66 @@ return {gaps: items.slice(1).map((item, at) => item.top - items[at].bottom), ove
 
 
 @needs_browser
+def test_a_column_with_a_figure_keeps_its_bullets_under_it(tmp_path: Path) -> None:
+    """Two columns of two, each a panel label, a drawing and the bullets that read it, spread
+    their blocks over the row's height like a stack of cards: the shorter one put room above
+    its drawing and between the drawing and its bullets, and the two drawings started at
+    different heights. A column holding a picture, a drawing or a table stacks from the top,
+    and a footnote in it alone goes to the column's foot."""
+    from html_mcp_web.slides import build
+
+    def drawing(height: int, name: str) -> str:
+        return (f'<svg id="{name}" viewBox="0 0 300 {height}" width="300"><rect x="5" y="5" width="290" '
+                f'height="{height - 10}" fill="none" stroke="#888"/></svg>')
+
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Columns</title>\n'
+        '<body data-author="A" data-meta="B">\n'
+        '<section data-title="Panels"><div class="two">'
+        f'<div id="left"><p>(a) Rising</p>{drawing(300, "left-drawing")}<ul><li>Doubles in an hour.</li></ul></div>'
+        f'<div id="right"><p>(b) Baking</p>{drawing(240, "right-drawing")}<ul><li>Browns at the edges.</li>'
+        '<li>Sounds hollow when tapped.</li></ul></div>'
+        '</div></section>\n'
+        '<section data-title="Footnote"><div class="two">'
+        f'<div id="noted">{drawing(200, "noted-drawing")}<ul><li>Rests for an hour.<sup class="fn">*</sup></li></ul>'
+        '<p class="footnote" id="noted-note"><sup class="fn">*</sup> Longer in a cold kitchen.</p></div>'
+        '<div style="height: 420px; background: #eee"></div>'
+        '</div></section>\n'
+        "</body>\n", encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('noted-note')"))
+        seen = browser.execute_script("""
+const box = (el) => el.getBoundingClientRect();
+const column = (id) => {
+  const holder = document.getElementById(id);
+  const svg = holder.querySelector('svg'), list = holder.querySelector('ul');
+  const gap = (upper, lower) => box(lower).top - box(upper).bottom
+    - parseFloat(getComputedStyle(upper).marginBottom) - parseFloat(getComputedStyle(lower).marginTop);
+  return {top: box(svg).top, label: holder.firstElementChild === svg ? 0 : gap(holder.firstElementChild, svg),
+          under: gap(svg, list)};
+};
+const noted = document.getElementById('noted'), note = document.getElementById('noted-note');
+return {left: column('left'), right: column('right'), noted: column('noted'),
+        foot: box(noted).bottom - box(note).bottom,
+        column: box(noted).height, figure: box(noted.querySelector('svg')).height};
+""")
+        assert abs(seen["left"]["top"] - seen["right"]["top"]) < 0.5, seen
+        for name in ("left", "right", "noted"):
+            assert abs(seen[name]["label"]) < 0.5 and abs(seen[name]["under"]) < 0.5, (name, seen)
+        assert seen["column"] > seen["figure"] + 150 and abs(seen["foot"]) < 1, seen
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_caption_stands_under_its_picture_centred_in_small_type(tmp_path: Path) -> None:
     """A figure's caption stands under its picture, its words centred on the picture's middle
     and set smaller than the body's text: under an image in the body, under a drawing in a

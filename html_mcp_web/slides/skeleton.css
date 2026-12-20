@@ -337,6 +337,10 @@ ul.notes li:has(.katex) { line-height: 1.8; }
    above the footnote, and none under it. */
 :is(.body > .rest, .two > div):has(> .footnote:last-child) { justify-content: space-between; }
 :is(.body > .rest, .two > div):has(> .footnote:last-child)::before { content: ""; }
+/* A column that stacks from the top (a picture, a drawing or a table in it, below) keeps
+   doing so, and its footnote alone goes to the bottom. */
+.two > div:has(> :is(img, svg, figure, table, .svg-html)):has(> .footnote:last-child) { justify-content: flex-start; }
+.two > div:has(> :is(img, svg, figure, table, .svg-html)) > .footnote:last-child { margin-top: auto; }
 .footnote {
   flex: none;
   align-self: flex-end;
@@ -394,9 +398,13 @@ tfoot td { border-top: 2px solid var(--accent); border-bottom: 0; font-weight: 7
    spreads them over it the way the body spreads its own (.body > .rest above): beside a
    tall figure, a short stack of cards sat in a clump at the top and left the rest of the
    column empty. A column that is one block keeps its own height: a figure or a table draws
-   no box that a stretch would show, and a card sits at the row's middle (components.css). */
+   no box that a stretch would show, and a card sits at the row's middle (components.css).
+   A column holding a picture, a drawing or a table stacks its blocks from the top: spread,
+   the room went between a figure and the bullets that read it, and two figures side by
+   side started at different heights. */
 .two { grid-template-columns: 1.15fr 1fr; gap: 36px; align-items: stretch; }
 .two > div { display: flex; flex-direction: column; justify-content: space-evenly; }
+.two > div:has(> :is(img, svg, figure, table, .svg-html)) { justify-content: flex-start; }
 .card { padding: 4px 0 4px 22px; border-left: 2px solid var(--accent); }
 .card h3 { margin: 0 0 9px; color: var(--primary); font-size: 21px; }
 .card p { margin: 0 0 8px; color: var(--ink-soft); font-size: 16px; }
