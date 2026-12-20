@@ -55,8 +55,8 @@ the layout, the template and the guideline:
 | Paper | A4, two columns like a journal, exports PDF | `paper` (written `report` in the config) | `neutral-report` |
 
 Recommend the kind the request implies. "report", "보고서", "proposal", "제안서", "memo",
-"letter", "document" and "문서" mean a document. Only "paper", "논문", "article for a journal or
-a conference" or "two columns" mean a paper. "slides", "deck", "presentation", "발표" and
+"letter", "document" and "문서" mean a document. Only "paper", "논문" or "two columns" mean a
+paper. "slides", "deck", "presentation", "발표" and
 "슬라이드" mean slides. With no such word, recommend a document. Say the kinds in the user's
 language and in the order above, each with what it exports, as in the table.
 
@@ -161,8 +161,9 @@ it. Running init again refuses an existing config, and the layout and the templa
 choice: `html-mcp-web config` refuses one without the other. The two kinds also write their
 content differently, so the content is rewritten, not reconfigured:
 
-1. Call `guide()` for the artifact and read the read list of the new kind's template and
-   guideline in full (set the new template first in a copy of the config if guide() needs it).
+1. Read the new kind's rules in full before writing: the new template's `README.md` and the new
+   guideline's `GUIDELINE.md`, in the template and guideline folders `setup_info()` reports
+   (`neutral-document`, `neutral-slides` or `neutral-report`).
 2. Write the content in the new kind's format into a new content file in the artifact's folder.
    From a paper to a document: each `<section data-title="T">` becomes a heading `<h2>T</h2>`
    followed by its blocks, the `<title>` becomes the `h1`, `data-author` and `data-meta` become

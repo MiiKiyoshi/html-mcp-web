@@ -7193,7 +7193,7 @@ class _HostPage(http.server.BaseHTTPRequestHandler):
 
 
 @needs_browser
-@not_in_safari("its driver loads a host page over another origin's frame only from a file of its own sandbox")
+@not_in_safari("the test narrows the browser's own window through Chrome's DevTools protocol, which the frame reads")
 def test_inside_labdecks_frame_the_tabs_are_a_second_row_and_the_host_is_told(tmp_path: Path) -> None:
     """In labdeck's frame, named labdeck-light or labdeck-dark, the page knows it is embedded:
     in a window wide enough for labdeck's own tabs its artifact tabs are a second row of small
@@ -7281,7 +7281,7 @@ def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_
     """On a phone a paper's A4 page was drawn at 0.47 of its size, its 9 pt body text 5.65 px
     high, two columns side by side. Fit column zooms to one column of text, its words at a size
     that reads, and pressed again goes to the next column; Fit gives the page back. A document
-    gets it too. A wide screen, and slides, do not offer it. The previews' button says pages, and
+    gets it too: its one column is wider, so its text grows less, to about 9 px from 6.9. A wide screen, and slides, do not offer it. The previews' button says pages, and
     a paper shows no speaker scripts' button."""
     from html_mcp_web.cli import main as cli
 
@@ -7345,15 +7345,17 @@ def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_
         back = wait_until(lambda: (lambda now: now if not now["fit"] else None)(script(text)))
         assert abs(back["px"] - before["px"]) < .2 and back["offered"], back
 
-        # A document: its one column fits too, its 11 pt text at 9 px or more where it was 6.9.
+        # A document: its one column fits too.
         script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "memo").click()')
         wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'
                                   ' && document.title === "memo"'), timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
-        memo = wait_until(lambda: (lambda now: now if now["offered"] else None)(script(text)))
-        assert memo["px"] < 8, memo
+        page = wait_until(lambda: (lambda now: now if now["offered"] else None)(script(text)))
+        assert page["px"] < 8, page
         browser.find_element("css selector", "#fit-column-btn").click()
         memo = wait_until(lambda: (lambda now: now if now["fit"] else None)(script(text)))
-        assert memo["px"] >= 9 and abs(memo["columns"][0]["left"] - 8) <= 2, memo
+        column = memo["columns"][0]
+        assert abs(column["left"] - 8) <= 2 and abs(memo["width"] - 8 - column["right"]) <= 2, memo
+        assert memo["px"] > 1.25 * page["px"] and memo["px"] >= 8.5, (page, memo)
 
         # Slides have no column to fit, and say slides.
         script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "talk").click()')

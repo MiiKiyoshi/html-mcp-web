@@ -645,7 +645,8 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
    Framed by labdeck, or opened with ?embedded=1, in a window wide enough for the host's own tabs
    (page/embedded-early.js), the host's tabs are the projects and these are the artifacts in one:
    a second row of small, quiet pills under the host's tabs, still shown, and a bar that leaves
-   out what the host's bar shows: the status keeps its dot and loses its word, Settings goes into
+   out what the host's bar shows: the status keeps its dot and loses its word unless something
+   failed, Settings goes into
    the ⋯ menu and the comments' button keeps its icon. Narrower, the host shows no tabs of its own
    and the bar keeps its usual look. */
 .embedded-wide .topbar { gap: .6rem; padding: .1rem .6rem; background: var(--bg); }
@@ -653,8 +654,8 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .embedded-wide .artifact-tabs { align-self: center; gap: 4px; padding: 3px 0; }
 .embedded-wide .artifact-tab { min-width: 0; padding: .05rem .65rem; border: 1px solid var(--border); border-radius: 999px; font-size: var(--text-fine); }
 .embedded-wide .artifact-tab.active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
-.embedded-wide .artifact-status { font-size: 0; }
-.embedded-wide .artifact-status::before { margin-right: 0; }
+.embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"]) { font-size: 0; }
+.embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"])::before { margin-right: 0; }
 .embedded-wide #settings-btn, .embedded-wide .toggle-label { display: none; }
 .embedded-wide .more-menu #settings-menu-btn { display: block; }
 

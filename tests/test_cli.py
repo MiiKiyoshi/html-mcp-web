@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -635,6 +636,6 @@ def test_init_guide_asks_one_question_and_maps_a_report_to_a_document():
     for word in ('"report"', '"보고서"', '"proposal"', '"memo"'):
         assert word in to_document, word
     to_paper = mapping[mapping.index("mean a document"):mapping.index("mean a paper")]
-    assert '"paper"' in to_paper and '"논문"' in to_paper and '"two columns"' in to_paper and "Only" in to_paper
+    assert re.findall(r'"([^"]+)"', to_paper) == ["paper", "논문", "two columns"] and "Only" in to_paper
     assert "## 6. Change an artifact's kind" in guide
     assert "Seven choices" not in guide and "report (A4, two columns)" not in guide
