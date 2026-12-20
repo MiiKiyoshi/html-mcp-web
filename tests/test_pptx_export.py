@@ -901,7 +901,7 @@ def test_an_item_hanging_after_a_label_or_an_arrow_keeps_its_lines_in_powerpoint
 <meta charset="utf-8">
 <title>Talk</title>
 <body data-author="Presenter" data-meta="Lab|Day">
-<section data-title="Bread"><ul><li>Proof: {words}</li><li>Bake<br>&rarr; {words}</li></ul></section>
+<section data-title="Bread"><ul><li>Proof: {words}</li><li>Bake<br>&rarr; {words}</li><li>Shape it: round</li></ul></section>
 </body>
 ''', encoding="utf-8")
     html = tmp_path / "slides.html"
@@ -909,7 +909,7 @@ def test_an_item_hanging_after_a_label_or_an_arrow_keeps_its_lines_in_powerpoint
     out = tmp_path / "out" / "deck.pptx"
     export_pptx(html.as_uri(), out, tmp_path, None)
     slide = list(pptx.Presentation(str(out)).slides)[1]
-    proof, bake, arrow = next(s for s in slide.shapes if s.has_text_frame and "Proof" in s.text_frame.text).text_frame.paragraphs
+    proof, bake, arrow, shape = next(s for s in slide.shapes if s.has_text_frame and "Proof" in s.text_frame.text).text_frame.paragraphs
     first = proof._p.find(qn("a:pPr"))
     assert first.find(qn("a:buNone")) is not None
     assert [run.text for run in proof.runs[:2]] == ["•", " "] and proof.runs[2].text.startswith("Proof")
@@ -924,6 +924,14 @@ def test_an_item_hanging_after_a_label_or_an_arrow_keeps_its_lines_in_powerpoint
     assert after.find(qn("a:buNone")) is not None and arrow.text.startswith("→")
     assert int(after.get("marL")) + int(after.get("indent")) == pytest.approx(int(plain.get("marL")), abs=9525)
     assert int(after.get("indent")) < 0 and arrow.space_before.pt == 0
+    # The labels of the list take the room of the wider one: the shorter goes on with spaces in
+    # Arial as wide as the rest of that room, none larger than its text, which would make its
+    # line taller, and both items' words start at one place.
+    from itertools import takewhile
+    pads = list(takewhile(lambda run: run.text.strip() == "", proof.runs[3:]))
+    assert proof.runs[2].text.startswith("Proof") and pads and all(run.font.name == "Arial" for run in pads)
+    assert all(run.font.size <= proof.runs[2].font.size for run in pads)
+    assert int(first.get("marL")) == pytest.approx(int(shape._p.find(qn("a:pPr")).get("marL")), abs=9525)
 
 
 def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) -> None:

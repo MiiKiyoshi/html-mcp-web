@@ -859,16 +859,17 @@ def test_a_list_item_hangs_its_lines_after_a_label_or_an_arrow(tmp_path: Path) -
     build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
     built = html.read_text(encoding="utf-8")
 
-    def hang(label: str, words: str) -> str:
-        return f'<span class="hang"><span class="hang-label">{label}&nbsp;</span><span class="hang-text">{words}</span></span>'
+    def hang(label: str, words: str, kind: str = "hang") -> str:
+        return f'<span class="{kind}"><span class="hang-label">{label}&nbsp;</span><span class="hang-text">{words}</span></span>'
 
-    assert f'<li>{hang("Proof:", "leave the dough overnight<br>then shape it")}</li>' in built
-    assert f'<li>{hang("<strong>Bake</strong>:", "lid on for ten minutes" + hang("&rarr;", "lid off until brown"))}</li>' in built
+    # A label's hang is marked as one, so the deck's script sets the labels of a list to one room.
+    assert f'<li>{hang("Proof:", "leave the dough overnight<br>then shape it", "hang labelled")}</li>' in built
+    assert f'<li>{hang("<strong>Bake</strong>:", "lid on for ten minutes" + hang("&rarr;", "lid off until brown"), "hang labelled")}</li>' in built
     assert f'<li>Shape the loaf{hang("→", "fold it twice")}</li>' in built
     assert "<li>$r$: tin radius · $h$: tin height</li>" in built
     assert "<li>The reason it rose too fast was simple: a warm kitchen</li>" in built
     assert '<li data-callout><span class="callout">1</span>Rinse: the bowl</li>' in built
-    assert f'<li>Rest<ul><li>{hang("Cool:", "on a rack")}</li></ul></li>' in built
+    assert f'<li>Rest<ul><li>{hang("Cool:", "on a rack", "hang labelled")}</li></ul></li>' in built
 
 
 def test_an_item_opening_with_a_callout_is_marked_numbered_by_it(tmp_path: Path) -> None:

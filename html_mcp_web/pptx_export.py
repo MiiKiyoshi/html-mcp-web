@@ -262,6 +262,18 @@ const keepsBreaks = (el) => el !== null && /^(pre|pre-wrap|break-spaces)/.test(c
 
 const runsOf = (node, out, base, nodes = node.childNodes) => {
   for (const n of nodes) {
+    // The room a label leaves: whole spaces in Arial at the text's size, and one smaller for
+    // the rest. A single space sized to the whole room made its line as tall as that size, and
+    // pushed the items under it out of their box.
+    if (n.pad) {
+      numberRuler.font = `${base.size}px Arial`;
+      const space = numberRuler.measureText(' ').width;
+      const whole = Math.floor(n.pad / space);
+      if (whole > 0) out.push(Object.assign({}, base, {text: ' '.repeat(whole), face: 'Arial'}));
+      const rest = n.pad - whole * space;
+      if (rest > 0.5) out.push(Object.assign({}, base, {text: ' ', face: 'Arial', size: base.size * rest / space}));
+      continue;
+    }
     if (n.nodeType === 3) {
       if (keepsBreaks(n.parentElement)) {
         const lines = n.textContent.split('\n');
@@ -361,6 +373,12 @@ const hangPieces = (container, piece, pieces, left, origin) => {
       hung.first = label.getBoundingClientRect().left - origin;
       hung.left = text.getBoundingClientRect().left - origin;
       hung.nodes.push(...label.childNodes);
+      // A label that takes the room of a wider one in its list (span.hang.labelled) ends before
+      // its words start, and the gap goes on as spaces in Arial as wide as it.
+      const ends = document.createRange();
+      ends.selectNodeContents(label);
+      const gap = hung.left - (ends.getBoundingClientRect().right - origin);
+      if (gap > 0.5) hung.nodes.push({nodeType: 0, textContent: '', pad: gap});
       hangPieces(text, hung, pieces, hung.left, origin);
       piece = {first: left, left, nodes: []};
       pieces.push(piece);

@@ -3451,6 +3451,49 @@ def test_a_deck_list_hangs_lines_after_a_label_or_an_arrow_and_spaces_its_items(
 
 
 @needs_browser
+def test_the_labels_of_a_deck_list_take_one_room_unless_they_differ_too_much(tmp_path: Path) -> None:
+    """The words after the labels of one list start at one place, so the lines after them do
+    not step right with each longer label. When the widest label is more than four em wider
+    than the narrowest, each keeps its own room and an item's arrow line starts one em in from
+    its first letter, so no gap opens after the short labels."""
+    from html_mcp_web.slides import build
+
+    def items(labels: list[str]) -> str:
+        return "".join(f"<li>{label}: 반죽을 접습니다<br>&rarr; 공기가 빠집니다</li>" for label in labels)
+
+    content = tmp_path / "content.html"
+    content.write_text('<!doctype html>\n<meta charset="utf-8">\n<title>빵</title>\n<body data-author="A" data-meta="B" data-lang="ko">\n'
+                       f'<section data-title="반죽"><ul id="near">{items(["틀", "반죽", "2차 발효"])}</ul>'
+                       f'<ul id="far">{items(["틀", "냉장고에서 하룻밤 저온 발효"])}</ul></section>\n</body>\n', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('far')"))
+        seen = browser.execute_script("""
+          const em = parseFloat(getComputedStyle(document.getElementById('near')).fontSize);
+          const of = (id) => [...document.getElementById(id).children].map((li) => ({
+            start: li.getBoundingClientRect().left,
+            text: li.querySelector('.hang-text').getBoundingClientRect().left,
+            arrow: li.querySelector('.hang-text > .hang').getBoundingClientRect().left,
+            label: li.querySelector('.hang-label').getBoundingClientRect().width}));
+          return {em, near: of('near'), far: of('far')};
+        """)
+        near, far, em = seen["near"], seen["far"], seen["em"]
+        assert max(item["text"] for item in near) - min(item["text"] for item in near) < 0.5, seen
+        assert max(item["arrow"] for item in near) - min(item["arrow"] for item in near) < 0.5, seen
+        assert near[0]["text"] > near[0]["start"] + 3 * em, seen
+        assert far[1]["label"] > far[0]["label"] + 4 * em, seen
+        assert far[0]["text"] < far[1]["text"] - 4 * em, seen
+        assert all(abs(item["arrow"] - item["start"] - em) < 0.5 for item in far), seen
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_figure_narrower_than_its_column_stands_in_its_middle(tmp_path: Path) -> None:
     """A tall page in the wider column of two sat against the column's left edge, with a third
     of the column empty beside it, and the layout check passed it. A figure set directly in

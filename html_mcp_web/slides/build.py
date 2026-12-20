@@ -184,6 +184,41 @@ NOTES_SPREAD_SCRIPT = """<script>
 })();
 </script>"""
 
+# The items of one list that open with a label (span.hang.labelled) set their words at one
+# place, so the lines after the labels do not step right with each longer label: every label
+# takes the room of the widest. When the widest is more than STEP wider than the narrowest,
+# that room would leave a gap after the short labels, so each label keeps its own room and the
+# item's arrow lines start one em in from its first letter instead. Only the page can tell a
+# label's width, in the skin's own type, so it is measured again when fonts arrive.
+HANG_ALIGN_SCRIPT = """<script>
+(() => {
+  const STEP = 4;
+  const align = (list) => {
+    const hangs = Array.from(list.children).filter((child) => child.tagName === "LI")
+      .map((item) => item.querySelector(":scope > .hang.labelled")).filter(Boolean);
+    list.style.removeProperty("--hang-label");
+    list.classList.remove("hang-step");
+    hangs.forEach((hang) => hang.style.removeProperty("--hang-own"));
+    if (hangs.length < 2) return;
+    const widths = hangs.map((hang) => parseFloat(getComputedStyle(hang.firstElementChild).width));
+    const widest = Math.max(...widths);
+    if (widest - Math.min(...widths) <= STEP * parseFloat(getComputedStyle(list).fontSize)) {
+      list.style.setProperty("--hang-label", `${widest}px`);
+      return;
+    }
+    list.classList.add("hang-step");
+    hangs.forEach((hang, at) => hang.style.setProperty("--hang-own", `${widths[at]}px`));
+  };
+  const lists = (root) => new Set(Array.from(root.querySelectorAll("li > .hang.labelled"), (hang) => hang.parentElement.parentElement));
+  const setup = (root) => lists(root).forEach(align);
+  setup(document);
+  const all = () => setup(document);
+  document.fonts.ready.then(all);
+  document.fonts.addEventListener("loadingdone", all);
+  (window.htmlMcpPageSetup ??= []).push(setup);
+})();
+</script>"""
+
 # Widths the embedded images are downscaled to; a slot only needs what its box shows.
 SLOT_WIDTHS = {
     "cover_band_left": 500,
@@ -290,12 +325,12 @@ INLINE_IN_LABEL = {"strong", "b", "em", "i", "code", "span", "sub", "sup", "mark
 BLOCK_IN_ITEM = {"ul", "ol", "p", "div", "table", "figure", "pre"}
 
 
-def hang(lead: list, after: list) -> Element:
+def hang(lead: list, after: list, labelled: bool = False) -> Element:
     while after and isinstance(after[0], str) and not after[0].strip():
         after = after[1:]
     if after and isinstance(after[0], str):
         after = [after[0].lstrip(), *after[1:]]
-    return Element("span", {"class": "hang"}, [Element("span", {"class": "hang-label"}, [*lead, "&nbsp;"]),
+    return Element("span", {"class": "hang labelled" if labelled else "hang"}, [Element("span", {"class": "hang-label"}, [*lead, "&nbsp;"]),
                                                Element("span", {"class": "hang-text"}, after)])
 
 
@@ -385,7 +420,7 @@ def hang_items(body_html: str) -> str:
         if label is None:
             head = hang_lines(lines)
         else:
-            head = [hang(label[0], hang_lines([label[1], *lines[1:]]))]
+            head = [hang(label[0], hang_lines([label[1], *lines[1:]]), labelled=True)]
         element.children = [*head, *element.children[end:]]
 
     visit(body.root)
@@ -748,6 +783,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     body_html = chr(10).join(pages)
     assets = document_assets(body_html, content.lang)
     notes = NOTES_SPREAD_SCRIPT if re.search(r'<ul class="[^"]*\bnotes\b', body_html) else ""
+    hangs = HANG_ALIGN_SCRIPT if 'class="hang labelled"' in body_html else ""
     document = f'''<!doctype html>
 <html lang="{content.lang}">
 <head>
@@ -767,7 +803,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 
 {body_html}
 
-  </main>{assets[1]}{CONTENTS_FIT_SCRIPT if "data-contents-fit" in body_html else ""}{notes}
+  </main>{assets[1]}{CONTENTS_FIT_SCRIPT if "data-contents-fit" in body_html else ""}{notes}{hangs}
 {FIT_SCRIPT}
 </body>
 </html>

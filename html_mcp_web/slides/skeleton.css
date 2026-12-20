@@ -493,6 +493,12 @@ pre { margin: 12px 0; padding: 14px 18px; border-radius: 6px; background: var(--
    under the words after it, wrapped or after a br: the label or arrow takes the first column
    and the words the second, standing on one baseline. */
 .hang { display: grid; grid-template-columns: auto 1fr; align-items: baseline; }
+/* The labels of one list take the room of the widest, which the deck's script measures and
+   sets on the list; a list inside an item measures its own. When the labels differ too much
+   for that, an item's arrow lines start one em in from its first letter. */
+:is(ul, ol) { --hang-label: 0px; }
+.hang.labelled > .hang-label { min-width: var(--hang-label); }
+.hang-step > li > .hang.labelled > .hang-text > .hang { margin-left: calc(1em - var(--hang-own)); }
 /* Items of a list stand apart by more than their lines, so an item of several lines shows
    where it ends. */
 .body :is(ul, ol):not(.notes) > li + li { margin-top: 0.4em; }
