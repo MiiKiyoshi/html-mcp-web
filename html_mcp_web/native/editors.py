@@ -24,6 +24,7 @@ import urllib.request
 import zlib
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from urllib.parse import urljoin, urlsplit
 
 MANIFEST = Path(__file__).with_name("editors.json")
 # A download or an unpacking in progress, in the cache folder; one left by a crash is removed by
@@ -31,6 +32,16 @@ MANIFEST = Path(__file__).with_name("editors.json")
 TEMP_PREFIX = ".fetch-"
 TEMP_SECONDS = 3600
 VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\s*")
+# What a download may be: https, or http to this machine for the tests; at most the size the
+# manifest names plus a little and never more than LARGEST bytes; done within DOWNLOAD_SECONDS
+# altogether, however the server spaces its bytes.
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+SLACK = 2**20
+LARGEST = 150 * 10**6
+DOWNLOAD_SECONDS = 900.0
+# The hosts a download may be sent on to beyond its own: GitHub answers a release asset's URL
+# with a redirect to its download host.
+REDIRECT_HOSTS = {"github.com": {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}}
 
 
 class EditorsError(RuntimeError):
@@ -74,41 +85,88 @@ def installed() -> Path | None:
     return folder if same else None
 
 
+def redirect_allowed(old: str, new: str) -> bool:
+    """Whether a download from *old* may follow a redirect to *new*: https, on the same host or
+    one REDIRECT_HOSTS names for it."""
+    was, to = urlsplit(old), urlsplit(urljoin(old, new))
+    return to.scheme == "https" and bool(to.hostname) and (
+        to.hostname == was.hostname or to.hostname in REDIRECT_HOSTS.get(was.hostname or "", ()))
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not redirect_allowed(req.full_url, newurl):
+            shown = urljoin(req.full_url, newurl)[:120]
+            raise EditorsError(f"the editors download was sent on to {shown}, which is not https on the same host; "
+                               "refused")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(progress: Callable[[int, int], None] | None = None) -> Path:
     """Download the bundle editors.json names, check its sha256, unpack it and put it in place,
     then remove the versions before it. *progress* is called with the bytes read so far and the
     whole size (0 when the server does not say)."""
     pinned = manifest()
+    url = pinned["url"]
+    parts = urlsplit(url)
+    if not (parts.hostname and (parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK))):
+        raise EditorsError(f"the editors are downloaded over https only; refused {url[:120]}")
+    size = pinned["size"]
+    if not isinstance(size, int) or size > LARGEST:
+        raise EditorsError(f"editors.json names a bundle of {size} bytes, more than the {LARGEST} bytes html-mcp-web "
+                           "downloads; refused")
+    most = size + SLACK
+    too_large = f"the editors download is larger than the {size} bytes editors.json names; nothing was installed"
     root = cache_root()
     root.mkdir(parents=True, exist_ok=True)
+    target = _folder(pinned)
     handle, download = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=".tar.gz", dir=root)
     staging: Path | None = None
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+
+    def left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise EditorsError(f"the editors download took longer than {DOWNLOAD_SECONDS:.0f} seconds; "
+                               "nothing was installed")
+        return remaining
+
     try:
         digest = hashlib.sha256()
         with os.fdopen(handle, "wb") as stream:
             try:
-                with urllib.request.urlopen(pinned["url"], timeout=60) as reply:
+                opener = urllib.request.build_opener(_Redirects)
+                # Each read waits at most this long, and reads at most one packet's worth, so the
+                # deadline is checked between them.
+                with opener.open(url, timeout=min(30.0, left())) as reply:
                     total = int(reply.headers.get("Content-Length") or 0)
+                    if total > most:
+                        raise EditorsError(too_large)
                     done = 0
-                    while chunk := reply.read(1 << 20):
+                    while chunk := reply.read1(1 << 16):
+                        done += len(chunk)
+                        if done > most:
+                            raise EditorsError(too_large)
                         stream.write(chunk)
                         digest.update(chunk)
-                        done += len(chunk)
                         if progress is not None:
                             progress(done, total)
+                        left()
             except urllib.error.HTTPError as error:
                 raise EditorsError(f"could not download the editors: {error}") from error
             except (OSError, ValueError) as error:
+                left()  # a read that timed out past the deadline says so
                 raise EditorsError(f"could not download the editors: {getattr(error, 'reason', error)}") from error
         if digest.hexdigest() != pinned["sha256"]:
             raise EditorsError("the editors download did not match its checksum; nothing was installed")
         staging = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=root))
         _unpack(Path(download), staging)
-        target = _folder(pinned)
-        if target.exists():
-            shutil.rmtree(target)
-        os.replace(staging, target)
-        staging = None
+        if installed() != target:
+            if target.exists():
+                shutil.rmtree(target)
+            os.replace(staging, target)
+            staging = None
+        # else another fetch put the same bundle in place meanwhile, and a server may be serving it.
     finally:
         Path(download).unlink(missing_ok=True)
         if staging is not None:

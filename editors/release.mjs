@@ -1,6 +1,6 @@
 // Points html_mcp_web/native/editors.json at a packed bundle uploaded as the release
-// editors-<n> of a repository: its URL, its sha256, and the lockfile and rhwp commit it was built
-// from. n is the version editors.json names; --version sets a new one (a bump).
+// editors-<n> of a repository: its URL, its sha256 and size, and the lockfile and rhwp commit it
+// was built from. n is the version editors.json names; --version sets a new one (a bump).
 //
 // usage: node editors/release.mjs --repo <owner>/<name> [--version <n>] [--tarball <file>]
 // The tarball is editors/out/html-mcp-web-editors-<n>.tar.gz by default, as pack.mjs writes it.
@@ -31,6 +31,7 @@ const updated = {
   version,
   url: `https://github.com/${repo}/releases/download/editors-${version}/${asset}`,
   sha256: sha256(tarball),
+  size: fs.statSync(tarball).size,
   lock_sha256: sha256(path.join(EDITORS, 'package-lock.json')),
   rhwp_commit: JSON.parse(fs.readFileSync(path.join(EDITORS, 'rhwp.json'), 'utf8')).commit,
 };

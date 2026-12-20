@@ -59,6 +59,18 @@ export function listen(handlers) {
   return () => window.removeEventListener('message', receive);
 }
 
+/** Send `save` with the bytes `exportBytes()` gives, made from revision `base`. `version()` names
+ * the editor's state of edits: it is read before the export, so an edit made while the export
+ * runs, which the bytes may lack, still differs from it, and `dirty` follows the `save`. Answers
+ * the version the saved bytes hold at least. */
+export async function saveFrom(exportBytes, version, base) {
+  const before = await version();
+  const bytes = await exportBytes();
+  post('save', { bytes, base });
+  if ((await version()) !== before) post('dirty');
+  return before;
+}
+
 /** An error as one line of text, for `failed`. The page shows it as text, never as markup. */
 export function describe(error) {
   const text = error && typeof error === 'object' && 'message' in error ? error.message : String(error);

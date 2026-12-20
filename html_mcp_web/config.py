@@ -177,8 +177,9 @@ class Config:
         if not isinstance(page_token, bool):
             raise ValueError("page_token must be true or false")
         node = data.get("node")
-        if node is not None and (not isinstance(node, str) or not node):
-            raise ValueError("node must be the path of a Node program")
+        if node is not None and (not isinstance(node, str) or not node
+                                 or ("/" in node or "\\" in node) and not Path(node).expanduser().is_absolute()):
+            raise ValueError("node must be the absolute path of a Node program, or a name found on PATH")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
                    page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),

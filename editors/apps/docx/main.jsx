@@ -6,7 +6,7 @@ import { DocxEditor, useFonts } from '@docx-editor.dev/react';
 import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@docx-editor.dev/react/styles.css';
-import { VERSION, describe, listen, post } from '../protocol.js';
+import { VERSION, describe, listen, post, saveFrom } from '../protocol.js';
 
 function Editor() {
   const fonts = useFonts(packagedFonts(), cjkFonts());
@@ -15,6 +15,8 @@ function Editor() {
   const [locked, setLocked] = useState(false);
   const editor = useRef(null);
   const current = useRef(null);
+  // How many edits the owner has made, so a save can tell whether one came while it exported.
+  const edits = useRef(0);
 
   useEffect(() => {
     let loads = 0;
@@ -26,10 +28,12 @@ function Editor() {
       },
       flush: async () => {
         const open = current.current;
-        if (open === null || editor.current === null) return;
-        const bytes = await editor.current.save();
-        if (bytes === null) throw new Error('the editor gave no bytes to save');
-        post('save', { bytes: new Uint8Array(bytes), base: open.revision });
+        if (open === null || editor.current === null) throw new Error('no document is loaded to save');
+        await saveFrom(async () => {
+          const bytes = await editor.current.save();
+          if (bytes === null) throw new Error('the editor gave no bytes to save');
+          return new Uint8Array(bytes);
+        }, () => edits.current, open.revision);
       },
       lock: () => setLocked(true),
       unlock: () => setLocked(false),
@@ -58,7 +62,9 @@ function Editor() {
 
   function changed(change) {
     // A load or a refresh is the editor's own; an edit has no source.
-    if (!change.source && current.current !== null) post('dirty');
+    if (change.source || current.current === null) return;
+    edits.current += 1;
+    post('dirty');
   }
 
   if (opened === null) return null;

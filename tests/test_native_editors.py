@@ -9,9 +9,11 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
+import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -36,6 +38,10 @@ ALLOWED = {"MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "
            "BlueOak-1.0.0", "OFL-1.1", "LicenseRef-GUST-Font-License", "GUST-Font-License-1.0", "LPPL-1.3c-or-later"}
 FONT_LICENCES = {"OFL-1.1", "Apache-2.0", "MIT", "LicenseRef-GUST-Font-License", "GUST-Font-License-1.0"}
 FONT = re.compile(r"\.(ttf|otf|woff2?)$", re.IGNORECASE)
+# How rhwp-studio's built code holds the build's web-font switch: a function answering it, which
+# the viewer settings' default calls. `!0` is true: external web fonts are off.
+WEBFONT_SWITCH = re.compile(rb"function ([\w$]+)\(\)\{return(![01])\}function [\w$]+\(\)\{return\{"
+                            rb"disableExternalWebFonts:\1\(\)\}\}")
 
 
 def forbidden_packages(packages: dict[str, dict]) -> list[str]:
@@ -63,7 +69,8 @@ def archive(members: list[tuple[str, bytes | None, str | None]]) -> bytes:
         for name, data, link in members:
             info = tarfile.TarInfo(name)
             if link is not None:
-                info.type, info.linkname = tarfile.SYMTYPE, link
+                info.type = tarfile.LNKTYPE if name.endswith("hard") else tarfile.SYMTYPE
+                info.linkname = link
                 tar.addfile(info)
             else:
                 info.size = len(data)
@@ -90,7 +97,23 @@ async def served():
 
     async def answer(request):
         data = files.get(request.match_info["name"])
-        return web.Response(status=404) if data is None else web.Response(body=data)
+        if data is None:
+            return web.Response(status=404)
+        if isinstance(data, str):  # a redirect
+            return web.Response(status=302, headers={"Location": data})
+        if isinstance(data, tuple):  # bytes sent without a length, or a byte at a time
+            data, how = data
+            if how is True:
+                return web.Response(body=data)
+            reply = web.StreamResponse()
+            await reply.prepare(request)
+            for start in range(0, len(data), 1 if how == "drip" else 65536):
+                await reply.write(data[start:start + (1 if how == "drip" else 65536)])
+                if how == "drip":
+                    await asyncio.sleep(0.05)
+            await reply.write_eof()
+            return reply
+        return web.Response(body=data)
 
     app = web.Application()
     app.router.add_get("/{name}", answer)
@@ -102,9 +125,9 @@ async def served():
         await server.close()
 
 
-def pin(monkeypatch, tmp_path, url: str, data: bytes, sha256: str | None = None) -> dict:
+def pin(monkeypatch, tmp_path, url: str, data: bytes, sha256: str | None = None, size: int | None = None) -> dict:
     manifest = {"version": 1, "url": url, "sha256": sha256 or hashlib.sha256(data).hexdigest(),
-                "lock_sha256": LOCK_SHA, "rhwp_commit": COMMIT}
+                "size": len(data) if size is None else size, "lock_sha256": LOCK_SHA, "rhwp_commit": COMMIT}
     path = tmp_path / "editors.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(editors, "MANIFEST", path)
@@ -149,6 +172,75 @@ async def test_a_failed_download_says_so_and_installs_nothing(cache, served, mon
     assert not cache.exists() or list(cache.iterdir()) == []
 
 
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/bundle.tar.gz",
+                                 "http://example.com/bundle.tar.gz", "https:///bundle.tar.gz"])
+def test_only_https_is_downloaded(cache, monkeypatch, tmp_path, url):
+    # Refused before any connection: http only to this machine, for the tests.
+    pin(monkeypatch, tmp_path, url, b"x")
+    with pytest.raises(EditorsError, match="^the editors are downloaded over https only; refused "):
+        editors.fetch()
+    assert not cache.exists() or list(cache.iterdir()) == []
+
+
+async def test_a_redirect_stays_on_https_and_its_host(cache, served, monkeypatch, tmp_path):
+    files, base = served
+    data = files["bundle.tar.gz"] = bundle()
+    for target in (base + "bundle.tar.gz", "https://elsewhere.example/bundle.tar.gz", "ftp://127.0.0.1/x"):
+        files["hop"] = target  # the server answers /hop with a redirect there
+        pin(monkeypatch, tmp_path, base + "hop", data)
+        with pytest.raises(EditorsError, match="^the editors download was sent on to .*, which is not https on "
+                                               "the same host; refused$"):
+            await asyncio.to_thread(editors.fetch)
+        assert not cache.exists() or list(cache.iterdir()) == []
+    # GitHub sends a release's asset on to its own download host, the one other host taken.
+    assert editors.redirect_allowed("https://github.com/o/r/releases/download/editors-1/x.tar.gz",
+                                    "https://release-assets.githubusercontent.com/x?sig=1")
+    assert editors.redirect_allowed("https://github.com/a", "https://github.com/b")
+    assert not editors.redirect_allowed("https://github.com/a", "http://github.com/b")
+    assert not editors.redirect_allowed("https://github.com/a", "https://evil.example/b")
+    assert not editors.redirect_allowed("https://elsewhere.example/a", "https://release-assets.githubusercontent.com/b")
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["content-length", "chunked"])
+async def test_a_download_larger_than_pinned_is_stopped(cache, served, monkeypatch, tmp_path, told):
+    files, base = served
+    data = bundle()
+    files["big.tar.gz"] = (data + b"\0" * (2 * 2**20), told)
+    pin(monkeypatch, tmp_path, base + "big.tar.gz", data)
+    with pytest.raises(EditorsError, match=f"^the editors download is larger than the {len(data)} bytes editors.json "
+                                           "names; nothing was installed$"):
+        await asyncio.to_thread(editors.fetch)
+    assert not cache.exists() or list(cache.iterdir()) == []
+    pin(monkeypatch, tmp_path, base + "big.tar.gz", data, size=editors.LARGEST + 1)
+    with pytest.raises(EditorsError, match="more than the .* bytes html-mcp-web downloads; refused$"):
+        await asyncio.to_thread(editors.fetch)
+
+
+async def test_a_download_has_one_deadline(cache, served, monkeypatch, tmp_path):
+    files, base = served
+    data = bundle()
+    files["slow.tar.gz"] = (data, "drip")  # a byte at a time, each well inside a read's timeout
+    pin(monkeypatch, tmp_path, base + "slow.tar.gz", data)
+    monkeypatch.setattr(editors, "DOWNLOAD_SECONDS", 1.0)
+    started = time.monotonic()
+    with pytest.raises(EditorsError, match="^the editors download took longer than 1 seconds; nothing was installed$"):
+        await asyncio.to_thread(editors.fetch)
+    assert time.monotonic() - started < 10
+    assert not cache.exists() or list(cache.iterdir()) == []
+
+
+async def test_an_installed_bundle_is_kept_when_fetched_again(cache, served, monkeypatch, tmp_path):
+    # Another fetch, or a server, may have put it there and be serving it.
+    files, base = served
+    data = files["bundle.tar.gz"] = bundle()
+    manifest = pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data)
+    folder = await asyncio.to_thread(editors.fetch)
+    (folder / "in-use").write_text("x", encoding="utf-8")
+    assert await asyncio.to_thread(editors.fetch) == folder == cache / manifest["sha256"][:16]
+    assert (folder / "in-use").exists()
+    assert sorted(path.name for path in cache.iterdir()) == [folder.name]
+
+
 @pytest.mark.parametrize("member", [
     ("../x", b"outside", None),
     ("/abs", b"outside", None),
@@ -156,7 +248,8 @@ async def test_a_failed_download_says_so_and_installs_nothing(cache, served, mon
     ("apps/../../x", b"outside", None),
     ("apps\\..\\..\\x", b"outside", None),
     ("C:x", b"outside", None),
-], ids=["parent", "absolute", "symlink", "inner-parent", "backslash", "drive"])
+    ("apps/hard", None, "bundle.json"),
+], ids=["parent", "absolute", "symlink", "inner-parent", "backslash", "drive", "hardlink"])
 async def test_an_archive_cannot_write_outside_its_folder(cache, served, monkeypatch, tmp_path, member):
     files, base = served
     data = files["bundle.tar.gz"] = bundle(member)
@@ -216,7 +309,8 @@ def test_the_cache_follows_the_system(monkeypatch, tmp_path):
 
 def test_the_manifest_names_the_lockfile_it_was_built_from():
     manifest = json.loads(editors.MANIFEST.read_text(encoding="utf-8"))
-    assert set(manifest) == {"version", "url", "sha256", "lock_sha256", "rhwp_commit"}
+    assert set(manifest) == {"version", "url", "sha256", "size", "lock_sha256", "rhwp_commit"}
+    assert isinstance(manifest["size"], int) and 0 < manifest["size"] <= editors.LARGEST
     assert manifest["lock_sha256"] == hashlib.sha256(LOCK.read_bytes()).hexdigest()
     rhwp = json.loads((REPO / "editors" / "rhwp.json").read_text(encoding="utf-8"))
     assert manifest["rhwp_commit"] == rhwp["commit"] and re.fullmatch(r"[0-9a-f]{40}", rhwp["commit"])
@@ -225,6 +319,18 @@ def test_the_manifest_names_the_lockfile_it_was_built_from():
     assert re.fullmatch(rf"https://github\.com/[A-Za-z0-9-]+/html-mcp-web/releases/download/editors-{n}/"
                         rf"html-mcp-web-editors-{n}\.tar\.gz", manifest["url"])
     assert re.fullmatch(r"[0-9a-f]{64}", manifest["sha256"])
+
+
+def test_a_release_never_replaces_its_asset():
+    # Every editors.json pins the asset's sha256: new bytes under its name would fail every
+    # install. And the asset is packed by exactly the Node its sha256 was checked on.
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "editors.yml").read_text(encoding="utf-8"))
+    steps = [step for job in workflow["jobs"].values() for step in job["steps"]]
+    scripts = "\n".join(step.get("run", "") for step in steps)
+    assert "--clobber" not in scripts
+    assert "gh release upload" in scripts and "already has" in scripts and "exit 1" in scripts
+    assert [step["with"]["node-version"] for step in steps if "setup-node" in step.get("uses", "")] == ["22.20.0"]
+    assert all(re.search(r"@[0-9a-f]{40}\b", step["uses"]) for step in steps if "uses" in step)
 
 
 def test_the_lockfile_holds_no_forbidden_package():
@@ -271,6 +377,29 @@ def test_the_bundle_holds_no_evaluation_or_telemetry_package():
             assert (BUNDLE / text.strip(" `")).is_file(), f"{font}: no licence text at {text}"
 
 
+@needs_editors
+def test_the_bundle_names_no_outside_address_but_the_listed_ones():
+    # Every http(s) address in the bundle's code is one editors/outside-urls.json names with why it
+    # is never requested. The rest are requests that would leave the server.
+    allowed = json.loads((REPO / "editors" / "outside-urls.json").read_text(encoding="utf-8"))
+    found: dict[str, set[str]] = {}
+    for path in BUNDLE.rglob("*"):
+        if path.suffix in (".js", ".mjs", ".html", ".css") and path.relative_to(BUNDLE).parts[0] != "licenses":
+            for host in re.findall(rb"https?://([A-Za-z0-9.-]+)", path.read_bytes()):
+                found.setdefault(host.decode().lower(), set()).add(path.relative_to(BUNDLE).as_posix())
+    assert {host: sorted(paths)[:3] for host, paths in found.items() if host not in allowed} == {}
+    assert "cdn.jsdelivr.net" in found  # the studio's web-font addresses, switched off below
+
+
+@needs_editors
+def test_the_studio_is_built_with_its_web_fonts_off():
+    # rhwp-studio reads the build's __RHWP_DISABLE_EXTERNAL_WEBFONTS__ into its viewer settings,
+    # which decide whether the font rules may fetch from the jsDelivr addresses above. The built
+    # code holds the value the build gave it.
+    code = b"".join(path.read_bytes() for path in (BUNDLE / "apps" / "hwp" / "studio" / "assets").glob("*.js"))
+    assert [found.group(2) for found in WEBFONT_SWITCH.finditer(code)] == [b"!0"]
+
+
 def test_ci_stops_without_the_editors(tmp_path):
     env = {**os.environ, "CI": "true", "HTML_MCP_EDITORS_DIR": str(tmp_path / "none")}
     done = subprocess.run([sys.executable, "-c", "import tests.native"], cwd=REPO, env=env,
@@ -306,3 +435,7 @@ def test_the_config_names_node(tmp_path):
     assert config.to_dict()["node"] == "/opt/node/bin/node" and "node" not in Config.from_dict(entry).to_dict()
     with pytest.raises(ValueError, match="node must be"):
         Config.from_dict({**entry, "node": 20})
+    # A relative path would be read from wherever the server or the CLI was started.
+    with pytest.raises(ValueError, match="node must be"):
+        Config.from_dict({**entry, "node": "bin/node"})
+    assert Config.from_dict({**entry, "node": "node"}).node == "node"

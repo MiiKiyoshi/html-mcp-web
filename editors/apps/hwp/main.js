@@ -1,7 +1,7 @@
 // The Hangul editor's page: rhwp-studio, from ./studio/ in this bundle, embedded by @rhwp/editor
 // and spoken to in the page's protocol (../protocol.js).
 import { createEditor } from '@rhwp/editor';
-import { VERSION, describe, listen, post } from '../protocol.js';
+import { VERSION, describe, listen, post, saveFrom } from '../protocol.js';
 
 // How often the editor is asked whether the owner changed the document or the selection: the
 // studio reports neither as an event to its host.
@@ -11,6 +11,7 @@ const frame = document.getElementById('editor');
 let revision = null;
 let changeSeq = null;
 let selected = null;
+let watching = true;
 // Loads and exports run one after another, so a flush never reads a document half loaded.
 let queue = Promise.resolve();
 const inTurn = (work) => (queue = queue.then(work, work));
@@ -18,8 +19,10 @@ const inTurn = (work) => (queue = queue.then(work, work));
 try {
   const editor = await createEditor(frame, { studioUrl: './studio/' });
 
+  const sequence = async () => (await editor.getDocumentState()).changeSeq;
+
   async function watch() {
-    if (revision === null) return;
+    if (revision === null || !watching) return;
     const state = await editor.getDocumentState();
     if (changeSeq !== null && state.changeSeq !== changeSeq) post('dirty');
     changeSeq = state.changeSeq;
@@ -44,17 +47,16 @@ try {
         post('failed', { message: describe(error) });
         return;
       }
+      // Read before the export: an edit made meanwhile then shows as a change.
+      changeSeq = await sequence();
       const baseline = await editor.exportHwpx();
-      changeSeq = (await editor.getDocumentState()).changeSeq;
       selected = null;
       revision = data.revision;
       post('loaded', { revision, baseline });
     }),
     flush: () => inTurn(async () => {
-      if (revision === null) return;
-      const bytes = await editor.exportHwpx();
-      changeSeq = (await editor.getDocumentState()).changeSeq;
-      post('save', { bytes, base: revision });
+      if (revision === null) throw new Error('no document is loaded to save');
+      changeSeq = await saveFrom(() => editor.exportHwpx(), sequence, revision);
     }),
     lock: () => { frame.inert = true; },
     unlock: () => { frame.inert = false; },
@@ -64,7 +66,11 @@ try {
     view: (data) => focus(editor, data),
     highlight: () => {},
   });
-  setInterval(() => inTurn(() => watch().catch(() => {})), WATCH_MS);
+  // A studio that stops answering is said once, and the watch stops.
+  setInterval(() => inTurn(() => watch().catch((error) => {
+    watching = false;
+    post('failed', { message: `the Hangul editor stopped answering: ${describe(error)}` });
+  })), WATCH_MS);
   post('ready', { format: 'hwpx', version: VERSION });
 } catch (error) {
   post('failed', { message: describe(error) });

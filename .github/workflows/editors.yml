@@ -24,11 +24,13 @@ jobs:
     outputs:
       version: ${{ steps.pack.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      # Vite 8 needs ^20.19.0 || >=22.12.0 to build; the bundle runs on 20.16 and later.
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Exactly the Node the release's sha256 was checked on: gzip's bytes come from the zlib
+      # inside Node, so another Node can pack the same files to other bytes. (Vite 8 needs
+      # ^20.19.0 || >=22.12.0 to build; the bundle runs on 20.16 and later.)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 22.20.0
       - name: Packages
         working-directory: editors
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -53,7 +55,7 @@ jobs:
           version=$(node -p "require('./html_mcp_web/native/editors.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           node editors/pack.mjs --dist "$RUNNER_TEMP/dist" --out "$RUNNER_TEMP/out/html-mcp-web-editors-$version.tar.gz"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: html-mcp-web-editors
           path: ${{ runner.temp }}/out/html-mcp-web-editors-${{ steps.pack.outputs.version }}.tar.gz
@@ -70,17 +72,24 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: html-mcp-web-editors
           path: editors/out
+      # A released asset is never replaced: every editors.json that names it pins its sha256, so
+      # new bytes under its name would fail every install. A new build is a new version.
       - name: Release editors-${{ needs.build.outputs.version }}
         run: |
           tag="editors-$VERSION"
-          asset="editors/out/html-mcp-web-editors-$VERSION.tar.gz"
+          name="html-mcp-web-editors-$VERSION.tar.gz"
+          asset="editors/out/$name"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$tag" "$asset" --clobber --repo "$GITHUB_REPOSITORY"
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qxF "$name"; then
+              echo "::error::$tag already has $name; set a new version in html_mcp_web/native/editors.json"
+              exit 1
+            fi
+            gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Editors $VERSION" \
               --notes "Built from editors/ at $GITHUB_SHA."

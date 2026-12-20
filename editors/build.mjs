@@ -37,7 +37,10 @@ const ALLOWED = new Set(['MIT', 'Apache-2.0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clau
   'Unlicense', 'BlueOak-1.0.0', 'OFL-1.1', 'LicenseRef-GUST-Font-License', 'GUST-Font-License-1.0',
   'LPPL-1.3c-or-later']);
 const FORBIDDEN_NAMES = /editor-api|@docx-editor\.dev\/pro\b|docx-to-pdf|telemetry|superdoc|pptist|@anthropic-ai\/|@opentelemetry\//i;
-const FORBIDDEN_WORDS = ['ingest.superdoc.dev', 'editor-api', '@anthropic-ai', 'opentelemetry'];
+// Also the AI providers' hosts: rhwp's own OpenAI and Gemini code is raw fetch, in no package of
+// its own, and only RHWP_WITHOUT_AI keeps it out.
+const FORBIDDEN_WORDS = ['ingest.superdoc.dev', 'editor-api', '@anthropic-ai', 'opentelemetry', 'api.anthropic.com',
+  'api.openai.com', 'generativelanguage.googleapis.com'];
 const FONT = /\.(ttf|otf|woff2?)$/i;
 // eigenpal's font files and their licences (@docx-editor.dev/fonts/licenses, fonts-cjk/licenses).
 const EIGENPAL_FONTS = [
@@ -51,10 +54,11 @@ const EIGENPAL_FONTS = [
   [/^TeXGyreAdventor-/, 'LicenseRef-GUST-Font-License', 'fonts/licenses/GUST-FONT-LICENSE.txt'],
   [/^NotoSansCJKjp-/, 'OFL-1.1', 'fonts-cjk/licenses/NotoSansCJK-OFL.txt'],
 ];
-// A studio font rhwp's font-notices.json does not list: its derivation and licence are in
+// A studio font rhwp's font-notices.json does not list: its derivation, sha256 and licence are in
 // assets/fonts/MANIFEST-RHWP-LMM-VariableOutline.txt.
 const RHWP_FONTS_UNLISTED = {
   'LatinModernMath-VariableOutline-subset.otf': {
+    sha256: 'c3b70b3a6ad5d7b03fb9c86067b6fc212b3a084870a9acff13238190137bf260',
     license: 'GUST-Font-License-1.0 AND LPPL-1.3c-or-later',
     licenseFiles: ['LatinModernMath-GUST-FONT-LICENSE.txt', 'LPPL-1.3c.txt'],
   },
@@ -65,10 +69,15 @@ const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const posix = (file) => file.split(path.sep).join('/');
 const licenceIds = (expression) => new Set((expression.match(/[A-Za-z0-9.+-]+/g) ?? [])
   .filter((word) => !['AND', 'OR', 'WITH'].includes(word)));
+// A failure is thrown, so the staging folders' cleanup still runs, and said in one line.
+class BuildError extends Error {}
 function fail(message) {
-  console.error(`build: ${message}`);
-  process.exit(1);
+  throw new BuildError(message);
 }
+process.on('uncaughtException', (error) => {
+  console.error(error instanceof BuildError ? `build: ${error.message}` : error);
+  process.exit(1);
+});
 function walk(folder) {
   return fs.readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() || entry.isSymbolicLink())
@@ -177,6 +186,9 @@ try {
   fs.cpSync(path.join(STUDIO, 'public'), publicDir, {
     recursive: true, filter: (file) => !left.has(file) && !fs.lstatSync(file).isSymbolicLink(),
   });
+  // Every font rhwp ships, the two Cafe24 faces among them: their licence
+  // (assets/fonts/licenses/Cafe24*-LICENSE.pdf) is SIL OFL 1.1, which allows bundling them with
+  // other software when the notice and the licence text go with them, as they do here.
   fs.cpSync(path.join(RHWP, 'assets', 'fonts'), path.join(publicDir, 'fonts'), { recursive: true });
   const modulesFile = path.join(staging, 'modules.json');
   const runner = path.join(STUDIO, '.html-mcp-web-build.mjs');
@@ -194,7 +206,10 @@ try {
   try {
     execFileSync(process.execPath, [runner, path.join(OUT, 'apps', 'hwp', 'studio'), modulesFile], {
       cwd: STUDIO, stdio: 'inherit',
+      // RHWP_WITHOUT_HWPCTRL leaves out the HwpCtrl plugin, which html-mcp-web does not use: its
+      // cursor is not the owner's (Task 0's probe).
       env: { ...process.env, RHWP_SUBSECOND: '0', RHWP_DESKTOP_PUBLIC_DIR: publicDir, RHWP_WITHOUT_AI: '1',
+        RHWP_WITHOUT_HWPCTRL: '1',
         RHWP_DISABLE_EXTERNAL_WEBFONTS: '1' },
     });
   } finally {
@@ -318,6 +333,17 @@ for (const file of walk(OUT)) {
   if (file.startsWith(path.join(OUT, 'licenses') + path.sep)) continue;
   const data = fs.readFileSync(file);
   for (const word of FORBIDDEN_WORDS) if (data.includes(word)) fail(`${posix(path.relative(OUT, file))} holds ${word}`);
+}
+// Every outside address in the code is one editors/outside-urls.json names with why it is never
+// requested; another would be a request leaving the server.
+const allowedHosts = readJson(path.join(EDITORS, 'outside-urls.json'));
+for (const file of walk(OUT)) {
+  if (file.startsWith(path.join(OUT, 'licenses') + path.sep) || !/\.(m?js|html|css)$/.test(file)) continue;
+  for (const [, host] of fs.readFileSync(file, 'latin1').matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {
+    if (!Object.hasOwn(allowedHosts, host.toLowerCase())) {
+      fail(`${posix(path.relative(OUT, file))} names ${host}, which editors/outside-urls.json does not list`);
+    }
+  }
 }
 const bytes = walk(OUT).reduce((sum, file) => sum + fs.statSync(file).size, 0);
 console.log(`build: ${OUT}: ${walk(OUT).length} files, ${bytes} bytes, ${shipped.size} packages, ${fonts.length} fonts`);
