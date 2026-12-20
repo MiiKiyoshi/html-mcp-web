@@ -22,6 +22,16 @@ DEFAULT_WATCH = ["*.html", "*.css", "*.js", "*.svg", "*.png", "*.jpg", "*.jpeg",
 USER_CONFIG_DIR = Path.home() / ".config" / "html-mcp-web"
 LayoutMode = Literal["slides", "report", "document"]
 LAYOUT_MODES = {"slides", "report", "document"}
+# What a person is told of each layout, by what they get. The layout `report` is a two-column
+# paper: the key stays for the configs that name it, and a person reads "paper".
+KIND_NAMES = {"document": "document", "slides": "slides", "report": "paper"}
+KIND_DESCRIPTIONS = {
+    "document": "Document (A4, one column, exports Word, Hangul and PDF)",
+    "slides": "Slides (16:9, exports PowerPoint)",
+    "report": "Paper (A4, two columns like a journal, exports PDF)",
+}
+# The layout key of each kind a person may name: "paper" is written `report` in the config.
+LAYOUT_OF_KIND = {"document": "document", "slides": "slides", "paper": "report", "report": "report"}
 
 
 # An artifact goes by one name, its alias: the review page's tab shows it, the tools take it,
@@ -598,3 +608,34 @@ def get_template_dir(config: Config, alias: str) -> Path | None:
     if (roots["user"] / template).is_dir():
         return roots["user"] / template
     return roots["built_in"] / template
+
+
+def template_layout(directory: Path) -> str | None:
+    """The layout a template builds, read from the engine its build.py imports (a template's
+    build.py calls html_mcp_web.slides, .report or .document, templates/SKINS.md), or None when
+    it names none or more than one."""
+    try:
+        text = (directory / "build.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = set(re.findall(r"^\s*(?:from|import)\s+html_mcp_web\.(slides|report|document)\b", text, re.M))
+    return found.pop() if len(found) == 1 else None
+
+
+def layout_mismatch(config: Config, alias: str, changed: str = "layout") -> str | None:
+    """Why the artifact's template cannot build its layout, naming the fix, or None when it can
+    or the template's layout cannot be told. *changed*, layout or template, is the one just set,
+    which the fix keeps."""
+    artifact = config.artifacts[alias]
+    directory = get_template_dir(config, alias)
+    built = None if directory is None else template_layout(directory)
+    if built is None or built == artifact.layout:
+        return None
+    fix = (f"artifacts.{alias}.layout {artifact.layout} artifacts.{alias}.template {NEUTRAL[artifact.layout]}"
+           if changed == "layout" else
+           f"artifacts.{alias}.layout {built} artifacts.{alias}.template {artifact.template}")
+    return (f"artifact {alias!r} would be a {KIND_NAMES[artifact.layout]} (layout {artifact.layout}) built by the "
+            f"template {artifact.template!r}, which makes a {KIND_NAMES[built]} (layout {built}). Set the layout "
+            f"and a template of that layout together: html-mcp-web config {fix}. A {KIND_NAMES[artifact.layout]} "
+            f"and a {KIND_NAMES[built]} write their content differently, so the content must be rewritten too, "
+            f"as \"Change an artifact's kind\" in html_mcp_web/agent/init.md says")

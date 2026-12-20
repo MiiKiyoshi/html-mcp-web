@@ -233,17 +233,92 @@ def test_init_builds_missing_template_output(tmp_path, monkeypatch, layout):
     output = (tmp_path / "output/main.html").read_text(encoding="utf-8")
     assert '<main class="pages">' in output
     if layout == "document":
+        # A new document starts on the starter page, which names the kind and its exports.
         blocks = parse_document_content(tmp_path / "source/content.html").blocks
-        assert [block.tag for block in blocks].count("h1") == 1 and [block.tag for block in blocks].count("p") == 1
+        assert [block.tag for block in blocks].count("h1") == 1 and "h2" in [block.tag for block in blocks]
+        assert "exports it to Word (DOCX), Hangul (HWPX) and PDF" in output
         assert "data-frozen" in output and output.count('class="column"') == output.count('<section class="page"')
         return
     parsed = parse_template_content(tmp_path / "source/content.html")
-    assert len(parsed.sections) == 1
+    if layout == "report":
+        # A new paper starts on the starter page: an abstract that says what a paper is, and
+        # sections with a table.
+        assert [section.title for section in parsed.sections][:2] == ["Abstract", "Introduction"]
+        assert "two columns" in output and "<table" in output
+    else:
+        assert len(parsed.sections) == 1
     if layout == "slides":
         assert output.count('<section class="page') == 2
     else:
         # A report's pages are set when it is built, every line in its place.
         assert "data-frozen" in output and '<section class="page"' in output and 'class="ln' in output
+
+
+@pytest.mark.parametrize("named, written", [("paper", "report"), ("report", "report"), ("document", "document"),
+                                            ("slides", "slides")])
+def test_init_takes_a_kind_by_what_a_person_calls_it(tmp_path, monkeypatch, named, written):
+    """A paper is named paper on the command line and written report in the config, which
+    existing projects keep."""
+    monkeypatch.chdir(tmp_path)
+    assert main(["init", "--name", "talk", "--layout", named, "--main", "a/main.html"]) == 0
+    assert f"    layout: {written}" in (tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8")
+
+
+def test_init_help_names_each_kind_by_what_it_exports(capsys):
+    with pytest.raises(SystemExit):
+        main(["init", "--help"])
+    said = " ".join(capsys.readouterr().out.split())
+    document, slides, paper = (said.index(word) for word in ("document (A4", "slides (16:9", "paper (A4"))
+    assert document < slides < paper
+    assert "exports Word, Hangul and PDF" in said and "exports PowerPoint" in said and "two columns like a journal" in said
+
+
+def test_init_refuses_a_template_of_another_kind(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["init", "--name", "memo", "--layout", "document", "--main", "memo/document.html",
+                 "--template", "neutral-report", "--content", "memo/content.html"]) == 1
+    said = capsys.readouterr().err
+    assert "makes a paper" in said and "--template neutral-document" in said and "--layout paper" in said
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_config_refuses_a_layout_its_template_does_not_build_and_sets_the_pair_together(tmp_path, monkeypatch, capsys):
+    """A paper switched to a document by its layout alone failed at the next save while the
+    page went on showing the old build: config refuses the layout or the template alone, names
+    the command that sets both, and sets both in one command."""
+    import yaml
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "paper").mkdir()
+    (tmp_path / "paper" / "content.html").write_text("<!doctype html><title>x</title><body></body>", encoding="utf-8")
+    (tmp_path / ".html-mcp-web.yaml").write_text(yaml.safe_dump({"artifacts": {"sample": {
+        "layout": "report", "main": "paper/report.html", "template": "neutral-report",
+        "content": "paper/content.html"}}}), encoding="utf-8")
+    before = (tmp_path / ".html-mcp-web.yaml").read_bytes()
+    assert main(["config", "artifacts.sample.layout", "document"]) == 1
+    said = " ".join(capsys.readouterr().err.split())
+    assert "would be a document (layout document) built by the template 'neutral-report', which makes a paper" in said
+    assert ("html-mcp-web config artifacts.sample.layout document artifacts.sample.template neutral-document"
+            in said), said
+    assert "Change an artifact's kind" in said
+    assert main(["config", "artifacts.sample.template", "neutral-document"]) == 1
+    said = " ".join(capsys.readouterr().err.split())
+    assert "artifacts.sample.layout document artifacts.sample.template neutral-document" in said
+    assert (tmp_path / ".html-mcp-web.yaml").read_bytes() == before
+    # The pair is set together, and "paper" names the two-column layout.
+    assert main(["config", "artifacts.sample.layout", "document", "artifacts.sample.template", "neutral-document"]) == 0
+    assert yaml.safe_load((tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8"))["artifacts"]["sample"] == {
+        "layout": "document", "main": "paper/report.html", "template": "neutral-document", "content": "paper/content.html"}
+    assert main(["config", "artifacts.sample.template", "neutral-report", "artifacts.sample.layout", "paper"]) == 0
+    assert yaml.safe_load((tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8"))["artifacts"]["sample"][
+        "layout"] == "report"
+    # A key without its value is refused, and a template whose kind cannot be told is let through.
+    assert main(["config", "artifacts.sample.layout", "document", "artifacts.sample.template"]) == 1
+    user = tmp_path / "user-config"
+    (user / "templates" / "odd").mkdir(parents=True)
+    (user / "templates" / "odd" / "build.py").write_text("import sys\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", user)
+    assert main(["config", "artifacts.sample.template", "odd"]) == 0
 
 
 def test_init_preserves_existing_sources_and_outputs(tmp_path, monkeypatch):

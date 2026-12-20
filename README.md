@@ -2,7 +2,7 @@
 
 # html-mcp-web
 
-Review an AI agent's HTML slides, report, or document from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word or Hancom Hangul (한/글) file.
+Review an AI agent's HTML document, slides or paper from the rendered page, on a desktop, tablet, or phone, while Claude Code or Codex edits the source. Hand the finished slides over as an editable PowerPoint deck and a finished document as an editable Word or Hancom Hangul (한/글) file.
 
 > ⭐ **If this helps your reviews, please give it a star.** It helps others find the project.
 
@@ -10,11 +10,11 @@ Review an AI agent's HTML slides, report, or document from the rendered page, on
 
 ![A phrase highlighted on a rendered slide, the reviewer's question, and the agent's proposed rewrite of the sentence with Apply suggestion.](docs/hero.png)
 
-**[Report example](examples/neutral-report/)**
-
 **[Document example](examples/neutral-document/)**
 
-![A sentence highlighted on a rendered report page, and the reviewer's question with the agent's answer beside it.](docs/report.png)
+**[Paper example](examples/neutral-report/)**
+
+![A sentence highlighted on a rendered paper page, and the reviewer's question with the agent's answer beside it.](docs/report.png)
 
 ## What keeps the agent on track
 
@@ -45,17 +45,24 @@ Once per folder, start the agent in the folder that holds (or will hold) your ar
 do html init
 ```
 
-The agent asks what is yours to choose and writes nothing until you answer: the artifact's
-name, which the page's tab shows; the folder your artifacts are gathered in, `artifacts/` by
-default, where each gets a folder named after it; slides (16:9), a report (A4, two columns) or a
-document (A4, one column); the template; the guideline; the page's port, the first free one from
-8765 by default; and whether other people log in to this machine, which turns the page token on.
-Slides default to the `neutral-slides` template, plain slides without organization marks, and the
-`neutral-slides` guideline, writing rules the agent follows for slides. Reports default to the
-`neutral-report` template, a two-column paper, and the `neutral-report` guideline, writing rules
-for a paper. Documents default to the `neutral-document` template, a Word-style document in one
-column, and the `neutral-document` guideline, writing rules for a document. Accept the defaults
-or name what to change.
+The agent asks one question, what you are making, and shows the defaults for the rest in the
+same message:
+
+- **Document**: A4, one column, exports Word, Hangul and PDF. For a report (보고서), a proposal,
+  a memo or a letter.
+- **Slides**: 16:9, exports PowerPoint.
+- **Paper**: A4, two columns like a journal or conference article, exports PDF. Only for a paper
+  (논문).
+
+The kind sets the template and the guideline: `neutral-document`, `neutral-slides` or
+`neutral-report` (the paper's), plain and without organization marks, each with the writing rules
+the agent follows for that kind. The defaults for the rest are a name taken from your request,
+the `artifacts/` folder, where each artifact gets a folder named after it, and the first free
+port from 8765. The agent asks about a page token and sharing only when other people log in to
+the machine. Accept the defaults or name what to change. A new document or paper opens on a
+starter page whose placeholders say what goes in each part, so you see the kind you picked
+before the agent writes anything. To change the kind later, ask the agent: the layout and the
+template change together, and the agent rewrites the content in the new kind's format.
 
 ## Listen
 
@@ -278,7 +285,7 @@ port: 8765
 | Field | Effect |
 |---|---|
 | `artifacts.<alias>` | The artifact's one name. The review page shows it on the artifact's tab, the agent's tools take it or the path of the artifact's `main` or `content` file, and the artifact's comments are kept in `.html-mcp-web/comments/<alias>.json`, a slash in the alias written `%2F`. Any name without a space at either end. |
-| `artifacts.<alias>.layout` | `slides` (16:9), `report` (A4, two columns) or `document` (A4, one column). |
+| `artifacts.<alias>.layout` | `document` (A4, one column, exports Word, Hangul and PDF), `slides` (16:9, exports PowerPoint) or `report`, a paper (A4, two columns like a journal, exports PDF). The layout and the template are one choice: `html-mcp-web config` refuses a template of another layout, and sets both in one command, `html-mcp-web config artifacts.<alias>.layout document artifacts.<alias>.template neutral-document`. |
 | `artifacts.<alias>.main` | The HTML file the page shows. Each artifact keeps its `main` and `content` in a folder of its own, and two artifacts with either file in one folder stop the configuration with an error naming both. |
 | `artifacts.<alias>.template`, `.content` | A template name and the content file it builds `main` from. |
 | `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides`, `neutral-report`, or `neutral-document` (which extends `neutral-report`). A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of any other layout follows that layout's own neutral guideline. |
