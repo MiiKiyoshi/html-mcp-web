@@ -40,7 +40,7 @@ from lxml import etree
 
 from html_mcp_web.received.address import element_children
 from html_mcp_web.received.canon import RENUMBERED, canonical, items, same
-from html_mcp_web.received.docx_import import R, W
+from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.hwpx_import import HP
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit, element_spans
@@ -52,6 +52,7 @@ _W_P, _W_R, _W_RPR, _W_T, _W_BODY, _W_DOCUMENT, _W_TBL, _W_VAL = (
     f"{{{W}}}{name}" for name in ("p", "r", "rPr", "t", "body", "document", "tbl", "val"))
 _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = (
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
+_W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
@@ -314,11 +315,14 @@ class _Graft:
     @staticmethod
     def item_match(item: tuple[str | None, etree._Element]) -> tuple:
         """What o's item must share with n0's to stand for it: tag, text and look. A Hangul table
-        is matched by its tag alone: its cells are walked as places of their own."""
+        is matched by its tag alone: its cells are walked as places of their own. So is a Word
+        check box control, whose glyph the file and an editor draw differently (eigenpal's w:sym
+        for the file's w:t): the rules write the box in the file's form from its flag."""
         shape, element = item
         if _blank(element):
             return ("", "", shape)
-        return (element.tag, "" if element.tag == _HP_TBL else "".join(element.itertext()), shape)
+        by_tag = element.tag == _HP_TBL or element.tag == _W_SDT and element.find(_W14_CHECKBOX) is not None
+        return (element.tag, "" if by_tag else "".join(element.itertext()), shape)
 
     def paragraph_key(self, p: etree._Element) -> bytes:
         """The canonical form of a paragraph without the Hangul tables it holds, which file mode

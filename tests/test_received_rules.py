@@ -118,6 +118,20 @@ def test_a_checkbox_is_written_in_the_files_own_form():
     unticked = graft(ticked, n0, edited(n0, legacy_box("0")), DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
     assert b"<w:default w:val='0'/><w:checked w:val=\"0\"/></w:checkBox>" in unticked
 
+    # The next save of the same editor session: its previous output draws the box with w:sym where
+    # the file has w:t now. Unticked, the box goes back to the file's glyph; text typed beside it
+    # leaves the box as the file has it.
+    ticked = edited(as_word_editor_writes(o), tick_as_eigenpal)
+
+    def untick(root):
+        first(root, "checked", W14).set(f"{{{W14}}}val", "0")
+        first(root, "sym").set(f"{{{W}}}char", "2610")
+
+    for change, glyph, flag in ((untick, "☐", "0"), (lambda root: set_text(root, "동의: ", "동의함: "), "☒", "1")):
+        again = graft(out, ticked, edited(ticked, change), DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
+        box = etree.tostring(first(tree(again), "sdt"), encoding="unicode")
+        assert f'<w14:checked w14:val="{flag}"/>' in box and f"<w:t>{glyph}</w:t>" in box and "w:sym" not in box
+    assert "동의함: " in "".join(tree(again).itertext())
     # Anything else changed in a box is refused, naming it.
     with pytest.raises(ReceivedFileError, match=r"b1 \('동의: ☐'\): the editor changed a check box, "):
         docx(o, lambda root: first(root, "checkedState", W14).set(f"{{{W14}}}val", "2611"))
@@ -196,6 +210,18 @@ def test_a_hangul_table_with_a_new_row_keeps_its_width():
     # A cell typed into: the height rhwp recomputes is taken, the width stays.
     out = hwpx(o, lambda root: (set_text(root, "서울", "부산"), first(root, "sz", HP).set("height", "16646")))
     assert table_of(out)[1]["height"] == "16646" and table_of(out)[1]["width"] == "42520"
+    # A deleted row holding a picture: refused like any deleted picture.
+    pictured = edited(o, lambda root: list(root.iter(f"{{{HP}}}run"))[-1].append(etree.fromstring(
+        f"<hp:pic xmlns:hp='{HP}' id='5'><hp:sz width='7200' height='3600'/></hp:pic>")))
+
+    def delete_last_row(root):
+        table = first(root, "tbl", HP)
+        table.remove(table.findall(f"{{{HP}}}tr")[-1])
+        table.set("rowCnt", "2")
+
+    with pytest.raises(ReceivedFileError, match="the editor changed a picture"):
+        hwpx(pictured, delete_last_row)
+    assert table_of(hwpx(o, delete_last_row))[0]["rowCnt"] == "2"
     # Cells merged in a table whose rows stay: refused.
     with pytest.raises(ReceivedFileError, match=r"t1 \('표:이름김철수나이가로로 합친 칸41주소서울끝'\): the editor "
                                                 r"changed hp:cellSpan, "):

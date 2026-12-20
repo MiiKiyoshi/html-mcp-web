@@ -318,11 +318,13 @@ class HwpxRules(_Rules):
         sides = [node for node in (o, n1) if node is not None]
         if not any(_table_of(_chain(side)) in self.resized for side in sides):
             return None  # rows unchanged: a cell merged or split is refused by its tags
-        # Rows were added or deleted: graft pairs rows by content, and the editor renumbered the
-        # rowAddr of each row after the change, so those rows are rewritten from n1 cell by cell.
+        # Rows were added or deleted: the editor renumbered the rowAddr of each row after the
+        # change, so graft cannot pair those rows by content and pairs them by place; they are
+        # written from n1 cell by cell.
         if element.tag == _CELL_ADDR and both:
             return "rewrite", ""
-        return "copy", ""
+        inside = self.refused_inside(o, n0, n1)
+        return ("refuse", inside) if inside else ("copy", "")
 
     def rewrite(self, edit, o, n1) -> None:
         if o.tag == _SZ:
