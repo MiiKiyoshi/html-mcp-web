@@ -12,11 +12,11 @@ pytest.importorskip("hwpx")
 from lxml import etree  # noqa: E402
 
 from html_mcp_web.received.canon import RENUMBERED, canonical, fmt_of, items, same  # noqa: E402
+from html_mcp_web.received.docx_import import W, W14  # noqa: E402
+from html_mcp_web.received.hwpx_import import HP  # noqa: E402
+from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from tests.received import hard_docx, hard_hwpx  # noqa: E402
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
-HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
@@ -57,9 +57,12 @@ def test_docx_space_preserve_counts_only_where_it_matters():
     assert same(t('<w:t xml:space="preserve">a b</w:t>'), t("<w:t>a b</w:t>"), "docx")
     assert not same(t('<w:t xml:space="preserve"> a</w:t>'), t("<w:t>a</w:t>"), "docx")
     assert same(t('<w:t xml:space="preserve">\n</w:t>'), t("<w:t/>"), "docx")
-    # Only XML's whitespace: a no-break or full-width space is text a reader sees.
-    assert not same(t('<w:t xml:space="preserve">　</w:t>'), t("<w:t/>"), "docx")
-    assert not same(t('<w:t xml:space="preserve"> a</w:t>'), t("<w:t>a</w:t>"), "docx")
+    assert same(t('<w:t xml:space="preserve"> &#13; </w:t>'), t("<w:t/>"), "docx")  # a CR parsed from XML
+    # Only XML's whitespace: a no-break or full-width space is text a reader sees, beside a line
+    # break too, and keeps its edge without xml:space.
+    assert not same(t('<w:t xml:space="preserve">\u3000\n</w:t>'), t("<w:t/>"), "docx")
+    assert not same(t('<w:t xml:space="preserve">\u00a0\n</w:t>'), t("<w:t/>"), "docx")
+    assert same(t('<w:t xml:space="preserve">\u3000가\u00a0</w:t>'), t("<w:t>\u3000가\u00a0</w:t>"), "docx")
     # A lone space between two words is text: emptying its run or deleting the run is an edit.
     assert not same(t('<w:t xml:space="preserve"> </w:t>'), t("<w:t/>"), "docx")
     assert not same(t('<w:t xml:space="preserve">\t</w:t>'), t("<w:t/>"), "docx")
@@ -87,6 +90,65 @@ def test_hwpx_run_grouping_of_controls_does_not_count():
     assert same(together, split, "hwpx")
     assert not same(hangul('<hp:run charPrIDRef="0"><hp:t>제목</hp:t></hp:run>'),
                     hangul('<hp:run charPrIDRef="1"><hp:t>제목</hp:t></hp:run>'), "hwpx")
+
+
+PAGE_NUMBER = ('<hp:ctrl><hp:autoNum num="1" numType="PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" '
+               'suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>')
+FOOTNOTE = ('<hp:ctrl><hp:footNote number="1" suffixChar="41" instId="1"><hp:subList><hp:p id="30" paraPrIDRef="0">'
+            '<hp:run charPrIDRef="0"><hp:t>각주 글</hp:t></hp:run></hp:p></hp:subList></hp:footNote></hp:ctrl>')
+
+
+@pytest.mark.parametrize("control", [PAGE_NUMBER, FOOTNOTE, FOOTNOTE.replace("footNote", "endNote")],
+                         ids=["page number", "footnote", "endnote"])
+def test_hwpx_controls_that_draw_keep_their_shape(control):
+    """A page number or a note mark is drawn in its run's character shape: making it bold is an edit."""
+    plain = hangul(f'<hp:run charPrIDRef="0"><hp:t>쪽 </hp:t></hp:run><hp:run charPrIDRef="0">{control}</hp:run>')
+    bold = hangul(f'<hp:run charPrIDRef="0"><hp:t>쪽 </hp:t></hp:run><hp:run charPrIDRef="5">{control}</hp:run>')
+    assert not same(plain, bold, "hwpx")
+    assert same(plain, hangul(f'<hp:run charPrIDRef="0"><hp:t>쪽 </hp:t>{control}</hp:run>'), "hwpx")
+
+
+def test_hwpx_a_blank_lines_shape_counts():
+    """An empty paragraph's height comes from its run's character shape; rhwp writes the empty
+    run Hangul writes as a run holding an empty hp:t."""
+    assert not same(hangul('<hp:run charPrIDRef="0"/>'), hangul('<hp:run charPrIDRef="5"/>'), "hwpx")
+    assert same(hangul('<hp:run charPrIDRef="5"/>'), hangul('<hp:run charPrIDRef="5"><hp:t/></hp:run>'), "hwpx")
+    assert not same(hangul('<hp:run charPrIDRef="0"/>'), hangul('<hp:run charPrIDRef="5"><hp:t/></hp:run>'), "hwpx")
+    assert not same(hangul('<hp:run charPrIDRef="0"/>'), hangul(""), "hwpx")
+    # A blank line holding only a section's settings keeps its shape; beside text an empty run draws nothing.
+    settings = f'<hp:run charPrIDRef="0">{SEC_PR}</hp:run>'
+    assert not same(hangul(settings + '<hp:run charPrIDRef="0"/>'),
+                    hangul(settings + '<hp:run charPrIDRef="5"><hp:t/></hp:run>'), "hwpx")
+    assert same(hangul('<hp:run charPrIDRef="0"><hp:t>가</hp:t></hp:run><hp:run charPrIDRef="5"/>'),
+                hangul('<hp:run charPrIDRef="0"><hp:t>가</hp:t><hp:t/></hp:run>'), "hwpx")
+
+
+def test_hwpx_text_of_another_character_style_is_not_joined():
+    def p(*runs: str):
+        return hangul("".join(f'<hp:run charPrIDRef="0">{run}</hp:run>' for run in runs))
+
+    plain, styled = "<hp:t>가</hp:t>", '<hp:t charStyleIDRef="9">나</hp:t>'
+    for first, second, joined in ((plain, styled, "<hp:t>가나</hp:t>"),
+                                  (styled, plain, '<hp:t charStyleIDRef="9">나가</hp:t>')):
+        assert not same(p(first + second), p(joined), "hwpx")  # in one run
+        assert not same(p(first, second), p(joined), "hwpx")  # across two runs of one shape
+
+
+def test_hwpx_joining_is_linear_in_the_paragraph():
+    """8,000 runs of one shape in one paragraph: joined pairwise through lxml's text the canon
+    takes seconds; built once it takes a few hundredths."""
+    runs = "".join(f'<hp:run charPrIDRef="0"><hp:t>가나다라마바사아자{i % 10}</hp:t></hp:run>' for i in range(8000))
+    a, b = hangul(runs), hangul(runs)
+    start = time.perf_counter()
+    assert same(a, b, "hwpx")
+    assert time.perf_counter() - start < 1.0, "joining 8,000 runs of one paragraph took longer than 1 s"
+
+
+def test_a_relative_namespace_is_refused_as_a_received_file_error():
+    element = etree.fromstring('<a xmlns:x="u"><x:b/></a>')
+    for fmt in ("docx", "hwpx", "opc"):
+        with pytest.raises(ReceivedFileError, match="namespace"):
+            canonical(element, fmt)
 
 
 def test_hwpx_adjacent_text_under_one_shape_reads_as_one():
@@ -139,9 +201,11 @@ def _part(data: bytes, name: str):
 
 
 def _as_rhwp_writes(section):
-    """A copy of a Hangul section as rhwp exports it: every paragraph renumbered from 0 and given
-    a line cache, the first paragraph's controls moved to runs of their own under another
-    character shape, and the second paragraph's text split across two runs of its shape."""
+    """A copy of a Hangul section with rhwp's habits and the brief's case: every paragraph
+    renumbered from 0 and given a line cache (rhwp), the first paragraph's text-free controls
+    moved to a run of another character shape (the brief's case; rhwp's own export keeps their
+    shape and only splits the run), and the second paragraph's text split across two runs of its
+    shape."""
     out = copy.deepcopy(section)
     for number, p in enumerate(out.iter(f"{{{HP}}}p")):
         p.set("id", str(number))

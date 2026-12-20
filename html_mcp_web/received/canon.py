@@ -8,9 +8,12 @@ own. canonical() removes those differences from a copy and gives its exclusive C
 elements are the same() when a reader cannot tell them apart.
 
 A Hangul paragraph is compared as its items(): the elements its runs hold, each with the
-character shape it is drawn in. Only text (hp:t) is drawn in a shape, so a section's settings
-or a control moved to a run of another shape is no change; adjacent text in one shape reads as
-one hp:t, however the runs split it.
+character shape it is drawn in. Text (hp:t), a page or note number (hp:autoNum) and a note's
+mark (hp:footNote, hp:endNote) are drawn in a shape; a section's settings or any other control
+moved to a run of another shape is no change. Adjacent text in one shape and character style
+reads as one hp:t, however the runs split it. A paragraph with no text is a blank line whose
+height its run's shape sets, so that shape counts, whether the run is empty or holds an empty
+hp:t.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from lxml import etree
 
 from html_mcp_web.received.docx_import import W, W14
 from html_mcp_web.received.hwpx_import import HP
+from html_mcp_web.received.package import ReceivedFileError
 
 #: The attributes an editor renumbers on each save, which the splice restores from the file:
 #: a Clark attribute name on any element, or "<Clark element name>@<attribute>" on that element.
@@ -32,7 +36,10 @@ _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 _XML_WHITESPACE = " \t\r\n"  # not str.strip()'s: a no-break or full-width space is text
 _RSID = f"{{{W}}}rsid"
 _W_R, _W_RPR, _W_T = (f"{{{W}}}{name}" for name in ("r", "rPr", "t"))
-_HP_P, _HP_RUN, _HP_T, _HP_LINESEG = (f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray"))
+_HP_P, _HP_RUN, _HP_T, _HP_CTRL, _HP_LINESEG = (
+    f"{{{HP}}}{name}" for name in ("p", "run", "t", "ctrl", "linesegarray"))
+#: The controls drawn in their run's character shape: a page or note number, a note's mark.
+_DRAWN_CONTROLS = frozenset(f"{{{HP}}}{name}" for name in ("autoNum", "footNote", "endNote"))
 
 
 def fmt_of(part: str, package_format: str) -> str:
@@ -44,9 +51,11 @@ def fmt_of(part: str, package_format: str) -> str:
 def items(p: etree._Element, fmt: str) -> list[tuple[str | None, etree._Element]]:
     """The paragraph *p*'s items in order, as (shape, element) with each element *p*'s own.
 
-    hwpx: the children of each hp:run, shape the run's charPrIDRef for hp:t and None for
-    anything that draws no text (hp:secPr, hp:ctrl, ...); hp:linesegarray is left out, and any
-    other child of *p* is an item of shape None. docx: the children of each w:r but its w:rPr,
+    hwpx: the children of each hp:run, shape the run's charPrIDRef for what is drawn in it
+    (hp:t, and an hp:ctrl holding hp:autoNum, hp:footNote or hp:endNote) and None for the rest
+    (hp:secPr, other controls, ...); a run with no children is an item itself, the blank it
+    draws in its shape; hp:linesegarray is left out, and any other child of *p* is an item of
+    shape None. docx: the children of each w:r but its w:rPr,
     shape the run's w:rPr in canonical form ("" without one); any other child of *p* (w:pPr,
     w:hyperlink, w:ins, a bookmark, ...) is an item of shape None."""
     listed: list[tuple[str | None, etree._Element]] = []
@@ -54,7 +63,7 @@ def items(p: etree._Element, fmt: str) -> list[tuple[str | None, etree._Element]
         for child in p:
             if child.tag == _HP_RUN:
                 shape = child.get("charPrIDRef")
-                listed += [(shape if item.tag == _HP_T else None, item) for item in child]
+                listed += [(shape if _drawn(item) else None, item) for item in child] or [(shape, child)]
             elif child.tag != _HP_LINESEG:
                 listed.append((None, child))
     elif fmt == "docx":
@@ -79,7 +88,11 @@ def canonical(element: etree._Element, fmt: str) -> bytes:
         _docx(copied)
     elif fmt == "hwpx":
         _hwpx(copied)
-    return etree.tostring(copied, method="c14n", exclusive=True)
+    try:
+        return etree.tostring(copied, method="c14n", exclusive=True)
+    except etree.C14NError as error:
+        raise ReceivedFileError("the part declares an XML namespace that is not an absolute URI, which Word "
+                                "and Hangul never write, so it cannot be compared") from error
 
 
 def same(a: etree._Element, b: etree._Element, fmt: str) -> bool:
@@ -108,36 +121,66 @@ def _docx(root: etree._Element) -> None:
                 element.attrib.pop(_XML_SPACE, None)
 
 
+def _drawn(item: etree._Element) -> bool:
+    return item.tag == _HP_T or (item.tag == _HP_CTRL and any(child.tag in _DRAWN_CONTROLS for child in item))
+
+
+def _blank(item: etree._Element) -> bool:
+    """An empty run, or an hp:t with neither text nor children: no text, only a shape."""
+    return item.tag in (_HP_RUN, _HP_T) and not item.text and not len(item)
+
+
 def _hwpx(root: etree._Element) -> None:
-    for cache in list(root.iter(_HP_LINESEG)):
-        if cache.getparent() is not None:
-            cache.getparent().remove(cache)
     for p in list(root.iter(_HP_P)):
         _drop_renumbered(p, "hwpx")
         listed = items(p, "hwpx")
         for child in list(p):
             p.remove(child)
-        text = shape = None
-        for item_shape, item in listed:
+        # Beside text a blank draws nothing; in a paragraph without text it is the line's shape.
+        has_text = any(item.tag == _HP_T and not _blank(item) for _, item in listed)
+        groups: list[tuple[str | None, list[etree._Element]]] = []
+        for shape, item in listed:
+            if _blank(item):
+                if has_text:
+                    continue
+                if item.tag == _HP_RUN:
+                    item = etree.Element(_HP_T, nsmap={p.prefix: HP})
             item.tail = None
-            if item.tag == _HP_T and text is not None and item_shape == shape:
-                _join(text, item)
-                continue
-            run = etree.SubElement(p, _HP_RUN)
-            if item.tag == _HP_T:
-                if item_shape is not None:
-                    run.set("charPrIDRef", item_shape)
-                text, shape = item, item_shape
+            last = groups[-1][1] if groups else None
+            if (item.tag == _HP_T and last and last[0].tag == _HP_T and groups[-1][0] == shape
+                    and dict(last[0].attrib) == dict(item.attrib)):
+                last.append(item)
             else:
-                text = shape = None
-            run.append(item)
+                groups.append((shape, [item]))
+        for shape, group in groups:
+            run = etree.SubElement(p, _HP_RUN)
+            if shape is not None:
+                run.set("charPrIDRef", shape)
+            run.append(_joined(group))
 
 
-def _join(text: etree._Element, more: etree._Element) -> None:
-    """Append hp:t *more*'s mixed content (text, hp:tab, hp:lineBreak, ...) to hp:t *text*."""
-    if len(text):
-        text[-1].tail = (text[-1].tail or "") + (more.text or "")
+def _joined(texts: list[etree._Element]) -> etree._Element:
+    """The first hp:t of *texts* holding the mixed content (text, hp:tab, hp:lineBreak, ...) of
+    them all in order, each text slot written once so the cost is linear in the content."""
+    first = texts[0]
+    if len(texts) == 1:
+        return first
+    owner = first[-1] if len(first) else None  # whose text slot is open: None for first.text
+    pieces = [(first.text if owner is None else owner.tail) or ""]
+    for more in texts[1:]:
+        pieces.append(more.text or "")
+        for child in list(more):
+            _fill(first, owner, pieces)
+            pieces = [child.tail or ""]
+            first.append(child)
+            owner = child
+    _fill(first, owner, pieces)
+    return first
+
+
+def _fill(first: etree._Element, owner: etree._Element | None, pieces: list[str]) -> None:
+    text = "".join(pieces) or None
+    if owner is None:
+        first.text = text
     else:
-        text.text = (text.text or "") + (more.text or "")
-    for child in list(more):
-        text.append(child)
+        owner.tail = text
