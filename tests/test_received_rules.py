@@ -3,6 +3,9 @@ rewritten in the file's own form, or refused naming the block and what changed).
 
 The parts are built in Word's and Hangul's shapes; n0 is the part as eigenpal or rhwp writes it
 back, n1 is n0 with the edit as that editor writes it (seen in their real exports)."""
+import copy
+import re
+
 import pytest
 
 pytest.importorskip("hwpx")
@@ -15,10 +18,11 @@ from html_mcp_web.received.hwpx_import import HP  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.rules import DocxRules, HwpxRules  # noqa: E402
 from tests.test_received_graft import (  # noqa: E402
-    DOCX_MAIN, FIRST, SECTION, as_bytes, as_rhwp_writes, as_word_editor_writes, block_bytes, hangul_p, hangul_part,
-    hangul_run, tree, word_p, word_part)
+    DOCX_MAIN, FIELD_BEGIN, FIELD_END, FIRST, SECTION, as_bytes, as_rhwp_writes, as_word_editor_writes, block_bytes,
+    hangul_p, hangul_part, hangul_run, tree, word_p, word_part)
 
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
 def edited(data: bytes, change) -> bytes:
@@ -132,6 +136,9 @@ def test_a_checkbox_is_written_in_the_files_own_form():
         box = etree.tostring(first(tree(again), "sdt"), encoding="unicode")
         assert f'<w14:checked w14:val="{flag}"/>' in box and f"<w:t>{glyph}</w:t>" in box and "w:sym" not in box
     assert "동의함: " in "".join(tree(again).itertext())
+    # Text typed into the box's run is refused, not dropped.
+    with pytest.raises(ReceivedFileError, match=r"b1 \('동의: ☐'\): the editor changed a check box, "):
+        docx(o, lambda root: set_text(root, "☐", "☐ yes"))
     # Anything else changed in a box is refused, naming it.
     with pytest.raises(ReceivedFileError, match=r"b1 \('동의: ☐'\): the editor changed a check box, "):
         docx(o, lambda root: first(root, "checkedState", W14).set(f"{{{W14}}}val", "2611"))
@@ -158,15 +165,17 @@ def test_a_hangul_checkbox_is_written_by_its_value_alone():
 
 
 def hangul_table(rows: list[list], width: str = "42520", height: str = "2000") -> str:
-    """A Hangul table of *rows*, each cell its text or (text, columns it spans)."""
+    """A Hangul table of *rows*, each cell its text (or run content when it starts with "<") or
+    (that, columns it spans)."""
     lines = []
     for row, line in enumerate(rows):
         cells, col = [], 0
         for cell in line:
             text, span = cell if isinstance(cell, tuple) else (cell, 1)
+            inner = text if text.startswith("<") else f"<hp:t>{text}</hp:t>"
             cells.append(
                 f"<hp:tc name='' header='0' borderFillIDRef='1'><hp:subList id='' textDirection='HORIZONTAL'>"
-                f"{hangul_p(100 + 10 * row + col, hangul_run(f'<hp:t>{text}</hp:t>'))}</hp:subList>"
+                f"{hangul_p(100 + 10 * row + col, hangul_run(inner))}</hp:subList>"
                 f"<hp:cellAddr colAddr='{col}' rowAddr='{row}'/><hp:cellSpan colSpan='{span}' rowSpan='1'/>"
                 f"<hp:cellSz width='{14173 * span}' height='1000'/></hp:tc>")
             col += span
@@ -309,6 +318,15 @@ def test_form_values_are_written_as_pr3_writes_them():
     assert first(out, "fieldBegin", HP).get("dirty") == "1" and "홍길동" in "".join(out.itertext())
     with pytest.raises(ReceivedFileError, match="the editor changed a field's settings"):
         hwpx(o, lambda root: first(root, "fieldBegin", HP).set("name", "이름"))
+    # Written whole (the file's paragraph has a blank run the editor does not keep), the filled
+    # field's dirty flag goes with it, and another change to the field is still refused.
+    blank = hangul_part([FIRST, hangul_p(2, hangul_run(field) + "<hp:run charPrIDRef='0'/>")])
+    n0 = edited(as_rhwp_writes(blank), lambda root: list(root.iter(f"{{{HP}}}run"))[-1].getparent().remove(
+        list(root.iter(f"{{{HP}}}run"))[-1]))
+    out = tree(hwpx(blank, fill, n0))
+    assert first(out, "fieldBegin", HP).get("dirty") == "1" and "홍길동" in "".join(out.itertext())
+    with pytest.raises(ReceivedFileError, match="the editor changed a field, "):
+        hwpx(blank, lambda root: (fill(root), first(root, "fieldBegin", HP).set("name", "이름")), n0)
 
     controls = (
         "<w:p w14:paraId='1A000002'><w:sdt><w:sdtPr><w:tag w:val='이름'/><w:placeholder><w:docPart w:val='X'/>"
@@ -351,3 +369,116 @@ def test_a_new_paragraph_with_a_drawing_or_a_control_is_refused():
     with pytest.raises(ReceivedFileError, match=r"b1 \('본문'\): the editor changed hp:ctrl, "):
         hwpx(hangul, lambda root: list(root.iter(f"{{{HP}}}run"))[-1].append(etree.fromstring(
             f"<hp:ctrl xmlns:hp='{HP}'><hp:footNote number='1'/></hp:ctrl>")))
+
+
+def test_a_middle_row_is_added_or_removed_whatever_the_rows_after_it_hold():
+    form = [["이름", "김철수", "나이"],
+            ["<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름을 쓰세요</hp:t>" + FIELD_END, HANGUL_PICTURE, "끝"]]
+    o = holding(form)
+    n0 = as_rhwp_writes(o)
+    rows_of = lambda data: re.findall(rb"<hp:tr>.*?</hp:tr>", data)  # noqa: E731
+    for changed in ([form[0], ["새", "줄", "칸"], form[1]], [form[1]]):
+        n1 = as_rhwp_writes(holding(changed, width="3000", height="4000"))
+        out = graft(o, n0, n1, SECTION, "hwpx", "editor", rules=HwpxRules()).data
+        table, size, cells = table_of(out)
+        assert (size["width"], table["rowCnt"]) == ("42520", str(len(changed)))
+        texts = [[cell[0] for cell in line] for line in cells]
+        assert texts == [[cell[0] for cell in line] for line in table_of(n1)[2]]
+        assert [{cell[1]["rowAddr"] for cell in line} for line in cells] == [{str(row)} for row in range(len(changed))]
+        # The form row keeps the file's bytes (its 누름틀 keeps zorder) but for its row number.
+        place = len(changed) - 1
+        assert rows_of(out)[place] == re.sub(rb"<hp:cellAddr colAddr='(\d)' rowAddr='1'/>",
+                                             rb'<hp:cellAddr colAddr="\1" rowAddr="%d"/>' % place, rows_of(o)[1])
+        if place:
+            assert rows_of(out)[0] == rows_of(o)[0]
+
+
+def test_what_the_editor_dropped_from_the_file_is_not_lost_with_a_paragraph_written_whole():
+    o = word_part([word_p("Title", "1A000001"), PICTURE,
+                   "<w:p w14:paraId='1A000004'><w:commentRangeStart w:id='3'/><w:r><w:t>Noted</w:t></w:r>"
+                   "<w:commentRangeEnd w:id='3'/></w:p>"])
+
+    def dropping(name: str):  # an editor that does not keep the file's element *name*
+        def drop(root):
+            for element in list(root.iter(f"{{{W}}}{name}")):
+                element.getparent().remove(element)
+        return edited(as_word_editor_writes(o), drop)
+
+    with pytest.raises(ReceivedFileError, match=r"b1 \('A picture: '\): the editor changed a drawing, "):
+        docx(o, lambda root: set_text(root, "A picture: ", "The picture: "), dropping("drawing"))
+    with pytest.raises(ReceivedFileError, match=r"b2 \('Noted'\): the editor changed a comment, "):
+        docx(o, lambda root: set_text(root, "Noted", "Noted twice"), dropping("commentRangeStart"))
+    hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>개체: </hp:t><hp:ole id='4' objectType='EMBEDDED'/>"))])
+    n0 = edited(as_rhwp_writes(hangul), lambda root: first(root, "ole", HP).getparent().remove(first(root, "ole", HP)))
+    with pytest.raises(ReceivedFileError, match=r"b1 \('개체: '\): the editor changed an OLE object, "):
+        hwpx(hangul, lambda root: set_text(root, "개체: ", "새 개체: "), n0)
+
+
+def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made():
+    o = word_part([word_p("Title", "1A000001"), PICTURE])
+
+    def new_paragraph(xml: str):
+        def change(root):
+            root[0].insert(1, etree.fromstring(f"<w:p xmlns:w='{W}' xmlns:r='{R_NS}'>{xml}</w:p>"))
+        return change
+
+    for xml, what in (("<w:r><w:footnoteReference w:id='99'/></w:r>", "a note reference"),
+                      ("<w:r><w:commentReference w:id='7'/></w:r>", "a comment"),
+                      ("<w:ins w:id='5' w:author='x'><w:r><w:t>new</w:t></w:r></w:ins>", "a tracked change"),
+                      ("<w:fldSimple w:instr='INCLUDETEXT \"http://x\"'><w:r><w:t>x</w:t></w:r></w:fldSimple>",
+                       "a field"),
+                      ("<w:subDoc r:id='rId9'/>", "a subdocument")):
+        with pytest.raises(ReceivedFileError, match=f"the editor changed {what}, "):
+            docx(o, new_paragraph(xml))
+    assert b"plain new" in docx(o, new_paragraph("<w:r><w:t>plain new</w:t></w:r>"))
+
+    # Written whole (the editor dropped the paragraph's proofing marks): a tracked change or a
+    # drawing it gains is refused; one it had is copied with the typed text.
+    n0 = without_proofing(o)
+    with pytest.raises(ReceivedFileError, match=r"b1 \('A picture: '\): the editor changed a tracked change, "):
+        docx(o, lambda root: list(root.iter(f"{{{W}}}p"))[1].append(etree.fromstring(
+            f"<w:del xmlns:w='{W}' w:id='6' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>")), n0)
+
+    def second_drawing(root):
+        paragraph = list(root.iter(f"{{{W}}}p"))[1]
+        paragraph.append(copy.deepcopy(first(root, "drawing").getparent()))
+
+    with pytest.raises(ReceivedFileError, match=r"b1 \('A picture: '\): the editor changed a drawing, "):
+        docx(o, second_drawing, n0)
+    noted = word_part([word_p("Title", "1A000001"),
+                       "<w:p w14:paraId='1A000002'><w:proofErr w:type='spellStart'/><w:r><w:t>Body</w:t></w:r>"
+                       "<w:r><w:footnoteReference w:id='1'/></w:r></w:p>"])
+    out = docx(noted, lambda root: set_text(root, "Body", "Body text"), without_proofing(noted))
+    assert b"Body text" in out and b"<w:footnoteReference w:id=\"1\"/>" in out
+
+    hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>본문</hp:t>"))])
+
+    def new_note(root):
+        root.append(etree.fromstring(
+            f"<hp:p xmlns:hp='{HP}' id='9' paraPrIDRef='0' styleIDRef='0'><hp:run charPrIDRef='0'><hp:ctrl>"
+            "<hp:footNote number='2'/></hp:ctrl><hp:t>주</hp:t></hp:run></hp:p>"))
+
+    with pytest.raises(ReceivedFileError, match="the editor changed a footnote, "):
+        hwpx(hangul, new_note)
+    with pytest.raises(ReceivedFileError, match="the editor changed a check box, "):
+        box = hangul_part([FIRST, hangul_p(2, hangul_run(CHECK_BTN))])
+        hwpx(box, lambda root: first(root, "checkBtn", HP).attrib.pop("value"))
+
+
+def test_a_row_added_inside_a_vertical_merge_widens_it():
+    def merged(rows: list[list]):
+        """*rows* with the first column one cell spanning every row."""
+        def change(root):
+            table = first(root, "tbl", HP)
+            for row in table.findall(f"{{{HP}}}tr")[1:]:
+                row.remove(row.find(f"{{{HP}}}tc"))
+            first(root, "cellSpan", HP).set("rowSpan", str(len(rows)))
+        return edited(holding(rows), change)
+
+    o = merged([["가", "나", "다"], ["", "마", "바"]])
+    n1 = as_rhwp_writes(merged([["가", "나", "다"], ["", "새", "줄"], ["", "마", "바"]]))
+    out = graft(o, as_rhwp_writes(o), n1, SECTION, "hwpx", "editor", rules=HwpxRules()).data
+    table, _, cells = table_of(out)
+    assert table["rowCnt"] == "3" and cells[0][0][2]["rowSpan"] == "3"
+    assert [[cell[0] for cell in line] for line in cells] == [["가", "나", "다"], ["새", "줄"], ["마", "바"]]
+    assert [{cell[1]["rowAddr"] for cell in line} for line in cells] == [{"0"}, {"1"}, {"2"}]

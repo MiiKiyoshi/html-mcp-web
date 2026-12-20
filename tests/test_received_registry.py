@@ -62,8 +62,10 @@ def test_a_new_char_shape_is_appended_once():
     assert again.count(b"<hh:paraPr ") == 2 and b'<hh:paraProperties itemCnt="2">' in again
     assert b'<hh:paraPr id="1" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" ' \
            b'checked="0" textDir="LTR"><hh:align horizontal="CENTER"' in again  # the file's textDir kept
-    # Without what the first save mapped, the editor's 7 would be taken for a new look.
-    assert merge_header(out, n1.encode(), centred.encode())[0].count(b"<hh:charPr ") == 5
+    # Without what the first save mapped, the editor's 7 is its own entry from before the edit: not
+    # appended, and nothing maps a run's charPrIDRef 7 to the file's 3, which unresolved() reports.
+    alone, unmapped = merge_header(out, n1.encode(), centred.encode())
+    assert alone.count(b"<hh:charPr ") == 4 and "charPr" not in unmapped
     # Nothing new: the file itself.
     assert merge_header(out, n1.encode(), n1.encode(), known=maps)[0] is out
 
@@ -217,3 +219,106 @@ def test_new_parts_are_only_what_the_owner_added():
         "BinData/image2.png": b"png"}
     with pytest.raises(ReceivedFileError, match="the editor added BinData/image2.png, a part the file already has"):
         new_parts(["BinData/image2.png"], ["mimetype"], n1)
+
+
+def test_a_derived_shape_drops_what_the_editor_took_off():
+    # The file's charPr 1 is bold, underlined and 12 pt; the editor's new look is that without bold.
+    header = HEADER.replace('<hh:charPr id="1" height="1000"', '<hh:charPr id="1" height="1200"').replace(
+        '<hh:bold/><hh:underline type="NONE"', '<hh:bold/><hh:underline type="BOTTOM"')
+    n0 = as_rhwp_writes_header(HANGUL_DECLARATION + header)
+    shape_1 = re.search(r'<hh:charPr id="1".*?</hh:charPr>', n0).group(0)
+    n1 = with_char_pr(n0, shape_1.replace('id="1"', 'id="3"').replace("<hh:bold/>", ""))
+    out, maps = merge_header((HANGUL_DECLARATION + header).encode(), n0.encode(), n1.encode())
+    new = re.search(rb'<hh:charPr id="3".*?</hh:charPr>', out).group(0)
+    assert b"<hh:bold/>" not in new and b'height="1200"' in new and b'type="BOTTOM"' in new
+    assert b'shadeColor="none"' in new and maps == {}
+    # An itemCnt past any count is not a crash: the list's length is written.
+    huge = (HANGUL_DECLARATION + HEADER).replace('<hh:charProperties itemCnt="3">',
+                                                 f'<hh:charProperties itemCnt="{"9" * 5000}">')
+    n0 = as_rhwp_writes_header(HANGUL_DECLARATION + HEADER)
+    out, _ = merge_header(huge.encode(), n0.encode(), with_char_pr(n0, bold(CHAR_PR_0, "7")).encode())
+    assert b'<hh:charProperties itemCnt="4">' in out
+
+
+def test_a_header_parts_relationships_have_their_own_map():
+    footer = '<w:p><w:r><w:t>Footer</w:t></w:r></w:p>'
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>', header=footer, footer=footer,
+                           media={"a.png": sample_png()}))
+    header_rels = "word/_rels/header1.xml.rels"
+    o[header_rels] = (f'{WORD_DECLARATION}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+                      f'relationships"><Relationship Id="rId1" Type="{RELATIONSHIPS}/image" Target="media/a.png"/>'
+                      '</Relationships>').encode()
+    n0 = {**o, header_rels: reserialised(o[header_rels], lambda root: root.remove(root[0]))}
+    n1 = {**n0, header_rels: reserialised(n0[header_rels], lambda root: root.append(etree.fromstring(
+        f'<Relationship xmlns="http://schemas.openxmlformats.org/package/2006/relationships" Id="rId1" '
+        f'Type="{RELATIONSHIPS}/image" Target="media/b.png"/>'))), "word/media/b.png": sample_png()}
+    changed, maps = merge_docx_tables(o, n0, n1)
+    assert maps == {"rId:word/header1.xml": {"rId1": "rId2"}}
+    assert b'Id="rId2"' in changed[header_rels] and RELS not in changed
+
+
+def numbering_part(o: dict[str, bytes]) -> dict[str, bytes]:
+    """The editor's output after the owner's first list item in a file without numbering."""
+    n1 = dict(o)
+    n1["word/numbering.xml"] = (f"{WORD_DECLARATION}<w:numbering {WORD_NAMESPACES}>{NUMBERING}</w:numbering>").encode()
+    n1[RELS] = reserialised(o[RELS], lambda root: root.append(etree.fromstring(
+        f'<Relationship xmlns="http://schemas.openxmlformats.org/package/2006/relationships" Id="rId9" '
+        f'Type="{RELATIONSHIPS}/numbering" Target="numbering.xml"/>')))
+    n1["[Content_Types].xml"] = reserialised(o["[Content_Types].xml"], lambda root: root.append(etree.fromstring(
+        '<Override xmlns="http://schemas.openxmlformats.org/package/2006/content-types" PartName="/word/numbering.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>')))
+    n1[DOCUMENT] = o[DOCUMENT].replace(b"<w:p>", b'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>'
+                                                 b"</w:numPr></w:pPr>", 1)
+    return n1
+
+
+def test_the_package_takes_only_parts_and_relationships_a_save_makes():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+    # A first list item in a file without numbering: a new part, its relationship and content type.
+    n1 = numbering_part(o)
+    changed, maps = merge_docx_tables(o, o, n1)
+    added = new_parts(list(o), list(o), n1)
+    assert list(added) == ["word/numbering.xml"] and maps == {}
+    assert b'Target="numbering.xml"' in changed[RELS]
+    assert b'PartName="/word/numbering.xml"' in changed["[Content_Types].xml"]
+    assert unresolved({**o, **changed, **added, DOCUMENT: n1[DOCUMENT]}, "docx") == []
+
+    def adding(relationship: str, extra: dict | None = None) -> dict[str, bytes]:
+        return {**o, RELS: o[RELS].replace(b"</Relationships>", relationship.encode() + b"</Relationships>"),
+                **(extra or {})}
+
+    for relationship, refused in (
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/attachedTemplate" Target="file:///x.dotm" '
+             'TargetMode="External"/>', "a kind \\(attachedTemplate\\) html-mcp does not add"),
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/subDocument" Target="x.docx"/>',
+             "a kind \\(subDocument\\)"),
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="\\\\server\\share" '
+             'TargetMode="External"/>', "an outside address"),
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" Target="../../../../etc/passwd"/>',
+             "names no part"),
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" Target="media/missing.png"/>', "names no part")):
+        with pytest.raises(ReceivedFileError, match=f"word/_rels/document.xml.rels: the editor changed relationship "
+                                                    f"rId9 to .*{refused}"):
+            merge_docx_tables(o, o, adding(relationship))
+    linked = adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="https://example.com/a" '
+                    'TargetMode="External"/>')
+    assert b"https://example.com/a" in merge_docx_tables(o, o, linked)[0][RELS]
+
+    for name, refused in (("../evil.xml", "not a plain path"), ("/abs.xml", "not a plain path"),
+                          ("word/../../x.png", "not a plain path"), ("Word/Document.xml", "already has"),
+                          ("[content_types].xml", "already has"), ("word/vbaProject.bin", "a macro or program"),
+                          ("word/media/run.exe", "a macro or program")):
+        with pytest.raises(ReceivedFileError, match=f"the editor added .*, .*{refused}"):
+            new_parts(list(o), list(o), {**o, name: b"x"})
+    with pytest.raises(ReceivedFileError, match="the editor added word/media/image9.webp with no content type"):
+        merge_docx_tables(o, o, {**o, "word/media/image9.webp": b"x"})
+
+
+def test_an_entry_the_editor_had_before_the_edit_is_not_appended():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>', styles=STYLES))
+    n0 = {**o, "word/styles.xml": o["word/styles.xml"].replace(
+        b"</w:styles>", b'<w:style w:type="table" w:default="1" w:styleId="TableNormal"/></w:styles>')}
+    n1 = {**n0, "word/styles.xml": n0["word/styles.xml"].replace(
+        b"</w:styles>", b'<w:style w:type="character" w:styleId="Strong"/></w:styles>')}
+    changed, _ = merge_docx_tables(o, n0, n1)
+    assert b"Strong" in changed["word/styles.xml"] and b"TableNormal" not in changed["word/styles.xml"]

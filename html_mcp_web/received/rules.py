@@ -15,9 +15,13 @@ A write point is judged with what is above it and below it. Above: a refused ele
 the way up (a section's settings, a drawing, an equation) refuses, so does a rewritten one that
 rewrite() cannot write, and otherwise the write point's own tag must be one the format copies, or
 sit inside a property list it copies whole (w:pPr, w:rPr). Below: the subtree a copy writes or
-removes must hold no refused element the editor changed (n0 against n1; one inserted or deleted
-refuses). It is compared with n0, not with o, because a retag writes none of it and the editors
-redraw a picture they did not touch (rhwp adds hp:effects and hp:outMargin to every hp:pic).
+removes must hold the refused elements, and the guarded ones (note and comment references,
+tracked changes, simple fields, subdocuments; Hangul notes and fields), as the editor had them:
+none inserted, no refused one deleted, none changed from n0 to n1 (a guarded one by its tag and
+attributes), and none the editor dropped from the file's or added on its own (o against n0, by
+tag), which a paragraph written whole from n1 would lose or gain. Changes are compared with n0,
+not with o, because a retag writes none of the subtree and the editors redraw a picture they did
+not touch (rhwp adds hp:effects and hp:outMargin to every hp:pic).
 
 One Rules serves one graft: a Hangul table whose row count changed is remembered between its
 write points.
@@ -90,6 +94,10 @@ class _Rules:
     properties: frozenset[str] = frozenset()
     #: The refused tags, each with what a refusal calls it.
     refused: dict[str, str]
+    #: The tags a copy may write only as the editor already had them, each with what a refusal
+    #: calls it: references to notes and comments, tracked changes, fields and content brought
+    #: in from elsewhere, whose other half a copy does not write.
+    guarded: dict[str, str] = {}
 
     def decide(self, o, n0, n1, part) -> Answer:
         return self.judge(o, n0, n1)[0]
@@ -118,29 +126,50 @@ class _Rules:
         """The answer for the format's own classes, or None to judge by tag."""
         return None
 
-    def outermost_refused(self, root: etree._Element) -> list[etree._Element]:
-        """The refused elements under *root*, in document order, none inside another."""
+    def outermost(self, root: etree._Element, tags) -> list[etree._Element]:
+        """The elements of *tags* under *root*, in document order, none inside another."""
         found, stack = [], list(reversed([kid for kid in root if isinstance(kid.tag, str)]))
         while stack:
             node = stack.pop()
-            if node.tag in self.refused:
+            if node.tag in tags:
                 found.append(node)
             else:
                 stack += reversed([kid for kid in node if isinstance(kid.tag, str)])
         return found
 
+    def start_tag(self, element: etree._Element) -> bytes:
+        """*element*'s tag and attributes, compared for a guarded element (its content is walked
+        or copied as any other)."""
+        return canonical(etree.Element(element.tag, dict(element.attrib)), self.fmt)
+
     def refused_inside(self, o, n0, n1) -> str | None:
-        """What a copy at this write point would change of a refused element in its subtree."""
-        if o is None or n1 is None:
-            found = self.outermost_refused(n1 if o is None else o)
-            return self.refused[found[0].tag] if found else None
-        before, after = self.outermost_refused(n0), self.outermost_refused(n1)
-        for a, b in zip(before, after):
-            if a.tag != b.tag or canonical(a, self.fmt) != canonical(b, self.fmt):
-                return self.refused[b.tag]
-        if len(before) != len(after):
-            return self.refused[(after if len(after) > len(before) else before)[min(len(before), len(after))].tag]
+        """What a copy at this write point would change of a refused or guarded element in its
+        subtree: one inserted (or a refused one deleted), one n1 changed from n0, or one the
+        editor dropped from the file's or added on its own (o's against n0's, by tag), which a
+        paragraph written whole from n1 would lose or gain."""
+        for tags, key in ((self.refused, lambda element: canonical(element, self.fmt)), (self.guarded, self.start_tag)):
+            if o is None or n1 is None:
+                # An insert may carry none; a delete may take a guarded one with its paragraph.
+                found = (self.outermost(n1, tags) if o is None else
+                         self.outermost(o, tags) if tags is self.refused else [])
+                if found:
+                    return tags[found[0].tag]
+                continue
+            mine, before, after = (self.outermost(side, tags) for side in (o, n0, n1))
+            differing = _differing(mine, before, lambda element: element.tag)
+            if differing is None:
+                differing = _differing(before, after, lambda element: (element.tag, key(element)))
+            if differing is not None:
+                return tags[differing.tag]
         return None
+
+
+def _differing(a: list[etree._Element], b: list[etree._Element], key) -> etree._Element | None:
+    """The first element where the lists *a* and *b* differ by *key*, or one has more."""
+    for x, y in zip(a, b):
+        if key(x) != key(y):
+            return y
+    return (b[len(a)] if len(b) > len(a) else a[len(b)]) if len(a) != len(b) else None
 
 
 # Word
@@ -190,6 +219,20 @@ def _box_without_state(box: etree._Element) -> bytes:
     return canonical(bare, "docx")
 
 
+_GLYPHS = (_w("t"), _w("sym"))
+
+
+def _glyph_only(sdt: etree._Element) -> bool:
+    """Whether the content-control box *sdt* holds one run drawing one glyph (w:t or w:sym), the
+    only thing an editor writes there: anything else typed into the box is refused, not dropped."""
+    content = sdt.find(_SDT_CONTENT)
+    runs = [kid for kid in content if isinstance(kid.tag, str)] if content is not None else []
+    if len(runs) != 1 or runs[0].tag != _w("r"):
+        return False
+    drawn = [kid for kid in runs[0] if isinstance(kid.tag, str) and kid.tag != _w("rPr")]
+    return len(drawn) == 1 and drawn[0].tag in _GLYPHS and len(drawn[0].text or "") <= 1
+
+
 def _drawing_box(element: etree._Element, box: etree._Element) -> bool:
     """Whether *element* is inside the content that draws the content-control box *box*."""
     node = element
@@ -209,6 +252,12 @@ class DocxRules(_Rules):
     refused = {_w("sectPr"): "the section settings", _w("drawing"): "a drawing",
                f"{{{_MC}}}AlternateContent": "a drawing", _w("pict"): "a drawing", _w("object"): "an embedded object",
                f"{{{_MATH}}}oMath": "an equation", f"{{{_MATH}}}oMathPara": "an equation"}
+    guarded = {**{_w(name): "a note reference" for name in ("footnoteReference", "endnoteReference")},
+               **{_w(name): "a comment" for name in ("commentReference", "commentRangeStart", "commentRangeEnd")},
+               **{_w(name): "a tracked change" for name in ("ins", "del", "moveFrom", "moveTo", "rPrChange",
+                                                            "pPrChange")},
+               _w("fldSimple"): "a field", _w("dataBinding"): "a content control's data binding",
+               _w("subDoc"): "a subdocument", _w("altChunk"): "imported content"}
 
     def special(self, o, n0, n1, element, chain):
         box = _docx_box(chain)
@@ -229,6 +278,11 @@ class DocxRules(_Rules):
         if box.tag == _SDT and _control_box(box) is None:
             return "refuse", "a check box"
         if box.tag == _SDT and element is not box and _drawing_box(element, box):
+            after = _docx_box(_chain(n1)) if n1 is not None else None
+            glyph = (_glyph_only(after) if after is not None else
+                     element.tag in _GLYPHS or any(node.tag == _w("rPr") for node in _chain(element)))
+            if not glyph:
+                return "refuse", "a check box"
             return "rewrite", ""
         if o is not None and n1 is not None:
             before, after = _docx_box(_chain(n0)), _docx_box(_chain(n1))
@@ -256,8 +310,8 @@ def same_children(a: etree._Element, b: etree._Element, fmt: str) -> bool:
 
 # Hangul
 
-_TBL, _TR, _SUBLIST, _SZ, _CELL_ADDR, _CHECK_BTN, _FIELD_BEGIN = (_hp(name) for name in (
-    "tbl", "tr", "subList", "sz", "cellAddr", "checkBtn", "fieldBegin"))
+_TBL, _TR, _SUBLIST, _SZ, _CHECK_BTN, _FIELD_BEGIN = (_hp(name) for name in (
+    "tbl", "tr", "subList", "sz", "checkBtn", "fieldBegin"))
 _DRAWINGS = ("rect", "container", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "textart")
 
 
@@ -280,15 +334,25 @@ class HwpxRules(_Rules):
     refused = {_hp("secPr"): "the section settings", _hp("pagePr"): "the page setup", _hp("colPr"): "the columns",
                _hp("pic"): "a picture", _hp("ole"): "an OLE object", _hp("equation"): "an equation",
                _hp("chart"): "a chart", **{_hp(name): "a drawing" for name in _DRAWINGS}}
+    guarded = {_hp("footNote"): "a footnote", _hp("endNote"): "an endnote", _hp("fieldBegin"): "a field",
+               _hp("fieldEnd"): "a field"}
 
     def __init__(self) -> None:
         #: The tables (o's, n0's and n1's) whose row count the editor changed.
         self.resized: set[etree._Element] = set()
 
+    def start_tag(self, element: etree._Element) -> bytes:
+        """As _Rules', but a field's dirty flag, which Hangul sets when it is filled, is not compared."""
+        attributes = dict(element.attrib)
+        if element.tag == _FIELD_BEGIN:
+            attributes.pop("dirty", None)
+        return canonical(etree.Element(element.tag, attributes), self.fmt)
+
     def special(self, o, n0, n1, element, chain):
         both = o is not None and n1 is not None
         if element.tag == _CHECK_BTN:
-            if both and _changed_attributes(n0, n1) <= {"value"} and same_children(n0, n1, self.fmt):
+            if (both and _changed_attributes(n0, n1) <= {"value"} and n1.get("value") is not None
+                    and same_children(n0, n1, self.fmt)):
                 return "rewrite", ""
             return "refuse", "a check box"
         if any(node.tag == _CHECK_BTN for node in chain):
@@ -318,11 +382,9 @@ class HwpxRules(_Rules):
         sides = [node for node in (o, n1) if node is not None]
         if not any(_table_of(_chain(side)) in self.resized for side in sides):
             return None  # rows unchanged: a cell merged or split is refused by its tags
-        # Rows were added or deleted: the editor renumbered the rowAddr of each row after the
-        # change, so graft cannot pair those rows by content and pairs them by place; they are
-        # written from n1 cell by cell.
-        if element.tag == _CELL_ADDR and both:
-            return "rewrite", ""
+        # Rows were added or deleted: graft pairs the rows without their rowAddr and numbers them
+        # again after placing them; a row whose cells changed with them (a merged cell spanning one
+        # more row) is written from n1.
         inside = self.refused_inside(o, n0, n1)
         return ("refuse", inside) if inside else ("copy", "")
 
@@ -330,12 +392,6 @@ class HwpxRules(_Rules):
         if o.tag == _SZ:
             if n1.get("height") is not None:
                 o.set("height", n1.get("height"))
-        elif o.tag == _CELL_ADDR:
-            row = o.getparent().getparent()
-            rows = [kid for kid in row.getparent() if kid.tag == _TR]
-            o.set("rowAddr", str(rows.index(row)))
-            if n1.get("colAddr") is not None:
-                o.set("colAddr", n1.get("colAddr"))
         else:
             o.set("value", n1.get("value"))
         edit.retagged(o)

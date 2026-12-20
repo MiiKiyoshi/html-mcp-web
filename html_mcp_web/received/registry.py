@@ -23,6 +23,8 @@ largest, so that stays true.
 from __future__ import annotations
 
 import copy
+import posixpath
+from urllib.parse import unquote
 
 from lxml import etree
 
@@ -40,10 +42,20 @@ _HH = "http://www.hancom.co.kr/hwpml/2011/head"
 _HEADER_LISTS = (("borderFills", "borderFill", "borderFill"), ("charProperties", "charPr", "charPr"),
                  ("numberings", "numbering", "numbering"), ("paraProperties", "paraPr", "paraPr"))
 _HWPX_REFS = {"charPrIDRef": "charPr", "paraPrIDRef": "paraPr", "borderFillIDRef": "borderFill"}
-#: 0xFFFFFFFF, Hangul's "no shape" (a numbering level's charPrIDRef).
-_NO_REF = "4294967295"
 #: What rhwp adds to every file it writes, which is not the owner's.
 _NEVER_TAKEN = frozenset(("META-INF/rhwp-byte-alpha", "Preview/PrvImage.png"))
+
+_OFFICE_RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+#: Parts a save never adds: macros and programs.
+_MACROS = frozenset(("vbaproject.bin", "vbadata.xml"))
+_PROGRAMS = frozenset(("bin", "exe", "dll", "com", "bat", "cmd", "js", "jse", "vbs", "vbe", "wsf", "ps1", "msi", "scr",
+                       "jar", "hta", "lnk"))
+#: The relationships a save may add, by type: the parts phase 1 merges or adds. An external target
+#: is allowed only to a hyperlink (http, https, mailto) or a linked image (http, https).
+_NEW_RELATIONSHIPS = {f"{_OFFICE_RELS}/{name}" for name in ("image", "hyperlink", "numbering", "styles", "header",
+                                                             "footer")}
+_EXTERNAL_SCHEMES = {f"{_OFFICE_RELS}/hyperlink": ("http://", "https://", "mailto:"),
+                     f"{_OFFICE_RELS}/image": ("http://", "https://")}
 
 _STYLES, _NUMBERING, _CONTENT_TYPES = "word/styles.xml", "word/numbering.xml", "[Content_Types].xml"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -58,7 +70,8 @@ def _w(name: str) -> str:
 
 
 def _integer(value: str | None) -> int | None:
-    return int(value) if value is not None and value.isascii() and value.isdigit() else None
+    """A plain decimal of at most 18 digits (an id or a count), else None."""
+    return int(value) if value is not None and value.isascii() and value.isdigit() and len(value) <= 18 else None
 
 
 def _key(element: etree._Element) -> bytes:
@@ -129,13 +142,14 @@ def _without_lists(root: etree._Element) -> bytes:
     return _key(bare)
 
 
-def _distance(a: etree._Element, b: etree._Element) -> int:
-    """How many attributes (but the id) and children *a* and *b* differ in."""
+def _distance(a: etree._Element, b: etree._Element, key, keyed) -> int:
+    """How many attributes (but the id) and children *a* and *b* differ in, comparing children by
+    *key* (a cached _key) found by *keyed* (a cached _keyed)."""
     names = {*a.attrib, *b.attrib} - {"id"}
-    kids_a, kids_b = _keyed(a), _keyed(b)
+    kids_a, kids_b = keyed(a), keyed(b)
     return (sum(a.get(name) != b.get(name) for name in names)
-            + sum(key not in kids_a or key not in kids_b or _key(kids_a[key]) != _key(kids_b[key])
-                  for key in {*kids_a, *kids_b}))
+            + sum(slot not in kids_a or slot not in kids_b or key(kids_a[slot]) != key(kids_b[slot])
+                  for slot in {*kids_a, *kids_b}))
 
 
 def _derived(o_base: etree._Element, n0_base: etree._Element, n1_entry: etree._Element,
@@ -197,6 +211,19 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
         raise _refused(HEADER, "the document's fonts, styles or other settings")
     edit = PartEdit(o, HEADER)
     wrote = False
+    keys: dict[etree._Element, bytes] = {}
+    children: dict[etree._Element, dict] = {}
+
+    def key(element: etree._Element) -> bytes:
+        if element not in keys:
+            keys[element] = _key(element)
+        return keys[element]
+
+    def keyed(element: etree._Element) -> dict:
+        if element not in children:
+            children[element] = _keyed(element)
+        return children[element]
+
     for holder_name, entry_name, kind in _HEADER_LISTS:
         holder = _holder(edit.root, holder_name)
         mine = _entries(holder, entry_name)
@@ -214,9 +241,11 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
                 if _key(theirs_before[ref]) != _key(entry):
                     raise _refused(HEADER, f"{entry_name} {ref}, a {entry_name} the file already has")
                 continue
+            if ref in theirs_before and _key(theirs_before[ref]) == _key(entry):
+                continue  # the editor's own entry, which it had before the edit: not the owner's
             if not standing or holder is None:
                 raise _refused(HEADER, f"the {holder_name}, adding a {entry_name} the file has none to copy")
-            base = min(standing, key=lambda candidate: (_distance(theirs_before[candidate], entry),
+            base = min(standing, key=lambda candidate: (_distance(theirs_before[candidate], entry, key, keyed),
                                                        _integer(candidate) if _integer(candidate) is not None else 0))
             new = _derived(mine[standing[base]], theirs_before[base], entry, maps)
             new.set("id", str(next_id))
@@ -284,6 +313,8 @@ class _Table:
                 if canonical(theirs_before[ref], "docx") != canonical(entry, "docx"):
                     raise _refused(self.name, f"{etree.QName(tag).localname} {ref}, which the file already has")
                 continue
+            if ref in theirs_before and canonical(theirs_before[ref], "docx") == canonical(entry, "docx"):
+                continue  # the editor's own entry (a default style), which it had before the edit
             value = ref if ref not in taken else fresh_id(ref, taken)
             taken.add(value)
             if value != ref:
@@ -333,9 +364,14 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     word/styles.xml takes new w:style (an id the file uses gets "-2"), word/numbering.xml new
     w:abstractNum and w:num (the next free number), each .rels part new relationships (the next
     free rId), and [Content_Types].xml what a part new_parts takes needs. An entry n0 has that n1
-    changed, or any other change to these parts, is refused. Only the parts that change are
-    returned; a part n1 adds whole is new_parts', not merged here."""
+    changed, or any other change to these parts, is refused; an entry n0 already had that the file
+    lacks is the editor's own and is left out. A new relationship must be of a kind a save makes
+    (image, hyperlink, numbering, styles, header, footer) and name a part of the package, or be a
+    hyperlink to an http(s) or mailto address or an image linked from http(s); a new part needs a
+    content type. Only the parts that change are returned; a part n1 adds whole is new_parts',
+    not merged here."""
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
+    parts = {name.lower() for name in [*o_parts, *new_parts(list(o_parts), list(n0_parts), n1_parts)]}
     tables: dict[str, _Table] = {}
     for name in [_NUMBERING, _STYLES, *sorted(name for name in n1_parts if name.endswith(".rels"))]:
         if name not in n1_parts or name not in n0_parts or n0_parts[name] == n1_parts[name]:
@@ -380,6 +416,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                     raise _refused(name, f"relationship {ref}, which the editor numbered as the file does not")
             last = table.edit.root.findall(relationship)
             for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid):
+                _check_relationship(name, new, parts)
                 pending.append((table, new, last, []))
     for table, new, after, before in pending:
         if table.name in (_NUMBERING, _STYLES):
@@ -391,6 +428,26 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     if types is not None:
         changed[_CONTENT_TYPES] = types
     return changed, {kind: ids for kind, ids in maps.items() if ids}
+
+
+def _check_relationship(rels: str, entry: etree._Element, parts: set[str]) -> None:
+    """Refuse a relationship the editor added unless its type is one a save may add and its
+    target is a part of the package (*parts*, lowercase) or, for a hyperlink or a linked image,
+    an http(s) or mailto address."""
+    kind, target = entry.get("Type", ""), entry.get("Target", "")
+    named = f"relationship {entry.get('Id')} to {target[:80]}"
+    if kind not in _NEW_RELATIONSHIPS:
+        raise _refused(rels, f"{named}, a kind ({kind.rpartition('/')[2]}) html-mcp does not add")
+    if entry.get("TargetMode") == "External":
+        if not target.lower().startswith(_EXTERNAL_SCHEMES.get(kind, ())):
+            raise _refused(rels, f"{named}, an outside address html-mcp does not add")
+        return
+    source = _rels_source(rels)
+    folder = source.rpartition("/")[0]
+    path = unquote(target)
+    resolved = posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(folder, path))
+    if "\\" in path or resolved == ".." or resolved.startswith(("../", "/")) or resolved.lower() not in parts:
+        raise _refused(rels, f"{named}, which names no part of the package")
 
 
 def _relationship(entry: etree._Element) -> tuple:
@@ -427,6 +484,9 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
             wanted.append(own)
         elif own not in mine and own not in theirs and extension in theirs and extension not in mine:
             wanted.append(extension)
+        elif own not in mine and extension not in mine:
+            raise ReceivedFileError(f"the editor added {shown(name)} with no content type, which a package needs; "
+                                    "nothing was saved")
     wanted = list(dict.fromkeys(wanted))
     if not wanted:
         return None
@@ -441,16 +501,31 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
 
 def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes]) -> dict[str, bytes]:
     """The entries of *n1* that *n0* has not (media, later comments), in n1's order; never what
-    rhwp adds to every file it writes (META-INF/rhwp-byte-alpha, Preview/PrvImage.png). A new
-    entry under a name the file already has is refused."""
-    before, file = set(n0_names), set(o_names)
+    rhwp adds to every file it writes (META-INF/rhwp-byte-alpha, Preview/PrvImage.png).
+
+    Refused: a name the file has (part names ignore case), one that is not a plain relative path
+    (empty, absolute, a backslash, a "." or ".." segment), the content types part, and a macro or
+    program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part)."""
+    before, file = set(n0_names), {name.lower() for name in o_names}
     out = {}
     for name, data in n1.items():
         if name in before or name in _NEVER_TAKEN:
             continue
-        if name in file:
-            raise ReceivedFileError(f"the editor added {shown(name)}, a part the file already has; nothing was saved")
-        out[name] = data
+        lowered = name.lower()
+        base = lowered.rpartition("/")[2]
+        if lowered in file:
+            why = "a part the file already has"
+        elif (not name or name.startswith("/") or "\\" in name
+              or any(segment in ("", ".", "..") for segment in name.split("/"))):
+            why = "a part name that is not a plain path inside the package"
+        elif lowered == _CONTENT_TYPES.lower():
+            why = "the package's content types"
+        elif base in _MACROS or base.rpartition(".")[2] in _PROGRAMS:
+            why = "a macro or program"
+        else:
+            out[name] = data
+            continue
+        raise ReceivedFileError(f"the editor added {shown(name)}, {why}; nothing was saved")
     return out
 
 
@@ -475,7 +550,7 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
             for node in parse_xml(data, name).iter(etree.Element):
                 for attribute, kind in _HWPX_REFS.items():
                     value = node.get(attribute)
-                    if value is not None and value != _NO_REF and value not in names[kind]:
+                    if value is not None and value not in names[kind]:
                         out[f"{name} {attribute}={value}"] = None
         return list(out)
     if fmt != "docx":

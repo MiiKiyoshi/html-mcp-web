@@ -53,6 +53,7 @@ _W_P, _W_R, _W_RPR, _W_T, _W_BODY, _W_DOCUMENT, _W_TBL, _W_VAL = (
 _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = (
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
 _W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
+_HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
@@ -127,6 +128,16 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
     if pristine is not None:
         data = work.with_received_bytes(data, pristine)
     return Grafted(data, work.placed_list(), work.refs)
+
+
+def _row_key(row: etree._Element) -> bytes:
+    """A Hangul table row's canonical form without its cells' rowAddr, which only numbers the row:
+    an editor that adds or removes a row renumbers every row after it, and those rows are still the
+    file's (graft renumbers them after placing the rows)."""
+    bare = copy.deepcopy(row)
+    for address in bare.iterfind(f"{_HP_TC}/{_HP_CELL_ADDR}"):
+        address.attrib.pop("rowAddr", None)
+    return canonical(bare, "hwpx")
 
 
 def _own_text(element: etree._Element) -> tuple:
@@ -300,9 +311,10 @@ class _Graft:
     # Comparing
 
     def key(self, element: etree._Element) -> bytes:
-        """The canonical form of an element of n0 or n1, which do not change."""
+        """The canonical form of an element of n0 or n1, which do not change (a Hangul row's
+        without its place, see _row_key)."""
         if element not in self.keys:
-            self.keys[element] = canonical(element, self.fmt)
+            self.keys[element] = _row_key(element) if element.tag == _HP_TR else canonical(element, self.fmt)
         return self.keys[element]
 
     def same(self, a: etree._Element, b: etree._Element) -> bool:
@@ -432,8 +444,25 @@ class _Graft:
         for kid in removing:
             self.remove(kid)
             self.uncache(o)
+        if o.tag == _HP_TBL and (any(kid.tag == _HP_TR for kid in removing) or any(
+                i is None and kids_1[j].tag == _HP_TR for i, j in pairs)):
+            self.renumber_rows(o)
         if not wrote:  # a difference no child or attribute holds (a comment, a prefix): write it whole
             self.whole(o, n0, n1)
+
+    def renumber_rows(self, table: etree._Element) -> None:
+        """Each cell's rowAddr in the Hangul *table* set to its row's place, after rows were added
+        or removed: rows are paired without it (_row_key), so a row after the change keeps the
+        file's bytes but for this number."""
+        rows = [kid for kid in table if kid.tag == _HP_TR]
+        for place, row in enumerate(rows):
+            for cell in row:
+                address = cell.find(_HP_CELL_ADDR) if cell.tag == _HP_TC else None
+                if address is not None and address.get("rowAddr") != str(place):
+                    address.set("rowAddr", str(place))
+                    if self.edit.received_path(address) is not None:
+                        self.edit.retagged(address)
+                        self.mark("retagged", address)
 
     def file_place(self, o: etree._Element, kids_0: list, o_of: dict, exact: set,
                    previous: int | None, following: int | None) -> int:
@@ -460,7 +489,7 @@ class _Graft:
     def o_key(self, element: etree._Element) -> bytes:
         """The canonical form of o's element, to align o's children with n0's; o's tree changes as
         the walk writes, so it is not kept."""
-        return canonical(element, self.fmt)
+        return _row_key(element) if element.tag == _HP_TR else canonical(element, self.fmt)
 
     # Paragraphs
 
@@ -648,7 +677,7 @@ class _Graft:
     def whole(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
         """Write *o* as *n1*: its attributes merged three ways, its content copied from n1 with the
         renumbered ids restored from o at equal paths and new ones made unique."""
-        if self.mode == "file" and canonical(o, self.fmt) != self.key(n0):
+        if self.mode == "file" and self.o_key(o) != self.key(n0):
             raise self.conflict(o)
         if not self.allowed(o, n0, n1):
             return
