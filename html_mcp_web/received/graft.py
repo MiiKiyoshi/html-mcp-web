@@ -1,0 +1,697 @@
+"""Write an editor's edit into a received XML part at the smallest elements its two outputs differ in.
+
+graft(o, n0, n1) takes three versions of one part: o, the file on disk; n0, what an editor (or
+html-mcp itself, in file mode) wrote before the edit; n1, what it wrote after. The three trees are
+walked together from the root. Where n0 and n1 are the same (canon.same), o's element and its
+bytes stay. Where they differ:
+
+- Attributes merge three ways: o's value where n0 and n1 agree, else n1's. The ids an editor
+  renumbers (canon.RENUMBERED) always keep o's value.
+- Children are aligned between n0 and n1 by canonical form, then by tag inside an unequal range;
+  paired children are walked, inserted ones copied from n1, deleted ones removed from o. o's
+  children are paired with n0's one for one when their tags agree, else aligned the same way.
+- A paragraph (w:p, hp:p) is compared as canon.items(), its run children each with the look it is
+  drawn in, not as its runs. When o's items are n0's item for item, the paragraph is rebuilt from
+  o's own elements: unchanged items keep their bytes, changed ones are walked, new ones go into o's
+  run of their look beside them, or a run split from it. A Hangul paragraph whose items changed
+  loses its line cache, and so does each paragraph holding the table cell it stands in.
+- Where o and n0 cannot be paired (the editor dropped or added something on its own) the element
+  is written whole from n1, with the renumbered ids restored from o at equal paths and new ones
+  made unique in the part.
+- A text change (an element's own text or the tails of its children) writes that element whole.
+
+In file mode all three trees are html-mcp's own files, so o differing from n0 at a paragraph or
+element n0 to n1 changes is a conflict: SpliceConflict names the block and nothing is written.
+With *pristine* (the file as received), a written element that a reader cannot tell from the
+received element at the same path takes the received bytes, climbing to the outermost such
+ancestor, so typing a word and undoing it gives the received bytes back.
+
+PR 3's PartEdit writes the edited tree into o's bytes.
+"""
+from __future__ import annotations
+
+import copy
+import difflib
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable, Literal
+
+from lxml import etree
+
+from html_mcp_web.received.address import element_children, path_of
+from html_mcp_web.received.canon import RENUMBERED, canonical, items, same
+from html_mcp_web.received.docx_import import R, W
+from html_mcp_web.received.hwpx_import import HP
+from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.splice import PartEdit, element_spans
+
+if TYPE_CHECKING:
+    from html_mcp_web.received.rules import Rules
+
+_W_P, _W_R, _W_RPR, _W_T, _W_BODY, _W_DOCUMENT, _W_TBL, _W_VAL = (
+    f"{{{W}}}{name}" for name in ("p", "r", "rPr", "t", "body", "document", "tbl", "val"))
+_HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = (
+    f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
+_PARAGRAPHS = frozenset((_W_P, _HP_P))
+_RUNS = frozenset((_W_R, _HP_RUN))
+_TEXTS = (_W_T, _HP_T)
+#: The parts whose top-level blocks the agent's refs number (b0, b1, ... and t<n> for a table).
+_MAIN_PARTS = frozenset(("word/document.xml", "Contents/section0.xml"))
+#: The references a written element may make, by the name Grafted.new_refs gives them.
+_HWPX_REFS = ("charPrIDRef", "paraPrIDRef", "borderFillIDRef")
+_DOCX_REF_ATTRIBUTES = {f"{{{R}}}id": "r:id", f"{{{R}}}embed": "r:embed"}
+_DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyle", "pStyle")}
+#: Word's limit on w14:paraId and w14:textId.
+_WORD_ID_LIMIT = 0x80000000
+
+
+@dataclass(frozen=True)
+class Placed:
+    """One element written: its path in the written part (in o, for one removed), its Clark tag
+    and the first 40 characters of its text."""
+
+    kind: Literal["changed", "added", "removed", "retagged"]
+    path: tuple[int, ...]
+    tag: str
+    text: str
+
+
+@dataclass
+class Grafted:
+    """The part's bytes, what was written, and the reference ids the written elements use by
+    attribute ("charPrIDRef", "r:id", ...), for the reference check."""
+
+    data: bytes
+    placed: list[Placed] = field(default_factory=list)
+    new_refs: dict[str, set[str]] = field(default_factory=dict)
+
+
+class SpliceConflict(ReceivedFileError):
+    """In file mode, a place the file changed at since the version the splice takes back from."""
+
+    def __init__(self, ref: str, text: str):
+        super().__init__(f"{ref} ('{shown(text[:40])}'): changed since, so it was not written")
+        self.ref = ref
+        self.text = text
+
+
+def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["editor", "file"],
+          pristine: bytes | None = None, rules: Rules | None = None) -> Grafted:
+    """*o* with the change from *n0* to *n1* written at the smallest elements, as the module says.
+
+    *fmt* is the canonical form the part compares by ("docx", "hwpx", or "opc" for content types
+    and relationships). *rules* is asked before each write and may rewrite it or refuse."""
+    if n0 == n1:
+        return Grafted(o)
+    n0_root, n1_root = parse_xml(n0, part), parse_xml(n1, part)
+    work = _Graft(PartEdit(o, part), fmt, mode, rules)
+    if work.same(n0_root, n1_root):
+        return Grafted(o)
+    work.walk(n0_root, n1_root)
+    if not work.placed and not work.rewritten:
+        return Grafted(o)
+    data = work.edit.to_bytes()
+    if pristine is not None:
+        data = work.with_received_bytes(data, pristine)
+    return Grafted(data, work.placed_list(), work.refs)
+
+
+def _own_text(element: etree._Element) -> tuple:
+    return (element.text, *(child.tail for child in element))
+
+
+def _holds_text(element: etree._Element) -> bool:
+    """Whether *element*'s own text counts: it has no children (w:t, hp:t, a parameter), or
+    text that is not only whitespace between them (an hp:t holding hp:tab)."""
+    return not len(element) or any(piece and piece.strip(" \t\r\n") for piece in _own_text(element))
+
+
+def _text(element: etree._Element) -> str:
+    """The text a reader sees in *element*: its w:t and hp:t."""
+    if element.tag in _TEXTS:
+        return "".join(element.itertext())
+    return "".join("".join(text.itertext()) for text in element.iter(*_TEXTS))
+
+
+def _blank(item: etree._Element) -> bool:
+    return item.tag in (_HP_RUN, _HP_T) and not item.text and not len(item)
+
+
+def _align(a: list, b: list, key: Callable, tag: Callable) -> list[tuple[int | None, int | None]]:
+    """The pairs (i, j) of *a* and *b* in order: by *key* with difflib, then by *tag* inside each
+    unequal range; (i, None) is a deleted a[i], (None, j) an inserted b[j]."""
+    pairs: list[tuple[int | None, int | None]] = []
+    keys_a, keys_b = [key(x) for x in a], [key(y) for y in b]
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, keys_a, keys_b, autojunk=False).get_opcodes():
+        if op == "equal":
+            pairs += [(i1 + k, j1 + k) for k in range(i2 - i1)]
+            continue
+        tags_a, tags_b = [tag(x) for x in a[i1:i2]], [tag(y) for y in b[j1:j2]]
+        for inner, p1, p2, q1, q2 in difflib.SequenceMatcher(None, tags_a, tags_b, autojunk=False).get_opcodes():
+            if inner == "equal":
+                pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
+            else:
+                pairs += [(i1 + i, None) for i in range(p1, p2)] + [(None, j1 + j) for j in range(q1, q2)]
+    return pairs
+
+
+def _by_path(root: etree._Element) -> dict[tuple[int, ...], etree._Element]:
+    """Every element under *root*, *root* included as (), by its path of element children."""
+    found = {(): root}
+    stack = [((), root)]
+    while stack:
+        path, element = stack.pop()
+        for index, child in enumerate(element_children(element)):
+            found[(*path, index)] = child
+            stack.append(((*path, index), child))
+    return found
+
+
+class _Graft:
+    def __init__(self, edit: PartEdit, fmt: str, mode: str, rules):
+        self.edit, self.fmt, self.mode, self.rules = edit, fmt, mode, rules
+        self.keys: dict[etree._Element, bytes] = {}  # canonical forms of n0's and n1's elements
+        self.stack: list[tuple[etree._Element, etree._Element, etree._Element]] = []
+        self.placed: list[tuple[str, etree._Element, tuple[int, ...] | None]] = []
+        self.written: dict[etree._Element, None] = {}
+        self.refs: dict[str, set[str]] = {}
+        self.rewritten = False  # whether the rules wrote something themselves
+        # The renumbered attributes this part's elements carry: (element tag or None, attribute).
+        self.renumbered = [(tag or None, attribute) for tag, _, attribute in
+                           (name.rpartition("@") for name in RENUMBERED.get(fmt, ()))]
+        self.used: dict[tuple[str | None, str], set[int]] = {name: set() for name in self.renumbered}
+        self.cursor = dict.fromkeys(self.renumbered, 1)  # no id below it is free
+        for element in edit.root.iter(etree.Element):
+            for name in self.names(element):
+                value = self.number(element.get(name[1]))
+                if value is not None:
+                    self.used[name].add(value)
+
+    # Comparing
+
+    def key(self, element: etree._Element) -> bytes:
+        """The canonical form of an element of n0 or n1, which do not change."""
+        if element not in self.keys:
+            self.keys[element] = canonical(element, self.fmt)
+        return self.keys[element]
+
+    def same(self, a: etree._Element, b: etree._Element) -> bool:
+        return self.key(a) == self.key(b)
+
+    def item_key(self, item: tuple[str | None, etree._Element]) -> tuple:
+        shape, element = item
+        return ("", shape) if _blank(element) else (shape, self.key(element))
+
+    @staticmethod
+    def item_match(item: tuple[str | None, etree._Element]) -> tuple:
+        """What o's item must share with n0's to stand for it: tag, text and look."""
+        shape, element = item
+        return ("", "", shape) if _blank(element) else (element.tag, "".join(element.itertext()), shape)
+
+    # Walking
+
+    def walk(self, n0_root: etree._Element, n1_root: etree._Element) -> None:
+        o_root = self.edit.root
+        if not o_root.tag == n0_root.tag == n1_root.tag:
+            raise ReceivedFileError(f"the editor wrote {shown(self.edit.part)} with another root element; "
+                                    "nothing was saved")
+        self.stack.append((o_root, n0_root, n1_root))
+        while self.stack:
+            self.frame(*self.stack.pop())
+
+    def frame(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
+        if self.same(n0, n1):
+            return
+        if o.tag in _PARAGRAPHS:
+            if self.mode == "file" and canonical(o, self.fmt) != self.key(n0):
+                raise self.conflict(o)
+            if not self.paragraph(o, n0, n1):
+                self.whole(o, n0, n1)
+            return
+        if (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
+            self.whole(o, n0, n1)
+            return
+        kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
+        if [kid.tag for kid in kids_o] == [kid.tag for kid in kids_0]:
+            o_of = dict(enumerate(kids_o))
+        else:
+            o_of = {i: kids_o[k] for k, i in _align(kids_o, kids_0, self.o_key, lambda kid: kid.tag)
+                    if k is not None and i is not None}
+        pairs = _align(kids_0, kids_1, self.key, lambda kid: kid.tag)
+        for i, j in pairs:
+            if i is not None and i not in o_of and (j is None or not self.same(kids_0[i], kids_1[j])):
+                if self.mode == "file":
+                    raise self.conflict(kids_0[i])
+                self.whole(o, n0, n1)
+                return
+        merged = self.merged(o, n0, n1)
+        if merged is not None:
+            if not self.allowed(o, n0, n1):
+                return
+            self.retag(o, *merged)
+        wrote = merged is not None
+        cursor = None  # the last child of o placed so far, which an insert goes after
+        for i, j in pairs:
+            if i is not None and j is not None:
+                kid = o_of.get(i)
+                if kid is not None:
+                    cursor = kid
+                    if not self.same(kids_0[i], kids_1[j]):
+                        self.stack.append((kid, kids_0[i], kids_1[j]))
+                        wrote = True
+            elif j is None:
+                kid = o_of[i]
+                if self.mode == "file" and canonical(kid, self.fmt) != self.key(kids_0[i]):
+                    raise self.conflict(kid)
+                if self.allowed(kid, kids_0[i], None):
+                    self.remove(kid)
+                    self.uncache(o)
+                wrote = True
+            elif kids_1[j].tag != _HP_LINESEG:
+                if self.allowed(None, None, kids_1[j], where=o):
+                    new = self.copied(kids_1[j])
+                    o.insert(0 if cursor is None else o.index(cursor) + 1, new)
+                    self.add(new)
+                    self.uncache(new)
+                    cursor = new
+                wrote = True
+        if not wrote:  # a difference no child or attribute holds (a comment, a prefix): write it whole
+            self.whole(o, n0, n1)
+
+    def o_key(self, element: etree._Element) -> bytes:
+        """The canonical form of o's element, to align o's children with n0's; o's tree changes as
+        the walk writes, so it is not kept."""
+        return canonical(element, self.fmt)
+
+    # Paragraphs
+
+    def paragraph(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> bool:
+        """Rebuild *o* from its own items with n0 to n1's change; False when o's items are not n0's
+        or nothing could be placed, for the caller to write the paragraph whole."""
+        items_o, items_0, items_1 = items(o, self.fmt), items(n0, self.fmt), items(n1, self.fmt)
+        if [self.item_match(item) for item in items_o] != [self.item_match(item) for item in items_0]:
+            return False
+        # Inside a replaced range an item pairs with one of its own tag and look, so a word made bold
+        # in the middle of o's text leaves o's element holding the text that kept its look.
+        pairs = _align(items_0, items_1, self.item_key, lambda item: (item[1].tag, item[0]))
+
+        def kept(i: int, j: int) -> bool:
+            return (self.item_key(items_0[i]) == self.item_key(items_1[j])
+                    or (items_0[i][0] == items_1[j][0] and items_o[i][1].tag == items_0[i][1].tag == items_1[j][1].tag))
+
+        # The next of o's items that stays where it is, after each pair.
+        following: list[etree._Element | None] = [None] * len(pairs)
+        upcoming = None
+        for index in range(len(pairs) - 1, -1, -1):
+            following[index] = upcoming
+            i, j = pairs[index]
+            if i is not None and j is not None and kept(i, j):
+                upcoming = items_o[i][1]
+
+        merged = self.merged(o, n0, n1)
+        if merged is not None:
+            if not self.allowed(o, n0, n1):
+                return True
+            self.retag(o, *merged)
+        wrote = merged is not None
+        previous = None  # the item placed last, o's or new, which an insert goes after
+        for index, (i, j) in enumerate(pairs):
+            if i is not None and j is not None and kept(i, j):
+                previous = items_o[i][1]
+                if self.item_key(items_0[i]) != self.item_key(items_1[j]):
+                    self.stack.append((items_o[i][1], items_0[i][1], items_1[j][1]))
+                    wrote = True
+                continue
+            if i is not None:
+                self.remove_item(o, items_o[i][1], items_0[i][1])
+                wrote = True
+            if j is not None:
+                shape, element = items_1[j]
+                if self.allowed(None, None, element, where=o):
+                    new = self.copied(element)
+                    if i is not None:  # an item whose look changed: o's attributes merged onto n1's
+                        attributes = self.merged(items_o[i][1], items_0[i][1], element)
+                        if attributes is not None:
+                            new.attrib.clear()
+                            new.attrib.update(attributes[0])
+                    previous = self.place(o, new, shape, element, previous, following[index])
+                wrote = True
+        if not wrote:
+            return False
+        self.uncache(o)
+        return True
+
+    def remove_item(self, p: etree._Element, item: etree._Element, before: etree._Element) -> None:
+        if not self.allowed(item, before, None):
+            return
+        run = item.getparent()
+        self.remove(item)
+        if run is not p and run.tag in _RUNS and all(
+                not isinstance(kid.tag, str) or kid.tag == _W_RPR for kid in run):
+            self.remove(run)
+
+    def run_shape(self, run: etree._Element) -> str:
+        """The look of a run, as canon.items gives it to the text it holds."""
+        if run.tag == _HP_RUN:
+            return run.get("charPrIDRef")
+        look = run.find(_W_RPR)
+        return "" if look is None else canonical(look, "docx").decode()
+
+    def place(self, p: etree._Element, new: etree._Element, shape: str | None, source: etree._Element,
+              previous: etree._Element | None, following: etree._Element | None) -> etree._Element:
+        """Put *new*, a copy of n1's item *source* drawn in *shape*, after *previous* and before
+        *following* in the paragraph *p*: in the run of either when it has that look (any run for a
+        look of None), else in a run of its own, splitting *previous*'s run when *following* is in
+        it too. The element placed is returned, for the next insert to go after."""
+        def holder(element):
+            parent = None if element is None else element.getparent()
+            return parent if parent is not None and parent is not p and parent.tag in _RUNS else None
+
+        def top(element):
+            return holder(element) if holder(element) is not None else element
+
+        def insert(parent, at, element):
+            parent.insert(at, element)
+            self.add(element)
+            return element
+
+        if new.tag in _RUNS or holder(source) is None:  # a blank run, or a child of the paragraph itself
+            if previous is not None:
+                return insert(p, p.index(top(previous)) + 1, new)
+            return insert(p, self.paragraph_start(p, following), new)
+        before, after = holder(previous), holder(following)
+        if before is not None and (shape is None or self.run_shape(before) == shape):
+            return insert(before, before.index(previous) + 1, new)
+        if after is not None and (shape is None or self.run_shape(after) == shape):
+            return insert(after, after.index(following), new)
+        run = p.makeelement(source.getparent().tag, dict(source.getparent().attrib))
+        look = source.getparent().find(_W_RPR)
+        if look is not None:
+            run.append(copy.deepcopy(look))
+        self.collect(run)
+        run.append(new)
+        if before is not None:
+            rest = list(before)[before.index(previous) + 1:]
+            if rest:  # split previous's run: what follows previous goes into a run of the same look
+                split = p.makeelement(before.tag, dict(before.attrib))
+                look = before.find(_W_RPR)
+                if look is not None:
+                    split.append(copy.deepcopy(look))
+                for kid in rest:
+                    split.append(kid)
+                p.insert(p.index(before) + 1, split)
+                if before in self.edit._old:
+                    self.change(before)
+                self.add(split, collect=False)
+            p.insert(p.index(before) + 1, run)
+        elif previous is not None:
+            p.insert(p.index(previous) + 1, run)
+        else:
+            p.insert(self.paragraph_start(p, following), run)
+        self.add(run, collect=False)
+        return new
+
+    @staticmethod
+    def paragraph_start(p: etree._Element, following: etree._Element | None) -> int:
+        """Where an item goes in *p* when none is before it: before *following*'s run (or itself),
+        else before the line cache, else at the end."""
+        if following is not None:
+            parent = following.getparent()
+            return p.index(parent if parent is not p else following)
+        cache = p.find(_HP_LINESEG)
+        return p.index(cache) if cache is not None else len(p)
+
+    # Writing
+
+    def allowed(self, o, n0, n1, where: etree._Element | None = None) -> bool:
+        """Ask the rules about a write: True to write it here, False when they rewrote it. A refusal
+        names the block holding *o*, or *where* (o's element an insert goes into)."""
+        if self.rules is None:
+            return True
+        answer = self.rules.decide(o, n0, n1, self.edit.part)
+        if answer == "copy":
+            return True
+        if answer == "rewrite":
+            self.rules.rewrite(self.edit, o, n1)
+            self.rewritten = True
+            if o is not None:
+                self.mark("changed", o)
+            return False
+        element = o if o is not None else n1 if n1 is not None else n0
+        ref, text = self.block(o if o is not None else where if where is not None else self.edit.root)
+        raise ReceivedFileError(f"{ref} ('{shown(text[:40])}'): the editor changed {etree.QName(element).localname}, "
+                                "which html-mcp cannot write into the file yet; nothing was saved")
+
+    def merged(self, o, n0, n1) -> tuple[dict[str, str], set[str]] | None:
+        """o's attributes merged three ways and the names taken from n1, or None when nothing
+        changes. In file mode an attribute n0 to n1 changes must be o's as in n0."""
+        renumbered = {attribute for tag, attribute in self.renumbered if tag is None or tag == o.tag}
+        attributes, taken = dict(o.attrib), set()
+        for name in dict.fromkeys([*n0.attrib, *n1.attrib]):
+            before, after = n0.get(name), n1.get(name)
+            if before == after or name in renumbered:
+                continue
+            if self.mode == "file" and o.get(name) != before:
+                raise self.conflict(o)
+            if after is None:
+                attributes.pop(name, None)
+            else:
+                attributes[name] = after
+            taken.add(name)
+        return None if attributes == dict(o.attrib) else (attributes, taken)
+
+    def retag(self, o: etree._Element, attributes: dict[str, str], taken: set[str]) -> None:
+        for name in [name for name in o.attrib if name not in attributes]:
+            del o.attrib[name]
+        for name, value in attributes.items():
+            o.set(name, value)
+        self.edit.retagged(o)
+        self.mark("retagged", o)
+        self.collect(o, taken)
+        self.uncache(o)
+
+    def whole(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
+        """Write *o* as *n1*: its attributes merged three ways, its content copied from n1 with the
+        renumbered ids restored from o at equal paths and new ones made unique."""
+        if self.mode == "file" and canonical(o, self.fmt) != self.key(n0):
+            raise self.conflict(o)
+        if not self.allowed(o, n0, n1):
+            return
+        merged = self.merged(o, n0, n1)
+        if merged is not None:
+            for name in [name for name in o.attrib if name not in merged[0]]:
+                del o.attrib[name]
+            o.attrib.update(merged[0])
+            self.collect(o, merged[1])
+        before = _by_path(o)
+        for kid in list(o):
+            o.remove(kid)
+        o.text = n1.text
+        for kid in n1:
+            o.append(copy.deepcopy(kid))
+        self.drop_caches(o)
+        for path, element in _by_path(o).items():
+            if path:
+                self.renumber(element, before.get(path))
+                self.collect(element)
+        self.change(o)
+        self.uncache(o)
+
+    def copied(self, element: etree._Element) -> etree._Element:
+        """A copy of n1's *element* to insert: no tail, no line caches, new ids."""
+        new = copy.deepcopy(element)
+        new.tail = None
+        self.drop_caches(new)
+        for kid in new.iter(etree.Element):
+            self.renumber(kid, None)
+        return new
+
+    def drop_caches(self, element: etree._Element) -> None:
+        if self.fmt == "hwpx":
+            for cache in list(element.iter(_HP_LINESEG)):
+                if cache is not element:
+                    cache.getparent().remove(cache)
+
+    def names(self, element: etree._Element) -> list[tuple[str | None, str]]:
+        return [(tag, attribute) for tag, attribute in self.renumbered if tag is None or tag == element.tag]
+
+    def number(self, value: str | None) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value, 16 if self.fmt == "docx" else 10)
+        except ValueError:
+            return None
+
+    def renumber(self, element: etree._Element, received: etree._Element | None) -> None:
+        """Give *element* the renumbered ids of *received*, o's element at its path, or new ones."""
+        for name in self.names(element):
+            attribute = name[1]
+            if received is not None and received.tag == element.tag:
+                if attribute in received.attrib:
+                    element.set(attribute, received.get(attribute))
+                else:
+                    element.attrib.pop(attribute, None)
+            elif attribute in element.attrib:
+                element.set(attribute, self.fresh(name))
+
+    def fresh(self, name: tuple[str | None, str]) -> str:
+        """An id the part does not use: hwpx the lowest unused positive integer, as PR 3's
+        hwpx_patch.Patch.fresh_id; docx the lowest unused below Word's 0x80000000, in 8 hex digits."""
+        used = self.used[name]
+        value = self.cursor[name]
+        while value in used:
+            value += 1
+        self.cursor[name] = value + 1
+        if self.fmt == "docx":
+            if value >= _WORD_ID_LIMIT:
+                raise ReceivedFileError(f"{shown(self.edit.part)} has no paragraph id left for a new paragraph")
+            used.add(value)
+            return f"{value:08X}"
+        used.add(value)
+        return str(value)
+
+    def collect(self, element: etree._Element, names=None) -> None:
+        """Note the references *element* makes, all of them or only the attributes *names*, in a
+        subtree written from n1."""
+        targets = [element] if names is not None else list(element.iter(etree.Element))
+        for target in targets:
+            for name, value in target.attrib.items():
+                if names is not None and name not in names:
+                    continue
+                if self.fmt == "hwpx" and name in _HWPX_REFS:
+                    self.refs.setdefault(name, set()).add(value)
+                elif self.fmt == "docx" and name in _DOCX_REF_ATTRIBUTES:
+                    self.refs.setdefault(_DOCX_REF_ATTRIBUTES[name], set()).add(value)
+                elif self.fmt == "docx" and name == _W_VAL and target.tag in _DOCX_REF_ELEMENTS:
+                    self.refs.setdefault(_DOCX_REF_ELEMENTS[target.tag], set()).add(value)
+
+    def uncache(self, node: etree._Element) -> None:
+        """Drop the Hangul line cache of the paragraph holding *node* and of every paragraph
+        holding the table cell or caption it stands in, as PR 3's hwpx_patch.Patch.uncache."""
+        if self.fmt != "hwpx":
+            return
+        p = node
+        while p is not None and p.tag != _HP_P:
+            p = p.getparent()
+        while p is not None:
+            for cache in [kid for kid in p if kid.tag == _HP_LINESEG]:
+                self.remove(cache)
+            sublist = p.getparent()
+            box = sublist.getparent() if sublist is not None and sublist.tag == _HP_SUBLIST else None
+            if box is None or box.tag not in (_HP_TC, _HP_CAPTION):
+                return
+            p = box.getparent()
+            while p is not None and p.tag != _HP_P:
+                p = p.getparent()
+
+    def add(self, element: etree._Element, collect: bool = True) -> None:
+        self.edit.added(element)
+        self.mark("added", element)
+        if collect:
+            self.collect(element)
+
+    def change(self, element: etree._Element) -> None:
+        self.edit.changed(element)
+        self.mark("changed", element)
+
+    def remove(self, element: etree._Element) -> None:
+        parent = element.getparent()
+        self.placed.append(("removed", element, self.edit._old.get(element)))
+        self.edit.remove(element)
+        self.written[parent] = None
+
+    def attached(self, element: etree._Element) -> bool:
+        return element.getroottree().getroot() is self.edit.root
+
+    def mark(self, kind: str, element: etree._Element) -> None:
+        self.placed.append((kind, element, None))
+        self.written[element] = None
+
+    # Naming
+
+    def block(self, element: etree._Element) -> tuple[str, str]:
+        """The ref of the top-level block holding *element* and that block's text."""
+        root = element.getroottree().getroot()
+        body = root.find(_W_BODY) if root.tag == _W_DOCUMENT else root
+        node = element
+        while node is not None and node.getparent() is not body:
+            node = node.getparent()
+        if node is None or body is None:
+            return shown(self.edit.part), _text(element)
+        index = element_children(body).index(node)
+        table = node.tag == _W_TBL or (node.tag == _HP_P and any(
+            kid.tag == _HP_TBL for run in node if run.tag == _HP_RUN for kid in run))
+        ref = f"{'t' if table else 'b'}{index}"
+        if self.edit.part not in _MAIN_PARTS:
+            ref = f"{shown(self.edit.part)} {ref}"
+        return ref, _text(node)
+
+    def conflict(self, element: etree._Element) -> SpliceConflict:
+        return SpliceConflict(*self.block(element))
+
+    def placed_list(self) -> list[Placed]:
+        out: dict[tuple, Placed] = {}
+        for kind, element, received in self.placed:
+            if kind == "removed":
+                path = received
+            elif self.attached(element):
+                path = path_of(element)
+            else:
+                continue
+            if path is not None:
+                placed = Placed(kind, path, element.tag, _text(element)[:40])
+                out.setdefault((kind, path), placed)
+        return sorted(out.values(), key=lambda placed: (placed.path, placed.kind))
+
+    # The received bytes
+
+    def with_received_bytes(self, data: bytes, pristine: bytes) -> bytes:
+        """*data* with each written element that a reader cannot tell from the received element at
+        the same path, climbing to its outermost such ancestor, taking the received bytes."""
+        received_root = parse_xml(pristine, self.edit.part)
+        received = _by_path(received_root)
+        verdicts: dict[etree._Element, bool] = {}
+        received_keys: dict[etree._Element, bytes] = {}
+
+        def unchanged(element: etree._Element, path: tuple[int, ...]) -> bool:
+            if element not in verdicts:
+                other = received.get(path)
+                if other is None or other.tag != element.tag:
+                    verdicts[element] = False
+                else:
+                    if other not in received_keys:
+                        received_keys[other] = canonical(other, self.fmt)
+                    verdicts[element] = canonical(element, self.fmt) == received_keys[other]
+            return verdicts[element]
+
+        chosen: set[tuple[int, ...]] = set()
+        for element in self.written:
+            if not self.attached(element):
+                continue
+            path, best = path_of(element), None
+            while unchanged(element, path):
+                best = path
+                if not path:
+                    break
+                element, path = element.getparent(), path[:-1]
+            if best is not None:
+                chosen.add(best)
+        chosen = {path for path in chosen if not any(path[:depth] in chosen for depth in range(len(path)))}
+        if not chosen:
+            return data
+        if () in chosen:
+            out = pristine
+        else:
+            written_spans, received_spans = element_spans(data, chosen), element_spans(pristine, chosen)
+            pieces, cursor = [], 0
+            for path in sorted(chosen, key=lambda path: written_spans[path].start):
+                span, source = written_spans[path], received_spans[path]
+                pieces += [data[cursor:span.start], pristine[source.start:source.end]]
+                cursor = span.end
+            out = b"".join(pieces + [data[cursor:]])
+        try:
+            if same(parse_xml(out, self.edit.part), self.edit.root, self.fmt):
+                return out
+        except ReceivedFileError:
+            pass
+        return data
