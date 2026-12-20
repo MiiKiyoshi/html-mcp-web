@@ -45,10 +45,11 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         value = job.get(name)
         return json.loads(Path(value).read_text("utf-8")) if isinstance(value, str) else value
 
+    out = Path(job["out"])
     spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
                              known=loaded("known"))
-    write_bytes_atomically(Path(job["out"]), spliced.data)
+    write_bytes_atomically(out, spliced.data)
     return {"parts": spliced.parts, "added": spliced.added, "notes": spliced.notes, "maps": spliced.maps,
             "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}

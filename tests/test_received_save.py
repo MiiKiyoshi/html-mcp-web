@@ -9,6 +9,7 @@ Hangul rhwp's two parts of its own added and the entries in another order. The r
 round trips are Task 6's (they need the hosts)."""
 import io
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -26,8 +27,8 @@ from html_mcp_web.received.hwpx_import import HP  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.save import Rewrite, check_written, splice_package  # noqa: E402
 from tests.received import (  # noqa: E402
-    RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, changed_blocks, entries, hangul_sample, hard_docx, hard_hwpx,
-    sample_png, word_docx, word_sample, zip_report)
+    RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, assert_peak_under, changed_blocks, entries, hangul_sample,
+    hard_docx, hard_hwpx, sample_png, word_docx, word_sample, zip_report)
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENT, SECTION, HEADER = "word/document.xml", "Contents/section0.xml", "Contents/header.xml"
@@ -202,8 +203,19 @@ def numbering_added(n0: dict[str, bytes]) -> dict[str, bytes]:
                                                          "</w:numPr></w:pPr><w:r><w:t>Dear reader")
 
 
+def dated(data: bytes) -> bytes:
+    """*data* with every entry dated 2025-03-04 and given Unix file attributes, as written on Windows."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(buffer, "w") as archive:
+        for info in source.infolist():
+            again = zipfile.ZipInfo(info.filename, (2025, 3, 4, 5, 6, 8))
+            again.compress_type, again.external_attr, again.create_system = info.compress_type, 0o100644 << 16, 0
+            archive.writestr(again, source.read(info))
+    return buffer.getvalue()
+
+
 def test_a_new_part_goes_after_the_received_entries():
-    o = word_docx("<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>")
+    o = dated(word_docx("<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"))
     n0 = as_editor_writes(o)
     out = saved(o, n0, numbering_added(n0))
     assert out.added == ["word/numbering.xml"]
@@ -219,7 +231,11 @@ def test_a_new_part_goes_after_the_received_entries():
                                                                             info.header_offset + 8], name
         if name not in out.parts:
             assert written[name][1] == payload, name
-    assert written["word/numbering.xml"][0].compress_type == zipfile.ZIP_DEFLATED
+    new, first = written["word/numbering.xml"][0], next(iter(received.values()))[0]
+    assert new.compress_type == zipfile.ZIP_DEFLATED
+    # Dated and marked as the received entries are, so the same save gives the same bytes anywhere.
+    assert (new.date_time, new.external_attr, new.create_system) == (
+        first.date_time, first.external_attr, first.create_system) == ((2025, 3, 4, 5, 6, 8), 0o100644 << 16, 0)
     assert b'<w:numId w:val="1"/>' in written[DOCUMENT][1]
     # Undone, the document is the received one again; the part and its relationship stay, unused.
     undone = splice_package(out.data, out.data, o, mode="file", pristine=o)
@@ -338,22 +354,41 @@ def test_rewrites_write_check_boxes_and_delete_rows_in_the_files_own_form():
         splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="없음", checked=True)])
 
     # The last row (a merged cell's continuation and F) goes; the row that starts the merge does not.
-    out = splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
+    out = splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2, text="F")])
     document = entries(out.data)[DOCUMENT][1].decode()
     assert document.count("<w:tr ") == 2 and ">F<" not in document and ">D<" in document
     # Found in the main document wherever the package lists it.
     parts = parts_of(o)
     first = zipped({"word/header1.xml": parts.pop("word/header1.xml"), **parts})
-    out = splice_package(first, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
+    out = splice_package(first, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2, text="F")])
     assert entries(out.data)[DOCUMENT][1].decode().count("<w:tr ") == 2
     with pytest.raises(ReceivedFileError, match="row 1 of table 0 .* starts a merged cell"):
-        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1, text="CD")])
     pictured = word_docx('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r>'
                          '<w:drawing><wp:inline><wp:extent cx="1" cy="1"/></wp:inline></w:drawing></w:r></w:p></w:tc>'
                          '</w:tr></w:tbl><w:p/>')
     p = zipped(as_editor_writes(pictured))
     with pytest.raises(ReceivedFileError, match="row 1 of table 0 .* a drawing"):
-        splice_package(pictured, p, p, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+        splice_package(pictured, p, p, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1, text="")])
+    alone = word_docx('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>')
+    a = zipped(as_editor_writes(alone))
+    with pytest.raises(ReceivedFileError, match="row 0 of table 0 \\('A'\\) is the table's only row"):
+        splice_package(alone, a, a, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=0, text="A")])
+    # The row's text says which row the agent meant: a row text that disagrees refuses.
+    with pytest.raises(ReceivedFileError, match="row 2 of table 0 reads 'F', not 'CD'"):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2, text="CD")])
+    with pytest.raises(ReceivedFileError, match="a row deletion needs the row's text"):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
+    for bad in (Rewrite("checkbox", name="동의", checked="false"), Rewrite("delete_row", table=True, row=0, text="")):
+        with pytest.raises(ReceivedFileError, match="rewrite"):
+            splice_package(o, n, n, mode="editor", rewrites=[bad])
+    twice = parts_of(o)
+    agree = '<w:sdt><w:sdtPr><w:alias w:val="동의"/>'.encode()
+    box = re.search(re.escape(agree) + rb".*?</w:sdt>", twice[DOCUMENT]).group(0)
+    twice[DOCUMENT] = twice[DOCUMENT].replace(box, box + box)
+    t = zipped(twice)
+    with pytest.raises(ReceivedFileError, match="the file has 2 check boxes named '동의'"):
+        splice_package(t, t, t, mode="editor", rewrites=[Rewrite("checkbox", name="동의", checked=True)])
 
     hangul = hangul_sample()
     h = zipped(as_editor_writes(hangul))
@@ -363,7 +398,51 @@ def test_rewrites_write_check_boxes_and_delete_rows_in_the_files_own_form():
         assert '<hp:checkBtn caption="동의" value="CHECKED" name="agree"'.encode() in section
         assert zip_report(hangul, out.data)["changed"] == [SECTION]
     with pytest.raises(ReceivedFileError, match="a Hangul table row"):
-        splice_package(hangul, h, h, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+        splice_package(hangul, h, h, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1, text="41")])
+
+
+def table(*rows: str) -> str:
+    return ('<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>'
+            + "".join(rows) + "</w:tbl>")
+
+
+def row(text: str) -> str:
+    return f"<w:tr><w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>"
+
+
+def control(inner: str) -> str:
+    return f'<w:sdt><w:sdtPr><w:alias w:val="s"/></w:sdtPr><w:sdtContent>{inner}</w:sdtContent></w:sdt>'
+
+
+def test_tables_and_rows_are_counted_as_the_editor_counts_them():
+    """As eigenpal 2.46.0 counts them (measured): the body's tables in order, a table inside a
+    content control included and a table nested in a cell not; a table's rows, a row inside a
+    content control not (getTableRows lists r0, r2, and deleteRows at 1 deletes r2)."""
+    rows = word_docx(table(row("r0"), control(row("r1")), row("r2")) + "<w:p/>")
+    r = zipped(as_editor_writes(rows))
+    out = splice_package(rows, r, r, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1, text="r2")])
+    assert re.findall(rb"<w:t>(r\d)</w:t>", entries(out.data)[DOCUMENT][1]) == [b"r0", b"r1"]
+    with pytest.raises(ReceivedFileError, match="row 1 of table 0 reads 'r2', not 'r1'"):
+        splice_package(rows, r, r, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1, text="r1")])
+
+    tables = word_docx(table(row("A0"), row("A1")) + "<w:p/>" + control(table(row("B0"), row("B1"))) + "<w:p/>"
+                       + table(row("C0"), row("C1"), "<w:tr><w:tc>" + table(row("N0")) + "<w:p/></w:tc></w:tr>")
+                       + "<w:p/>")
+    t = zipped(as_editor_writes(tables))
+    out = splice_package(tables, t, t, mode="editor", rewrites=[Rewrite("delete_row", table=1, row=0, text="B0")])
+    assert b"B0" not in entries(out.data)[DOCUMENT][1] and b"C0" in entries(out.data)[DOCUMENT][1]
+    with pytest.raises(ReceivedFileError, match="row 0 of table 1 reads 'B0', not 'C0'"):
+        splice_package(tables, t, t, mode="editor", rewrites=[Rewrite("delete_row", table=1, row=0, text="C0")])
+    with pytest.raises(ReceivedFileError, match="the file has no row 0 in table 3"):
+        splice_package(tables, t, t, mode="editor", rewrites=[Rewrite("delete_row", table=3, row=0, text="N0")])
+
+
+def test_the_editors_output_must_be_a_file_of_the_same_format():
+    word, hangul = word_sample(), hangul_sample()
+    with pytest.raises(ReceivedFileError, match="the editor's output after the edit is not a .docx file"):
+        splice_package(word, word, hangul, mode="editor")
+    with pytest.raises(ReceivedFileError, match="the editor's output before the edit cannot be read: not a .docx"):
+        splice_package(word, b"not a zip", word, mode="editor")
 
 
 def recompressed(data: bytes, level: int) -> bytes:
@@ -401,29 +480,140 @@ def test_undo_puts_back_a_deleted_paragraph_holding_a_field():
     assert splice_package(after, after, received, mode="file", pristine=received).data == received
 
 
-def test_parts_the_editor_rewrites_for_itself_keep_the_files_bytes():
+SETTINGS = "word/settings.xml"
+
+
+def with_settings(o: bytes) -> bytes:
+    """*o* with a word/settings.xml, as Word writes one."""
+    parts = parts_of(o)
+    parts[SETTINGS] = f'{WORD_DECLARATION}<w:settings {WORD_NAMESPACES}><w:zoom w:percent="100"/></w:settings>'.encode()
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+        b"</Types>", b'<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-'
+                     b'officedocument.wordprocessingml.settings+xml"/></Types>')
+    return zipped(parts)
+
+
+def test_a_change_to_a_part_html_mcp_does_not_write_is_refused_by_name():
+    """The owner's track changes, protection or document title land in parts the splice neither
+    grafts nor merges: the save is refused naming the part, never answered "nothing changed".
+    No real editor export changed such a part on its own (the editors' habits list is empty)."""
+    word = with_settings(word_sample())
+    n0 = as_editor_writes(word)
+    tracked = edited(n0, SETTINGS, "</w:settings>", '<w:trackRevisions/><w:documentProtection w:edit="readOnly" '
+                                                   'w:enforcement="1"/></w:settings>')
+    for n1 in (tracked, edited(tracked, DOCUMENT, "plain ending", "changed ending")):
+        with pytest.raises(ReceivedFileError, match="the editor changed word/settings.xml"):
+            saved(word, n0, n1)
+    # The editor dropping the part is a change too.
+    with pytest.raises(ReceivedFileError, match="the editor took word/settings.xml out"):
+        saved(word, n0, {name: data for name, data in edited(n0, DOCUMENT, "plain ending", "changed ending").items()
+                         if name != SETTINGS})
+    with pytest.raises(ReceivedFileError, match="the editor changed docProps/core.xml"):
+        saved(word, n0, edited(n0, "docProps/core.xml", "<dc:title/>", "<dc:title>New title</dc:title>"))
+    # Written otherwise but the same to a reader: kept as received, the edit beside it written.
+    requoted = edited(n0, SETTINGS, 'w:percent="100"', "w:percent='100'")
+    out = saved(word, n0, edited(requoted, DOCUMENT, "plain ending", "changed ending"))
+    assert out.parts == [DOCUMENT] and entries(out.data)[SETTINGS][1] == entries(word)[SETTINGS][1]
+
     hangul = hangul_sample()
     n0 = as_editor_writes(hangul)
-    n1 = {**n0, "Preview/PrvText.txt": "공문 제목\r\n".encode(),
-          "Contents/content.hpf": n0["Contents/content.hpf"].replace(b"tester", b"rhwp"),
-          "settings.xml": n0["settings.xml"].replace(b'pos="0"', b'pos="4"')}
-    out = saved(hangul, n0, n1)
-    assert out.data is hangul
-    assert "Contents/content.hpf, Preview/PrvText.txt and settings.xml are kept as received" in " ".join(out.notes)
+    for name, old, new in (("Preview/PrvText.txt", "", "공문 제목"), ("Contents/content.hpf", "tester", "rhwp"),
+                           ("settings.xml", 'pos="0"', 'pos="4"')):
+        n1 = {**n0, name: n0[name] + new.encode()} if not old else edited(n0, name, old, new)
+        with pytest.raises(ReceivedFileError, match=f"the editor changed {re.escape(name)}"):
+            saved(hangul, n0, n1)
 
-    word = word_sample()
-    n0 = as_editor_writes(word)
-    n1 = edited(edited(n0, "docProps/app.xml", "<Pages>1", "<Pages>2"), DOCUMENT, "plain ending", "changed ending")
-    out = saved(word, n0, n1)
-    assert out.parts == [DOCUMENT] and entries(out.data)["docProps/app.xml"][1] == entries(word)["docProps/app.xml"][1]
-
-    # A part html-mcp knows nothing of, changed or taken away by the editor, is refused by name.
+    # A part html-mcp knows nothing of, changed or taken away by the editor, is refused by name;
+    # so is a part the editor has and the file has not, changed between its outputs.
     other = zipped({**parts_of(word), "word/people.xml": f"{WORD_DECLARATION}<w15:people {WORD_NAMESPACES}/>".encode()})
     n0 = as_editor_writes(other)
     with pytest.raises(ReceivedFileError, match="word/people.xml"):
         saved(other, n0, edited(n0, "word/people.xml", "/>", "><w15:person/></w15:people>"))
     with pytest.raises(ReceivedFileError, match="word/people.xml"):
         saved(other, n0, {name: data for name, data in n0.items() if name != "word/people.xml"})
+    n0 = {**as_editor_writes(word), "word/extra.xml": f"{WORD_DECLARATION}<w:x {WORD_NAMESPACES}/>".encode()}
+    with pytest.raises(ReceivedFileError, match="the editor changed word/extra.xml, a part the file does not have"):
+        saved(word, n0, edited(n0, "word/extra.xml", "/>", "><w:y/></w:x>"))
+
+
+def test_an_outsize_part_is_refused_before_it_is_parsed(tmp_path):
+    """A 57 MiB part that zips to tens of KiB (package.py's XML budgets) is refused at once, in a
+    process of its own, without the gigabytes parsing it would take."""
+    word = word_sample()
+    n0 = as_editor_writes(word)
+    n1 = edited(n0, DOCUMENT, "plain ending", "changed ending")
+    n1["docProps/app.xml"] = b"<Properties>" + b"<a/>" * (57 * 1024 * 1024 // 4) + b"</Properties>"
+    data = zipped(n1)
+    assert len(data) < 200 * 1024
+    for name, payload in (("o", word), ("n0", zipped(n0)), ("n1", data)):
+        (tmp_path / name).write_bytes(payload)
+    job = {"do": "splice", "mode": "editor", "o": str(tmp_path / "o"), "n0": str(tmp_path / "n0"),
+           "n1": str(tmp_path / "n1"), "out": str(tmp_path / "out")}
+    script = ("import json, sys, time\n"
+              "from html_mcp_web.received import worker\n"
+              "from tests.received import peak_mib\n"
+              "start = time.perf_counter()\n"
+              "answer = worker.run(json.loads(sys.argv[1]))\n"
+              "print(json.dumps({'answer': answer, 'seconds': time.perf_counter() - start, 'peak': peak_mib()}))\n")
+    finished = subprocess.run([sys.executable, "-X", "utf8", "-c", script, json.dumps(job)], cwd=REPO,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    report = json.loads(finished.stdout)
+    assert "refused" in report["answer"] and "docProps/app.xml" in report["answer"]["refused"], report
+    assert not (tmp_path / "out").exists()
+    assert report["seconds"] < 5, report  # about 0.3 s here; a limit for slow runners, not a target
+    assert_peak_under(str(report["peak"]), 400, f"the refusal took {report['peak']} MiB")
+
+
+def failing_open_check(monkeypatch, o: bytes) -> None:
+    import types
+
+    import hwpx
+
+    monkeypatch.setattr(hwpx, "validate_editor_open_safety", lambda data: types.SimpleNamespace(
+        blocking_package_errors=() if data is o else ("a new error",), reopen_ok=True, reopen_error=None))
+
+
+def test_a_file_the_checks_refuse_is_not_written(monkeypatch, tmp_path):
+    from html_mcp_web.received import export, worker
+
+    hangul = hangul_sample()
+    n0 = as_editor_writes(hangul)
+    n1 = edited(n0, SECTION, "예산 검토", "예산 재검토")
+    with monkeypatch.context() as patch:
+        failing_open_check(patch, hangul)
+        with pytest.raises(ReceivedFileError, match="the hwpx failed Hangul's open check: \\('a new error',\\)"):
+            saved(hangul, n0, n1)
+    word = word_sample()
+    m0 = as_editor_writes(word)
+    m1 = edited(m0, DOCUMENT, "plain ending", "changed ending")
+    import docx
+
+    def unreadable(stream):
+        raise ValueError("no main part")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(docx, "Document", unreadable)
+        with pytest.raises(ReceivedFileError, match="does not reopen in python-docx \\(no main part\\)"):
+            saved(word, m0, m1)
+        # The worker, run here so the stand-in holds, answers the refusal and writes nothing.
+        for name, payload in (("o", word), ("n0", zipped(m0)), ("n1", zipped(m1))):
+            (tmp_path / name).write_bytes(payload)
+        answer = worker.run({"do": "splice", "mode": "editor", "o": str(tmp_path / "o"), "n0": str(tmp_path / "n0"),
+                             "n1": str(tmp_path / "n1"), "out": str(tmp_path / "out")})
+        assert "python-docx" in answer["refused"] and not (tmp_path / "out").exists()
+
+    # A writer that changed a part the save does not reach is caught by the mutation report.
+    kept = export.keep_zip_info
+
+    def changing(received: bytes, data: bytes) -> bytes:
+        from hwpx.patch import rewrite_package_parts
+
+        written = kept(received, data)
+        return rewrite_package_parts(written, {"docProps/app.xml": entries(written)["docProps/app.xml"][1] + b" "})
+
+    monkeypatch.setattr(export, "keep_zip_info", changing)
+    with pytest.raises(ReceivedFileError, match="would change parts the save does not reach"):
+        saved(word, m0, m1)
 
 
 def test_a_hangul_save_adds_no_part():

@@ -13,13 +13,18 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   each with one Rules of its format in editor mode. In file mode all three trees are html-mcp's own
   files, already judged when they were written, so the graft takes no rules: an undo puts back a
   paragraph holding a field, which an editor may not add;
-- kept as received when it is one an editor rewrites for itself (Word's docProps, settings, fonts
-  and theme; Hangul's preview, settings, version, content.hpf and META-INF), as PR 3's export keeps
-  them. No phase 1 edit needs them changed, and a new Hangul part, which content.hpf would have to
-  list, is refused;
-- refused when it is any other part the editor changed or took away. In file mode a part n1 lacks
-  is kept: an undo of a save that added a part (Word's numbering) keeps it, as the merged tables
-  keep the entries and relationships a save appended, unused but resolving.
+- refused, named, when it is any other part (Word's settings, docProps, fonts, theme; Hangul's
+  settings, preview, content.hpf, META-INF) the editor changed canonically or took away: the owner's
+  track changes, protection, hyphenation or document title land there, and html-mcp does not write
+  them yet. Only a change on EDITOR_HABITS, a change an editor was seen to make on its own, is kept
+  out of the file instead, with a note. In file mode a part n1 lacks is kept: an undo of a save that
+  added a part (Word's numbering) keeps it, as the merged tables keep the entries and relationships
+  a save appended, unused but resolving.
+
+A new Hangul part, which content.hpf would have to list, is refused. Every XML part of each version
+is read under the received file's XML budgets (package.MAX_PACKAGE_XML_BYTES and
+MAX_PACKAGE_XML_TAGS, counted per version before anything is parsed), so a part of tens of MiB
+zipped into tens of KiB is refused at once.
 
 Parts n1 adds (registry.new_parts) are appended after the received entries, in n1's order. Then the
 agent's rewrites (operations the editor cannot make: a check box set in the file's own form, a Word
@@ -27,7 +32,8 @@ table row deleted) are applied. The written file must leave no reference naming 
 received file did not already leave so, must give every relationship a written element names the
 target the editor meant, and must pass check_written and python-hwpx's mutation report that every
 untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
-is the pristine file's (typing a word and undoing it) returns the pristine bytes.
+is the pristine file's (typing a word and undoing it) returns the pristine bytes unchecked, the one
+write not checked: they are the received file, which Hangul or Word opened.
 
 The editor keeps its own ids between saves: *known* is what the previous save of the same editor
 session returned as Spliced.maps, and the maps returned include it.
@@ -38,9 +44,10 @@ import io
 import posixpath
 import zipfile
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 from urllib.parse import unquote
 
+from html_mcp_web.received import package as limits
 from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
 
 if TYPE_CHECKING:
@@ -60,13 +67,16 @@ _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _ON = ("1", "true", "on")
 
 
-def _kept(name: str, fmt: str) -> bool:
-    """Whether *name* is a part an editor rewrites for itself, kept as received."""
-    if fmt == "docx":
-        return (name.startswith(("docProps/", "word/theme/"))
-                or name in ("word/settings.xml", "word/webSettings.xml", "word/fontTable.xml"))
-    return name in ("mimetype", "version.xml", "settings.xml", "Contents/content.hpf") or name.startswith(
-        ("Preview/", "META-INF/"))
+#: The changes an editor makes on its own to a part the splice neither grafts nor merges, by part
+#: name: each a test of (n0's bytes, n1's bytes), true for the habit, with the save that showed it.
+#: Such a change is kept out of the file; any other refuses the save. Empty: no real save of the
+#: samples changed such a part between n0 and n1 (Task 4: rhwp 0.9.2 one word, seven edits, italic,
+#: Enter and a check box, with and without Preview/PrvImage.png in the file; eigenpal 2.46.0 one
+#: word, cell, bold, row deleted, check box, new paragraph, track changes on). The owner's own
+#: changes do land there: eigenpal's setDocumentProperties changes docProps/core.xml, and
+#: setHyphenationSettings adds word/settings.xml.
+EDITOR_HABITS: dict[str, Callable[[bytes, bytes], bool]] = {}
+_XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 
 
 def _reference(name: str, fmt: str) -> bool:
@@ -79,14 +89,18 @@ def _reference(name: str, fmt: str) -> bool:
 class Rewrite:
     """An agent operation the editor cannot make, applied to the file after the graft: a check box
     named *name* set to *checked* (the content control's alias or tag, or the legacy field's name,
-    in Word; the caption or name in Hangul), or row *row* of the body's table *table* deleted
-    (both counted from 0, Word only)."""
+    in Word; the caption or name in Hangul), or row *row* of the body's table *table* deleted, Word
+    only. Tables and rows are counted from 0 as eigenpal counts them: the body's tables in order,
+    one inside a content control included and one nested in a cell not; a table's own rows, one
+    inside a content control not. *text* is the row's text (its w:t text joined, in order), which
+    must match, so a row counted otherwise is refused rather than deleted."""
 
     kind: Literal["checkbox", "delete_row"]
     name: str | None = None
     table: int | None = None
     row: int | None = None
     checked: bool | None = None
+    text: str | None = None
 
 
 @dataclass
@@ -131,9 +145,9 @@ class _Save:
         self.pristine_file = Package.open(pristine) if pristine is not None else None
         file = Package.open(o)
         self.fmt, self.main = file.format, file.main
-        self.o_parts = _parts(file)
-        self.n0_parts, self.n1_parts = (_parts(Package.open(data), self.fmt, which)
-                                        for data, which in ((n0, "before"), (n1, "after")))
+        self.o_parts = _parts(file, "the file")
+        self.n0_parts, self.n1_parts = (_parts(_editor_output(data, which), f"the editor's output {which} the edit",
+                                               self.fmt) for data, which in ((n0, "before"), (n1, "after")))
         self.content = self.content_parts(file)
         self.written: dict[str, bytes] = {}
         self.placed: dict[str, list[Placed]] = {}
@@ -170,7 +184,7 @@ class _Save:
         self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
         if kept:
             self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
-                              f"rewrites {'it' if len(kept) == 1 else 'them'} for itself")
+                              f"changes {'it' if len(kept) == 1 else 'them'} on its own")
         if not self.written and not added:
             return Spliced(self.o, [], [], {}, [_NOTHING, *self.notes], maps)
         self.check_references(maps, added)
@@ -186,39 +200,45 @@ class _Save:
     # The parts
 
     def sort_parts(self) -> list[str]:
-        """Refuse a part of the file the editor took away or changed that html-mcp neither grafts,
-        merges nor keeps, and one the editor has but the file has not that it changed; give the
-        kept parts the editor changed."""
+        """Refuse a part of the file the editor took away (in editor mode), or changed when html-mcp
+        neither grafts nor merges it, and one the editor has but the file has not that it changed;
+        give the parts whose change is an editor's habit, kept as received."""
         kept = []
         for name in self.o_parts:
             before, after = self.n0_parts.get(name), self.n1_parts.get(name)
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
-            if _kept(name, self.fmt):
-                if after is not None and not self.same(name, before, after):
-                    kept.append(name)
-                continue
             if after is None:
                 if self.mode == "file":
                     continue  # a part the save being undone added: its relationships stay, so it does too
                 raise ReceivedFileError(f"the editor took {shown(name)} out of the file, which html-mcp cannot write "
                                         "yet; nothing was saved")
-            if name not in self.content and not _reference(name, self.fmt) and not self.same(name, before, after):
-                raise ReceivedFileError(f"the editor changed {shown(name)}, which html-mcp cannot write into the file "
-                                        "yet; nothing was saved")
+            if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
+                continue
+            if self.habit(name, before, after):
+                kept.append(name)
+                continue
+            raise ReceivedFileError(f"the editor changed {shown(name)}, which html-mcp cannot write into the file "
+                                    "yet; nothing was saved")
         for name, before in self.n0_parts.items():
             after = self.n1_parts.get(name)
-            if (name not in self.o_parts and after is not None and before != after and not _kept(name, self.fmt)
-                    and not _reference(name, self.fmt) and not self.same(name, before, after)):
+            if (name not in self.o_parts and after is not None and before != after
+                    and not _reference(name, self.fmt) and not self.same(name, before, after)
+                    and not self.habit(name, before, after)):
                 raise ReceivedFileError(f"the editor changed {shown(name)}, a part the file does not have; "
                                         "nothing was saved")
         return sorted(kept)
+
+    @staticmethod
+    def habit(name: str, before: bytes, after: bytes) -> bool:
+        test = EDITOR_HABITS.get(name)
+        return test is not None and test(before, after)
 
     def same(self, name: str, a: bytes, b: bytes) -> bool:
         """Whether a reader cannot tell the part's two versions apart: canonical XML, else bytes."""
         from html_mcp_web.received.canon import canonical, fmt_of
 
-        if not name.endswith((".xml", ".rels", ".hpf", ".rdf")):
+        if not name.endswith(_XML_NAMES):
             return a == b
         try:
             kind = fmt_of(name, self.fmt)
@@ -283,10 +303,9 @@ class _Save:
         touched: set[str] = set()
         done: dict[tuple, str] = {}
         for rewrite in rewrites:
+            _well_formed(rewrite)
             if rewrite.kind == "checkbox":
-                if rewrite.name is None or rewrite.checked is None:
-                    raise ReceivedFileError("a check box rewrite needs a name and a state; nothing was saved")
-                part, changed = self.set_box(edits, rewrite.name, bool(rewrite.checked))
+                part, changed = self.set_box(edits, rewrite.name, rewrite.checked)
                 if changed:
                     touched.add(part)
                     state = "checked" if rewrite.checked else "unchecked"
@@ -294,8 +313,6 @@ class _Save:
             elif rewrite.kind == "delete_row":
                 touched.add(self.delete_row(edits, rewrite))
                 done[("row", len(done))] = f"row {rewrite.row} of table {rewrite.table} deleted"
-            else:
-                raise ReceivedFileError(f"no rewrite {rewrite.kind!r}; nothing was saved")
         for name in touched:
             self.written[name] = edits[name].to_bytes()
         return list(done.values())
@@ -367,14 +384,19 @@ class _Save:
         name = self.main
         edit = self.edit(edits, name)
         body = edit.root.find(f"{{{W}}}body")
-        tables = [kid for kid in body if kid.tag == f"{{{W}}}tbl"] if body is not None else []
+        tbl, tr = f"{{{W}}}tbl", f"{{{W}}}tr"
+        # The body's tables in order, through content controls and other wrappers, not into a cell.
+        tables = [found for found in body.iter(tbl) if not any(above.tag == tbl for above in found.iterancestors())] \
+            if body is not None else []
         table, index = rewrite.table, rewrite.row
-        rows = ([kid for kid in tables[table] if kid.tag == f"{{{W}}}tr"]
-                if isinstance(table, int) and 0 <= table < len(tables) else [])
-        if not isinstance(index, int) or not 0 <= index < len(rows):
+        rows = [kid for kid in tables[table] if kid.tag == tr] if 0 <= table < len(tables) else []
+        if not 0 <= index < len(rows):
             raise ReceivedFileError(f"the file has no row {index} in table {table}; nothing was saved")
         row = rows[index]
-        text = "".join(row.itertext())
+        text = "".join(found.text or "" for found in row.iter(f"{{{W}}}t"))
+        if text != rewrite.text:
+            raise ReceivedFileError(f"row {index} of table {table} reads '{shown(text[:40])}', not "
+                                    f"'{shown(rewrite.text[:40])}'; nothing was saved")
         where = f"row {index} of table {table} ('{shown(text[:40])}')"
         if len(rows) == 1:
             raise ReceivedFileError(f"{where} is the table's only row, which html-mcp does not delete; "
@@ -434,7 +456,7 @@ class _Save:
         from html_mcp_web.received.export import keep_zip_info
 
         if self.pristine_file is not None:
-            pristine = _parts(self.pristine_file)
+            pristine = _parts(self.pristine_file, "the received file")
             if list(pristine) == [*self.o_parts, *added] and all(
                     pristine[name] == self.written.get(name, added.get(name, self.o_parts.get(name)))
                     for name in pristine):
@@ -450,11 +472,56 @@ class _Save:
         return data
 
 
-def _parts(package: Package, fmt: str | None = None, which: str = "") -> dict[str, bytes]:
-    """Every entry of *package*, in its order; refused when it is not of the format *fmt*."""
+def _editor_output(data: bytes, which: str) -> Package:
+    try:
+        return Package.open(data)
+    except ReceivedFileError as error:
+        raise ReceivedFileError(f"the editor's output {which} the edit cannot be read: {error}; nothing was saved") \
+            from None
+
+
+def _parts(package: Package, label: str, fmt: str | None = None) -> dict[str, bytes]:
+    """Every entry of *package*, in its order, its XML parts read under the received file's XML
+    budgets (bytes and tags summed over the parts, counted before anything parses them); refused
+    when it is not of the format *fmt*."""
     if fmt is not None and package.format != fmt:
-        raise ReceivedFileError(f"the editor's output {which} the edit is not a .{fmt} file; nothing was saved")
-    return {name: package.read(name) for name in package.names}
+        raise ReceivedFileError(f"{label} is not a .{fmt} file; nothing was saved")
+    out, size, tags = {}, 0, 0
+    for name in package.names:
+        if not name.endswith(_XML_NAMES):
+            out[name] = package.read(name)
+            continue
+        if size >= limits.MAX_PACKAGE_XML_BYTES:
+            raise _too_large(name, label, f"{limits.MAX_PACKAGE_XML_BYTES} bytes")
+        data = package.read(name, limit=limits.MAX_PACKAGE_XML_BYTES - size)
+        size, tags = size + len(data), tags + data.count(b"<")
+        if tags > limits.MAX_PACKAGE_XML_TAGS:
+            raise _too_large(name, label, f"{limits.MAX_PACKAGE_XML_TAGS} tags")
+        out[name] = data
+    return out
+
+
+def _too_large(name: str, label: str, what: str) -> ReceivedFileError:
+    return ReceivedFileError(f"{shown(name)}: the XML parts of {label} pass {what} together, more than is read "
+                             "from one file; nothing was saved")
+
+
+def _well_formed(rewrite: Rewrite) -> None:
+    """Refuse a rewrite whose fields are not of their kinds (a worker job's JSON may hold anything)."""
+    def number(value) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if rewrite.kind == "checkbox":
+        if not isinstance(rewrite.name, str) or not isinstance(rewrite.checked, bool):
+            raise ReceivedFileError("a check box rewrite needs a name and a state, true or false; nothing was saved")
+    elif rewrite.kind == "delete_row":
+        if not number(rewrite.table) or not number(rewrite.row):
+            raise ReceivedFileError("a row deletion rewrite needs a table and a row, each a number; nothing was saved")
+        if not isinstance(rewrite.text, str):
+            raise ReceivedFileError("a row deletion needs the row's text, which says which row is meant; "
+                                    "nothing was saved")
+    else:
+        raise ReceivedFileError(f"no rewrite {shown(str(rewrite.kind))!r}; nothing was saved")
 
 
 def _word_box_state(box: etree._Element) -> bool:
@@ -492,7 +559,8 @@ def _relationships(data: bytes | None, rels: str) -> dict[str, tuple[str, str, s
 
 def _appended(data: bytes, added: dict[str, bytes], received: bytes) -> bytes:
     """*data* with *added* appended after its entries, deflated, dated and with the file attributes
-    of the received file's first entry, so the same save gives the same bytes."""
+    and system of the received file's first entry, so the same save gives the same bytes on any
+    system."""
     with zipfile.ZipFile(io.BytesIO(received)) as source:
         like = source.infolist()[0]
     buffer = io.BytesIO(data)
@@ -500,7 +568,7 @@ def _appended(data: bytes, added: dict[str, bytes], received: bytes) -> bytes:
         for name, payload in added.items():
             info = zipfile.ZipInfo(name, like.date_time)
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = like.external_attr
+            info.external_attr, info.create_system = like.external_attr, like.create_system
             archive.writestr(info, payload)
     return buffer.getvalue()
 
