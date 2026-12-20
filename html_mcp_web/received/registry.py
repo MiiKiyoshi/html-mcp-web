@@ -32,6 +32,7 @@ from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit
+from html_mcp_web.received.wording import say
 
 Maps = dict[str, dict[str, str]]
 
@@ -42,6 +43,12 @@ _HH = "http://www.hancom.co.kr/hwpml/2011/head"
 _HEADER_LISTS = (("borderFills", "borderFill", "borderFill"), ("charProperties", "charPr", "charPr"),
                  ("numberings", "numbering", "numbering"), ("paraProperties", "paraPr", "paraPr"))
 _HWPX_REFS = {"charPrIDRef": "charPr", "paraPrIDRef": "paraPr", "borderFillIDRef": "borderFill"}
+#: A character shape's font of each script (hh:fontRef's attribute) is an id in the header's
+#: hh:fontface of that language; the map of each is "font:<language>".
+_FONT_LANGUAGES = {"HANGUL": "hangul", "LATIN": "latin", "HANJA": "hanja", "JAPANESE": "japanese",
+                   "OTHER": "other", "SYMBOL": "symbol", "USER": "user"}
+#: What a header change outside the merged lists is called, by the list or setting it is in.
+_HEADER_THINGS = {"fontfaces": "a font", "styles": "the styles"}
 #: What rhwp adds to every file it writes, which is not the owner's.
 _NEVER_TAKEN = frozenset(("META-INF/rhwp-byte-alpha", "Preview/PrvImage.png"))
 
@@ -55,19 +62,40 @@ _PROGRAMS = frozenset(("bin", "exe", "dll", "com", "bat", "cmd", "js", "jse", "v
 #: file is opened.
 _NEW_RELATIONSHIPS = {f"{_OFFICE_RELS}/{name}" for name in ("image", "hyperlink", "numbering", "styles", "header",
                                                              "footer")}
+#: The relationships a part has at most one of: a second would leave Word to pick between them.
+_ONCE = {f"{_OFFICE_RELS}/{name}" for name in ("numbering", "styles")}
 _EXTERNAL_SCHEMES = {f"{_OFFICE_RELS}/hyperlink": ("http://", "https://", "mailto:")}
 #: What the part a relationship of each type names must be, by its content type.
 _TARGET_TYPES = {f"{_OFFICE_RELS}/{name}": (lambda content, suffix=suffix: content.endswith(suffix))
                  for name, suffix in (("header", ".header+xml"), ("footer", ".footer+xml"),
                                       ("numbering", ".numbering+xml"), ("styles", ".styles+xml"))}
-_TARGET_TYPES[f"{_OFFICE_RELS}/image"] = lambda content: content.startswith("image/")
+_TARGET_TYPES[f"{_OFFICE_RELS}/image"] = lambda content: content in _PICTURE_TYPES.values()
+#: The pictures a save adds, by extension, with their content type and how their bytes begin.
+_PICTURE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp"}
+_PICTURE_MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",),
+                  "gif": (b"GIF87a", b"GIF89a"), "bmp": (b"BM",)}
+_IMAGES = frozenset(("png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "emf", "wmf", "tif", "tiff", "ico", "heic"))
+#: The largest picture a save adds.
+MAX_PICTURE_BYTES = 32 * 1024 * 1024
+#: Where a Hangul picture's bytes are, and the list of the package's parts that must name it.
+_BIN_DATA = "BinData/"
+HWPX_CONTENT = "Contents/content.hpf"
+_OPF = "http://www.idpf.org/2007/opf/"
 
 _STYLES, _NUMBERING, _CONTENT_TYPES = "word/styles.xml", "word/numbering.xml", "[Content_Types].xml"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 _DOCX_REF_ATTRIBUTES = {f"{{{R}}}id": "r:id", f"{{{R}}}embed": "r:embed"}
 _DOCX_REF_ELEMENTS = {f"{{{W}}}numId": ("w:numId", "numId"), f"{{{W}}}rStyle": ("w:rStyle", "styleId"),
-                      f"{{{W}}}pStyle": ("w:pStyle", "styleId")}
+                      f"{{{W}}}pStyle": ("w:pStyle", "styleId"), f"{{{W}}}tblStyle": ("w:tblStyle", "styleId")}
+#: The relationship each Word reference must name, by element and attribute.
+_DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_LINK_KINDS = {(f"{{{W}}}hyperlink", f"{{{R}}}id"): f"{_OFFICE_RELS}/hyperlink",
+               (f"{{{_DRAWING}}}blip", f"{{{R}}}embed"): f"{_OFFICE_RELS}/image",
+               (f"{{{W}}}headerReference", f"{{{R}}}id"): f"{_OFFICE_RELS}/header",
+               (f"{{{W}}}footerReference", f"{{{R}}}id"): f"{_OFFICE_RELS}/footer"}
+#: Word's own bookmark for the top of the document, which a hyperlink may name.
+_BUILT_IN_BOOKMARKS = frozenset(("_top",))
 
 
 def _w(name: str) -> str:
@@ -94,9 +122,22 @@ def _keyed(element: etree._Element) -> dict[tuple[str, int], etree._Element]:
     return out
 
 
-def _refused(part: str, what: str) -> ReceivedFileError:
-    return ReceivedFileError(f"{shown(part)}: the editor changed {what}, which html-mcp cannot write into the file "
-                             "yet; nothing was saved")
+class TableRefused(ReceivedFileError):
+    """A change to one of the tables the content refers into that a save cannot write: *what*
+    the editor changed in *part*. The save names the block it was made in when it can."""
+
+    def __init__(self, part: str, what: str):
+        super().__init__(say("changed", where=shown(part), what=what))
+        self.part, self.what = part, what
+
+
+def _refused(part: str, what: str) -> TableRefused:
+    return TableRefused(part, what)
+
+
+def _link_refused(rels: str, entry: etree._Element, why: str) -> ReceivedFileError:
+    link = say("link", id=entry.get("Id", ""), target=shown(entry.get("Target", ""), 80))
+    return ReceivedFileError(say("link refused", part=shown(rels), link=link, why=why))
 
 
 def remap(element: etree._Element, maps: Maps, fmt: str) -> None:
@@ -108,6 +149,9 @@ def remap(element: etree._Element, maps: Maps, fmt: str) -> None:
         if fmt == "hwpx":
             for name, kind in _HWPX_REFS.items():
                 _remap_attribute(node, name, maps.get(kind))
+            if node.tag == f"{{{_HH}}}fontRef":
+                for language, name in _FONT_LANGUAGES.items():
+                    _remap_attribute(node, name, maps.get(f"font:{language}"))
         elif fmt == "docx":
             for name in _DOCX_REF_ATTRIBUTES:
                 _remap_attribute(node, name, maps.get("rId"))
@@ -138,6 +182,10 @@ def _entries(holder: etree._Element | None, name: str) -> dict[str, etree._Eleme
 def _without_lists(root: etree._Element) -> bytes:
     """The header without the entries of the lists merge_header merges and their counts."""
     bare = copy.deepcopy(root)
+    for face in bare.iter(f"{{{_HH}}}fontface"):
+        face.attrib.pop("fontCnt", None)
+        for font in face.findall(f"{{{_HH}}}font"):
+            face.remove(font)
     for holder_name, entry, _ in _HEADER_LISTS:
         holder = _holder(bare, holder_name)
         if holder is not None:
@@ -199,6 +247,67 @@ def _derived(o_base: etree._Element, n0_base: etree._Element, n1_entry: etree._E
     return new
 
 
+def _header_change(before: etree._Element, after: etree._Element) -> str:
+    """What the editor changed in the header outside the lists merge_header merges, as a refusal
+    names it: the first of the header's lists (hh:refList's children), else its other settings."""
+    lists = next(before.iter(f"{{{_HH}}}refList"), None)
+    for kid in ([kid for kid in lists if isinstance(kid.tag, str)] if lists is not None else []):
+        theirs = next(after.iter(kid.tag), None)
+        if theirs is None or _without_lists(kid) != _without_lists(theirs):
+            return _HEADER_THINGS.get(etree.QName(kid).localname, "the document's settings")
+    return "the document's settings"
+
+
+def _merge_fonts(edit: PartEdit, before: etree._Element, after: etree._Element, maps: Maps) -> bool:
+    """The fonts new in the editor's header (*after*, each language's hh:fontface) appended to
+    the file's under the next id of that language, fontCnt raised. Whether anything was written. An embedded font is refused (its
+    bytes would be a part to add), and so is a font n0 has that n1 changed."""
+    faces = {face.get("lang"): face for face in edit.root.iter(f"{{{_HH}}}fontface")}
+    faces_before = {face.get("lang"): face for face in before.iter(f"{{{_HH}}}fontface")}
+    wrote = False
+    for face in after.iter(f"{{{_HH}}}fontface"):
+        language = face.get("lang") or ""
+        ids = maps.setdefault(f"font:{language}", {})
+        holder = faces.get(language)
+        mine = _entries(holder, "font")
+        theirs_before = _entries(faces_before.get(language), "font")
+        standing = {ref: ids.get(ref, ref) for ref in theirs_before if ids.get(ref, ref) in mine}
+        next_id = max((_integer(ref) for ref in mine if _integer(ref) is not None), default=-1) + 1
+        fonts = list(mine.values())
+        added = 0
+        for ref, font in _entries(face, "font").items():
+            if ref in standing or ref in theirs_before:
+                if ref in theirs_before and _key(theirs_before[ref]) != _key(font):
+                    raise _refused(HEADER, say("a font the file has", id=ref))
+                continue  # the file's font, or the editor's own it had before the edit
+            if font.get("isEmbedded", "0") != "0" or font.get("binaryItemIDRef") is not None:
+                raise _refused(HEADER, say("an embedded font"))
+            if holder is None:
+                raise _refused(HEADER, say("a font"))
+            value = str(next_id)
+            new = copy.deepcopy(font)
+            new.tail = None
+            new.set("id", value)
+            if fonts:
+                fonts[-1].addnext(new)
+            else:
+                holder.append(new)
+            edit.added(new)
+            fonts.append(new)
+            next_id += 1
+            added += 1
+            if value != ref:
+                ids[ref] = value
+            else:
+                ids.pop(ref, None)
+        if added:
+            count = _integer(holder.get("fontCnt"))
+            holder.set("fontCnt", str(count + added if count is not None else len(fonts)))
+            edit.retagged(holder)
+            wrote = True
+    return wrote
+
+
 def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> tuple[bytes, Maps]:
     """Hangul's Contents/header.xml *o* with the character shapes, paragraph shapes, border fills
     and numberings new in *n1* appended, and the maps from the editor's references to the file's.
@@ -213,9 +322,9 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
         return o, {kind: ids for kind, ids in maps.items() if ids}
     before, after = parse_xml(n0, HEADER), parse_xml(n1, HEADER)
     if _without_lists(before) != _without_lists(after):
-        raise _refused(HEADER, "the document's fonts, styles or other settings")
+        raise _refused(HEADER, say(_header_change(before, after)))
     edit = PartEdit(o, HEADER)
-    wrote = False
+    wrote = _merge_fonts(edit, before, after, maps)
     keys: dict[etree._Element, bytes] = {}
     children: dict[etree._Element, dict] = {}
 
@@ -244,12 +353,12 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
         for ref, entry in theirs.items():
             if ref in standing:
                 if _key(theirs_before[ref]) != _key(entry):
-                    raise _refused(HEADER, f"{entry_name} {ref}, a {entry_name} the file already has")
+                    raise _refused(HEADER, say("a look the file already has", kind=entry_name, id=ref))
                 continue
             if ref in theirs_before and _key(theirs_before[ref]) == _key(entry):
                 continue  # the editor's own entry, which it had before the edit: not the owner's
             if not standing or holder is None:
-                raise _refused(HEADER, f"the {holder_name}, adding a {entry_name} the file has none to copy")
+                raise _refused(HEADER, say("a look with nothing to copy", kind=entry_name))
             base = min(standing, key=lambda candidate: (_distance(theirs_before[candidate], entry, key, keyed),
                                                        _integer(candidate) if _integer(candidate) is not None else 0))
             new = _derived(mine[standing[base]], theirs_before[base], entry, maps)
@@ -303,7 +412,7 @@ class _Table:
                 copied.remove(kid)
             return canonical(copied, "docx")
         if bare(self.before) != bare(self.after):
-            raise _refused(self.name, what)
+            raise _refused(self.name, say(what))
 
     def fresh_entries(self, tag: str, id_name: str, kind: str, maps: Maps, fresh_id) -> list[etree._Element]:
         """n1's entries of *tag* that are new, as copies under ids the file has free (mapped in
@@ -316,7 +425,8 @@ class _Table:
         for ref, entry in self.entries(self.after, tag, id_name).items():
             if ref in theirs_before and ids.get(ref, ref) in mine:
                 if canonical(theirs_before[ref], "docx") != canonical(entry, "docx"):
-                    raise _refused(self.name, f"{etree.QName(tag).localname} {ref}, which the file already has")
+                    raise _refused(self.name, say("a style or numbering the file has", kind=etree.QName(tag).localname,
+                                                  id=ref))
                 continue
             if ref in theirs_before and canonical(theirs_before[ref], "docx") == canonical(entry, "docx"):
                 continue  # the editor's own entry (a default style), which it had before the edit
@@ -375,7 +485,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     kind, or be a hyperlink to an http(s) or mailto address; a new part needs a content type. Only
     the parts that change are returned; a part n1 adds whole is new_parts', not merged here."""
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
-    parts = {name.lower() for name in [*o_parts, *new_parts(list(o_parts), list(n0_parts), n1_parts)]}
+    parts = {name.lower() for name in [*o_parts, *new_parts(list(o_parts), list(n0_parts), n1_parts, "docx")]}
     content_type = _content_type_of(o_parts, n1_parts)
     tables: dict[str, _Table] = {}
     for name in [_NUMBERING, _STYLES, *sorted(name for name in n1_parts if name.endswith(".rels"))]:
@@ -384,7 +494,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
         if name not in o_parts:
             if canonical(parse_xml(n0_parts[name], name), "opc") == canonical(parse_xml(n1_parts[name], name), "opc"):
                 continue
-            raise _refused(name, "a part the file does not have")
+            raise ReceivedFileError(say("part not in file", part=shown(name)))
         tables[name] = _Table(name, o_parts[name], n0_parts[name], n1_parts[name])
     pending: list[tuple[_Table, etree._Element, list, list]] = []
     numbering = tables.get(_NUMBERING)
@@ -403,7 +513,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     styles = tables.get(_STYLES)
     if styles is not None:
         style = _w("style")
-        styles.others_unchanged({style}, "the document's default formatting")
+        styles.others_unchanged({style}, "the default formatting")
         last = styles.edit.root.findall(style)
         for new in styles.fresh_entries(style, _w("styleId"), "styleId", maps, _suffixed):
             for pointer in new.iter(_w("basedOn"), _w("next"), _w("link")):
@@ -412,16 +522,18 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     for name, table in tables.items():
         if name.endswith(".rels"):
             relationship = f"{{{_PACKAGE_RELS}}}Relationship"
-            table.others_unchanged({relationship}, "its relationships' settings")
+            table.others_unchanged({relationship}, "a relationship's settings")
             kind = f"rId:{_rels_source(name)}"
             mine = table.entries(table.edit.root, relationship, "Id")
             for ref, entry in table.entries(table.before, relationship, "Id").items():
                 unmapped = maps.get(kind, {}).get(ref, ref) == ref
                 if ref in mine and unmapped and _relationship(mine[ref]) != _relationship(entry):
-                    raise _refused(name, f"relationship {ref}, which the editor numbered as the file does not")
+                    raise _refused(name, say("a renumbered relationship", id=ref))
             last = table.edit.root.findall(relationship)
+            kinds = [entry.get("Type") for entry in last]
             for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid):
-                _check_relationship(name, new, parts, content_type)
+                _check_relationship(name, new, parts, content_type, kinds)
+                kinds.append(new.get("Type"))
                 pending.append((table, new, last, []))
     for table, new, after, before in pending:
         if table.name in (_NUMBERING, _STYLES):
@@ -453,27 +565,32 @@ def _content_type_of(o_parts: dict[str, bytes], n1_parts: dict[str, bytes]):
     return content_type
 
 
-def _check_relationship(rels: str, entry: etree._Element, parts: set[str], content_type) -> None:
-    """Refuse a relationship the editor added unless its type is one a save may add and its
-    target is a part of the package (*parts*, lowercase) of the kind the type names (by
-    *content_type*), or, for a hyperlink, an http(s) or mailto address."""
+def _check_relationship(rels: str, entry: etree._Element, parts: set[str], content_type, kinds: list[str]) -> None:
+    """Refuse a relationship the editor added unless its type is one a save may add, the part has
+    none of that type yet where it may have one (styles, numbering), and its target is a part of
+    the package (*parts*, lowercase) of the kind the type names (by *content_type*), or, for a
+    hyperlink, an http(s) or mailto address."""
     kind, target = entry.get("Type", ""), entry.get("Target", "")
-    named = f"relationship {entry.get('Id')} to {target[:80]}"
+    named = kind.rpartition("/")[2]
     if kind not in _NEW_RELATIONSHIPS:
-        raise _refused(rels, f"{named}, a kind ({kind.rpartition('/')[2]}) html-mcp does not add")
+        raise _link_refused(rels, entry, say("why: link kind", kind=named))
+    if kind in _ONCE and kind in kinds:
+        raise _link_refused(rels, entry, say("why: second", kind=named))
     if entry.get("TargetMode") == "External":
         if not target.lower().startswith(_EXTERNAL_SCHEMES.get(kind, ())):
-            raise _refused(rels, f"{named}, an outside address html-mcp does not add")
+            raise _link_refused(rels, entry, say("why: outside"))
         return
+    if kind in _EXTERNAL_SCHEMES:
+        raise _link_refused(rels, entry, say("why: inside hyperlink"))
     source = _rels_source(rels)
     folder = source.rpartition("/")[0]
     path = unquote(target)
     resolved = posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(folder, path))
     if "\\" in path or resolved == ".." or resolved.startswith(("../", "/")) or resolved.lower() not in parts:
-        raise _refused(rels, f"{named}, which names no part of the package")
+        raise _link_refused(rels, entry, say("why: no target"))
     expected = _TARGET_TYPES.get(kind)
     if expected is not None and not expected(content_type(resolved.lower())):
-        raise _refused(rels, f"{named}, which is not a {kind.rpartition('/')[2]} part")
+        raise _link_refused(rels, entry, say("why: wrong target", kind=say(f"target: {named}")))
 
 
 def _relationship(entry: etree._Element) -> tuple:
@@ -496,8 +613,8 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
     if _CONTENT_TYPES in n0_parts:
         for key, entry in keyed(parse_xml(n0_parts[_CONTENT_TYPES], _CONTENT_TYPES)).items():
             if key in theirs and theirs[key].get("ContentType") != entry.get("ContentType"):
-                raise _refused(_CONTENT_TYPES, f"the content type of {key[1]}")
-    added = new_parts(list(o_parts), list(n0_parts), n1_parts)
+                raise _refused(_CONTENT_TYPES, say("a content type", part=shown(key[1])))
+    added = new_parts(list(o_parts), list(n0_parts), n1_parts, "docx")
     if not added:
         return None
     edit = PartEdit(o_parts[_CONTENT_TYPES], _CONTENT_TYPES)
@@ -511,8 +628,7 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
         elif own not in mine and own not in theirs and extension in theirs and extension not in mine:
             wanted.append(extension)
         elif own not in mine and extension not in mine:
-            raise ReceivedFileError(f"the editor added {shown(name)} with no content type, which a package needs; "
-                                    "nothing was saved")
+            raise ReceivedFileError(say("part added", part=shown(name), why=say("why: no type")))
     wanted = list(dict.fromkeys(wanted))
     if not wanted:
         return None
@@ -525,13 +641,16 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
     return edit.to_bytes()
 
 
-def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes]) -> dict[str, bytes]:
+def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
+              fmt: str | None = None) -> dict[str, bytes]:
     """The entries of *n1* that *n0* has not (media, later comments), in n1's order; never what
     rhwp adds to every file it writes (META-INF/rhwp-byte-alpha, Preview/PrvImage.png).
 
     Refused: a name the file has (part names ignore case), one that is not a plain relative path
-    (empty, absolute, a backslash, a "." or ".." segment), the content types part, and a macro or
-    program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part)."""
+    (empty, absolute, a backslash, a "." or ".." segment), the content types part, a macro or
+    program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part), and a
+    picture that is not a PNG, JPEG, GIF or BMP whose bytes are what its name says, of at most
+    MAX_PICTURE_BYTES. A Hangul file (*fmt* "hwpx") takes only such a picture, under BinData/."""
     before, file = set(n0_names), {name.lower() for name in o_names}
     out = {}
     for name, data in n1.items():
@@ -539,37 +658,122 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes]) -> 
             continue
         lowered = name.lower()
         base = lowered.rpartition("/")[2]
+        extension = base.rpartition(".")[2] if "." in base else ""
         if lowered in file:
-            why = "a part the file already has"
+            why = say("why: has part")
         elif (not name or name.startswith("/") or "\\" in name
               or any(segment in ("", ".", "..") for segment in name.split("/"))):
-            why = "a part name that is not a plain path inside the package"
+            why = say("why: bad name")
         elif lowered == _CONTENT_TYPES.lower():
-            why = "the package's content types"
-        elif base in _MACROS or base.rpartition(".")[2] in _PROGRAMS:
-            why = "a macro or program"
+            why = say("why: content types")
+        elif base in _MACROS or extension in _PROGRAMS:
+            why = say("why: program")
+        elif fmt == "hwpx" and not (name.startswith(_BIN_DATA) and name.count("/") == 1 and extension in _IMAGES):
+            why = say("why: hangul part")
+        elif extension in _IMAGES:
+            why = _picture_refused(extension, data)
+            if why is None:
+                out[name] = data
+                continue
         else:
             out[name] = data
             continue
-        raise ReceivedFileError(f"the editor added {shown(name)}, {why}; nothing was saved")
+        raise ReceivedFileError(say("part added", part=shown(name), why=why))
     return out
+
+
+def _picture_refused(extension: str, data: bytes) -> str | None:
+    """Why a new picture part of *extension* holding *data* is refused, or None."""
+    if extension not in _PICTURE_TYPES:
+        return say("why: picture kind", kind=extension)
+    if len(data) > MAX_PICTURE_BYTES:
+        return say("why: picture size", size=str(MAX_PICTURE_BYTES // (1024 * 1024)))
+    if not data.startswith(_PICTURE_MAGIC[extension]):
+        return say("why: not a picture")
+    return None
+
+
+def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes]) -> bytes:
+    """Hangul's Contents/content.hpf *o* with an opf:item for each picture *added* (new_parts'),
+    copied from n1's: its href the part, its media-type the picture's, embedded, under an id the
+    file does not use. Anything else n1 changed in the list, an item for a part not added, or a
+    part added with no item is refused."""
+    item = f"{{{_OPF}}}item"
+    before, after = parse_xml(n0, HWPX_CONTENT), parse_xml(n1, HWPX_CONTENT)
+
+    def items(root):
+        return [kid for kid in root.iter(item)]
+
+    known = {_key(kid) for kid in items(before)}
+    new = [kid for kid in items(after) if _key(kid) not in known]
+
+    def bare(root):
+        copied = copy.deepcopy(root)
+        for kid in [kid for kid in copied.iter(item) if _key(kid) not in known]:
+            kid.getparent().remove(kid)
+        return _key(copied)
+
+    if bare(before) != bare(after):
+        raise _refused(HWPX_CONTENT, say("the picture list"))
+    listed = {kid.get("href"): kid for kid in new}
+    for name in added:
+        if name not in listed:
+            raise ReceivedFileError(say("part added", part=shown(name), why=say("why: unlisted")))
+    if not new:
+        return o
+    edit = PartEdit(o, HWPX_CONTENT)
+    manifest = next(edit.root.iter(f"{{{_OPF}}}manifest"), None)
+    ids = {kid.get("id") for kid in edit.root.iter(item)}
+    for kid in new:
+        name = kid.get("href") or ""
+        extension = name.rpartition(".")[2].lower()
+        if (name not in added or kid.get("id") in ids or not kid.get("id") or manifest is None
+                or kid.get("media-type") != _PICTURE_TYPES.get(extension) or kid.get("isEmbeded", "1") != "1"
+                or set(kid.attrib) - {"id", "href", "media-type", "isEmbeded"} or len(kid)):
+            raise _refused(HWPX_CONTENT, say("the picture list"))
+        copied = copy.deepcopy(kid)
+        copied.tail = None
+        last = [found for found in manifest if found.tag == item]
+        if last:
+            last[-1].addnext(copied)
+        else:
+            manifest.append(copied)
+        edit.added(copied)
+        ids.add(kid.get("id"))
+    return edit.to_bytes()
 
 
 # The check
 
 
 def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
-    """Every reference in *parts* that names nothing, as "<part> <attribute>=<value>", each once.
+    """Every reference in *parts* that names nothing, or nothing of its kind, as
+    "<part> <attribute>=<value>", each once.
 
     hwpx: charPrIDRef, paraPrIDRef and borderFillIDRef (an id in the header's list) in the
-    content parts (Contents/*.xml but the header). docx: r:id and r:embed (a relationship
-    of the part), w:numId (a w:num of word/numbering.xml, or 0 for none), w:rStyle and w:pStyle
-    (a w:style of word/styles.xml), in every XML part."""
+    content parts (Contents/*.xml but the header), a picture's binaryItemIDRef (an item of
+    Contents/content.hpf whose part *parts* holds, when the list is in *parts*), and a character
+    shape's font of each language (hh:fontRef, an id of the header's fonts of that language).
+    docx: r:id and r:embed (a relationship of the part; a hyperlink's of type hyperlink, a
+    picture's image), w:numId (a w:num of word/numbering.xml, or 0 for none), w:rStyle, w:pStyle
+    and w:tblStyle (a w:style of word/styles.xml), and a hyperlink's w:anchor (a bookmark of any
+    of *parts*, or Word's _top), in every XML part."""
     out: dict[str, None] = {}
     if fmt == "hwpx":
         header = parse_xml(parts[HEADER], HEADER) if HEADER in parts else None
         names = {kind: set(_entries(_holder(header, holder), entry)) if header is not None else set()
                  for holder, entry, kind in _HEADER_LISTS}
+        images = None
+        if HWPX_CONTENT in parts:
+            images = {kid.get("id") for kid in parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT).iter(f"{{{_OPF}}}item")
+                      if kid.get("href") in parts}
+        if header is not None:
+            fonts = {face.get("lang"): set(_entries(face, "font")) for face in header.iter(f"{{{_HH}}}fontface")}
+            for reference in header.iter(f"{{{_HH}}}fontRef"):
+                for language, attribute in _FONT_LANGUAGES.items():
+                    value = reference.get(attribute)
+                    if value is not None and value not in fonts.get(language, set()):
+                        out[f"{HEADER} fontRef {attribute}={value}"] = None
         for name, data in parts.items():
             if not (name.startswith("Contents/") and name.endswith(".xml")) or name == HEADER:
                 continue
@@ -578,6 +782,9 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
                     value = node.get(attribute)
                     if value is not None and value not in names[kind]:
                         out[f"{name} {attribute}={value}"] = None
+                value = node.get("binaryItemIDRef")
+                if value is not None and images is not None and value not in images:
+                    out[f"{name} binaryItemIDRef={value}"] = None
         return list(out)
     if fmt != "docx":
         raise ValueError(f"no references in {fmt!r}")
@@ -587,21 +794,29 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
 
     numbers = ids(_NUMBERING, _w("num"), _w("numId")) | {"0"}
     style_ids = ids(_STYLES, _w("style"), _w("styleId"))
-    for name, data in parts.items():
-        if not name.endswith(".xml") or name == _CONTENT_TYPES:
-            continue
+    trees = {name: parse_xml(data, name) for name, data in parts.items()
+             if name.endswith(".xml") and name != _CONTENT_TYPES}
+    bookmarks = {mark.get(_w("name")) for root in trees.values() for mark in root.iter(_w("bookmarkStart"))}
+    for name, root in trees.items():
         folder, _, base = name.rpartition("/")
         rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
-        relationships = ids(rels, f"{{{_PACKAGE_RELS}}}Relationship", "Id")
-        for node in parse_xml(data, name).iter(etree.Element):
+        relationships = ({kid.get("Id"): kid.get("Type") for kid in parse_xml(parts[rels], rels)
+                          .iter(f"{{{_PACKAGE_RELS}}}Relationship")} if rels in parts else {})
+        for node in root.iter(etree.Element):
             for attribute, shown_name in _DOCX_REF_ATTRIBUTES.items():
                 value = node.get(attribute)
-                if value is not None and value not in relationships:
+                if value is None:
+                    continue
+                kind = _LINK_KINDS.get((node.tag, attribute))
+                if value not in relationships or kind is not None and relationships[value] != kind:
                     out[f"{name} {shown_name}={value}"] = None
             if node.tag in _DOCX_REF_ELEMENTS:
                 shown_name, kind = _DOCX_REF_ELEMENTS[node.tag]
                 value = node.get(_w("val"))
                 if value is not None and value not in (numbers if kind == "numId" else style_ids):
                     out[f"{name} {shown_name}={value}"] = None
+            if node.tag == _w("hyperlink"):
+                value = node.get(_w("anchor"))
+                if value is not None and value not in bookmarks and value not in _BUILT_IN_BOOKMARKS:
+                    out[f"{name} w:anchor={value}"] = None
     return list(out)
-

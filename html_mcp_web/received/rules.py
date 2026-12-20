@@ -23,20 +23,29 @@ tag), which a paragraph written whole from n1 would lose or gain. Changes are co
 not with o, because a retag writes none of the subtree and the editors redraw a picture they did
 not touch (rhwp adds hp:effects and hp:outMargin to every hp:pic).
 
-One Rules serves one graft: a Hangul table whose row count changed is remembered between its
-write points.
+A new picture (an inline Word picture whose one link is its image; a Hangul hp:pic of an image
+the package holds), a new Word table and a Word hyperlink (to an outside address or a bookmark)
+are copied like a new paragraph. A guarded element may enter an inserted paragraph only when the
+same element leaves the paragraph before it in the same save: Enter pressed before a field, a
+note reference or a comment moves it into the new paragraph (moved() is told each paragraph the
+inserts follow; the graft writes the moved element with the file's attributes, see moving()).
+
+One Rules serves one graft: a Hangul table whose row count changed, and the guarded elements a
+paragraph gave up to the paragraph inserted after it, are remembered between its write points.
 """
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
-from html_mcp_web.received.docx_import import W, W14
+from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.docx_patch import _control_box, write_docx_checkbox
-from html_mcp_web.received.hwpx_import import HP
+from html_mcp_web.received.hwpx_import import HC, HP
+from html_mcp_web.received.wording import say, thing
 
 if TYPE_CHECKING:
     from html_mcp_web.received.splice import PartEdit
@@ -67,6 +76,18 @@ class Rules(Protocol):
     def what(self, o: etree._Element | None, n0: etree._Element | None, n1: etree._Element | None) -> str:
         """What the editor changed at a write point decide() refused, as the message names it."""
 
+    def moved(self, o: etree._Element | None, n0: etree._Element | None, n1: etree._Element | None) -> None:
+        """The paragraph the next inserts follow, as the file, the editor before and after have it
+        (None when they follow none): the guarded elements it gives up may enter them."""
+
+    def moving(self, n1: etree._Element) -> list[tuple[etree._Element, etree._Element | None, etree._Element]]:
+        """For the insert *n1* decide() just let take moved elements: each one (n1's element) with
+        the file's and the editor's element before the edit, whose attributes the graft merges."""
+
+    def whole(self, old: list[etree._Element], o: etree._Element) -> None:
+        """After *o* was written whole from n1 (its children before: *old*): put back in the file's
+        form what the editor draws its own way there."""
+
 
 def _chain(element: etree._Element) -> list[etree._Element]:
     """*element* and its ancestors, nearest first."""
@@ -75,11 +96,6 @@ def _chain(element: etree._Element) -> list[etree._Element]:
         out.append(element)
         element = element.getparent()
     return out
-
-
-def _named(element: etree._Element) -> str:
-    local = etree.QName(element).localname
-    return f"{element.prefix}:{local}" if element.prefix else local
 
 
 def _changed_attributes(n0: etree._Element, n1: etree._Element) -> set[str]:
@@ -92,38 +108,77 @@ class _Rules:
     copied: frozenset[str]
     #: The tags whose descendants are copied with them: a property list.
     properties: frozenset[str] = frozenset()
-    #: The refused tags, each with what a refusal calls it.
+    #: The refused tags, each with what a refusal calls it (a wording.PHRASES key).
     refused: dict[str, str]
     #: The tags a copy may write only as the editor already had them, each with what a refusal
     #: calls it: references to notes and comments, tracked changes, fields and content brought
     #: in from elsewhere, whose other half a copy does not write.
     guarded: dict[str, str] = {}
+    #: The paragraph tag.
+    paragraph: str
+
+    def __init__(self) -> None:
+        #: The guarded elements the paragraph the next inserts follow gives up: their keys, each
+        #: with the file's element (None when the file's and the editor's do not pair) and n0's.
+        self.credit: list[tuple[tuple, etree._Element | None, etree._Element]] = []
+        self.credit_from: etree._Element | None = None
+        #: The guarded elements an insert took from a paragraph, by n0's paragraph: its own
+        #: write points may then give them up.
+        self.departed: dict[etree._Element, Counter] = {}
+        #: The moved elements of each insert let through, for moving().
+        self.moves: dict[etree._Element, list] = {}
+        self.pending: list = []  # what decide() records when it answers "copy"
 
     def decide(self, o, n0, n1, part) -> Answer:
-        return self.judge(o, n0, n1)[0]
+        self.pending = []
+        answer = self.judge(o, n0, n1)[0]
+        if answer == "copy":
+            for record in self.pending:
+                record()
+        self.pending = []
+        return answer
 
     def what(self, o, n0, n1) -> str:
         return self.judge(o, n0, n1)[1]
 
     def judge(self, o, n0, n1) -> tuple[Answer, str]:
         """The answer and, for a refusal, what it names. Called again by what(), so it changes
-        nothing but what it remembers for later write points."""
+        nothing itself: what a copy takes up (moved elements) is recorded in self.pending, which
+        decide() applies."""
         element = o if o is not None else n1
         chain = _chain(element)
-        for node in chain:
+        # A picture inserted, or one deleted (a picture just inserted taken out again).
+        new = (o is None and n0 is None or n1 is None and n0 is not None and self.new_object(n0)) \
+            and self.new_object(element)
+        for node in (chain[1:] if new else chain):
             if node.tag in self.refused:
-                return "refuse", self.refused[node.tag]
+                return "refuse", say(self.refused[node.tag])
+        if new:
+            inside = self.refused_inside(o, n0, n1)
+            return ("refuse", inside) if inside else ("copy", "")
         special = self.special(o, n0, n1, element, chain)
         if special is not None:
             return special
+        if n1 is None and self.departing(o, n0):
+            return "copy", ""
         holder = next((node for node in chain if node.tag in self.copied), None)
         if holder is not None and (holder is element or holder.tag in self.properties):
             inside = self.refused_inside(o, n0, n1)
             return ("refuse", inside) if inside else ("copy", "")
-        return "refuse", _named(element)
+        inner = next(element.iter(*self.refused, *self.guarded), None)  # what a control holds names it
+        if inner is not None:
+            return "refuse", say({**self.refused, **self.guarded}[inner.tag])
+        return "refuse", thing(element)
 
     def special(self, o, n0, n1, element, chain) -> tuple[Answer, str] | None:
         """The answer for the format's own classes, or None to judge by tag."""
+        return None
+
+    def new_object(self, element: etree._Element) -> bool:
+        """Whether *element*, inserted, is a new object of a kind a save adds (a picture)."""
+        return False
+
+    def whole(self, old, o) -> None:
         return None
 
     def outermost(self, root: etree._Element, tags) -> list[etree._Element]:
@@ -152,26 +207,131 @@ class _Rules:
         bare.text = element.text
         return canonical(bare, self.fmt)
 
+    def key(self, element: etree._Element) -> tuple:
+        return element.tag, self.start_tag(element)
+
+    # Moved guarded elements
+
+    def moved(self, o, n0, n1) -> None:
+        self.credit, self.credit_from = [], n0
+        if n0 is None or n1 is None or n0.tag != self.paragraph:
+            return
+        before = [node for node in n0.iter(*self.guarded) if node is not n0]
+        mine = [node for node in o.iter(*self.guarded) if node is not o] if o is not None else []
+        paired = [node.tag for node in mine] == [node.tag for node in before]
+        staying = Counter(self.key(node) for node in self.every(n1, self.guarded))
+        for index, node in enumerate(before):
+            key = self.key(node)
+            if staying[key]:
+                staying[key] -= 1
+            else:
+                self.credit.append((key, mine[index] if paired else None, node))
+
+    def entering(self, n1: etree._Element) -> list | None:
+        """The credit entries the guarded elements of the insert *n1* take, in their order, or None
+        when one of them did not leave the paragraph before."""
+        left = list(self.credit)
+        taken = []
+        for node in self.every(n1, self.guarded):
+            found = next((entry for entry in left if entry[0] == self.key(node)), None)
+            if found is None:
+                return None
+            left.remove(found)
+            taken.append((node, found))
+        return taken
+
+    def take(self, n1: etree._Element, taken: list) -> None:
+        for node, entry in taken:
+            self.credit.remove(entry)
+            self.departed.setdefault(self.credit_from, Counter())[entry[0]] += 1
+        self.moves[n1] = [(node, entry[1], entry[2]) for node, entry in taken]
+
+    def moving(self, n1):
+        return self.moves.pop(n1, [])
+
+    def departing(self, o, n0) -> bool:
+        """Whether the write point (o, n0) deleted from a paragraph holds only guarded elements an
+        insert took from that paragraph (Enter moved them), and no refused one; records it."""
+        if n0 is None or self.refused_inside(o, n0, None):
+            return False
+        paragraph = next((node for node in _chain(n0) if node.tag == self.paragraph), None)
+        gone = [n0] if n0.tag in self.guarded else []
+        gone += self.every(n0, self.guarded)
+        left = Counter(self.departed.get(paragraph, Counter()))
+        if not gone:
+            return False
+        for node in gone:
+            key = self.key(node)
+            if not left[key]:
+                return False
+            left[key] -= 1
+
+        def record():
+            self.departed[paragraph] = left
+        self.pending.append(record)
+        return True
+
     def refused_inside(self, o, n0, n1) -> str | None:
         """What a copy at this write point would change of a refused or guarded element in its
         subtree: one inserted (or a refused one deleted), one n1 changed from n0, or one the
         editor dropped from the file's or added on its own (o's against n0's, by tag), which a
-        paragraph written whole from n1 would lose or gain."""
+        paragraph written whole from n1 would lose or gain. A new object of a kind a save adds is
+        not refused; a guarded element is let into an insert when it left the paragraph before,
+        and out of that paragraph when an insert took it."""
         for tags, key in ((self.refused, lambda element: canonical(element, self.fmt)), (self.guarded, self.start_tag)):
             find = self.outermost if tags is self.refused else self.every
-            if o is None or n1 is None:
-                # An insert may carry none; a delete may take a guarded one with its paragraph.
-                found = (find(n1, tags) if o is None else find(o, tags) if tags is self.refused else [])
+            if o is None:  # an insert may carry none, but what left the paragraph before
+                found = [node for node in find(n1, tags) if not (tags is self.refused and self.new_object(node))]
+                if found and tags is self.guarded:
+                    taken = self.entering(n1)
+                    if taken is not None:
+                        self.pending.append(lambda n1=n1, taken=taken: self.take(n1, taken))
+                        continue
                 if found:
-                    return tags[found[0].tag]
+                    return say(tags[found[0].tag])
+                continue
+            if n1 is None:  # a delete may take a guarded one with its paragraph, not a refused one
+                found = [node for node in find(o, tags) if not self.new_object(node)] if tags is self.refused else []
+                if found:
+                    return say(tags[found[0].tag])
                 continue
             mine, before, after = (find(side, tags) for side in (o, n0, n1))
+            if tags is self.refused:
+                after = self.without_new(before, after, key)
+            else:
+                mine, before = self.without_departed(n0, mine, before)
             differing = _differing(mine, before, lambda element: element.tag)
             if differing is None:
                 differing = _differing(before, after, lambda element: (element.tag, key(element)))
             if differing is not None:
-                return tags[differing.tag]
+                return say(tags[differing.tag])
         return None
+
+    def without_new(self, before: list, after: list, key) -> list:
+        """*after* without the new objects of a kind a save adds that *before* does not hold."""
+        had = Counter(key(element) for element in before)
+        kept = []
+        for element in after:
+            if had[key(element)]:
+                had[key(element)] -= 1
+                kept.append(element)
+            elif not self.new_object(element):
+                kept.append(element)
+        return kept
+
+    def without_departed(self, n0, mine: list, before: list) -> tuple[list, list]:
+        """o's and n0's guarded elements of the paragraph *n0* without those an insert took from it."""
+        left = Counter(self.departed.get(n0, Counter()))
+        if not left:
+            return mine, before
+        keep = []
+        for index, node in enumerate(before):
+            if left[self.key(node)]:
+                left[self.key(node)] -= 1
+            else:
+                keep.append(index)
+        paired = [node.tag for node in mine] == [node.tag for node in before]
+        return ([mine[index] for index in keep] if paired else mine), [before[index] for index in keep]
 
 
 def _differing(a: list[etree._Element], b: list[etree._Element], key) -> etree._Element | None:
@@ -253,11 +413,69 @@ def _drawing_box(element: etree._Element, box: etree._Element) -> bool:
     return False
 
 
+_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+#: What an inline picture holds: its size, its name, its frame settings and the picture.
+_INLINE = frozenset((f"{{{_WP}}}extent", f"{{{_WP}}}effectExtent", f"{{{_WP}}}docPr", f"{{{_WP}}}cNvGraphicFramePr",
+                     f"{{{_A}}}graphic"))
+_HYPERLINK = _w("hyperlink")
+#: A hyperlink's settings a save writes: its target (a relationship, or a bookmark of the
+#: document), whether it is kept in the history, and its tip.
+_HYPERLINK_SETTINGS = frozenset((f"{{{R}}}id", _w("anchor"), _w("history"), _w("tooltip")))
+
+
+def _inline_picture(drawing: etree._Element) -> bool:
+    """Whether the w:drawing *drawing* is an inline picture and nothing else: one wp:inline of a
+    size, a name and one pic:pic, in DrawingML's own names, whose one link is its image's
+    (a:blip r:embed: no linked image, no hyperlink on it)."""
+    kids = [kid for kid in drawing if isinstance(kid.tag, str)]
+    if len(kids) != 1 or kids[0].tag != f"{{{_WP}}}inline":
+        return False
+    inline = kids[0]
+    if any(kid.tag not in _INLINE for kid in inline if isinstance(kid.tag, str)):
+        return False
+    data = inline.find(f"{{{_A}}}graphic/{{{_A}}}graphicData")
+    if data is None or data.get("uri") != _PIC:
+        return False
+    if [kid.tag for kid in data if isinstance(kid.tag, str)] != [f"{{{_PIC}}}pic"]:
+        return False
+    if any(etree.QName(node).namespace not in (_WP, _A, _PIC) for node in inline.iter(etree.Element)):
+        return False
+    links = [(node.tag, name) for node in drawing.iter(etree.Element) for name in node.attrib
+             if name.startswith(f"{{{R}}}")]
+    return links == [(f"{{{_A}}}blip", f"{{{R}}}embed")]
+
+
+def _box_name(sdt: etree._Element) -> str | None:
+    properties = sdt.find(_SDT_PR)
+    named = [found.get(_w("val")) for found in (properties.find(_w("alias")), properties.find(_w("tag")))
+             if found is not None] if properties is not None else []
+    return "/".join(name or "" for name in named) or None
+
+
+class _Unmarked:
+    """PR 3's check box writer's PartEdit, for a box inside an element written whole: nothing
+    needs marking, and a removed element only leaves the tree."""
+
+    part = ""
+
+    def changed(self, element: etree._Element) -> None:
+        pass
+
+    retagged = added = changed
+
+    def remove(self, element: etree._Element) -> None:
+        element.getparent().remove(element)
+
+
 class DocxRules(_Rules):
     """The edit classes of a Word part (spec "What the splicer accepts")."""
 
     fmt = "docx"
-    copied = frozenset(_w(name) for name in ("p", "r", "t", "tab", "br", "rPr", "pPr", "tr", "tc", "sdtContent"))
+    paragraph = _w("p")
+    copied = frozenset(_w(name) for name in ("p", "r", "t", "tab", "br", "cr", "sym", "noBreakHyphen", "softHyphen",
+                                              "rPr", "pPr", "tr", "tc", "sdtContent"))
     properties = frozenset((_w("rPr"), _w("pPr")))
     refused = {_w("sectPr"): "the section settings", _w("drawing"): "a drawing",
                f"{{{_MC}}}AlternateContent": "a drawing", _w("pict"): "a drawing", _w("object"): "an embedded object",
@@ -270,6 +488,19 @@ class DocxRules(_Rules):
                _w("dataBinding"): "a content control's data binding",
                _w("subDoc"): "a subdocument", _w("altChunk"): "imported content"}
 
+    def new_object(self, element):
+        return element.tag == _w("drawing") and _inline_picture(element)
+
+    def start_tag(self, element):
+        """As _Rules', but a field's begin is compared with its form field settings (a drop-down's
+        choices), all but a legacy check box's state, which the check box class writes."""
+        if element.tag != _w("fldChar"):
+            return super().start_tag(element)
+        bare = copy.deepcopy(element)
+        for state in bare.iterfind(f"{_w('ffData')}/{_CHECK_BOX}/{_CHECKED}"):
+            state.getparent().remove(state)
+        return canonical(bare, self.fmt)
+
     def special(self, o, n0, n1, element, chain):
         box = _docx_box(chain)
         if box is not None:
@@ -279,7 +510,34 @@ class DocxRules(_Rules):
                 return "copy", ""
         if element.tag == _w("showingPlcHdr") and n1 is None and element.getparent().tag == _SDT_PR:
             return "copy", ""  # a placeholder control given a value, as PR 3's writer does
+        if element.tag == _HYPERLINK:  # a link made, re-aimed or taken off; its target is checked with the package
+            if n1 is not None and (set(n1.attrib) - _HYPERLINK_SETTINGS
+                                   or n1.get(f"{{{R}}}id") is None and n1.get(_w("anchor")) is None):
+                return "refuse", say("a hyperlink's settings")
+            inside = self.refused_inside(o, n0, n1)
+            return ("refuse", inside) if inside else ("copy", "")
+        if element.tag == _w("tbl") and (o is None or n1 is None):  # a table inserted or deleted whole
+            inside = self.refused_inside(o, n0, n1)
+            return ("refuse", inside) if inside else ("copy", "")
         return None
+
+    def whole(self, old, o):
+        """Each content-control check box in *o*, written whole from n1, drawn again in the file's
+        form: its content taken from the file's box of the same name (else at the same place)
+        and its glyph set by PR 3's writer from n1's state, so eigenpal's w:sym stays out."""
+        before = [box for kid in old for box in kid.iter(_SDT) if _content_box(box)]
+        after = [box for box in o.iter(_SDT) if _content_box(box)]
+        for index, box in enumerate(after):
+            name = _box_name(box)
+            mine = next((found for found in before if name is not None and _box_name(found) == name),
+                        before[index] if len(before) == len(after) else None)
+            content, theirs = box.find(_SDT_CONTENT), mine.find(_SDT_CONTENT) if mine is not None else None
+            if content is None or theirs is None or _control_box(mine) is None:
+                continue
+            drawn = copy.deepcopy(theirs)
+            drawn.tail = content.tail
+            box.replace(content, drawn)
+            write_docx_checkbox(_Unmarked(), box, _box_state(box))
 
     def box(self, o, n0, n1, element, box) -> tuple[Answer, str]:
         """A write point in a check box. The state is the box's flag (w14:checked, w:checked);
@@ -287,13 +545,13 @@ class DocxRules(_Rules):
         (eigenpal writes a ticked box as w:sym) and is not written. A changed flag is written by
         rewrite() through PR 3's writer, which draws the glyph in the file's own form."""
         if box.tag == _SDT and _control_box(box) is None:
-            return "refuse", "a check box"
+            return "refuse", say("a check box")
         if box.tag == _SDT and element is not box and _drawing_box(element, box):
             after = _docx_box(_chain(n1)) if n1 is not None else None
             glyph = (_glyph_only(after) if after is not None else
                      element.tag in _GLYPHS or any(node.tag == _w("rPr") for node in _chain(element)))
             if not glyph:
-                return "refuse", "a check box"
+                return "refuse", say("a check box")
             return "rewrite", ""
         if o is not None and n1 is not None:
             before, after = _docx_box(_chain(n0)), _docx_box(_chain(n1))
@@ -303,7 +561,7 @@ class DocxRules(_Rules):
             return "rewrite", ""  # the flag taken away: unchecked
         elif box.tag == _CHECK_BOX and element.tag == _CHECKED:
             return "copy", ""  # a legacy box draws nothing but its flag, so n1's flag is its form
-        return "refuse", "a check box"
+        return "refuse", say("a check box")
 
     def rewrite(self, edit, o, n1) -> None:
         if o is None:
@@ -337,10 +595,29 @@ def _table_of(chain: list[etree._Element]) -> etree._Element | None:
     return None
 
 
+#: What a new picture holds, as rhwp writes one: its sizes, place, turn and clip, and the image.
+_PICTURE_PARTS = frozenset((*(_hp(name) for name in (
+    "offset", "orgSz", "curSz", "flip", "rotationInfo", "renderingInfo", "imgRect", "imgClip", "inMargin", "imgDim",
+    "effects", "sz", "pos", "outMargin", "shapeComment")), f"{{{HC}}}img"))
+
+
+def _new_picture(pic: etree._Element) -> bool:
+    """Whether the hp:pic *pic* is a picture of an image and nothing else: no link (href), no
+    caption or other content, and its image named by binaryItemIDRef (the package check finds
+    that item, the part and its type)."""
+    if pic.tag != _hp("pic") or pic.get("href", "") != "":
+        return False
+    if any(kid.tag not in _PICTURE_PARTS for kid in pic if isinstance(kid.tag, str)):
+        return False
+    images = pic.findall(f"{{{HC}}}img")
+    return len(images) == 1 and bool(images[0].get("binaryItemIDRef"))
+
+
 class HwpxRules(_Rules):
     """The edit classes of a Hangul part (spec "What the splicer accepts")."""
 
     fmt = "hwpx"
+    paragraph = _hp("p")
     copied = frozenset(_hp(name) for name in ("p", "run", "t", "tr", "tc", "subList"))
     refused = {_hp("secPr"): "the section settings", _hp("pagePr"): "the page setup", _hp("colPr"): "the columns",
                _hp("pic"): "a picture", _hp("ole"): "an OLE object", _hp("equation"): "an equation",
@@ -349,8 +626,12 @@ class HwpxRules(_Rules):
                _hp("fieldEnd"): "a field", _hp("hiddenComment"): "a memo"}
 
     def __init__(self) -> None:
+        super().__init__()
         #: The tables (o's, n0's and n1's) whose row count the editor changed.
         self.resized: set[etree._Element] = set()
+
+    def new_object(self, element):
+        return _new_picture(element)
 
     def compared(self, element: etree._Element) -> dict[str, str]:
         """As _Rules', but a field's dirty flag, which Hangul sets when it is filled, is not compared."""
@@ -365,12 +646,14 @@ class HwpxRules(_Rules):
             if (both and _changed_attributes(n0, n1) <= {"value"} and n1.get("value") is not None
                     and same_children(n0, n1, self.fmt)):
                 return "rewrite", ""
-            return "refuse", "a check box"
+            return "refuse", say("a check box")
         if any(node.tag == _CHECK_BTN for node in chain):
-            return "refuse", "a check box"
+            return "refuse", say("a check box")
+        if element.tag == _hp("tab") and both:  # a tab's width is where the line puts the next text
+            return ("copy", "") if _changed_attributes(n0, n1) <= {"width"} else ("refuse", say("a tab"))
         if element.tag == _FIELD_BEGIN and both:  # Hangul marks a filled 누름틀 dirty, as PR 3's writer does
             return (("copy", "") if _changed_attributes(n0, n1) <= {"dirty"} and same_children(n0, n1, self.fmt)
-                    else ("refuse", "a field's settings"))
+                    else ("refuse", say("a field's settings")))
         table = _table_of(chain)
         if table is None:
             return None
@@ -382,14 +665,14 @@ class HwpxRules(_Rules):
             if changed and changed <= {"rowCnt"}:
                 self.resized.update((o, n0, n1))
                 return "copy", ""
-            return "refuse", "the table's layout"
+            return "refuse", say("the table's layout")
         if element.tag == _SZ and element.getparent() is table:
             if both and _changed_attributes(n0, n1) <= {"width", "height"}:
                 return "rewrite", ""  # rhwp recomputes the size: the width stays the file's
-            return "refuse", "the table's layout"
+            return "refuse", say("the table's layout")
         row = next((node for node in chain if node.getparent() is table), None)
         if row is None or row.tag != _TR:
-            return "refuse", "the table's layout"
+            return "refuse", say("the table's layout")
         sides = [node for node in (o, n1) if node is not None]
         if not any(_table_of(_chain(side)) in self.resized for side in sides):
             return None  # rows unchanged: a cell merged or split is refused by its tags

@@ -33,6 +33,7 @@ from __future__ import annotations
 import bisect
 import copy
 import difflib
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -44,6 +45,7 @@ from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.hwpx_import import HP
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit, element_spans
+from html_mcp_web.received.wording import say
 
 if TYPE_CHECKING:
     from html_mcp_web.received.rules import Rules
@@ -62,7 +64,10 @@ _MAIN_PARTS = frozenset(("word/document.xml", "Contents/section0.xml"))
 #: The references a written element may make, by the name Grafted.new_refs gives them.
 _HWPX_REFS = ("charPrIDRef", "paraPrIDRef", "borderFillIDRef")
 _DOCX_REF_ATTRIBUTES = {f"{{{R}}}id": "r:id", f"{{{R}}}embed": "r:embed"}
-_DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyle", "pStyle")}
+_DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyle", "pStyle", "tblStyle")}
+#: The ids a new drawing carries that must not be another's in the part: a Word picture's
+#: wp:docPr id, and a Hangul object's id and instid (every Hangul object has a zOrder).
+_WP_DOC_PR = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
 #: Word's limit on w14:paraId and w14:textId.
 _WORD_ID_LIMIT = 0x80000000
 #: The most tags (counted as "<") each of o, n0 and n1 may hold, read at each call. The graft is
@@ -114,9 +119,7 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
         raise ValueError(f"no graft for {fmt!r}")
     if n0 == n1:
         return Grafted(o)
-    if max(o.count(b"<"), n0.count(b"<"), n1.count(b"<")) > MAX_GRAFT_TAGS:
-        raise ReceivedFileError(f"{shown(part)} is too large to save from the editor: it holds more than "
-                                f"{MAX_GRAFT_TAGS:,} tags; nothing was saved")
+    too_large(part, o, n0, n1)
     n0_root, n1_root = parse_xml(n0, part), parse_xml(n1, part)
     work = _Graft(PartEdit(o, part), fmt, mode, rules)
     if work.same(n0_root, n1_root):
@@ -128,6 +131,14 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
     if pristine is not None:
         data = work.with_received_bytes(data, pristine)
     return Grafted(data, work.placed_list(), work.refs)
+
+
+def too_large(part: str, *versions: bytes) -> None:
+    """Refuse a part one of whose *versions* holds more than MAX_GRAFT_TAGS tags, counted as "<"
+    before anything parses it."""
+    if max(data.count(b"<") for data in versions) > MAX_GRAFT_TAGS:
+        raise ReceivedFileError(f"{shown(part)} is too large to save from the editor: it holds more than "
+                                f"{MAX_GRAFT_TAGS:,} tags; nothing was saved")
 
 
 def _row_key(row: etree._Element) -> bytes:
@@ -157,6 +168,24 @@ def _text(element: etree._Element) -> str:
     return "".join("".join(text.itertext()) for text in element.iter(*_TEXTS))
 
 
+#: What holds text a block shows apart from its own: a Hangul control's (a header, footer or
+#: note in the title's run), a shape's or a Word text box's.
+_ELSEWHERE = frozenset((f"{{{HP}}}ctrl", f"{{{HP}}}drawText", f"{{{W}}}txbxContent"))
+
+
+def block_text(block: etree._Element) -> str:
+    """The text of a top-level block as its owner reads it there: its w:t and hp:t, not those of
+    the header, footer, notes or text boxes it holds (a table's cells are its own)."""
+    out, stack = [], [block]
+    while stack:
+        node = stack.pop()
+        if node.tag in _TEXTS:
+            out.append("".join(node.itertext()))
+        elif node.tag not in _ELSEWHERE:
+            stack += reversed([kid for kid in node if isinstance(kid.tag, str)])
+    return "".join(out)
+
+
 def _blank(item: etree._Element) -> bool:
     return item.tag in (_HP_RUN, _HP_T) and not item.text and not len(item)
 
@@ -164,9 +193,11 @@ def _blank(item: etree._Element) -> bool:
 Pairs = list[tuple[int | None, int | None]]
 
 
-def _align(keys_a: list, keys_b: list, tags_a: list, tags_b: list) -> Pairs:
+def _align(keys_a: list, keys_b: list, tags_a: list, tags_b: list, looks=None) -> Pairs:
     """The pairs (i, j) of two lists in order, (i, None) a deleted a[i] and (None, j) an inserted
-    b[j]: equal keys first, then equal tags inside each range the keys leave unequal.
+    b[j]: equal keys first, then equal tags inside each range the keys leave unequal (with
+    *looks*, two functions giving an element of a and of b by place its shape, first by those:
+    see _by_tag).
 
     A range drops its common start and end in one pass. What is left goes to difflib while its
     size allows; past that, the keys found once in each list anchor it, in the longest run that
@@ -199,12 +230,12 @@ def _align(keys_a: list, keys_b: list, tags_a: list, tags_b: list) -> Pairs:
                 if op == "equal":
                     pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
                 else:
-                    pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2)
+                    pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2, looks)
             middle.append(pairs)
         else:
             anchors = _unique_anchors(keys_a, keys_b, i1, i2, j1, j2)
             if not anchors:
-                middle.append(_by_tag(tags_a, tags_b, i1, i2, j1, j2))
+                middle.append(_by_tag(tags_a, tags_b, i1, i2, j1, j2, looks))
             else:
                 at_a, at_b = i1, j1
                 for i, j in anchors:
@@ -247,14 +278,25 @@ def _unique_anchors(keys_a: list, keys_b: list, i1: int, i2: int, j1: int, j2: i
     return run[::-1]
 
 
-def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int) -> Pairs:
+def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int, looks=None) -> Pairs:
     """tags_a[i1:i2] and tags_b[j1:j2] paired by tag: one for one when the tags agree (a select
     all and format), by difflib while small, else the common start and end by tag and the rest
-    deleted and inserted."""
+    deleted and inserted. With *looks*, elements of the same shape (a paragraph by what it holds
+    besides its text) pair first, and the rest by tag: so Enter pressed before a field pairs the
+    field's paragraph with the part holding it, and typing in the next paragraph in the same save
+    leaves that one paired with itself, not with the new paragraph."""
     a, b = tags_a[i1:i2], tags_b[j1:j2]
     if a == b:
         return [(i1 + k, j1 + k) for k in range(len(a))]
     pairs: Pairs = []
+    if looks is not None and len(a) * len(b) <= _DIFFLIB_PAIRS:
+        look_a, look_b = [looks[0](i) for i in range(i1, i2)], [looks[1](j) for j in range(j1, j2)]
+        for op, p1, p2, q1, q2 in difflib.SequenceMatcher(None, look_a, look_b, autojunk=False).get_opcodes():
+            if op == "equal":
+                pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
+            else:
+                pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2)
+        return pairs
     if len(a) * len(b) <= _DIFFLIB_PAIRS:
         for op, p1, p2, q1, q2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
             if op == "equal":
@@ -291,12 +333,14 @@ class _Graft:
     def __init__(self, edit: PartEdit, fmt: str, mode: str, rules):
         self.edit, self.fmt, self.mode, self.rules = edit, fmt, mode, rules
         self.keys: dict[etree._Element, bytes] = {}  # canonical forms of n0's and n1's elements
+        self.looks: dict[etree._Element, tuple] = {}  # see look()
         self.stack: list[tuple[etree._Element, etree._Element, etree._Element]] = []
         self.placed: list[tuple[str, etree._Element, tuple[int, ...] | None]] = []
         self.written: dict[etree._Element, None] = {}
         self.refs: dict[str, set[str]] = {}
         self.indexes: dict[etree._Element, dict[etree._Element, int]] = {}  # see path()
         self.rewritten = False  # whether the rules wrote something themselves
+        self.ids: dict[str, Counter] | None = None  # see unique()
         # The renumbered attributes this part's elements carry: (element tag or None, attribute).
         self.renumbered = [(tag or None, attribute) for tag, _, attribute in
                            (name.rpartition("@") for name in RENUMBERED.get(fmt, ()))]
@@ -307,6 +351,13 @@ class _Graft:
                 value = self.number(element.get(name[1]))
                 if value is not None:
                     self.used[name].add(value)
+        # Each top-level block's ref and text as the file has them, read before anything is
+        # written, so a refusal names the block as it was.
+        self.body = edit.root.find(_W_BODY) if edit.root.tag == _W_DOCUMENT else edit.root
+        self.blocks: dict[etree._Element, tuple[str, str]] = {}
+        if self.body is not None:
+            for index, node in enumerate(element_children(self.body)):
+                self.blocks[node] = (self.ref(node, index), block_text(node))
 
     # Comparing
 
@@ -336,6 +387,16 @@ class _Graft:
         by_tag = element.tag == _HP_TBL or element.tag == _W_SDT and element.find(_W14_CHECKBOX) is not None
         return (element.tag, "" if by_tag else "".join(element.itertext()), shape)
 
+    def look(self, element: etree._Element) -> tuple:
+        """An element of n0 or n1 by its shape alone: a paragraph by the tags of the items it holds
+        besides its text (a field, a note, a check box, a picture; not their text or look),
+        anything else by its tag."""
+        if element not in self.looks:
+            self.looks[element] = ((element.tag, *(item.tag for _, item in items(element, self.fmt)
+                                                  if item.tag not in _TEXTS and not _blank(item)))
+                                   if element.tag in _PARAGRAPHS else (element.tag,))
+        return self.looks[element]
+
     def paragraph_key(self, p: etree._Element) -> bytes:
         """The canonical form of a paragraph without the Hangul tables it holds, which file mode
         compares: an edit in one cell does not make the paragraph holding the table changed, so
@@ -361,6 +422,7 @@ class _Graft:
     def frame(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
         if self.same(n0, n1):
             return
+        self.moved(None, None, None)
         if o.tag in _PARAGRAPHS:
             if self.mode == "file" and self.paragraph_key(o) != self.paragraph_key(n0):
                 raise self.conflict(o)
@@ -383,7 +445,7 @@ class _Graft:
                 o_of[i] = kids_o[k]
                 if keys_o[k] == keys_0[i]:
                     exact.add(i)
-        pairs = _align(keys_0, keys_1, tags_0, tags_1)
+        pairs = _align(keys_0, keys_1, tags_0, tags_1, (lambda i: self.look(kids_0[i]), lambda j: self.look(kids_1[j])))
         for i, j in pairs:
             if i is not None and i not in o_of and (j is None or keys_0[i] != keys_1[j]):
                 if self.mode == "file":
@@ -417,6 +479,8 @@ class _Graft:
                 previous, placed = i, None
                 if kid is not None:
                     cursor = kid
+                # The inserts after a paragraph may take the guarded elements it gives up.
+                self.moved(kid, kids_0[i], kids_1[j] if j is not None else None)
                 if j is not None:
                     if kid is not None and keys_0[i] != keys_1[j]:
                         self.stack.append((kid, kids_0[i], kids_1[j]))
@@ -435,8 +499,8 @@ class _Graft:
                     at = self.file_place(o, kids_0, o_of, exact, previous, following[index])
                 else:
                     at = 0 if cursor is None else o.index(cursor) + 1
-                if self.allowed(None, None, kids_1[j], where=o):
-                    new = self.copied(kids_1[j])
+                if self.allowed(None, None, kids_1[j], where=o, at=at):
+                    new = self.copied(kids_1[j], self.moving(kids_1[j]))
                     o.insert(at, new)
                     self.add(new)
                     self.uncache(new)
@@ -627,10 +691,10 @@ class _Graft:
 
     # Writing
 
-    def allowed(self, o, n0, n1, where: etree._Element | None = None) -> bool:
+    def allowed(self, o, n0, n1, where: etree._Element | None = None, at: int | None = None) -> bool:
         """Ask the rules about a write: True to write it here, False when they rewrote it. A refusal
-        names the block holding *o*, or *where* (o's element an insert goes into), and what the
-        rules say the editor changed there."""
+        names the block holding *o*, or *where* (o's element an insert goes into, at index *at*),
+        and what the rules say the editor changed there."""
         if self.rules is None:
             return True
         answer = self.rules.decide(o, n0, n1, self.edit.part)
@@ -642,9 +706,7 @@ class _Graft:
             if o is not None:
                 self.mark("changed", o)
             return False
-        ref, text = self.block(o if o is not None else where if where is not None else self.edit.root)
-        raise ReceivedFileError(f"{ref} ('{shown(text[:40])}'): the editor changed {self.rules.what(o, n0, n1)}, "
-                                "which html-mcp cannot write into the file yet; nothing was saved")
+        raise self.refused(o, n0, n1, where, at)
 
     def merged(self, o, n0, n1) -> tuple[dict[str, str], set[str]] | None:
         """o's attributes merged three ways and the names taken from n1, or None when nothing
@@ -688,7 +750,8 @@ class _Graft:
             o.attrib.update(merged[0])
             self.collect(o, merged[1])
         before = _by_path(o)
-        for kid in list(o):
+        old = list(o)
+        for kid in old:
             o.remove(kid)
         o.text = n1.text
         for kid in n1:
@@ -697,18 +760,85 @@ class _Graft:
         for path, element in _by_path(o).items():
             if path:
                 self.renumber(element, before.get(path))
+        self.unique(o, old)
+        hook = getattr(self.rules, "whole", None)
+        if hook is not None:
+            hook(old, o)
+        for path, element in _by_path(o).items():
+            if path:
                 self.collect(element)
         self.change(o)
         self.uncache(o)
 
-    def copied(self, element: etree._Element) -> etree._Element:
-        """A copy of n1's *element* to insert: no tail, no line caches, new ids."""
+    def copied(self, element: etree._Element, moves: list = ()) -> etree._Element:
+        """A copy of n1's *element* to insert: no tail, no line caches, new ids. Each guarded
+        element *moves* names (n1's, with the file's and n0's elements it left the paragraph
+        before as) takes the file's attributes but those the editor changed, as a paired element
+        would: rhwp drops a 누름틀's zorder, which the file's keeps."""
         new = copy.deepcopy(element)
         new.tail = None
+        if moves:
+            twins = dict(zip(element.iter(), new.iter()))
+            for source, mine, before in moves:
+                if mine is None or source not in twins:
+                    continue
+                attributes = dict(mine.attrib)
+                for name in dict.fromkeys([*before.attrib, *source.attrib]):
+                    if before.get(name) != source.get(name):
+                        if source.get(name) is None:
+                            attributes.pop(name, None)
+                        else:
+                            attributes[name] = source.get(name)
+                target = twins[source]
+                target.attrib.clear()
+                target.attrib.update(attributes)
         self.drop_caches(new)
         for kid in new.iter(etree.Element):
             self.renumber(kid, None)
+        self.unique(new)
         return new
+
+    def unique(self, new: etree._Element, old: list[etree._Element] = ()) -> None:
+        """Give each drawing in *new* (n1's, being written in place of *old*) an id no other element
+        of the part has: a Word picture's wp:docPr id, a Hangul object's id and instid. An editor
+        numbers them from its own output, which a file the splice wrote before may not match."""
+        wanted = self.id_names()
+        if not any(test(node) for node in new.iter(etree.Element) for test, _ in wanted):
+            return
+        counted = self.ids is not None  # then old's were counted, and new's not
+        if not counted:
+            inside = set(new.iter(etree.Element))
+            self.ids = {attribute: Counter(node.get(attribute) for node in self.edit.root.iter(etree.Element)
+                                           if node not in inside and test(node) and node.get(attribute) is not None)
+                        for test, attribute in wanted}
+        for test, attribute in wanted:
+            used = self.ids[attribute]
+            for gone in old if counted else ():
+                used.subtract(node.get(attribute) for node in gone.iter(etree.Element) if test(node))
+            for node in new.iter(etree.Element):
+                if not test(node) or node.get(attribute) is None:
+                    continue
+                if used[node.get(attribute)] > 0:
+                    numbers = [int(value) for value, count in used.items()
+                               if count > 0 and value.isascii() and value.isdigit()]
+                    node.set(attribute, str(max(numbers, default=0) + 1))
+                used[node.get(attribute)] += 1
+
+    def id_names(self) -> list:
+        if self.fmt == "docx":
+            return [(lambda node: node.tag == _WP_DOC_PR, "id")]
+        if self.fmt == "hwpx":
+            return [(lambda node: "zOrder" in node.attrib, "id"), (lambda node: "instid" in node.attrib, "instid")]
+        return []
+
+    def moved(self, o, n0, n1) -> None:
+        hook = getattr(self.rules, "moved", None)
+        if hook is not None:
+            hook(o, n0, n1)
+
+    def moving(self, n1: etree._Element) -> list:
+        hook = getattr(self.rules, "moving", None)
+        return hook(n1) if hook is not None else []
 
     def drop_caches(self, element: etree._Element) -> None:
         if self.fmt == "hwpx":
@@ -819,22 +949,48 @@ class _Graft:
 
     # Naming
 
+    def ref(self, node: etree._Element, index: int) -> str:
+        """The ref of the top-level block *node*, the *index*th of its part: t<i> for a table
+        (a Hangul paragraph holding one), b<i> otherwise, after the part's name outside the
+        main part."""
+        table = node.tag == _W_TBL or (node.tag == _HP_P and any(
+            kid.tag == _HP_TBL for run in node if run.tag == _HP_RUN for kid in run))
+        ref = f"{'t' if table else 'b'}{index}"
+        return ref if self.edit.part in _MAIN_PARTS else f"{shown(self.edit.part)} {ref}"
+
     def block(self, element: etree._Element) -> tuple[str, str]:
-        """The ref of the top-level block holding *element* and that block's text."""
+        """The ref of the top-level block holding *element* and that block's text, as the file
+        had them before the save (a block the save added: as it is now)."""
         root = element.getroottree().getroot()
         body = root.find(_W_BODY) if root.tag == _W_DOCUMENT else root
         node = element
         while node is not None and node.getparent() is not body:
             node = node.getparent()
         if node is None or body is None:
-            return shown(self.edit.part), _text(element)
-        index = element_children(body).index(node)
-        table = node.tag == _W_TBL or (node.tag == _HP_P and any(
-            kid.tag == _HP_TBL for run in node if run.tag == _HP_RUN for kid in run))
-        ref = f"{'t' if table else 'b'}{index}"
-        if self.edit.part not in _MAIN_PARTS:
-            ref = f"{shown(self.edit.part)} {ref}"
-        return ref, _text(node)
+            return shown(self.edit.part), block_text(element)
+        if node in self.blocks:
+            return self.blocks[node]
+        return self.ref(node, element_children(body).index(node)), block_text(node)
+
+    def named(self, element: etree._Element) -> str:
+        ref, text = self.block(element)
+        return say("block", ref=ref, text=shown(text[:40]))
+
+    def refused(self, o, n0, n1, where: etree._Element | None, at: int | None) -> ReceivedFileError:
+        """The refusal of a write the rules refused: it names the block holding *o*, or holding
+        *where* (o's element an insert goes into); an insert at the top of a part names the
+        block it goes after (before, at the start), which the owner can find."""
+        what = self.rules.what(o, n0, n1)
+        if o is None and where is not None and where is self.body and at is not None:
+            kids = [kid for kid in list(where)[:at] if isinstance(kid.tag, str)]
+            if kids:
+                return ReceivedFileError(say("added after", where=self.named(kids[-1]), what=what))
+            later = [kid for kid in list(where)[at:] if isinstance(kid.tag, str)]
+            if later:
+                return ReceivedFileError(say("added before", where=self.named(later[0]), what=what))
+            return ReceivedFileError(say("added to part", where=shown(self.edit.part), what=what))
+        return ReceivedFileError(say("changed", where=self.named(o if o is not None else where if where is not None
+                                                                 else self.edit.root), what=what))
 
     def conflict(self, element: etree._Element) -> SpliceConflict:
         return SpliceConflict(*self.block(element))

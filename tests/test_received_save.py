@@ -313,24 +313,31 @@ def test_only_references_the_file_did_not_already_leave_dangling_refuse():
 
 
 def test_a_relationship_the_editor_numbered_otherwise_is_not_written():
-    """The editor calls the picture rId3 and the header rId10, in both of its outputs, so its
-    relationships part does not change between them. It also drops the spelling mark in the
-    picture's paragraph, so typing there writes the paragraph whole from its output, whose rId3
-    is the file's header."""
+    """The file has a second picture relationship, rId11. The editor calls the picture rId11 and
+    the other rId10, in both of its outputs, so its relationships part does not change between
+    them. It also drops the spelling mark in the picture's paragraph, so typing there writes the
+    paragraph whole from its output, whose rId11 is the file's other picture. A picture named by
+    the header's relationship is refused as naming nothing of its kind."""
     parts = parts_of(word_sample())
     picture = b'<w:r><w:t xml:space="preserve">A picture: '
     parts[DOCUMENT] = parts[DOCUMENT].replace(picture, b'<w:proofErr w:type="spellStart"/>' + picture)
+    parts[RELS] = parts[RELS].replace(b"</Relationships>", f'<Relationship Id="rId11" Type="{RELATIONSHIPS}/image" '
+                                      'Target="media/b.png"/></Relationships>'.encode())
+    parts["word/media/b.png"] = sample_png()
     o = zipped(parts)
     plain = as_editor_writes(o)
     plain[DOCUMENT] = plain[DOCUMENT].replace(b'<w:proofErr w:type="spellStart"/>', b"")
     n0 = dict(plain)
-    n0[RELS] = n0[RELS].replace(b'Id="rId3"', b'Id="swap"').replace(b'Id="rId10"', b'Id="rId3"').replace(
+    n0[RELS] = n0[RELS].replace(b'Id="rId11"', b'Id="swap"').replace(b'Id="rId10"', b'Id="rId11"').replace(
         b'Id="swap"', b'Id="rId10"')
-    n0 = edited(n0, DOCUMENT, 'r:embed="rId10"', 'r:embed="rId3"')
-    n0 = edited(n0, DOCUMENT, 'w:type="default" r:id="rId3"', 'w:type="default" r:id="rId10"')
+    n0 = edited(n0, DOCUMENT, 'r:embed="rId10"', 'r:embed="rId11"')
     n1 = edited(n0, DOCUMENT, "A picture: ", "A small picture: ")
-    with pytest.raises(ReceivedFileError, match="relationship rId3, which the editor numbers as the file does not"):
+    with pytest.raises(ReceivedFileError, match="relationship rId11, which the editor numbers as the file does not"):
         saved(o, n0, n1)
+    header = edited(plain, DOCUMENT, 'r:embed="rId10"', 'r:embed="rId3"')
+    with pytest.raises(ReceivedFileError, match=r"^the save would leave word/document.xml r:embed=rId3 naming "
+                                                r"nothing "):
+        saved(o, header, edited(header, DOCUMENT, "A picture: ", "A small picture: "))
     # Numbered as the file numbers them, the same edit is written, the picture still the file's.
     out = saved(o, plain, edited(plain, DOCUMENT, "A picture: ", "A small picture: "))
     document = entries(out.data)[DOCUMENT][1]
@@ -520,7 +527,9 @@ def test_a_change_to_a_part_html_mcp_does_not_write_is_refused_by_name():
     for name, old, new in (("Preview/PrvText.txt", "", "공문 제목"), ("Contents/content.hpf", "tester", "rhwp"),
                            ("settings.xml", 'pos="0"', 'pos="4"')):
         n1 = {**n0, name: n0[name] + new.encode()} if not old else edited(n0, name, old, new)
-        with pytest.raises(ReceivedFileError, match=f"the editor changed {re.escape(name)}"):
+        refused = ("^Contents/content.hpf: the editor changed the file's details or its list of parts, " if
+                   name == "Contents/content.hpf" else f"^the editor changed {re.escape(name)}, ")
+        with pytest.raises(ReceivedFileError, match=refused):
             saved(hangul, n0, n1)
 
     # A part html-mcp knows nothing of, changed or taken away by the editor, is refused by name;
@@ -616,11 +625,15 @@ def test_a_file_the_checks_refuse_is_not_written(monkeypatch, tmp_path):
         saved(word, m0, m1)
 
 
-def test_a_hangul_save_adds_no_part():
+def test_a_hangul_save_adds_only_a_picture_its_list_of_parts_names():
     hangul = hangul_sample()
     n0 = as_editor_writes(hangul)
-    with pytest.raises(ReceivedFileError, match="BinData/image2.png"):
+    with pytest.raises(ReceivedFileError, match=r"^the editor added BinData/image2.png, which the package's list of "
+                                                r"parts does not name; nothing was saved$"):
         saved(hangul, n0, {**n0, "BinData/image2.png": sample_png()})
+    with pytest.raises(ReceivedFileError, match=r"^the editor added Contents/extra.xml, a part a save cannot add to a "
+                                                r"Hangul file; nothing was saved$"):
+        saved(hangul, n0, {**n0, "Contents/extra.xml": b"<a/>"})
 
 
 def test_check_written_reopens_word_files():
@@ -631,3 +644,186 @@ def test_check_written_reopens_word_files():
         check_written(zipped(broken), o, "docx")
     check_written(o, o, "docx")
     check_written(hangul_sample(), hangul_sample(), "hwpx")
+
+
+# Task 3b: the everyday edits, whole packages as eigenpal 2.46.0 and rhwp 0.9.2 wrote them in real
+# headless saves of the samples (the parts n1 changes, with the XML each wrote).
+
+PNG_DEFAULT = 'ContentType="image/png"'
+
+
+def imported(data: bytes):
+    from html_mcp_web.received.docx_import import import_docx
+    from html_mcp_web.received.hwpx_import import import_hwpx
+    from html_mcp_web.received.package import Package
+
+    package = Package.open(data)
+    return (import_hwpx if package.format == "hwpx" else import_docx)(package, "t")
+
+
+def test_a_hyperlink_a_new_table_and_a_new_picture_are_written_into_a_word_file():
+    from tests.test_received_rules import NEW_PICTURE, NEW_TABLE
+
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    # setHyperlink: a relationship, the Hyperlink style eigenpal adds, the run split.
+    link = edited(n0, DOCUMENT, "<w:t>A centred paragraph about the budget.</w:t></w:r>",
+                  '<w:t xml:space="preserve">A centred paragraph about the </w:t></w:r><w:hyperlink '
+                  f'xmlns:r="{R_NS}" r:id="rId11" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>'
+                  "<w:t>budget</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r>")
+    link = edited(link, RELS, "</Relationships>", f'<Relationship Id="rId11" Target="https://example.com/a" '
+                  f'TargetMode="External" Type="{RELATIONSHIPS}/hyperlink"/></Relationships>')
+    link = edited(link, STYLES, "</w:styles>", '<w:style w:styleId="Hyperlink" w:type="character"><w:name '
+                  'w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>'
+                  "</w:styles>")
+    out = saved(o, n0, link)
+    assert out.parts == [STYLES, RELS, DOCUMENT] or sorted(out.parts) == sorted([STYLES, RELS, DOCUMENT])
+    assert b'r:id="rId11"' in entries(out.data)[DOCUMENT][1]
+    shown = imported(out.data)
+    assert "budget" in shown.html and any("1 link" in line for line in shown.report)
+    # A bookmark's link, and one to a bookmark the file does not have.
+    anchored = edited(n0, DOCUMENT, "<w:t>Closing paragraph of the letter.</w:t></w:r>",
+                      '<w:t xml:space="preserve">Closing paragraph of the </w:t></w:r><w:hyperlink w:anchor="mark">'
+                      "<w:r><w:t>letter.</w:t></w:r></w:hyperlink>")
+    assert b'w:anchor="mark"' in entries(saved(o, n0, anchored).data)[DOCUMENT][1]
+    with pytest.raises(ReceivedFileError, match="^the save would leave word/document.xml w:anchor=nowhere naming "):
+        saved(o, n0, edited(anchored, DOCUMENT, 'w:anchor="mark"', 'w:anchor="nowhere"'))
+    # A link in the header to the document's bookmark, the document itself unchanged.
+    headed = edited(n0, "word/header1.xml", "<w:t>Letterhead text</w:t></w:r>",
+                    '<w:t>Letterhead </w:t></w:r><w:hyperlink w:anchor="mark"><w:r><w:t>text</w:t></w:r></w:hyperlink>')
+    assert saved(o, n0, headed).parts == ["word/header1.xml"]
+
+    # insertTable after "Closing paragraph": the paragraph split around the table.
+    table = edited(n0, DOCUMENT, "<w:t>Closing paragraph of the letter.</w:t></w:r></w:p>",
+                   "<w:t>Closing paragraph</w:t></w:r></w:p>"
+                   + NEW_TABLE.replace(f" xmlns:w='{W}' xmlns:w14='{W14}'", "")
+                   + '<w:p><w:r><w:t xml:space="preserve"> of the letter.</w:t></w:r></w:p>')
+    out = saved(o, n0, table)
+    assert out.parts == [DOCUMENT] and changed_blocks(o, out.data, DOCUMENT, "docx") == [13, 14, 15]
+    assert "<table" in imported(out.data).html.split("Closing paragraph", 1)[1]
+
+    # insertInlinePicture after "Closing": its part, relationship, Override and the drawing.
+    picture = edited(n0, DOCUMENT, "<w:t>Closing paragraph of the letter.</w:t>",
+                     "<w:t>Closing</w:t>" + NEW_PICTURE.replace("{id}", "2").replace("'", '"')
+                     + '<w:t xml:space="preserve"> paragraph of the letter.</w:t>')
+    picture = edited(picture, RELS, "</Relationships>", f'<Relationship Id="rId11" Target="media/image1.png" '
+                     f'Type="{RELATIONSHIPS}/image"/></Relationships>')
+    picture = edited(picture, "[Content_Types].xml", "</Types>",
+                     '<Override ContentType="image/png" PartName="/word/media/image1.png"/></Types>')
+    picture["word/media/image1.png"] = sample_png()
+    out = saved(o, n0, picture)
+    assert out.added == ["word/media/image1.png"] and list(entries(out.data))[-1] == "word/media/image1.png"
+    import docx
+    assert len(docx.Document(io.BytesIO(out.data)).inline_shapes) == 2
+    assert [found.get("id") for found in etree.fromstring(entries(out.data)[DOCUMENT][1]).iter(
+        "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr")] == ["1", "2"]
+    # The next save takes it out again: the paragraph loses it, the part stays, unused.
+    later = splice_package(out.data, zipped(picture), zipped({**picture, DOCUMENT: n0[DOCUMENT]}), mode="editor")
+    assert later.parts == [DOCUMENT] and b"image1" not in entries(later.data)[DOCUMENT][1]
+    # A picture that is not one is refused before anything is written.
+    with pytest.raises(ReceivedFileError, match=r"^the editor added word/media/image1.png, which is not the picture "):
+        saved(o, n0, {**picture, "word/media/image1.png": b"<script/>"})
+
+
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def test_a_new_picture_and_a_new_font_are_written_into_a_hangul_file():
+    from tests.test_received_rules import RHWP_PICTURE
+
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    # insertPicture in 마지막 문단입니다.: BinData/image2.png, its item in content.hpf, the hp:pic.
+    picture = edited(n0, SECTION, "<hp:t>마지막 문단입니다.</hp:t>",
+                     "<hp:t>마지막</hp:t>" + RHWP_PICTURE.replace(f" xmlns:hp='{HP}'", "").replace(
+                         " xmlns:hc='http://www.hancom.co.kr/hwpml/2011/core'", "") + "<hp:t> 문단입니다.</hp:t>")
+    picture = edited(picture, "Contents/content.hpf", "</opf:manifest>",
+                     '<opf:item id="image2" href="BinData/image2.png" media-type="image/png" isEmbeded="1"/>'
+                     "</opf:manifest>")
+    picture["BinData/image2.png"] = sample_png()
+    out = saved(o, n0, picture)
+    assert sorted(out.parts) == ["Contents/content.hpf", SECTION] and out.added == ["BinData/image2.png"]
+    import hwpx
+    check = hwpx.validate_editor_open_safety(out.data)
+    assert check.reopen_ok and not check.blocking_package_errors
+    assert any("2 pictures" in line for line in imported(out.data).report)  # the file's and the new one
+    with pytest.raises(ReceivedFileError, match=r"^the editor added BinData/image2.png, which the package's list of "):
+        saved(o, n0, {**picture, "Contents/content.hpf": n0["Contents/content.hpf"]})
+    with pytest.raises(ReceivedFileError, match=r"^the save would leave Contents/section0.xml binaryItemIDRef=image3 "):
+        saved(o, n0, edited(picture, SECTION, "binaryItemIDRef='image2'", "binaryItemIDRef='image3'"))
+
+    # applyCharFormat fontName 나눔명조 on 마지막: a font in each language and a charPr naming it.
+    font = n0[HEADER].decode()
+    for language in ("HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"):
+        font = re.sub(rf'(<hh:fontface lang="{language}" fontCnt=")1(">.*?)</hh:fontface>',
+                      r'\g<1>2\g<2><hh:font id="1" face="나눔명조" type="TTF" isEmbedded="0"/></hh:fontface>', font)
+    entry = re.search(r'<hh:charPr id="0".*?</hh:charPr>', font).group(0).replace('id="0"', 'id="3"')
+    entry = re.sub(r"<hh:fontRef [^>]*/>", '<hh:fontRef hangul="1" latin="1" hanja="1" japanese="1" other="1" '
+                   'symbol="1" user="1"/>', entry)
+    font = font.replace('<hh:charProperties itemCnt="3">', '<hh:charProperties itemCnt="4">').replace(
+        "</hh:charProperties>", entry + "</hh:charProperties>")
+    named = edited({**n0, HEADER: font.encode()}, SECTION, '<hp:run charPrIDRef="0"><hp:t>마지막 문단입니다.</hp:t>',
+                   '<hp:run charPrIDRef="3"><hp:t>마지막</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t> 문단입니다.</hp:t>')
+    out = saved(o, n0, named)
+    header = entries(out.data)[HEADER][1].decode()
+    assert header.count('face="나눔명조"') == 7 and 'fontCnt="2"' in header
+    assert re.search(r'<hh:charPr id="3"[^>]*shadeColor="none"', header)  # the file's form, not rhwp's
+
+
+def test_a_change_to_a_table_the_file_refers_into_names_the_block():
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    restyled = edited(edited(n0, HEADER, 'name="바탕글"', 'name="본문"'), SECTION, "예산 검토", "예산 재검토")
+    with pytest.raises(ReceivedFileError, match=r"^b2 \('둘째 문단: 예산 검토'\): the editor changed the styles in "
+                                                r"Contents/header.xml, which html-mcp cannot write into the file yet; "
+                                                r"nothing was saved$"):
+        saved(o, n0, restyled)
+    with pytest.raises(ReceivedFileError, match=r"^Contents/header.xml: the editor changed the styles, "):
+        saved(o, n0, edited(n0, HEADER, 'name="바탕글"', 'name="본문"'))
+    word = word_sample()
+    n0 = as_editor_writes(word)
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('Dear reader, this paragraph has a bold w'\): the editor "
+                                                r"changed style Normal, which the file already has in "
+                                                r"word/styles.xml, "):
+        saved(word, n0, edited(edited(n0, STYLES, '<w:name w:val="Normal"/>', '<w:name w:val="Body"/>'),
+                               DOCUMENT, "plain ending", "changed ending"))
+
+
+def test_a_content_part_of_any_name_is_counted_before_it_is_parsed(monkeypatch):
+    """A received Word file may name its header word/header1.bin (its content type says what it
+    is), which the package's XML budget does not read as XML: its tags are counted before the
+    known ids are applied to it, which parses it."""
+    parts = parts_of(word_sample())
+    parts["word/header1.bin"] = parts.pop("word/header1.xml")
+    parts[RELS] = parts[RELS].replace(b'Target="header1.xml"', b'Target="header1.bin"')
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"/word/header1.xml", b"/word/header1.bin")
+    o = zipped(parts)
+    n0 = as_editor_writes(o)
+    n1 = {**n0, "word/header1.bin": n0["word/header1.bin"].replace(b"</w:hdr>", b"<w:p/>" * 250_001 + b"</w:hdr>")}
+    from html_mcp_web.received import registry
+
+    def parsed(*args):
+        raise AssertionError("parsed before its tags were counted")
+
+    monkeypatch.setattr(registry, "remap", parsed)
+    with pytest.raises(ReceivedFileError, match=r"^word/header1.bin is too large to save from the editor"):
+        saved(o, n0, n1, known={"styleId": {"A": "B"}})
+
+
+def test_the_xml_parts_of_a_version_are_read_under_one_budget_of_bytes(monkeypatch):
+    """The bytes every XML part of one version holds are summed: the part that would pass the
+    budget is read no further than it allows, and once the budget is spent the next part is
+    refused before it is read."""
+    from html_mcp_web.received import package as limits
+
+    o = word_sample()
+    n = zipped(as_editor_writes(o))
+    sizes = [(name, len(payload)) for name, (_, payload) in entries(o).items() if name.endswith((".xml", ".rels"))]
+    spent = sum(size for _, size in sizes[:2])
+    monkeypatch.setattr(limits, "MAX_PACKAGE_XML_BYTES", spent + sizes[2][1] // 2)
+    with pytest.raises(ReceivedFileError, match=rf"^{re.escape(sizes[2][0])}: ZIP member exceeds uncompressed size"):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="동의", checked=True)])
+    monkeypatch.setattr(limits, "MAX_PACKAGE_XML_BYTES", spent + sizes[2][1])
+    with pytest.raises(ReceivedFileError, match=rf"^{re.escape(sizes[3][0])}: the XML parts of the file pass "
+                                                rf"{spent + sizes[2][1]} bytes together, "):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="동의", checked=True)])

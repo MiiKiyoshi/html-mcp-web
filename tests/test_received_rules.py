@@ -17,6 +17,7 @@ from html_mcp_web.received.graft import graft  # noqa: E402
 from html_mcp_web.received.hwpx_import import HP  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.rules import DocxRules, HwpxRules  # noqa: E402
+from tests.received import SECT_PR  # noqa: E402
 from tests.test_received_graft import (  # noqa: E402
     DOCX_MAIN, FIELD_BEGIN, FIELD_END, FIRST, SECTION, as_bytes, as_rhwp_writes, as_word_editor_writes, block_bytes,
     hangul_p, hangul_part, hangul_run, tree, word_p, word_part)
@@ -233,7 +234,7 @@ def test_a_hangul_table_with_a_new_row_keeps_its_width():
     assert table_of(hwpx(o, delete_last_row))[0]["rowCnt"] == "2"
     # Cells merged in a table whose rows stay: refused.
     with pytest.raises(ReceivedFileError, match=r"t1 \('표:이름김철수나이가로로 합친 칸41주소서울끝'\): the editor "
-                                                r"changed hp:cellSpan, "):
+                                                r"changed the table's layout, "):
         hwpx(o, lambda root: first(root, "cellSpan", HP).set("colSpan", "2"))
 
 
@@ -279,7 +280,7 @@ def test_a_paragraph_is_judged_with_what_it_holds():
     # An element neither copied nor rewritten is refused by its name.
     def bookmark(root):
         etree.SubElement(first(root, "p"), f"{{{W}}}bookmarkStart", {f"{{{W}}}id": "5", f"{{{W}}}name": "new"})
-    with pytest.raises(ReceivedFileError, match=r"b0 \('Title'\): the editor changed w:bookmarkStart, "):
+    with pytest.raises(ReceivedFileError, match=r"b0 \('Title'\): the editor changed a bookmark, "):
         docx(o, bookmark)
 
 
@@ -349,7 +350,7 @@ def test_form_values_are_written_as_pr3_writes_them():
     assert out.find(f".//{{{W}}}showingPlcHdr") is None and out.find(f".//{{{W}}}rStyle") is None
     assert first(out, "dropDownList").get(f"{{{W}}}lastValue") == "a"
     assert "이영희" in "".join(out.itertext()) and "가" in "".join(out.itertext())
-    with pytest.raises(ReceivedFileError, match="the editor changed w:listItem"):
+    with pytest.raises(ReceivedFileError, match="the editor changed a drop-down list's choices, "):
         docx(o, lambda root: first(root, "listItem").set(f"{{{W}}}value", "z"))
 
 
@@ -363,10 +364,10 @@ def test_a_new_paragraph_with_a_drawing_or_a_control_is_refused():
         return change
 
     assert b"New text" in docx(o, add("<w:r><w:t>New text</w:t></w:r>"))
-    with pytest.raises(ReceivedFileError, match="the editor changed a drawing"):
+    with pytest.raises(ReceivedFileError, match=r"^b0 \('Title'\): the editor put a drawing after it, "):
         docx(o, add("<w:r><w:drawing><wp:inline/></w:drawing></w:r>"))
     hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>본문</hp:t>"))])
-    with pytest.raises(ReceivedFileError, match=r"b1 \('본문'\): the editor changed hp:ctrl, "):
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('본문'\): the editor changed a footnote, "):
         hwpx(hangul, lambda root: list(root.iter(f"{{{HP}}}run"))[-1].append(etree.fromstring(
             f"<hp:ctrl xmlns:hp='{HP}'><hp:footNote number='1'/></hp:ctrl>")))
 
@@ -428,7 +429,7 @@ def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made(
                       ("<w:fldSimple w:instr='INCLUDETEXT \"http://x\"'><w:r><w:t>x</w:t></w:r></w:fldSimple>",
                        "a field"),
                       ("<w:subDoc r:id='rId9'/>", "a subdocument")):
-        with pytest.raises(ReceivedFileError, match=f"the editor changed {what}, "):
+        with pytest.raises(ReceivedFileError, match=rf"^b0 \('Title'\): the editor put {what} after it, "):
             docx(o, new_paragraph(xml))
     assert b"plain new" in docx(o, new_paragraph("<w:r><w:t>plain new</w:t></w:r>"))
 
@@ -458,7 +459,7 @@ def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made(
             f"<hp:p xmlns:hp='{HP}' id='9' paraPrIDRef='0' styleIDRef='0'><hp:run charPrIDRef='0'><hp:ctrl>"
             "<hp:footNote number='2'/></hp:ctrl><hp:t>주</hp:t></hp:run></hp:p>"))
 
-    with pytest.raises(ReceivedFileError, match="the editor changed a footnote, "):
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('본문'\): the editor put a footnote after it, "):
         hwpx(hangul, new_note)
     with pytest.raises(ReceivedFileError, match="the editor changed a check box, "):
         box = hangul_part([FIRST, hangul_p(2, hangul_run(CHECK_BTN))])
@@ -529,7 +530,7 @@ def test_guarded_content_is_refused_however_deep_it_is_put():
     with pytest.raises(ReceivedFileError, match=r"b1 \('Before mark1'\): the editor changed a field, "):
         docx(paged, fetch, without_proofing(paged))
     # A new paragraph holding a complex field (Word would fetch the address) is refused.
-    with pytest.raises(ReceivedFileError, match="the editor changed a field, "):
+    with pytest.raises(ReceivedFileError, match="the editor put a field after it, "):
         docx(o, lambda root: root[0].insert(1, etree.fromstring(f"<w:p xmlns:w='{W}'>{INCLUDE_PICTURE}</w:p>")))
 
 
@@ -558,5 +559,437 @@ def test_a_new_hangul_memo_is_refused():
             f"<hp:p xmlns:hp='{HP}' id='9' paraPrIDRef='0' styleIDRef='0'><hp:run charPrIDRef='0'><hp:ctrl>"
             "<hp:hiddenComment><hp:subList/></hp:hiddenComment></hp:ctrl><hp:t>메모</hp:t></hp:run></hp:p>"))
 
-    with pytest.raises(ReceivedFileError, match="the editor changed a memo, "):
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('본문'\): the editor put a memo after it, "):
         hwpx(hangul, new_memo)
+
+
+# Task 3b: the everyday edits. Each n1 below is written the way eigenpal 2.46.0 or rhwp 0.9.2
+# wrote it in a real headless save of PR 3's samples (setHyperlink, insertTable,
+# insertInlinePicture, splitParagraph; applyCharFormat fontName, insertPicture, splitParagraph).
+
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+#: eigenpal's inline picture, as insertInlinePicture writes it.
+NEW_PICTURE = (
+    f"<w:drawing xmlns:w='{W}' xmlns:a='{A_NS}' xmlns:pic='{PIC_NS}' xmlns:r='{R_NS}' xmlns:wp='{WP}'>"
+    "<wp:inline distB='0' distL='0' distR='0' distT='0'><wp:extent cx='571500' cy='285750'/>"
+    "<wp:docPr id='{id}' name=''/>"
+    "<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect='1'/></wp:cNvGraphicFramePr><a:graphic>"
+    f"<a:graphicData uri='{PIC_NS}'><pic:pic><pic:nvPicPr><pic:cNvPr descr='' id='0' name=''/><pic:cNvPicPr/>"
+    "</pic:nvPicPr><pic:blipFill><a:blip r:embed='rId11'/><a:srcRect/><a:stretch><a:fillRect/></a:stretch>"
+    "</pic:blipFill>"
+    "<pic:spPr><a:xfrm><a:off x='0' y='0'/><a:ext cx='571500' cy='285750'/></a:xfrm><a:prstGeom prst='rect'><a:avLst/>"
+    "</a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>")
+#: eigenpal's new table, as insertTable writes it (one row of two empty cells).
+NEW_TABLE = (
+    f"<w:tbl xmlns:w='{W}' xmlns:w14='{W14}'><w:tblPr><w:tblW w:type='auto' w:w='0'/><w:tblBorders>"
+    "<w:top w:color='auto' w:space='0' w:sz='4' w:val='single'/><w:insideV w:color='auto' w:space='0' w:sz='4' "
+    "w:val='single'/></w:tblBorders><w:tblLook w:firstColumn='1' w:firstRow='1' w:val='04A0'/></w:tblPr><w:tblGrid>"
+    "<w:gridCol w:w='4680'/><w:gridCol w:w='4680'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:type='dxa' w:w='4680'/>"
+    "</w:tcPr><w:p w14:paraId='31412855' w14:textId='31412855'/></w:tc><w:tc><w:tcPr><w:tcW w:type='dxa' w:w='4680'/>"
+    "</w:tcPr><w:p w14:paraId='304126C2' w14:textId='304126C2'/></w:tc></w:tr></w:tbl>")
+WORD_PICTURE = (  # the file's own picture, docPr 1
+    "<w:p w14:paraId='1A000004'><w:r><w:t xml:space='preserve'>A picture: </w:t></w:r><w:r><w:drawing><wp:inline>"
+    "<wp:extent cx='914400' cy='457200'/><wp:docPr id='1' name='Picture 1'/></wp:inline></w:drawing></w:r></w:p>")
+
+
+def link_on(word: str, target: dict):
+    """eigenpal's setHyperlink on *word* of a run: the run split, the word in a w:hyperlink holding a
+    run styled Hyperlink, with *target* (r:id or w:anchor) and w:history."""
+    def change(root):
+        t = next(t for t in root.iter(f"{{{W}}}t") if word in (t.text or ""))
+        run = t.getparent()
+        before, after = t.text.split(word, 1)
+        t.text = before
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        link = etree.Element(f"{{{W}}}hyperlink", {**target, f"{{{W}}}history": "1"})
+        inner = etree.SubElement(link, f"{{{W}}}r")
+        etree.SubElement(etree.SubElement(inner, f"{{{W}}}rPr"), f"{{{W}}}rStyle", {f"{{{W}}}val": "Hyperlink"})
+        etree.SubElement(inner, f"{{{W}}}t").text = word
+        tail = etree.Element(f"{{{W}}}r")
+        etree.SubElement(tail, f"{{{W}}}t").text = after
+        run.addnext(link)
+        link.addnext(tail)
+    return change
+
+
+def test_a_hyperlink_is_made_on_existing_text_to_an_address_or_a_bookmark():
+    o = word_part([word_p("Quarterly letter", "1A000001"), word_p("A centred paragraph about the budget.", "1A000002"),
+                   "<w:p w14:paraId='1A000003'><w:bookmarkStart w:id='0' w:name='mark'/><w:r><w:t>Closing</w:t></w:r>"
+                   "<w:bookmarkEnd w:id='0'/></w:p>"])
+    out = docx(o, link_on("budget", {f"{{{R_NS}}}id": "rId11"}))
+    link = first(tree(out), "hyperlink")
+    assert link.get(f"{{{R_NS}}}id") == "rId11" and "".join(link.itertext()) == "budget"
+    assert [a == b for a, b in zip(block_bytes(out), block_bytes(o))] == [True, False, True, True]
+    assert b"#mark" not in out and "w:anchor" in etree.tostring(first(tree(docx(
+        o, link_on("Quarterly", {f"{{{W}}}anchor": "mark"}))), "hyperlink")).decode()
+    # Unlinked again on the next save: the w:hyperlink goes and its text stays.
+    linked = as_word_editor_writes(out)
+    unlinked = edited(linked, lambda root: first(root, "hyperlink").getparent().replace(
+        first(root, "hyperlink"), first(root, "hyperlink")[0]))
+    again = graft(out, linked, unlinked, DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
+    assert b"hyperlink" not in again and b"budget" in again
+    # A link of settings a save does not write (a frame to open it in) is refused by name, with the
+    # paragraph's text as the file had it before the run was split.
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('A centred paragraph about the budget.'\): the editor changed "
+                                                r"a hyperlink's settings, "):
+        docx(o, link_on("budget", {f"{{{R_NS}}}id": "rId11", f"{{{W}}}tgtFrame": "_blank"}))
+    with pytest.raises(ReceivedFileError, match="the editor changed a hyperlink's settings, "):
+        docx(o, link_on("budget", {}))
+
+
+def test_symbols_and_hyphens_are_typed_and_deleted():
+    o = word_part([word_p("Title", "1A000001"),
+                   "<w:p w14:paraId='1A000002'><w:r><w:t xml:space='preserve'>Symbol line </w:t></w:r>"
+                   "<w:r><w:sym w:font='Wingdings' w:char='F0FC'/></w:r>"
+                   "<w:r><w:t xml:space='preserve'> done</w:t></w:r></w:p>",
+                   "<w:p w14:paraId='1A000003'><w:r><w:t>Hyphen line co</w:t><w:noBreakHyphen/>"
+                   "<w:t>operate and re</w:t>"
+                   "<w:softHyphen/><w:t>use</w:t></w:r></w:p>"])
+
+    def drop(tag):
+        def change(root):
+            mark = first(root, tag)
+            mark.getparent().remove(mark)
+        return change
+
+    assert b"w:sym" not in docx(o, drop("sym"))
+    assert b"noBreakHyphen" not in docx(o, drop("noBreakHyphen"))
+    assert b"softHyphen" not in docx(o, drop("softHyphen"))
+    changed = docx(o, lambda root: first(root, "sym").set(f"{{{W}}}char", "F0FB"))
+    assert b'w:char="F0FB"' in changed and b"'F0FC'" not in changed
+    added = docx(o, lambda root: first(root, "t").getparent().append(etree.Element(f"{{{W}}}noBreakHyphen")))
+    assert b"<w:noBreakHyphen/></w:r></w:p>" in block_bytes(added)[0]
+
+
+def test_a_new_table_is_copied_with_its_grid_rows_and_cells():
+    o = word_part([word_p("Title", "1A000001"), word_p("Closing paragraph", "1A000002")])
+    out = docx(o, lambda root: root[0].insert(1, etree.fromstring(NEW_TABLE)))
+    table = first(tree(out), "tbl")
+    assert len(table.findall(f"{{{W}}}tblGrid/{{{W}}}gridCol")) == 2 and len(table.findall(f".//{{{W}}}tc")) == 2
+    assert [a == b for a, b in zip(block_bytes(out), block_bytes(o))] == [True, False, False]
+    assert block_bytes(out)[2] == block_bytes(o)[1]
+    # Taken out again by the next save.
+    n0 = as_word_editor_writes(out)
+    untabled = edited(n0, lambda root: root[0].remove(first(root, "tbl")))
+    assert b"w:tbl" not in graft(out, n0, untabled, DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
+    # A new table holding what a save does not write is refused, naming the block it goes after.
+    holding_box = NEW_TABLE.replace("<w:p w14:paraId='304126C2' w14:textId='304126C2'/>",
+                                    "<w:p><w:r><w:drawing><wp:anchor/></w:drawing></w:r></w:p>")
+    with pytest.raises(ReceivedFileError, match=r"^b0 \('Title'\): the editor put a drawing after it, "):
+        docx(o, lambda root: root[0].insert(1, etree.fromstring(holding_box.replace(
+            "<w:tbl ", f"<w:tbl xmlns:wp='{WP}' "))))
+    # Before the first block, the next one is named.
+    with pytest.raises(ReceivedFileError, match=r"^b0 \('Title'\): the editor put a drawing before it, "):
+        docx(o, lambda root: root[0].insert(0, etree.fromstring(holding_box.replace(
+            "<w:tbl ", f"<w:tbl xmlns:wp='{WP}' "))))
+
+
+def picture_after(word: str, id: str = "2"):
+    """eigenpal's insertInlinePicture after *word*: the run's text split around a new w:drawing."""
+    def change(root):
+        t = next(t for t in root.iter(f"{{{W}}}t") if (t.text or "").startswith(word))
+        rest = etree.SubElement(t.getparent(), f"{{{W}}}t")
+        rest.text, t.text = t.text[len(word):], word
+        rest.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        rest.addprevious(etree.fromstring(NEW_PICTURE.replace("{id}", id)))
+    return change
+
+
+def test_a_new_picture_is_copied_under_a_drawing_id_the_part_does_not_use():
+    o = word_part([word_p("Title", "1A000001"), WORD_PICTURE, word_p("Closing paragraph of the letter.", "1A000002")])
+    inserted = docx(o, picture_after("Closing"))
+    ids = [element.get("id") for element in tree(inserted).iter(f"{{{WP}}}docPr")]
+    assert ids == ["1", "2"] and len(list(tree(inserted).iter(f"{{{PIC_NS}}}pic"))) == 1
+    # An id the file's own picture has is given the next free one.
+    assert [element.get("id") for element in tree(docx(o, picture_after("Closing", "1"))).iter(f"{{{WP}}}docPr")] == [
+        "1", "2"]
+    # A picture inserted in one paragraph and the file's picture in another written whole in the
+    # same save: the file's keeps its id, which the paragraph written whole gives up and takes back.
+    both = word_part([word_p("Title", "1A000001"), WORD_PICTURE.replace(
+        "<w:r><w:t xml:space='preserve'>A picture", "<w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>"
+        "A picture"), word_p("Closing paragraph of the letter.", "1A000002")])
+    out = docx(both, lambda root: (set_text(root, "A picture: ", "A small picture: "), picture_after("Closing")(root)),
+               without_proofing(both))
+    assert [element.get("id") for element in tree(out).iter(f"{{{WP}}}docPr")] == ["1", "2"]
+    # In a paragraph written whole (the editor dropped its proofing mark), and in a new paragraph.
+    proofed = word_part([word_p("Title", "1A000001"), WORD_PICTURE.replace(
+        "<w:r><w:t xml:space='preserve'>A picture",
+        "<w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>A picture")])
+    out = docx(proofed, picture_after("A picture"), without_proofing(proofed))
+    assert [element.get("id") for element in tree(out).iter(f"{{{WP}}}docPr")] == ["2", "1"]
+    assert b"proofErr" not in out
+    new = docx(o, lambda root: root[0].insert(1, etree.fromstring(
+        f"<w:p xmlns:w='{W}'><w:r>{NEW_PICTURE.replace('{id}', '1')}</w:r></w:p>")))
+    assert [element.get("id") for element in tree(new).iter(f"{{{WP}}}docPr")] == ["2", "1"]
+    # Taken out again by the next save; the file's own picture, a drawing of another form, is not.
+    n0 = as_word_editor_writes(inserted)
+    gone = graft(inserted, n0, edited(n0, lambda root: [d.getparent().remove(d) for d in list(root.iter(
+        f"{{{W}}}drawing"))[1:]]), DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
+    assert len(list(tree(gone).iter(f"{{{W}}}drawing"))) == 1
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('A picture: '\): the editor changed a drawing, "):
+        graft(inserted, n0, edited(n0, lambda root: first(root, "drawing").getparent().remove(first(root, "drawing"))),
+              DOCX_MAIN, "docx", "editor", rules=DocxRules())
+    # A picture linked from outside, one with a link on it, a floating one, or other content is
+    # refused; so is a change to the file's own picture.
+    for wrong in (NEW_PICTURE.replace("r:embed='rId11'", "r:link='rId11'"),
+                  NEW_PICTURE.replace("<wp:docPr id='{id}' name=''/>", "<wp:docPr id='{id}' name=''><a:hlinkClick "
+                                      "r:id='rId12'/></wp:docPr>"),
+                  NEW_PICTURE.replace("wp:inline", "wp:anchor"),
+                  NEW_PICTURE.replace("<pic:cNvPicPr/>", "<pic:cNvPicPr/><w:p/>")):
+        def put(root, wrong=wrong):
+            picture_after("Closing")(root)
+            drawing = list(root.iter(f"{{{W}}}drawing"))[-1]
+            drawing.getparent().replace(drawing, etree.fromstring(wrong.replace("{id}", "2")))
+        with pytest.raises(ReceivedFileError, match=r"^b2 \('Closing paragraph of the letter.'\): the editor changed "
+                                                    r"a drawing, "):
+            docx(o, put)
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('A picture: '\): the editor changed a drawing, "):
+        docx(o, lambda root: first(root, "extent", WP).set("cx", "1"))
+
+
+RHWP_PICTURE = (  # rhwp's insertPicture
+    f"<hp:pic xmlns:hp='{HP}' xmlns:hc='http://www.hancom.co.kr/hwpml/2011/core' id='0' zOrder='1' "
+    "numberingType='PICTURE' textWrap='SQUARE' textFlow='BOTH_SIDES' lock='0' dropcapstyle='None' href='' "
+    "groupLevel='0' "
+    "instid='0' reverse='0'><hp:offset x='0' y='0'/><hp:orgSz width='7200' height='3600'/><hp:curSz width='7200' "
+    "height='3600'/><hp:flip horizontal='0' vertical='0'/><hp:rotationInfo angle='0' centerX='0' centerY='0' "
+    "rotateimage='0'/><hp:renderingInfo><hc:transMatrix e1='1' e2='0' e3='0' e4='0' e5='1' e6='0'/>"
+    "<hc:scaMatrix e1='1' e2='0' e3='0' e4='0' e5='1' e6='0'/><hc:rotMatrix e1='1' e2='0' e3='0' e4='0' e5='1' e6='0'/>"
+    "</hp:renderingInfo>"
+    "<hp:imgRect><hc:pt0 x='0' y='0'/><hc:pt1 x='7200' y='0'/><hc:pt2 x='7200' y='3600'/><hc:pt3 x='0' y='3600'/>"
+    "</hp:imgRect><hp:imgClip left='0' right='4500' top='0' bottom='2250'/><hp:inMargin left='0' right='0' top='0' "
+    "bottom='0'/><hp:imgDim dimwidth='4500' dimheight='2250'/><hc:img binaryItemIDRef='image2' bright='0' contrast='0' "
+    "effect='REAL_PIC' alpha='0'/><hp:effects></hp:effects><hp:sz width='7200' widthRelTo='ABSOLUTE' height='3600' "
+    "heightRelTo='ABSOLUTE' protect='0'/><hp:pos treatAsChar='0' affectLSpacing='0' flowWithText='0' allowOverlap='0' "
+    "holdAnchorAndSO='0' vertRelTo='PAPER' horzRelTo='PAPER' vertAlign='TOP' horzAlign='LEFT' vertOffset='0' "
+    "horzOffset='0'/><hp:outMargin left='0' right='0' top='0' bottom='0'/></hp:pic>")
+
+
+def test_a_new_hangul_picture_is_copied_under_ids_the_part_does_not_use():
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>마지막 문단입니다.</hp:t>")),
+                     hangul_p(3, hangul_run("<hp:t>그림: </hp:t><hp:pic id='0' instid='0' zOrder='1'><hp:sz width='1'/>"
+                                            "</hp:pic>"))])
+
+    def put(picture: str):
+        def change(root):
+            t = next(t for t in root.iter(f"{{{HP}}}t") if t.text == "마지막 문단입니다.")
+            rest = etree.SubElement(t.getparent(), f"{{{HP}}}t")
+            t.text, rest.text = "마지막", " 문단입니다."
+            rest.addprevious(etree.fromstring(picture))
+        return change
+
+    out = hwpx(o, put(RHWP_PICTURE))
+    pictures = list(tree(out).iter(f"{{{HP}}}pic"))
+    assert [(pic.get("id"), pic.get("instid")) for pic in pictures] == [("1", "1"), ("0", "0")]
+    assert first(tree(out), "img", "http://www.hancom.co.kr/hwpml/2011/core").get("binaryItemIDRef") == "image2"
+    # A new paragraph holding one; and taken out again.
+    out = hwpx(o, lambda root: root.insert(2, etree.fromstring(
+        f"<hp:p xmlns:hp='{HP}' id='20' paraPrIDRef='0'><hp:run charPrIDRef='0'>{RHWP_PICTURE}</hp:run></hp:p>")))
+    assert len(list(tree(out).iter(f"{{{HP}}}pic"))) == 2
+    n0 = as_rhwp_writes(out)
+    gone = graft(out, n0, edited(n0, lambda root: root.remove(root[2])), SECTION, "hwpx", "editor",
+                 rules=HwpxRules()).data
+    assert len(list(tree(gone).iter(f"{{{HP}}}pic"))) == 1
+    # A picture with a link on it, or a caption, is refused; so is a change to the file's picture.
+    for wrong in (RHWP_PICTURE.replace("href=''", "href='http://example.com'"),
+                  RHWP_PICTURE.replace("<hp:effects></hp:effects>", "<hp:caption/>")):
+        with pytest.raises(ReceivedFileError, match=r"^b1 \('마지막 문단입니다.'\): the editor changed a picture, "):
+            hwpx(o, put(wrong))
+    with pytest.raises(ReceivedFileError, match=r"^b2 \('그림: '\): the editor changed a picture, "):
+        hwpx(o, lambda root: first(root, "sz", HP).set("width", "2"))
+
+
+def test_a_tab_whose_width_alone_changed_is_copied():
+    """rhwp 0.9.2 never changed a tab's width alone in a headless save (typing before and after a
+    tab, a long line, reflowLinesegs, renderPageSvg); Hangul works a tab's width out from where
+    the line puts the next text, so an editor that does write it is copied. n1 is built."""
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>이름<hp:tab width='4000' leader='0' type='1'/>값</hp:t>"))])
+    out = hwpx(o, lambda root: first(root, "tab", HP).set("width", "5200"))
+    assert b'width="5200"' in out and b"<hp:t>\xec\x9d\xb4\xeb\xa6\x84" in out
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('이름값'\): the editor changed a tab, "):
+        hwpx(o, lambda root: first(root, "tab", HP).set("leader", "3"))
+
+
+#: Enter pressed before a field, a note reference or a comment moves it into the new paragraph.
+PAGE_FIELD = ("<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText xml:space='preserve'> PAGE </w:instrText>"
+              "</w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:t>1</w:t></w:r>"
+              "<w:r><w:fldChar w:fldCharType='end'/></w:r>")
+
+
+def split_after(text: str, where: int):
+    """Enter pressed after the first *where* characters of the w:t or hp:t reading *text*: the
+    paragraph is cut there, what follows going to a new paragraph after it (as both editors do)."""
+    def change(root):
+        t = next(t for t in root.iter(f"{{{W}}}t", f"{{{HP}}}t") if t.text == text)
+        p = next(node for node in t.iterancestors() if node.tag in (f"{{{W}}}p", f"{{{HP}}}p"))
+        run = t.getparent()
+        new_p = etree.Element(p.tag, {key: value for key, value in p.attrib.items() if key == "paraPrIDRef"})
+        new_run = etree.SubElement(new_p, run.tag, dict(run.attrib))
+        rest = etree.SubElement(new_run, t.tag)
+        t.text, rest.text = text[:where], text[where:]
+        moving = list(t.itersiblings())
+        for node in moving:
+            new_run.append(node)
+        for later in list(run.itersiblings()):
+            new_p.append(later)
+        p.addnext(new_p)
+    return change
+
+
+def test_enter_moves_a_field_into_the_new_paragraph_with_the_files_attributes():
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름을 쓰세요</hp:t>"
+                                                   + FIELD_END + "<hp:t> (인)</hp:t>")),
+                     hangul_p(3, hangul_run("<hp:t>마지막</hp:t>"))])
+    for where in (0, 2, 4):  # Enter at the start, inside "성명: ", and just before the field
+        out = hwpx(o, split_after("성명: ", where))
+        begin = first(tree(out), "fieldBegin", HP)
+        assert begin.get("zorder") == "-1"  # rhwp drops it; the file's is kept
+        texts = ["".join(t.text or "" for t in p.iter(f"{{{HP}}}t")) for p in tree(out)[1:]]
+        assert texts[0] == "성명: "[:where] and texts[1] == "성명: "[where:] + "이름을 쓰세요 (인)"
+    # Inside the field and after it, rhwp keeps the field where it is (truncating it inside).
+    after = hwpx(o, split_after(" (인)", 1))
+    assert [len(list(p.iter(f"{{{HP}}}fieldBegin"))) for p in tree(after)[1:]] == [1, 0, 0]
+
+
+def test_enter_before_a_field_and_typing_in_the_next_paragraph_go_in_one_save():
+    """The field's paragraph pairs with the part holding the field and the check box paragraph
+    with itself (rhwp splitParagraph, then insertText in the box's paragraph): by position the
+    box's paragraph would pair with the new one and lose its box."""
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름을 쓰세요</hp:t>"
+                                                   + FIELD_END + "<hp:t> (인)</hp:t>")),
+                     hangul_p(3, hangul_run(CHECK_BTN + "<hp:t> 동의합니다</hp:t>"))])
+
+    def both(root):
+        split_after("성명: ", 4)(root)
+        set_text(root, " 동의합니다", " 꼭 동의합니다")
+
+    out = hwpx(o, both)
+    paragraphs = list(tree(out))
+    assert [p.get("id") for p in paragraphs] == ["1", "4", "2", "3"]  # the field's and the box's are the file's
+    assert first(paragraphs[2], "fieldBegin", HP).get("zorder") == "-1"
+    assert b" \xea\xbc\xad \xeb\x8f\x99\xec\x9d\x98\xed\x95\xa9\xeb\x8b\x88\xeb\x8b\xa4" in out and b"checkBtn" in out
+
+
+def test_a_guarded_element_enters_a_new_paragraph_only_when_it_leaves_the_one_before():
+    """Two fields on one line, Enter between them: the second moves into the new paragraph, which
+    takes it from the paragraph before; a field that left no paragraph may not."""
+    second = FIELD_BEGIN.replace("id='7'", "id='8'").replace("성명", "주소") + "<hp:t>주소</hp:t>" + FIELD_END.replace(
+        "beginIDRef='7'", "beginIDRef='8'")
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>성명: </hp:t>" + FIELD_BEGIN + "<hp:t>이름</hp:t>" + FIELD_END
+                                                   + "<hp:t>, </hp:t>" + second)),
+                     hangul_p(3, hangul_run("<hp:t>마지막</hp:t>"))])
+    out = hwpx(o, split_after(", ", 1))
+    paragraphs = tree(out)[1:3]
+    assert [[begin.get("name") for begin in p.iter(f"{{{HP}}}fieldBegin")] for p in paragraphs] == [["성명"], ["주소"]]
+    assert [begin.get("zorder") for begin in tree(out).iter(f"{{{HP}}}fieldBegin")] == ["-1", "-1"]
+    # A field in a new paragraph that left none, or a different one from the field that left.
+    with pytest.raises(ReceivedFileError, match=r"^b2 \('마지막'\): the editor put a field after it, "):
+        hwpx(o, lambda root: root.append(copy.deepcopy(root[2])) or [
+            root[3].insert(0, etree.fromstring(f"<hp:run xmlns:hp='{HP}' charPrIDRef='0'>{FIELD_BEGIN}</hp:run>"))])
+
+    def other_field(root):
+        split_after(", ", 1)(root)
+        next(begin for begin in root.iter(f"{{{HP}}}fieldBegin") if begin.get("name") == "주소").set("name", "전화")
+
+    with pytest.raises(ReceivedFileError, match="the editor put a field after it, "):
+        hwpx(o, other_field)
+
+
+def test_enter_in_a_word_line_with_a_field_a_note_or_a_comment_is_written():
+    """eigenpal's splitParagraph: before a complex field, a note reference or a comment (the
+    paragraph's shape pairs it with the part holding them), between a comment's start and end
+    (its end and reference move: taken from the paragraph before), and inside a field's result,
+    as Word splits it (the field's separate and end move)."""
+    lines = {"field": f"<w:r><w:t xml:space='preserve'>Page line </w:t></w:r>{PAGE_FIELD}"
+                      "<w:r><w:t xml:space='preserve'> after end</w:t></w:r>",
+             "note": "<w:r><w:t xml:space='preserve'>Note line </w:t></w:r><w:r><w:footnoteReference w:id='1'/></w:r>"
+                     "<w:r><w:t xml:space='preserve'> after end</w:t></w:r>",
+             "comment": "<w:r><w:t xml:space='preserve'>Comment line </w:t></w:r><w:commentRangeStart w:id='0'/>"
+                        "<w:r><w:t>commented</w:t></w:r><w:commentRangeEnd w:id='0'/>"
+                        "<w:r><w:commentReference w:id='0'/></w:r>"
+                        "<w:r><w:t xml:space='preserve'> after end</w:t></w:r>"}
+    for name, line in lines.items():
+        o = word_part([word_p("Title", "1A000001"), f"<w:p w14:paraId='1A000002'>{line}</w:p>",
+                       word_p("Closing", "1A000003")])
+        head = {"field": "Page line ", "note": "Note line ", "comment": "Comment line "}[name]
+        for text, where in ((head, 5), (" after end", 6)):
+            out = docx(o, split_after(text, where))
+            assert len(tree(out)[0]) == 5, (name, text)
+            def guarded(root):
+                return sorted(etree.QName(node).localname for node in root[0].iter() if node.tag in DocxRules.guarded)
+            assert guarded(tree(out)) == guarded(tree(o))
+        if name == "comment":
+            out = docx(o, split_after("commented", 4))
+            parts = [[etree.QName(node).localname for node in p.iter() if node.tag in DocxRules.guarded]
+                     for p in tree(out)[0][1:3]]
+            assert parts == [["commentRangeStart"], ["commentRangeEnd", "commentReference"]]
+    # Inside the field's result "12": its separate and end move into the new paragraph.
+    o = word_part([word_p("Title", "1A000001"),
+                   f"<w:p w14:paraId='1A000002'>{PAGE_FIELD.replace('<w:t>1</w:t>', '<w:t>12</w:t>')}</w:p>"])
+    out = docx(o, split_after("12", 1))
+    assert [[node.get(f"{{{W}}}fldCharType") for node in p.iter(f"{{{W}}}fldChar")] for p in tree(out)[0][1:3]] == [
+        ["begin", "separate"], ["end"]]
+
+
+def test_enter_moves_a_field_out_of_a_paragraph_written_whole_and_in_a_cell():
+    o = word_part([word_p("Title", "1A000001"),
+                   "<w:p w14:paraId='1A000002'><w:proofErr w:type='spellStart'/><w:r><w:t>A </w:t></w:r>"
+                   "<w:commentRangeStart w:id='0'/><w:r><w:t>commented</w:t></w:r><w:commentRangeEnd w:id='0'/>"
+                   "<w:r><w:commentReference w:id='0'/></w:r></w:p>"])
+    out = docx(o, split_after("commented", 4), without_proofing(o))
+    assert [[etree.QName(node).localname for node in p.iter() if node.tag in DocxRules.guarded]
+            for p in tree(out)[0][1:3]] == [["commentRangeStart"], ["commentRangeEnd", "commentReference"]]
+    second = FIELD_BEGIN.replace("id='7'", "id='8'") + "<hp:t>B</hp:t>" + FIELD_END.replace("'7'", "'8'")
+    cell = (FIELD_BEGIN + "<hp:t>A</hp:t>" + FIELD_END + "<hp:t>, </hp:t>" + second)
+    o = holding([[cell, "x", "y"]])
+    out = hwpx(o, split_after(", ", 1))
+    cells = list(tree(out).iter(f"{{{HP}}}subList"))
+    assert [len(list(p.iter(f"{{{HP}}}fieldBegin"))) for p in cells[0]] == [1, 1]
+
+
+def test_a_check_box_in_a_paragraph_written_whole_keeps_the_files_glyph():
+    o = word_part([word_p("Dear reader", "1A000001"), CONTROL_BOX.replace(
+        "<w:r><w:t xml:space='preserve'>동의: ", "<w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>동의: ")])
+    n0 = without_proofing(o)
+    out = docx(o, lambda root: (tick_as_eigenpal(root), set_text(root, "동의: ", "동의함: ")), n0)
+    box = etree.tostring(first(tree(out), "sdt"), encoding="unicode")
+    assert '<w14:checked w14:val="1"/>' in box and "<w:t>☒</w:t>" in box and "w:sym" not in box
+    assert "eastAsia" not in box and "동의함: " in etree.tostring(tree(out), encoding="unicode")
+
+
+def test_a_form_fields_choices_are_compared_in_a_paragraph_written_whole():
+    drop_down = ("<w:p w14:paraId='1A000002'><w:proofErr w:type='spellStart'/><w:r><w:fldChar w:fldCharType='begin'>"
+                 "<w:ffData><w:name w:val='Pick'/><w:ddList><w:listEntry w:val='가'/><w:listEntry w:val='나'/></w:ddList>"
+                 "</w:ffData></w:fldChar></w:r>"
+                 "<w:r><w:instrText xml:space='preserve'> FORMDROPDOWN </w:instrText></w:r>"
+                 "<w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t> kept</w:t></w:r></w:p>")
+    o = word_part([word_p("Title", "1A000001"), drop_down, LEGACY_BOX.replace(
+        "<w:r><w:fldChar", "<w:proofErr w:type='spellStart'/><w:r><w:fldChar", 1)])
+    n0 = without_proofing(o)
+    with pytest.raises(ReceivedFileError, match=r"^b1 \(' kept'\): the editor changed a field, "):
+        docx(o, lambda root: first(root, "listEntry").set(f"{{{W}}}val", "다"), n0)
+    assert b" also kept" in docx(o, lambda root: set_text(root, " kept", " also kept"), n0)
+    ticked = docx(o, lambda root: legacy_box("1")(root) or etree.SubElement(
+        list(root.iter(f"{{{W}}}r"))[-1], f"{{{W}}}t").__setattr__("text", "!"), n0)
+    assert b'<w:checked w:val="1"/>' in ticked
+
+
+def test_a_refusal_names_the_block_as_the_file_has_it():
+    """The block's text is read before anything is written, and is the paragraph's own (not the
+    header, footer or note a Hangul paragraph holds); an insert earlier in the save does not move
+    the ref."""
+    header = ("<hp:ctrl><hp:header id='1'><hp:subList><hp:p id='9'><hp:run charPrIDRef='0'><hp:t>머리말 글</hp:t>"
+              "</hp:run></hp:p></hp:subList></hp:header></hp:ctrl>")
+    o = hangul_part([hangul_p(1, hangul_run(SECT_PR + header + "<hp:t>공문 제목</hp:t>")),
+                     hangul_p(2, hangul_run("<hp:t>본문</hp:t>")), hangul_p(3, hangul_run(CHECK_BTN))])
+
+    def both(root):
+        root.insert(1, etree.fromstring(f"<hp:p xmlns:hp='{HP}' id='30' paraPrIDRef='0'><hp:run charPrIDRef='0'>"
+                                        "<hp:t>새 문단</hp:t></hp:run></hp:p>"))
+        first(root, "checkBtn", HP).set("caption", "거부")
+
+    with pytest.raises(ReceivedFileError, match=r"^b2 \(''\): the editor changed a check box, "):
+        hwpx(o, both)
+    with pytest.raises(ReceivedFileError, match=r"^b0 \('공문 제목'\): the editor changed the page setup, "):
+        hwpx(o, lambda root: first(root, "pagePr", HP).set("landscape", "NARROWLY"))

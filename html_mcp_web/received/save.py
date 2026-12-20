@@ -21,7 +21,9 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   added a part (Word's numbering) keeps it, as the merged tables keep the entries and relationships
   a save appended, unused but resolving.
 
-A new Hangul part, which content.hpf would have to list, is refused. Every XML part of each version
+A new Hangul part is taken only when it is a picture under BinData/ that Contents/content.hpf
+lists (registry.merge_manifest appends its item). A table change that cannot be written names the
+block the edit was made in. Every XML part of each version
 is read under the received file's XML budgets (package.MAX_PACKAGE_XML_BYTES and
 MAX_PACKAGE_XML_TAGS, counted per version before anything is parsed), so a part of tens of MiB
 zipped into tens of KiB is refused at once.
@@ -49,6 +51,7 @@ from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
 from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.wording import say
 
 if TYPE_CHECKING:
     from lxml import etree
@@ -58,11 +61,13 @@ if TYPE_CHECKING:
     from html_mcp_web.received.splice import PartEdit
 
 _HEADER = "Contents/header.xml"
+_MANIFEST = "Contents/content.hpf"
 _CONTENT_TYPES = "[Content_Types].xml"
 _WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
 #: Word's content parts by the end of their content type.
 _WORD_CONTENT = (".main+xml", ".header+xml", ".footer+xml", ".footnotes+xml", ".endnotes+xml")
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _ON = ("1", "true", "on")
 
@@ -81,7 +86,7 @@ _XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 
 def _reference(name: str, fmt: str) -> bool:
     if fmt == "hwpx":
-        return name == _HEADER
+        return name in (_HEADER, _MANIFEST)
     return name == _CONTENT_TYPES or name in _WORD_TABLES or name.endswith(".rels")
 
 
@@ -173,13 +178,10 @@ class _Save:
         from html_mcp_web.received.registry import new_parts
 
         kept = self.sort_parts()
-        added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts)
-        maps = self.merge(maps)
+        added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts, self.fmt)
+        maps = self.merge(maps, added)
         for name in self.content:
             self.graft(name, maps)
-        if added and self.fmt == "hwpx":
-            raise ReceivedFileError(f"the editor added {_listed([shown(name) for name in added])}, a part html-mcp "
-                                    "cannot add to a Hangul file yet; nothing was saved")
         done = self.rewrite(rewrites)
         self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
         if kept:
@@ -211,22 +213,19 @@ class _Save:
             if after is None:
                 if self.mode == "file":
                     continue  # a part the save being undone added: its relationships stay, so it does too
-                raise ReceivedFileError(f"the editor took {shown(name)} out of the file, which html-mcp cannot write "
-                                        "yet; nothing was saved")
+                raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
                 continue
             if self.habit(name, before, after):
                 kept.append(name)
                 continue
-            raise ReceivedFileError(f"the editor changed {shown(name)}, which html-mcp cannot write into the file "
-                                    "yet; nothing was saved")
+            raise ReceivedFileError(say("part changed", part=shown(name)))
         for name, before in self.n0_parts.items():
             after = self.n1_parts.get(name)
             if (name not in self.o_parts and after is not None and before != after
                     and not _reference(name, self.fmt) and not self.same(name, before, after)
                     and not self.habit(name, before, after)):
-                raise ReceivedFileError(f"the editor changed {shown(name)}, a part the file does not have; "
-                                        "nothing was saved")
+                raise ReceivedFileError(say("part not in file", part=shown(name)))
         return sorted(kept)
 
     @staticmethod
@@ -246,23 +245,71 @@ class _Save:
         except ReceivedFileError:
             return a == b
 
-    def merge(self, maps: Maps) -> Maps:
-        """The reference tables merged; the maps from the editor's ids to the file's."""
-        from html_mcp_web.received.registry import merge_docx_tables, merge_header
+    def merge(self, maps: Maps, added: dict[str, bytes]) -> Maps:
+        """The reference tables merged; the maps from the editor's ids to the file's. A change to
+        a table that cannot be written is refused naming the block the edit was made in."""
+        from html_mcp_web.received.registry import TableRefused, merge_docx_tables, merge_header, merge_manifest
 
-        if self.fmt == "hwpx":
-            if all(_HEADER in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
-                header, maps = merge_header(self.o_parts[_HEADER], self.n0_parts[_HEADER], self.n1_parts[_HEADER],
-                                            maps)
-                if header is not self.o_parts[_HEADER]:
-                    self.written[_HEADER] = header
-            return maps
-        changed, maps = merge_docx_tables(self.o_parts, self.n0_parts, self.n1_parts, maps)
+        try:
+            if self.fmt == "hwpx":
+                if all(_HEADER in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
+                    header, maps = merge_header(self.o_parts[_HEADER], self.n0_parts[_HEADER],
+                                                self.n1_parts[_HEADER], maps)
+                    if header is not self.o_parts[_HEADER]:
+                        self.written[_HEADER] = header
+                if all(_MANIFEST in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
+                    manifest = merge_manifest(self.o_parts[_MANIFEST], self.n0_parts[_MANIFEST],
+                                              self.n1_parts[_MANIFEST], added)
+                    if manifest is not self.o_parts[_MANIFEST]:
+                        self.written[_MANIFEST] = manifest
+                elif added:
+                    raise ReceivedFileError(say("part added", part=shown(next(iter(added))), why=say("why: unlisted")))
+                return maps
+            changed, maps = merge_docx_tables(self.o_parts, self.n0_parts, self.n1_parts, maps)
+        except TableRefused as error:
+            where = self.first_changed_block()
+            if where is None:
+                raise
+            raise ReceivedFileError(say("table changed", where=where, what=error.what, part=shown(error.part))) \
+                from None
         self.written.update(changed)
         return maps
 
+    def first_changed_block(self) -> str | None:
+        """The first top-level block of the content parts that the editor's two outputs differ in,
+        named by its ref and text as the file has it, or None when none differs."""
+        import difflib
+
+        from html_mcp_web.received.canon import canonical
+        from html_mcp_web.received.graft import block_text
+
+        for name in self.content:
+            before, after, mine = self.n0_parts.get(name), self.n1_parts.get(name), self.o_parts[name]
+            if before is None or after is None or before == after:
+                continue
+            bodies = []
+            for data in (before, after, mine):
+                root = parse_xml(data, name)
+                body = root.find(f"{{{_W}}}body") if self.fmt == "docx" else root
+                bodies.append([kid for kid in body if isinstance(kid.tag, str)] if body is not None else [])
+            keys = [[canonical(kid, self.fmt) for kid in kids] for kids in bodies[:2]]
+            for op, i1, i2, _, _ in difflib.SequenceMatcher(None, *keys, autojunk=False).get_opcodes():
+                if op == "equal":
+                    continue
+                index = min(i1, len(bodies[2]) - 1)
+                if index < 0:
+                    break
+                block = bodies[2][index]
+                table = block.tag in (f"{{{_W}}}tbl",) or any(kid.tag.endswith("}tbl") for run in block
+                                                               for kid in run if isinstance(kid.tag, str))
+                ref = f"{'t' if table else 'b'}{index}"
+                if name != self.main:
+                    ref = f"{shown(name)} {ref}"
+                return say("block", ref=ref, text=shown(block_text(block)[:40]))
+        return None
+
     def graft(self, name: str, maps: Maps) -> None:
-        from html_mcp_web.received.graft import graft
+        from html_mcp_web.received.graft import graft, too_large
         from html_mcp_web.received.rules import DocxRules, HwpxRules
 
         before, after = self.n0_parts.get(name), self.n1_parts.get(name)
@@ -270,6 +317,7 @@ class _Save:
             return
         part_maps = {**maps, "rId": maps.get(f"rId:{name}", {})} if self.fmt == "docx" else maps
         if any(part_maps.values()):
+            too_large(name, self.o_parts[name], before, after)  # before the remap parses them
             before, after = (self.remapped(data, name, part_maps) for data in (before, after))
         rules = None if self.mode == "file" else DocxRules() if self.fmt == "docx" else HwpxRules()
         grafted = graft(self.o_parts[name], before, after, name, self.fmt, self.mode,
@@ -422,14 +470,16 @@ class _Save:
         names = [name for name in self.written if name in self.content]
 
         def subset(parts: dict[str, bytes]) -> dict[str, bytes]:
+            # The written content, the tables, the main document (a hyperlink names its bookmarks)
+            # and in Hangul the pictures (a picture names its image's item in content.hpf).
             return {name: parts[name] for name in parts
-                    if name in names or (_reference(name, self.fmt) and name != _CONTENT_TYPES)}
+                    if name in names or (_reference(name, self.fmt) and name != _CONTENT_TYPES)
+                    or name == self.main or name.startswith("BinData/")}
 
         had = set(unresolved(subset(self.o_parts), self.fmt))
         dangling = [reference for reference in unresolved(subset(out), self.fmt) if reference not in had]
         if dangling:
-            raise ReceivedFileError(f"the save would leave {_listed([shown(item) for item in dangling[:5]])} naming "
-                                    "nothing in the file; nothing was saved")
+            raise ReceivedFileError(say("dangling", references=_listed([shown(item) for item in dangling[:5]])))
         if self.fmt != "docx":
             return
         for name, refs in self.refs.items():
@@ -443,9 +493,8 @@ class _Save:
             for rid in sorted(ids):
                 meant = theirs.get(editor.get(rid, rid))
                 if rid in mine and mine[rid] != meant:
-                    raise ReceivedFileError(f"{shown(rels)}: relationship {rid}, which the editor numbers as the file "
-                                            f"does not (the file's names {shown(mine[rid][1], 80)}, the editor's "
-                                            f"{shown(meant[1], 80) if meant else 'nothing'}); nothing was saved")
+                    raise ReceivedFileError(say("renumbered", part=shown(rels), id=rid, mine=shown(mine[rid][1], 80),
+                                                theirs=shown(meant[1], 80) if meant else "nothing"))
 
     def package(self, added: dict[str, bytes]) -> bytes:
         """The written file: the received package with the written parts replaced and the new

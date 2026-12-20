@@ -17,8 +17,9 @@ from lxml import etree  # noqa: E402
 from html_mcp_web.received.docx_import import W  # noqa: E402
 from html_mcp_web.received.graft import graft  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.received import registry  # noqa: E402
 from html_mcp_web.received.registry import (  # noqa: E402
-    merge_docx_tables, merge_header, new_parts, remap, unresolved)
+    merge_docx_tables, merge_header, merge_manifest, new_parts, remap, unresolved)
 from tests.received import (  # noqa: E402
     HANGUL_DECLARATION, HANGUL_NAMESPACES, HEADER, RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, sample_png,
     word_docx)
@@ -68,6 +69,10 @@ def test_a_new_char_shape_is_appended_once():
     assert alone.count(b"<hh:charPr ") == 4 and "charPr" not in unmapped
     # Nothing new: the file itself.
     assert merge_header(out, n1.encode(), n1.encode(), known=maps)[0] is out
+    # The look the first save mapped is the file's charPr 3 now: the editor changing it is refused.
+    restyled = n1.replace('<hh:charPr id="7" height="1000"', '<hh:charPr id="7" height="1200"')
+    with pytest.raises(ReceivedFileError, match=r"^Contents/header.xml: the editor changed charPr 7, a look the file "):
+        merge_header(out, n1.encode(), restyled.encode(), known=maps)
 
 
 def test_a_changed_shape_or_header_setting_is_refused():
@@ -75,8 +80,11 @@ def test_a_changed_shape_or_header_setting_is_refused():
     with pytest.raises(ReceivedFileError, match=r"Contents/header.xml: the editor changed charPr 1, "):
         merge_header(O_HEADER, n0.encode(), n0.replace('<hh:charPr id="1" height="1000"',
                                                        '<hh:charPr id="1" height="1200"').encode())
-    with pytest.raises(ReceivedFileError, match="the editor changed the document's fonts, styles or other settings"):
+    with pytest.raises(ReceivedFileError, match="^Contents/header.xml: the editor changed font 0, a font the file "
+                                                "already has, "):
         merge_header(O_HEADER, n0.encode(), n0.replace('face="함초롬바탕"', 'face="바탕"', 1).encode())
+    with pytest.raises(ReceivedFileError, match="^Contents/header.xml: the editor changed the styles, "):
+        merge_header(O_HEADER, n0.encode(), n0.replace('name="바탕글"', 'name="본문"', 1).encode())
 
 
 def parts_of(data: bytes) -> dict[str, bytes]:
@@ -213,10 +221,10 @@ def test_unresolved_references_refuse():
 
 
 def test_new_parts_are_only_what_the_owner_added():
-    n1 = {"mimetype": b"", "Contents/section0.xml": b"", "BinData/image2.png": b"png", "Preview/PrvImage.png": b"x",
-          "META-INF/rhwp-byte-alpha": b"y"}
+    n1 = {"mimetype": b"", "Contents/section0.xml": b"", "BinData/image2.png": sample_png(),
+          "Preview/PrvImage.png": b"x", "META-INF/rhwp-byte-alpha": b"y"}
     assert new_parts(["mimetype", "Contents/section0.xml"], ["mimetype", "Contents/section0.xml"], n1) == {
-        "BinData/image2.png": b"png"}
+        "BinData/image2.png": sample_png()}
     with pytest.raises(ReceivedFileError, match="the editor added BinData/image2.png, a part the file already has"):
         new_parts(["BinData/image2.png"], ["mimetype"], n1)
 
@@ -289,16 +297,16 @@ def test_the_package_takes_only_parts_and_relationships_a_save_makes():
 
     for relationship, refused in (
             (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/attachedTemplate" Target="file:///x.dotm" '
-             'TargetMode="External"/>', "a kind \\(attachedTemplate\\) html-mcp does not add"),
+             'TargetMode="External"/>', "a link of a kind a save cannot add \\(attachedTemplate\\); nothing"),
             (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/subDocument" Target="x.docx"/>',
-             "a kind \\(subDocument\\)"),
+             "a link of a kind a save cannot add \\(subDocument\\)"),
             (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="\\\\server\\share" '
              'TargetMode="External"/>', "an outside address"),
             (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" Target="../../../../etc/passwd"/>',
              "names no part"),
             (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" Target="media/missing.png"/>', "names no part")):
-        with pytest.raises(ReceivedFileError, match=f"word/_rels/document.xml.rels: the editor changed relationship "
-                                                    f"rId9 to .*{refused}"):
+        with pytest.raises(ReceivedFileError, match=f"^word/_rels/document.xml.rels: the editor added a link rId9 to "
+                                                    f".*{refused}"):
             merge_docx_tables(o, o, adding(relationship))
     linked = adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="https://example.com/a" '
                     'TargetMode="External"/>')
@@ -310,7 +318,10 @@ def test_the_package_takes_only_parts_and_relationships_a_save_makes():
                           ("word/media/run.exe", "a macro or program")):
         with pytest.raises(ReceivedFileError, match=f"the editor added .*, .*{refused}"):
             new_parts(list(o), list(o), {**o, name: b"x"})
-    with pytest.raises(ReceivedFileError, match="the editor added word/media/image9.webp with no content type"):
+    with pytest.raises(ReceivedFileError, match="^the editor added word/media/data.bin9, with no content type, "):
+        merge_docx_tables(o, o, {**o, "word/media/data.bin9": b"x"})
+    with pytest.raises(ReceivedFileError, match=r"^the editor added word/media/image9.webp, a picture of a kind a save "
+                                                r"does not add \(webp\); nothing was saved$"):
         merge_docx_tables(o, o, {**o, "word/media/image9.webp": b"x"})
 
 
@@ -331,11 +342,177 @@ def test_a_relationship_names_a_part_of_its_own_kind_and_no_outside_image():
     def adding(relationship: str) -> dict[str, bytes]:
         return {**o, RELS: o[RELS].replace(b"</Relationships>", relationship.encode() + b"</Relationships>")}
 
-    with pytest.raises(ReceivedFileError, match=r"relationship rId9 to document.xml, which is not a header"):
+    with pytest.raises(ReceivedFileError, match=r"the editor added a link rId9 to document.xml, which is not a header "
+                                                r"part; "):
         merge_docx_tables(o, o, adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/header" '
                                        'Target="document.xml"/>'))
-    with pytest.raises(ReceivedFileError, match=r"relationship rId9 to http://example.com/a.png, an outside address"):
+    with pytest.raises(ReceivedFileError, match=r"the editor added a link rId9 to http://example.com/a.png, an outside "
+                                                r"address"):
         merge_docx_tables(o, o, adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" '
                                        'Target="http://example.com/a.png" TargetMode="External"/>'))
     header = adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/header" Target="header1.xml"/>')
     assert b'Id="rId9"' in merge_docx_tables(o, o, header)[0][RELS]
+
+
+# Task 3b
+
+#: rhwp's font for a face the header lacks (applyCharFormat fontName), and its fontRef.
+NEW_FONT = '<hh:font id="{id}" face="나눔명조" type="TTF" isEmbedded="0"/>'
+
+
+def with_fonts(header: str, counts: dict[str, int]) -> str:
+    """*header* whose fontface of each language in *counts* holds that many fonts (함초롬바탕 0,
+    then 굴림 1, 돋움 2, ...), as a real Hangul header has a different number per language."""
+    faces = ["함초롬바탕", "굴림", "돋움", "바탕"]
+    for language, count in counts.items():
+        fonts = "".join(f'<hh:font id="{index}" face="{faces[index]}" type="TTF" isEmbedded="0"/>'
+                        for index in range(count))
+        header = re.sub(rf'<hh:fontface lang="{language}" fontCnt="1">.*?</hh:fontface>',
+                        f'<hh:fontface lang="{language}" fontCnt="{count}">{fonts}</hh:fontface>', header)
+    return header
+
+
+def rhwp_font(header: str, counts: dict[str, int], char: str) -> str:
+    """rhwp's output after the owner gave a run the font 나눔명조: the font appended to each
+    language under the next id of rhwp's own numbering, and a charPr *char* naming it."""
+    languages = ("HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER")
+    for language in languages:
+        count = counts.get(language, 1)
+        header = re.sub(rf'(<hh:fontface lang="{language}" fontCnt=")\d+(">.*?)</hh:fontface>',
+                        lambda found, count=count: f"{found.group(1)}{count + 1}{found.group(2)}"
+                        f"{NEW_FONT.format(id=count)}</hh:fontface>", header)
+    refs = " ".join(f'{language.lower()}="{counts.get(language, 1)}"' for language in languages)
+    entry = as_rhwp_writes_header(CHAR_PR_0).replace('id="0"', f'id="{char}"')
+    entry = re.sub(r"<hh:fontRef [^>]*/>", f"<hh:fontRef {refs}/>", entry)
+    return with_char_pr(header, entry)
+
+
+def test_a_font_the_header_lacks_is_appended_under_each_languages_next_id():
+    counts = {"HANGUL": 2, "LATIN": 3}  # the other five languages have one font each
+    o = (HANGUL_DECLARATION + with_fonts(HEADER, counts)).encode()
+    n0 = as_rhwp_writes_header(o.decode())
+    n1 = rhwp_font(n0, counts, "3")
+    out, maps = merge_header(o, n0.encode(), n1.encode())
+    assert maps == {}  # rhwp numbered every font and the shape as the file does
+    root = etree.fromstring(out)
+    faces = {face.get("lang"): face for face in root.iter("{http://www.hancom.co.kr/hwpml/2011/head}fontface")}
+    assert faces["HANGUL"].get("fontCnt") == "3" and faces["LATIN"].get("fontCnt") == "4"
+    assert [font.get("face") for font in faces["LATIN"]] == ["함초롬바탕", "굴림", "돋움", "나눔명조"]
+    shape = re.search(r'<hh:charPr id="3".*?</hh:charPr>', out.decode()).group(0)
+    assert 'hangul="2" latin="3" hanja="1"' in shape and 'shadeColor="none"' in shape
+    assert unresolved({"Contents/header.xml": out}, "hwpx") == []
+
+    # The file numbers its fonts otherwise (a font the editor does not know of took LATIN 3):
+    # the editor's LATIN 3 becomes 4, its charPr refers to 4, and the next save keeps that.
+    o = (HANGUL_DECLARATION + with_fonts(HEADER, {"HANGUL": 2, "LATIN": 4})).encode()
+    out, maps = merge_header(o, n0.encode(), n1.encode())
+    assert maps == {"font:LATIN": {"3": "4"}}
+    assert 'latin="4"' in re.search(r'<hh:charPr id="3".*?</hh:charPr>', out.decode()).group(0)
+    assert merge_header(out, n1.encode(), n1.encode(), known=maps) == (out, maps)
+    # An embedded font (its bytes would be a part) and a changed font of the file are refused.
+    with pytest.raises(ReceivedFileError, match="^Contents/header.xml: the editor changed an embedded font, "):
+        embedded = n1.replace('face="나눔명조" type="TTF" isEmbedded="0"/>',
+                              'face="나눔명조" type="TTF" isEmbedded="1" binaryItemIDRef="f1"/>')
+        merge_header(o, n0.encode(), embedded.encode())
+    with pytest.raises(ReceivedFileError, match="the editor changed font 1, a font the file already has, "):
+        merge_header(o, n0.encode(), n0.replace('face="굴림"', 'face="바탕"', 1).encode())
+    # A font reference that names no font of its language.
+    assert unresolved({"Contents/header.xml": out.replace(b'latin="4"', b'latin="9"')}, "hwpx") == [
+        "Contents/header.xml fontRef latin=9"]
+
+
+MANIFEST = "Contents/content.hpf"
+ITEM = '<opf:item id="image2" href="BinData/image2.png" media-type="image/png" isEmbeded="1"/>'
+
+
+def test_a_new_picture_is_listed_in_the_hangul_package():
+    from tests.received import hangul_sample
+    o = parts_of(hangul_sample())[MANIFEST]
+    n0 = reserialised(o)
+    n1 = n0.replace(b"</opf:manifest>", ITEM.encode() + b"</opf:manifest>")
+    added = {"BinData/image2.png": sample_png()}
+    out = merge_manifest(o, n0, n1, added)
+    assert out == o.replace(b"</opf:manifest>", ITEM.encode() + b"</opf:manifest>")
+    assert merge_manifest(o, n0, n0, {}) is o
+    for wrong, why in ((n0, "BinData/image2.png, which the package's list of parts does not name"),
+                       (n0.replace(b"</opf:manifest>", ITEM.replace("image/png", "text/html").encode()
+                                   + b"</opf:manifest>"), "the file's details"),
+                       (n0.replace(b"</opf:manifest>", ITEM.replace('id="image2"', 'id="image1"').encode()
+                                   + b"</opf:manifest>"), "the file's details"),
+                       (n1.replace(b"tester", b"rhwp"), "the file's details")):
+        with pytest.raises(ReceivedFileError, match=why):
+            merge_manifest(o, n0, wrong, added)
+    with pytest.raises(ReceivedFileError, match="the file's details"):
+        merge_manifest(o, n0, n1, {})  # an item for a part not added
+
+
+def test_a_new_picture_part_is_a_picture_of_its_kind_and_size(monkeypatch):
+    o = ["word/document.xml"]
+    assert list(new_parts(o, o, {"word/media/image1.png": sample_png()})) == ["word/media/image1.png"]
+    jpeg = b"\xff\xd8\xff\xe0" + bytes(20)
+    assert list(new_parts(o, o, {"word/media/a.jpeg": jpeg}, "docx")) == ["word/media/a.jpeg"]
+    for name, data, why in (("word/media/a.png", b"<html>", "which is not the picture its name says"),
+                            ("word/media/a.svg", b"<svg/>", "a picture of a kind a save does not add \\(svg\\)"),
+                            ("word/media/a.emf", b"x", "a picture of a kind a save does not add \\(emf\\)")):
+        with pytest.raises(ReceivedFileError, match=f"^the editor added {name}, {why}; nothing was saved$"):
+            new_parts(o, o, {name: data})
+    monkeypatch.setattr(registry, "MAX_PICTURE_BYTES", len(sample_png()) - 1)
+    with pytest.raises(ReceivedFileError, match="a picture larger than a save adds"):
+        new_parts(o, o, {"word/media/image1.png": sample_png()})
+    monkeypatch.undo()
+    # Hangul takes a picture under BinData/ alone.
+    for name in ("Contents/section1.xml", "BinData/sub/a.png", "Scripts/a.js", "a.png"):
+        with pytest.raises(ReceivedFileError, match=r"a part a save cannot add to a Hangul file|a macro or program"):
+            new_parts(["mimetype"], ["mimetype"], {name: sample_png()}, "hwpx")
+
+
+def test_a_hyperlink_names_an_outside_address_and_a_part_has_one_styles_link():
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>'))
+
+    def adding(relationship: str) -> dict[str, bytes]:
+        return {**o, RELS: o[RELS].replace(b"</Relationships>", relationship.encode() + b"</Relationships>")}
+
+    mail = adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="mailto:kim@example.com" '
+                  'TargetMode="External"/>')
+    assert b"mailto:kim@example.com" in merge_docx_tables(o, o, mail)[0][RELS]
+    for relationship, why in (
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="styles.xml"/>',
+             "a hyperlink to a part of the package, which a save does not add"),
+            (f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/styles" Target="styles.xml"/>',
+             "a second link of a kind a part has once \\(styles\\)")):
+        with pytest.raises(ReceivedFileError, match=f"^word/_rels/document.xml.rels: the editor added a link rId9 to "
+                                                    f"styles.xml, {why}; nothing was saved$"):
+            merge_docx_tables(o, o, adding(relationship))
+
+
+def test_a_link_a_picture_and_a_table_style_name_what_they_point_at():
+    o = parts_of(word_docx('<w:p><w:bookmarkStart w:id="0" w:name="mark"/><w:r><w:t>Dear reader</w:t></w:r>'
+                           '<w:bookmarkEnd w:id="0"/></w:p>',
+                           rels=f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/hyperlink" Target="https://e.com" '
+                                'TargetMode="External"/>'))
+
+    def body(xml: str) -> dict[str, bytes]:
+        return {**o, DOCUMENT: o[DOCUMENT].replace(b"<w:sectPr", xml.encode() + b"<w:sectPr", 1)}
+
+    fine = body('<w:p><w:hyperlink w:anchor="mark"/><w:hyperlink w:anchor="_top"/><w:hyperlink r:id="rId9"/></w:p>')
+    assert unresolved(fine, "docx") == []
+    assert sorted(unresolved(body('<w:p><w:hyperlink w:anchor="nowhere"/><w:hyperlink r:id="rId1"/></w:p>'
+                                  '<w:tbl><w:tblPr><w:tblStyle w:val="Missing"/></w:tblPr></w:tbl>'
+                                  f'<w:p><w:r><w:drawing><a:blip xmlns:a="{PICTURE_A}" r:embed="rId9"/></w:drawing>'
+                                  '</w:r></w:p>'), "docx")) == sorted([
+        "word/document.xml r:id=rId1", "word/document.xml w:anchor=nowhere",
+                                  "word/document.xml w:tblStyle=Missing", "word/document.xml r:embed=rId9"])
+
+
+PICTURE_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def test_a_hangul_picture_names_an_item_whose_part_is_there():
+    from tests.received import hangul_sample
+    parts = parts_of(hangul_sample())
+    section = "Contents/section0.xml"
+    assert unresolved(parts, "hwpx") == []
+    wrong = {**parts, section: parts[section].replace(b'binaryItemIDRef="image1"', b'binaryItemIDRef="image9"')}
+    assert unresolved(wrong, "hwpx") == [f"{section} binaryItemIDRef=image9"]
+    without = {name: data for name, data in parts.items() if name != "BinData/image1.png"}
+    assert unresolved(without, "hwpx") == [f"{section} binaryItemIDRef=image1"]
