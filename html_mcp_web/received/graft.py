@@ -30,6 +30,7 @@ PR 3's PartEdit writes the edited tree into o's bytes.
 """
 from __future__ import annotations
 
+import bisect
 import copy
 import difflib
 from dataclasses import dataclass, field
@@ -155,28 +156,83 @@ def _align(keys_a: list, keys_b: list, tags_a: list, tags_b: list) -> Pairs:
     """The pairs (i, j) of two lists in order, (i, None) a deleted a[i] and (None, j) an inserted
     b[j]: equal keys first, then equal tags inside each range the keys leave unequal.
 
-    The common start and end are paired in one pass; what is left goes to difflib only while its
-    size allows, else it is paired in linear time (see _by_tag)."""
-    n, m = len(keys_a), len(keys_b)
-    start = 0
-    while start < min(n, m) and keys_a[start] == keys_b[start]:
-        start += 1
-    end = 0
-    while end < min(n, m) - start and keys_a[n - 1 - end] == keys_b[m - 1 - end]:
-        end += 1
-    pairs: Pairs = [(k, k) for k in range(start)]
-    i1, i2, j1, j2 = start, n - end, start, m - end
-    if (i2 - i1) * (j2 - j1) <= _DIFFLIB_PAIRS:
-        opcodes = difflib.SequenceMatcher(None, keys_a[i1:i2], keys_b[j1:j2], autojunk=False).get_opcodes()
-        for op, p1, p2, q1, q2 in opcodes:
-            if op == "equal":
-                pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
+    A range drops its common start and end in one pass. What is left goes to difflib while its
+    size allows; past that, the keys found once in each list anchor it, in the longest run that
+    keeps both orders (patience diff, n log n), and the gaps between anchors are aligned the same
+    way. A range with no such key is paired by tag (see _by_tag)."""
+    out: Pairs = []
+    work: list = [(0, len(keys_a), 0, len(keys_b))]
+    while work:
+        task = work.pop()
+        if isinstance(task, list):
+            out += task
+            continue
+        i1, i2, j1, j2 = task
+        start = 0
+        while i1 + start < i2 and j1 + start < j2 and keys_a[i1 + start] == keys_b[j1 + start]:
+            start += 1
+        end = 0
+        while i2 - end > i1 + start and j2 - end > j1 + start and keys_a[i2 - 1 - end] == keys_b[j2 - 1 - end]:
+            end += 1
+        head = [(i1 + k, j1 + k) for k in range(start)]
+        tail = [(i2 - end + k, j2 - end + k) for k in range(end)]
+        i1, j1, i2, j2 = i1 + start, j1 + start, i2 - end, j2 - end
+        middle: list = []
+        if i1 == i2 or j1 == j2:
+            middle.append([(i, None) for i in range(i1, i2)] + [(None, j) for j in range(j1, j2)])
+        elif (i2 - i1) * (j2 - j1) <= _DIFFLIB_PAIRS:
+            pairs: Pairs = []
+            opcodes = difflib.SequenceMatcher(None, keys_a[i1:i2], keys_b[j1:j2], autojunk=False).get_opcodes()
+            for op, p1, p2, q1, q2 in opcodes:
+                if op == "equal":
+                    pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
+                else:
+                    pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2)
+            middle.append(pairs)
+        else:
+            anchors = _unique_anchors(keys_a, keys_b, i1, i2, j1, j2)
+            if not anchors:
+                middle.append(_by_tag(tags_a, tags_b, i1, i2, j1, j2))
             else:
-                pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2)
-    else:
-        pairs += _by_tag(tags_a, tags_b, i1, i2, j1, j2)
-    pairs += [(n - end + k, m - end + k) for k in range(end)]
-    return pairs
+                at_a, at_b = i1, j1
+                for i, j in anchors:
+                    middle += [(at_a, i, at_b, j), [(i, j)]]
+                    at_a, at_b = i + 1, j + 1
+                middle.append((at_a, i2, at_b, j2))
+        work.append(tail)
+        work += reversed(middle)
+        work.append(head)
+    return out
+
+
+def _unique_anchors(keys_a: list, keys_b: list, i1: int, i2: int, j1: int, j2: int) -> Pairs:
+    """The pairs of keys found once in keys_a[i1:i2] and once in keys_b[j1:j2], the longest run of
+    them in the same order in both (longest increasing subsequence, n log n)."""
+    seen_a: dict = {}
+    for i in range(i1, i2):
+        seen_a[keys_a[i]] = None if keys_a[i] in seen_a else i
+    seen_b: dict = {}
+    for j in range(j1, j2):
+        seen_b[keys_b[j]] = None if keys_b[j] in seen_b else j
+    candidates = sorted((i, seen_b[key]) for key, i in seen_a.items()
+                        if i is not None and seen_b.get(key) is not None)
+    tails: list[int] = []  # the smallest last j of an increasing run of each length
+    ends: list[int] = []  # the candidate index ending that run
+    back: list[int] = []
+    for index, (_, j) in enumerate(candidates):
+        length = bisect.bisect_left(tails, j)
+        if length == len(tails):
+            tails.append(j)
+            ends.append(index)
+        else:
+            tails[length] = j
+            ends[length] = index
+        back.append(ends[length - 1] if length else -1)
+    run, index = [], ends[-1] if ends else -1
+    while index >= 0:
+        run.append(candidates[index])
+        index = back[index]
+    return run[::-1]
 
 
 def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int) -> Pairs:
@@ -324,17 +380,27 @@ class _Graft:
                 return
             self.retag(o, *merged)
         wrote = merged is not None
-        # In file mode an insert goes right after the o child standing for the n0 child before it,
-        # and only when that child is the same as n0's (else the place n1 names is not known in o);
-        # at the start, before the first o child that is the same as its n0 partner.
-        first = next((o_of[i] for i, _ in pairs if i is not None and i in exact), None)
-        cursor, sure = None, True  # the o child the next insert goes after, and whether it is n0's
-        before = None  # the n0 child before the next insert
+        # Where an insert goes. In editor mode: after the last of o's children placed so far. In
+        # file mode: beside the o child standing for the n0 child before it or after it, whichever
+        # is the same as n0's (unchanged since); next to the previous when both are and are
+        # adjacent in o. Both changed, or something new between them, and the place n1 names is
+        # not known in o: SpliceConflict. At the start of the list only the next child can say.
+        following: list[int | None] = [None] * len(pairs)
+        upcoming = None
+        for index in range(len(pairs) - 1, -1, -1):
+            following[index] = upcoming
+            if pairs[index][0] is not None:
+                upcoming = pairs[index][0]
+        cursor = None  # editor mode: the last child of o placed
+        previous: int | None = None  # the n0 child before the next insert
+        placed = None  # the child this run of inserts placed last
         removing: list[etree._Element] = []  # removed after the inserts are placed beside them
-        for i, j in pairs:
+        for index, (i, j) in enumerate(pairs):
             if i is not None:
                 kid = o_of.get(i)
-                cursor, sure, before = kid, kid is not None and i in exact, kids_0[i]
+                previous, placed = i, None
+                if kid is not None:
+                    cursor = kid
                 if j is not None:
                     if kid is not None and keys_0[i] != keys_1[j]:
                         self.stack.append((kid, kids_0[i], kids_1[j]))
@@ -347,23 +413,45 @@ class _Graft:
                 wrote = True
             elif kids_1[j].tag != _HP_LINESEG:
                 wrote = True
-                if self.mode == "file" and not sure:
-                    raise self.conflict(cursor if cursor is not None else before)
-                if cursor is None:
-                    at = o.index(first) if self.mode == "file" and first is not None else 0
+                if placed is not None:
+                    at = o.index(placed) + 1
+                elif self.mode == "file":
+                    at = self.file_place(o, kids_0, o_of, exact, previous, following[index])
                 else:
-                    at = o.index(cursor) + 1
+                    at = 0 if cursor is None else o.index(cursor) + 1
                 if self.allowed(None, None, kids_1[j], where=o):
                     new = self.copied(kids_1[j])
                     o.insert(at, new)
                     self.add(new)
                     self.uncache(new)
-                    cursor, sure = new, True
+                    cursor = placed = new
         for kid in removing:
             self.remove(kid)
             self.uncache(o)
         if not wrote:  # a difference no child or attribute holds (a comment, a prefix): write it whole
             self.whole(o, n0, n1)
+
+    def file_place(self, o: etree._Element, kids_0: list, o_of: dict, exact: set,
+                   previous: int | None, following: int | None) -> int:
+        """Where in *o* a file-mode insert between n0's children *previous* and *following* goes
+        (None for the start or end of the list), or SpliceConflict when o does not say."""
+        before = o_of[previous] if previous is not None and previous in exact else None
+        after = o_of[following] if following is not None and following in exact else None
+        if previous is None and following is None:
+            if len(o):
+                raise self.conflict(o)
+            return 0
+        if previous is None:  # the start: only n0's first child, unchanged, gives the place
+            if after is None:
+                raise self.conflict(o_of.get(following, kids_0[following]))
+            return o.index(after)
+        if before is not None and after is not None and o.index(after) != o.index(before) + 1:
+            raise self.conflict(before)  # something new between them since: which side is unknown
+        if before is not None:
+            return o.index(before) + 1
+        if after is not None:
+            return o.index(after)
+        raise self.conflict(o_of.get(previous, kids_0[previous]))
 
     def o_key(self, element: etree._Element) -> bytes:
         """The canonical form of o's element, to align o's children with n0's; o's tree changes as

@@ -383,11 +383,105 @@ def test_file_mode_places_an_insert_by_content_not_by_position():
     saved = as_bytes(root)
     assert texts_of(graft(current, batch, saved, DOCX_MAIN, "docx", "file").data) == ["A", "X", "C", "D", "E"]
 
-    # an insert right after a paragraph changed since has no known place in the file: refused
+    # after a paragraph changed since, the unchanged paragraph after the insert gives its place
     root = tree(current)
     root[0][0].find(f".//{{{W}}}t").text = "A edited"
-    with pytest.raises(SpliceConflict, match=r"changed since"):
-        graft(as_bytes(root), batch, saved, DOCX_MAIN, "docx", "file")
+    edited = as_bytes(root)
+    assert texts_of(graft(edited, batch, saved, DOCX_MAIN, "docx", "file").data) == ["A edited", "X", "C", "D", "E"]
+
+
+def paragraph(text: str):
+    return etree.fromstring(f'<w:p xmlns:w="{W}"><w:r><w:t>{text}</w:t></w:r></w:p>')
+
+
+def edited_texts(data: bytes, *changes: tuple[str, str]) -> bytes:
+    for old, new in changes:
+        data = replace_text(data, old, new)
+    return data
+
+
+def test_file_mode_places_an_insert_beside_whichever_neighbour_is_unchanged():
+    # Undo of an agent's deletion after the owner fixed a typo in the paragraph before it.
+    before = word_part([word_p(text, f"1A00000{index}") for index, text in enumerate(["Intro, typo", "Body", "End"])])
+    root = tree(before)
+    root[0].remove(root[0][1])
+    batch = as_bytes(root)
+    fixed = edited_texts(batch, ("Intro, typo", "Intro, typo fixed"))
+    assert texts_of(graft(fixed, batch, before, DOCX_MAIN, "docx", "file").data) == ["Intro, typo fixed", "Body", "End"]
+
+    # A late save that pressed Enter after a paragraph the agent edited meanwhile.
+    base = word_part([word_p("Intro", "1A000001"), word_p("Body", "1A000002")])
+    agent = edited_texts(base, ("Intro", "Intro by the agent"))
+    root = tree(base)
+    root[0].insert(1, paragraph("New"))
+    late = as_bytes(root)
+    assert texts_of(graft(agent, base, late, DOCX_MAIN, "docx", "file").data) == ["Intro by the agent", "New", "Body"]
+
+    # Both neighbours changed since: the place is not known, refused.
+    both = edited_texts(agent, ("Body", "Body by the agent"))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        graft(both, base, late, DOCX_MAIN, "docx", "file")
+
+    # The neighbours disagree: the owner added a paragraph between them since.
+    root = tree(base)
+    root[0].insert(1, paragraph("Owner's"))
+    crowded = as_bytes(root)
+    with pytest.raises(SpliceConflict, match="changed since"):
+        graft(crowded, base, late, DOCX_MAIN, "docx", "file")
+
+
+def test_file_mode_places_an_insert_at_the_start_only_before_n0s_first_child():
+    base = word_part([word_p(text, f"1A00000{index}") for index, text in enumerate("ABC")])
+    root = tree(base)
+    root[0].insert(0, paragraph("X"))
+    late = as_bytes(root)  # a late save that typed X at the top
+    root = tree(base)
+    root[0].insert(0, paragraph("Y"))
+    topped = as_bytes(root)  # the agent added Y at the top meanwhile
+    assert texts_of(graft(topped, base, late, DOCX_MAIN, "docx", "file").data) == ["Y", "X", "A", "B", "C"]
+    first_edited = edited_texts(base, ("A", "A by the agent"))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        graft(first_edited, base, late, DOCX_MAIN, "docx", "file")
+
+
+def test_editor_mode_inserts_after_the_last_child_the_file_has():
+    o = word_part([word_p("A", "1A000001"), word_p("B", "1A000002")])
+    root = tree(as_word_editor_writes(o))
+    root[0].insert(1, etree.fromstring(f'<w:bookmarkEnd xmlns:w="{W}" w:id="0"/>'))  # an editor's own
+    n0 = as_bytes(root)
+    root[0].insert(2, paragraph("X"))
+    n1 = as_bytes(root)
+    out = graft(o, n0, n1, DOCX_MAIN, "docx", "editor").data
+    assert texts_of(out) == ["A", "X", "B"] and b"bookmarkEnd" not in out
+
+    o = hangul_part([FIRST, hangul_p(2, hangul_table([["서울", "1"], ["대전", "2"]]))])
+    root = tree(as_rhwp_writes(o))
+    table = root[1].find(f".//{{{HP}}}tbl")
+    table.insert(1, etree.Element(f"{{{HP}}}inMargin", left="510", right="510", top="141", bottom="141"))
+    n0 = as_bytes(root)
+    row = copy.deepcopy(table.find(f"{{{HP}}}tr"))
+    for t in row.iter(f"{{{HP}}}t"):
+        t.text = "새 줄"
+    table.insert(2, row)
+    table.set("rowCnt", "3")
+    n1 = as_bytes(root)
+    out = tree(graft(o, n0, n1, SECTION, "hwpx", "editor").data).find(f".//{{{HP}}}tbl")
+    assert [etree.QName(kid).localname for kid in out] == ["sz", "tr", "tr", "tr"]
+    assert [t.text for t in out.iter(f"{{{HP}}}t")] == ["새 줄", "새 줄", "서울", "1", "대전", "2"]
+
+
+@pytest.mark.parametrize("count", [400, 600, 2_000])
+@pytest.mark.parametrize("mode", ["editor", "file"])
+def test_far_apart_edits_write_only_themselves_in_a_long_part(count, mode):
+    o = word_part([f"<w:p><w:r><w:t>문단 {index}</w:t></w:r></w:p>" for index in range(count)])
+    n0 = as_word_editor_writes(o) if mode == "editor" else o
+    root = tree(n0)
+    root[0].insert(10, paragraph("새 문단"))
+    root[0][count - 4].find(f".//{{{W}}}t").text += " 고침"
+    n1 = as_bytes(root)
+    result = graft(o, n0, n1, DOCX_MAIN, "docx", mode)
+    assert [placed.kind for placed in result.placed] == ["added", "changed"]
+    assert same(tree(result.data), tree(n1), "docx")
 
 
 def test_file_mode_refuses_to_take_back_what_changed_since():
@@ -496,3 +590,15 @@ def test_a_part_past_the_graft_limit_is_refused(monkeypatch):
     monkeypatch.setattr(module, "MAX_GRAFT_TAGS", o.count(b"<") - 1)
     with pytest.raises(ReceivedFileError, match="too large"):
         graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
+
+
+def test_a_paragraph_moved_in_a_long_part_is_removed_and_added_alone():
+    count = 600  # past the size difflib is given, so the unique paragraphs anchor the alignment
+    o = word_part([f"<w:p><w:r><w:t>문단 {index}</w:t></w:r></w:p>" for index in range(count)])
+    n0 = as_word_editor_writes(o)
+    root = tree(n0)
+    root[0].insert(count - 2, root[0][5])  # paragraph 5 moved to the end, before the last
+    n1 = as_bytes(root)
+    result = graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
+    assert sorted(placed.kind for placed in result.placed) == ["added", "removed"]
+    assert same(tree(result.data), tree(n1), "docx")
