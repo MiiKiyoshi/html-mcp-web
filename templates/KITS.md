@@ -251,7 +251,7 @@ The figure stands where a picture alone may, directly in the body, as a column o
 
 11.4 **Connectors must not cross labels or connectors.** Connector errors cover an arrowhead or the line just before it over a label or crossing another connector, endpoint joins and lines along one another excepted. A separate error names the box and existing connection when a return arrow running left or up enters an occupied side while another side is unused. Another reports a short detour around a box and names a permitted side with a straight route clear of connectors, labels and boxes. A step that joins facing sides of two boxes and turns in the gap between them is not a detour.
 
-11.5 **foreignObject HTML is checked like labels.** For the HTML of a `<foreignObject>` it reports a line printed over a label and a line past the sides of the rectangle it sits on, as for labels. The `<foreignObject>`'s own box is not a limit.
+11.5 **foreignObject HTML is checked like labels.** For the HTML of a `<foreignObject>` it reports a letter whose ink crosses a label's letters, a descender running into the label under it included, and a line past the sides of the rectangle it sits on, as for labels. The `<foreignObject>`'s own box is not a limit.
 
 11.6 **Overfull wrapped and fitted labels are reported.** A wrapped label past `data-max-lines` reports `needs N lines, box allows M`. A fitted label past `data-fit-stretch` reports such as `is loose in 196x92 at 12px`, and one no size fits such as `does not fit 196x92 at 10px`.
 

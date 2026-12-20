@@ -1086,12 +1086,19 @@ export function createLayoutChecks(dependencies) {
           }
           text.style.dominantBaseline = written;
           if (corners.length === 0) return null;
+          const inViewportSpace = (placed) => {
+            const points = [[placed[0][0], placed[0][1]], [placed[1][0], placed[0][1]], [placed[0][0], placed[1][1]], [placed[1][0], placed[1][1]]]
+              .map(([x, y]) => [ctm.a * x + ctm.c * y + ctm.e, ctm.b * x + ctm.d * y + ctm.f]);
+            return { left: Math.min(...points.map(([x]) => x)), right: Math.max(...points.map(([x]) => x)),
+                     top: Math.min(...points.map(([, y]) => y)), bottom: Math.max(...points.map(([, y]) => y)) };
+          };
           const placed = [[Math.min(...corners.map(([x]) => x)), Math.min(...corners.map(([, y]) => y))],
             [Math.max(...corners.map(([x]) => x)), Math.max(...corners.map(([, y]) => y))]];
-          const points = [[placed[0][0], placed[0][1]], [placed[1][0], placed[0][1]], [placed[0][0], placed[1][1]], [placed[1][0], placed[1][1]]]
-            .map(([x, y]) => [ctm.a * x + ctm.c * y + ctm.e, ctm.b * x + ctm.d * y + ctm.f]);
-          return { left: Math.min(...points.map(([x]) => x)), right: Math.max(...points.map(([x]) => x)),
-                   top: Math.min(...points.map(([, y]) => y)), bottom: Math.max(...points.map(([, y]) => y)) };
+          // Each letter's own box as well: a descender over a label's short letters is clear of
+          // them though inside the box of the label's tall ones.
+          const letterBoxes = [];
+          for (let at = 0; at < corners.length; at += 2) letterBoxes.push(inViewportSpace([corners[at], corners[at + 1]]));
+          return { ...inViewportSpace(placed), letters: letterBoxes };
         };
         const labels = Array.from(svg.element.querySelectorAll("text"))
           .filter((text) => text.closest("defs, symbol, clipPath, mask, pattern, marker") === null)
@@ -1246,7 +1253,7 @@ export function createLayoutChecks(dependencies) {
         // The HTML of a foreignObject, such as a formula or highlighted lines of a file, is
         // lifted into a layer over the drawing, and the checks above never saw it: the
         // layer is no part of the svg. Its lines answer to the same two rules as a label.
-        // A line printed over a label hides it, and a line written on a box stays inside
+        // A letter whose ink crosses a label's hides it, and a line written on a box stays inside
         // the box's sides, the smallest box holding the line's middle. The foreignObject's
         // own box is no limit: nothing clips the lifted text, and a formula a few units
         // past it shows no fault. Lines are read in the svg's viewport space, where the
@@ -1284,12 +1291,51 @@ export function createLayoutChecks(dependencies) {
           }
           return { lines: groupLines(letters, fontSize).map(viewRect), fontSize };
         };
+        // The box of each letter's ink in a lifted box, in the viewport space. A letter's
+        // range is the room its face gives it, its ascent above the baseline and its descent
+        // below, so the baseline is read off the range's top, and the ink set round it the
+        // way a label's is, in the letter's own font. Lines read by their room hid labels
+        // they were printed over: the room of a 21px line held a 13px label's upper half,
+        // short of the half of its height that counts two labels over each other, while the
+        // line's descenders ran through the label's letters.
+        const liftedInk = (lifted) => {
+          const range = doc.createRange();
+          const inks = [];
+          const walker = doc.createTreeWalker(lifted, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if (node.nodeValue.trim() === "" || node.parentElement.closest(".katex-mathml") !== null) continue;
+            const style = doc.defaultView.getComputedStyle(node.parentElement);
+            inkRuler.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) * 100}px ${style.fontFamily}`;
+            for (let at = 0; at < node.nodeValue.length;) {
+              const letter = String.fromCodePoint(node.nodeValue.codePointAt(at));
+              range.setStart(node, at);
+              range.setEnd(node, at + letter.length);
+              at += letter.length;
+              if (letter.trim() === "") continue;
+              const room = range.getBoundingClientRect();
+              const ink = inkRuler.measureText(letter);
+              const tall = (ink.fontBoundingBoxAscent + ink.fontBoundingBoxDescent) / 100;
+              if (room.height === 0 || tall === 0) continue;
+              const scale = room.height / tall;
+              const baseline = room.top + ink.fontBoundingBoxAscent / 100 * scale;
+              inks.push(viewRect({
+                left: room.left - ink.actualBoundingBoxLeft / 100 * scale, right: room.left + ink.actualBoundingBoxRight / 100 * scale,
+                top: baseline - ink.actualBoundingBoxAscent / 100 * scale, bottom: baseline + ink.actualBoundingBoxDescent / 100 * scale,
+              }));
+            }
+          }
+          return inks;
+        };
+        const inkCrosses = (a, b) => Math.min(a.right, b.right) > Math.max(a.left, b.left)
+          && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
         let liftedFaults = 0;
         for (const lifted of liftedBoxes) {
           if (fromScreen === undefined || liftedFaults >= 3) break;
           const { lines } = liftedLines(lifted);
+          const inks = liftedInk(lifted);
           const words = readableText(lifted).slice(0, 30);
-          const hidden = labels.find((label) => lines.some((line) => printedOver(line, label.box)));
+          const hidden = labels.find((label) => (label.ink.letters ?? [label.ink])
+            .some((letter) => inks.some((ink) => inkCrosses(ink, letter))));
           if (hidden !== undefined) {
             liftedFaults += 1;
             addError(

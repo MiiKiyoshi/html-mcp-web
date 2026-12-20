@@ -1829,6 +1829,9 @@ def test_a_highlight_fits_its_letters_in_text_and_in_a_figure(tmp_path: Path) ->
         '<text x="40" y="230" font-size="20">covered</text>'
         '<foreignObject x="30" y="205" width="300" height="40"><div style="font-size: 20px">'
         '<mark data-hl="1">words over the label</mark></div></foreignObject>'
+        '<foreignObject x="460" y="140" width="430" height="70"><div style="font-size: 21px">'
+        '<p style="margin: 0">$t = a + b$</p><p style="margin: 0">proof gap $= \\mathrm{LCM}(4, 3)$ gently</p></div></foreignObject>'
+        '<text x="470" y="208" font-size="13">resting pitch between loaves</text>'
         '</svg></section>\n'
         "</body>\n", encoding="utf-8")
     html = tmp_path / "slides.html"
@@ -1887,6 +1890,9 @@ return {
         assert any('"a long line running well past' in error and "runs past its box (right by" in error
                    for error in lifted), errors
         assert any('"words over the label" prints over label "covered"' in error for error in lifted), errors
+        # The descenders of a 21px line ran through the upper part of a 13px label under it, less
+        # than half the label's height, and the line's room was read in place of its letters.
+        assert any('prints over label "resting pitch between loaves"' in error for error in lifted), errors
         assert not any("key item" in error for error in lifted), errors
     finally:
         shared.stop()
