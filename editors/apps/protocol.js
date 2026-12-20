@@ -1,0 +1,66 @@
+// The messages the review page and an editor's page exchange by postMessage (spec, "The editors
+// on the page"). Each is a plain object {type, ...fields}. An editor's page reads only messages
+// from the page that holds its frame, on the same origin, and writes only to it.
+
+/** The protocol's version, sent in `ready`, so the page can tell an editors bundle it does not
+ * speak to from one it does. */
+export const VERSION = 1;
+
+/** Page to editor, with each message's fields. */
+export const TO_EDITOR = {
+  load: ['bytes', 'revision', 'name'], // open these bytes as revision `revision`
+  flush: [], // answer with `save` and the bytes now
+  lock: [], // read only while the agent edits
+  unlock: [],
+  find: ['quote', 'prefix', 'suffix', 'block'], // select and show it
+  highlight: ['blocks'], // mark what an agent batch changed
+  view: ['block', 'offset'], // scroll to it
+};
+
+/** Editor to page, with each message's fields. */
+export const TO_PAGE = {
+  ready: ['format', 'version'], // the editor is up; `format` is 'hwpx' or 'docx'
+  loaded: ['revision', 'baseline'], // `baseline` is the editor's export right after the load
+  dirty: [], // the owner changed the document since the last save
+  save: ['bytes', 'base'], // the editor's export, made from revision `base`
+  selection: ['quote', 'prefix', 'suffix', 'block'],
+  failed: ['message'],
+};
+
+/** The message `type` with `fields`, refusing a type the protocol does not name. The fields
+ * listed above are the ones every editor sends; an editor may add its own (the Hangul editor
+ * names a paragraph by `section` and `paragraph`, as rhwp does). */
+export function message(type, fields = {}, names = TO_PAGE) {
+  if (!Object.hasOwn(names, type)) throw new Error(`no such message: ${type}`);
+  for (const key of Object.keys(fields)) {
+    if (key === 'type') throw new Error(`${type}: a field cannot be named type`);
+  }
+  return { type, ...fields };
+}
+
+/** Send `type` with `fields` to the page holding this frame. */
+export function post(type, fields = {}) {
+  if (window.parent === window) return;
+  window.parent.postMessage(message(type, fields), window.location.origin);
+}
+
+/** Call handlers[type](message) for each message the page sends; answers the function that stops
+ * listening. A handler that throws, or answers a promise that rejects, sends `failed`. */
+export function listen(handlers) {
+  const receive = (event) => {
+    if (event.source !== window.parent || event.origin !== window.location.origin) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object' || !Object.hasOwn(TO_EDITOR, data.type)) return;
+    const handler = handlers[data.type];
+    if (!handler) return;
+    Promise.resolve().then(() => handler(data)).catch((error) => post('failed', { message: describe(error) }));
+  };
+  window.addEventListener('message', receive);
+  return () => window.removeEventListener('message', receive);
+}
+
+/** An error as one line of text, for `failed`. The page shows it as text, never as markup. */
+export function describe(error) {
+  const text = error && typeof error === 'object' && 'message' in error ? error.message : String(error);
+  return String(text).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 300);
+}

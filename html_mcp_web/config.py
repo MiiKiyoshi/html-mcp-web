@@ -114,12 +114,14 @@ class Config:
     # may frame the review page and be told which artifact it shows, as a tunnel's https address
     # for labdeck seen from another machine. None by default.
     frame_hosts: list[str] = field(default_factory=list)
+    # The Node the editors' hosts run with, when not the one on PATH (native/editors.py).
+    node: str | None = None
     config_path: Path | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
         unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
-                                "page_token", "share", "frame_hosts"}
+                                "page_token", "share", "frame_hosts", "node"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -174,10 +176,13 @@ class Config:
         page_token = data.get("page_token", False)
         if not isinstance(page_token, bool):
             raise ValueError("page_token must be true or false")
+        node = data.get("node")
+        if node is not None and (not isinstance(node, str) or not node):
+            raise ValueError("node must be the path of a Node program")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
                    page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),
-                   config_path=config_path)
+                   node=node, config_path=config_path)
 
     def shared_uids(self) -> frozenset[int] | None:
         """The uids of the accounts in share, or None while the page is not shared."""
@@ -202,6 +207,8 @@ class Config:
             data["share"] = list(self.share)
         if self.frame_hosts:
             data["frame_hosts"] = list(self.frame_hosts)
+        if self.node is not None:
+            data["node"] = self.node
         return data
 
 

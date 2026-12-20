@@ -1,0 +1,91 @@
+name: editors
+
+# Builds the editors bundle from editors/ (editors/build.mjs, then pack.mjs) and keeps it as the
+# run's artifact. Run by hand with release on, it also uploads it as the release editors-<n> of
+# this repository, n being the version html_mcp_web/native/editors.json names, and prints the
+# manifest that points at it, for the pull request that bumps the editors to commit.
+on:
+  pull_request:
+    paths: ["editors/**", ".github/workflows/editors.yml", "html_mcp_web/native/editors.json"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Upload the bundle as the release editors-<n>"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # Vite 8 needs ^20.19.0 || >=22.12.0 to build; the bundle runs on 20.16 and later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Packages
+        working-directory: editors
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # The parts of rhwp the studio is built from, at the commit @rhwp/core was published from.
+      - name: rhwp at editors/rhwp.json's commit
+        run: |
+          repo=$(node -p "require('./editors/rhwp.json').repo")
+          commit=$(node -p "require('./editors/rhwp.json').commit")
+          git init -q "$RUNNER_TEMP/rhwp"
+          cd "$RUNNER_TEMP/rhwp"
+          git remote add origin "$repo"
+          git config extensions.partialClone origin
+          git sparse-checkout init --cone
+          git sparse-checkout set rhwp-studio npm rhwp-shared vendor/npm/ajv assets/fonts assets/licenses licenses src/renderer
+          git fetch -q --filter=blob:none --depth=1 origin "$commit"
+          git checkout -q FETCH_HEAD
+      - name: Build
+        run: node editors/build.mjs --rhwp "$RUNNER_TEMP/rhwp" --out "$RUNNER_TEMP/dist"
+      - name: Pack
+        id: pack
+        run: |
+          version=$(node -p "require('./html_mcp_web/native/editors.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node editors/pack.mjs --dist "$RUNNER_TEMP/dist" --out "$RUNNER_TEMP/out/html-mcp-web-editors-$version.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: html-mcp-web-editors
+          path: ${{ runner.temp }}/out/html-mcp-web-editors-${{ steps.pack.outputs.version }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: html-mcp-web-editors
+          path: editors/out
+      - name: Release editors-${{ needs.build.outputs.version }}
+        run: |
+          tag="editors-$VERSION"
+          asset="editors/out/html-mcp-web-editors-$VERSION.tar.gz"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" "$asset" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Editors $VERSION" \
+              --notes "Built from editors/ at $GITHUB_SHA."
+          fi
+      - name: The manifest to commit
+        run: |
+          node editors/release.mjs --repo "$GITHUB_REPOSITORY"
+          sha256sum "editors/out/html-mcp-web-editors-$VERSION.tar.gz"

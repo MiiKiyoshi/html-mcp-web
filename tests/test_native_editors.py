@@ -1,0 +1,308 @@
+"""The editors bundle: the manifest that pins it, its download and unpacking into the user's cache,
+the Node it runs with, and what it may and may not hold."""
+import asyncio
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from html_mcp_web import cli
+from html_mcp_web.config import Config
+from html_mcp_web.native import editors
+from html_mcp_web.native.editors import EditorsError
+from tests.native import BUNDLE, needs_editors
+
+REPO = Path(__file__).resolve().parent.parent
+LOCK = REPO / "editors" / "package-lock.json"
+LOCK_SHA = "a" * 64
+COMMIT = "c" * 40
+# No package of these may be installed (plan Global Constraints, spec Call 21): eigenpal's
+# evaluation-licence and Pro packages, telemetry, the studio's AI client and what it pulls in.
+FORBIDDEN_NAMES = re.compile(r"editor-api|@docx-editor\.dev/pro\b|docx-to-pdf|telemetry|superdoc|pptist|"
+                             r"@anthropic-ai/|@opentelemetry/", re.IGNORECASE)
+FORBIDDEN_LICENCES = re.compile(r"GPL|SSPL|BUSL|Commons-Clause|Elastic|SEE LICEN[CS]E|UNLICENSED|"
+                                r"commercial|evaluation|proprietary", re.IGNORECASE)
+# What the bundle ships its code and fonts under.
+ALLOWED = {"MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "CC0-1.0", "Unlicense",
+           "BlueOak-1.0.0", "OFL-1.1", "LicenseRef-GUST-Font-License", "GUST-Font-License-1.0", "LPPL-1.3c-or-later"}
+FONT_LICENCES = {"OFL-1.1", "Apache-2.0", "MIT", "LicenseRef-GUST-Font-License", "GUST-Font-License-1.0"}
+FONT = re.compile(r"\.(ttf|otf|woff2?)$", re.IGNORECASE)
+
+
+def forbidden_packages(packages: dict[str, dict]) -> list[str]:
+    """The packages, by lockfile key, that may not be installed: a forbidden name, a licence that
+    is not free to ship, or none at all."""
+    found = []
+    for key, entry in packages.items():
+        if not key:
+            continue
+        licence = entry.get("license")
+        if FORBIDDEN_NAMES.search(key) or not isinstance(licence, str) or FORBIDDEN_LICENCES.search(licence):
+            found.append(key)
+    return found
+
+
+def licence_ids(expression: str) -> set[str]:
+    return set(re.findall(r"[A-Za-z0-9.+-]+", expression)) - {"AND", "OR", "WITH"}
+
+
+def archive(members: list[tuple[str, bytes | None, str | None]]) -> bytes:
+    """A tar.gz of (name, bytes, link target) members: a file when bytes is given, a symbolic link
+    when the target is."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+        for name, data, link in members:
+            info = tarfile.TarInfo(name)
+            if link is not None:
+                info.type, info.linkname = tarfile.SYMTYPE, link
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return stream.getvalue()
+
+
+def bundle(*extra: tuple[str, bytes | None, str | None]) -> bytes:
+    return archive([("bundle.json", json.dumps({"lock_sha256": LOCK_SHA, "rhwp_commit": COMMIT}).encode(), None),
+                    ("apps/hwp/index.html", b"<!doctype html>", None), *extra])
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    root = tmp_path / "editors"
+    monkeypatch.setenv("HTML_MCP_EDITORS_DIR", str(root))
+    return root
+
+
+@pytest.fixture
+async def served():
+    """A local server answering /<name> with the bytes put in its dict, and its base URL."""
+    files: dict[str, bytes] = {}
+
+    async def answer(request):
+        data = files.get(request.match_info["name"])
+        return web.Response(status=404) if data is None else web.Response(body=data)
+
+    app = web.Application()
+    app.router.add_get("/{name}", answer)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        yield files, str(server.make_url("/"))
+    finally:
+        await server.close()
+
+
+def pin(monkeypatch, tmp_path, url: str, data: bytes, sha256: str | None = None) -> dict:
+    manifest = {"version": 1, "url": url, "sha256": sha256 or hashlib.sha256(data).hexdigest(),
+                "lock_sha256": LOCK_SHA, "rhwp_commit": COMMIT}
+    path = tmp_path / "editors.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(editors, "MANIFEST", path)
+    return manifest
+
+
+async def test_a_download_must_match_its_checksum(cache, served, monkeypatch, tmp_path):
+    files, base = served
+    data = files["bundle.tar.gz"] = bundle()
+    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data, sha256="0" * 64)
+    with pytest.raises(EditorsError, match="^the editors download did not match its checksum; nothing was installed$"):
+        await asyncio.to_thread(editors.fetch)
+    assert not cache.exists() or list(cache.iterdir()) == []
+    assert editors.installed() is None
+
+    # A right one is installed in a folder named by its checksum, an older version beside it is
+    # removed, and a folder html-mcp-web did not make is left.
+    manifest = pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data)
+    old, other = cache / "0123456789abcdef", cache / "notes"
+    old.mkdir(parents=True)
+    (old / "bundle.json").write_text("{}", encoding="utf-8")
+    other.mkdir()
+    seen = []
+    folder = await asyncio.to_thread(editors.fetch, lambda done, total: seen.append((done, total)))
+    assert folder == cache / manifest["sha256"][:16]
+    assert editors.installed() == folder
+    assert (folder / "apps" / "hwp" / "index.html").read_bytes() == b"<!doctype html>"
+    assert not old.exists() and other.is_dir()
+    assert seen[-1] == (len(data), len(data))
+    assert sorted(path.name for path in cache.iterdir()) == sorted([folder.name, "notes"])
+
+    # A bundle built from another lockfile is not the one the manifest names.
+    (folder / "bundle.json").write_text(json.dumps({"lock_sha256": "b" * 64, "rhwp_commit": COMMIT}), encoding="utf-8")
+    assert editors.installed() is None
+
+
+async def test_a_failed_download_says_so_and_installs_nothing(cache, served, monkeypatch, tmp_path):
+    _, base = served
+    pin(monkeypatch, tmp_path, base + "missing.tar.gz", b"")
+    with pytest.raises(EditorsError, match="could not download the editors"):
+        await asyncio.to_thread(editors.fetch)
+    assert not cache.exists() or list(cache.iterdir()) == []
+
+
+@pytest.mark.parametrize("member", [
+    ("../x", b"outside", None),
+    ("/abs", b"outside", None),
+    ("apps/link", None, "../../x"),
+    ("apps/../../x", b"outside", None),
+    ("apps\\..\\..\\x", b"outside", None),
+    ("C:x", b"outside", None),
+], ids=["parent", "absolute", "symlink", "inner-parent", "backslash", "drive"])
+async def test_an_archive_cannot_write_outside_its_folder(cache, served, monkeypatch, tmp_path, member):
+    files, base = served
+    data = files["bundle.tar.gz"] = bundle(member)
+    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data)
+    with pytest.raises(EditorsError, match="refused"):
+        await asyncio.to_thread(editors.fetch)
+    assert not cache.exists() or list(cache.iterdir()) == []
+    assert not (tmp_path / "x").exists() and not Path("/abs").exists()
+
+
+def stub_node(folder: Path, version: str) -> Path:
+    """A `node` that prints *version*: a .cmd on Windows, a shell script elsewhere."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        path = folder / "node.cmd"
+        path.write_text(f"@echo {version}\r\n", encoding="ascii")
+    else:
+        path = folder / "node"
+        path.write_text(f"#!/bin/sh\necho {version}\n", encoding="ascii")
+        path.chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize("version, accepted", [
+    ("v20.15.0", False), ("v21.7.0", False), ("v22.2.0", False), ("v20.16.0", True), ("v22.3.0", True),
+    ("v24.1.0", True), ("v18.20.4", False), ("not a version", False),
+])
+def test_node_versions(tmp_path, monkeypatch, version, accepted):
+    stub = stub_node(tmp_path / "bin", version)
+    monkeypatch.setenv("PATH", str(stub.parent))
+    found = editors.node()
+    assert (found is not None) is accepted
+    if accepted:
+        assert Path(found).resolve() == stub.resolve()
+    # The config's node: is taken instead of the one on PATH.
+    named = editors.node(str(stub))
+    assert (named is not None) is accepted
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert editors.node() is None
+    assert editors.node(str(tmp_path / "no-such-node")) is None
+
+
+def test_the_cache_follows_the_system(monkeypatch, tmp_path):
+    monkeypatch.delenv("HTML_MCP_EDITORS_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    root = editors.cache_root()
+    if sys.platform == "win32":
+        assert root == tmp_path / "local" / "html-mcp-web" / "editors"
+    elif sys.platform == "darwin":
+        assert root == Path.home() / "Library" / "Caches" / "html-mcp-web" / "editors"
+    else:
+        assert root == tmp_path / "xdg" / "html-mcp-web" / "editors"
+    monkeypatch.setenv("HTML_MCP_EDITORS_DIR", str(tmp_path / "set"))
+    assert editors.cache_root() == tmp_path / "set"
+
+
+def test_the_manifest_names_the_lockfile_it_was_built_from():
+    manifest = json.loads(editors.MANIFEST.read_text(encoding="utf-8"))
+    assert set(manifest) == {"version", "url", "sha256", "lock_sha256", "rhwp_commit"}
+    assert manifest["lock_sha256"] == hashlib.sha256(LOCK.read_bytes()).hexdigest()
+    rhwp = json.loads((REPO / "editors" / "rhwp.json").read_text(encoding="utf-8"))
+    assert manifest["rhwp_commit"] == rhwp["commit"] and re.fullmatch(r"[0-9a-f]{40}", rhwp["commit"])
+    n = manifest["version"]
+    assert isinstance(n, int) and n >= 1
+    assert re.fullmatch(rf"https://github\.com/[A-Za-z0-9-]+/html-mcp-web/releases/download/editors-{n}/"
+                        rf"html-mcp-web-editors-{n}\.tar\.gz", manifest["url"])
+    assert re.fullmatch(r"[0-9a-f]{64}", manifest["sha256"])
+
+
+def test_the_lockfile_holds_no_forbidden_package():
+    assert forbidden_packages(json.loads(LOCK.read_text(encoding="utf-8"))["packages"]) == []
+    # The check finds each kind it is for.
+    poisoned = {"": {}, "node_modules/react": {"license": "MIT"},
+                "node_modules/@docx-editor.dev/editor-api": {"license": "Apache-2.0"},
+                "node_modules/@docx-editor.dev/pro": {"license": "SEE LICENSE IN LICENSE.md"},
+                "node_modules/@docx-editor.dev/docx-to-pdf": {"license": "Apache-2.0"},
+                "node_modules/some-telemetry": {"license": "MIT"},
+                "node_modules/@anthropic-ai/sdk": {"license": "MIT"},
+                "node_modules/@opentelemetry/api": {"license": "Apache-2.0"},
+                "node_modules/copyleft": {"license": "AGPL-3.0-only"},
+                "node_modules/unlabelled": {}}
+    assert forbidden_packages(poisoned) == [key for key in poisoned if key not in ("", "node_modules/react")]
+
+
+@needs_editors
+def test_the_bundle_holds_no_evaluation_or_telemetry_package():
+    # What the build put in, by package: the editors' own and the studio's (bundle.json).
+    shipped = json.loads((BUNDLE / "bundle.json").read_text(encoding="utf-8"))["packages"]
+    assert {"@rhwp/core", "@rhwp/editor", "@docx-editor.dev/core", "@docx-editor.dev/react", "react"} <= set(shipped)
+    assert forbidden_packages({f"node_modules/{name}": entry for name, entry in shipped.items()}) == []
+    for name, entry in shipped.items():
+        assert licence_ids(entry["license"]) <= ALLOWED, name
+    # And by what the files say: no telemetry endpoint, no evaluation API, no AI client. The
+    # licence texts under licenses/ are the packages' own and may name what the bundle leaves out.
+    for path in BUNDLE.rglob("*"):
+        if path.is_file() and path.relative_to(BUNDLE).parts[0] != "licenses":
+            data = path.read_bytes()
+            for word in (b"ingest.superdoc.dev", b"editor-api", b"@anthropic-ai", b"opentelemetry"):
+                assert word not in data, f"{path.relative_to(BUNDLE)} holds {word.decode()}"
+    notice = (BUNDLE / "NOTICE.md").read_text(encoding="utf-8")
+    rows = {cells[0]: cells[1:] for line in notice.splitlines() if line.startswith("|")
+            for cells in [[cell.strip(" `") for cell in line.strip("|").split("|")]]}
+    assert rows["@rhwp/core"][1] == "MIT"
+    assert rows["@docx-editor.dev/core"][1] == "Apache-2.0"
+    fonts = [path.relative_to(BUNDLE).as_posix() for path in BUNDLE.rglob("*") if FONT.search(path.name)]
+    assert len(fonts) > 40
+    for font in fonts:
+        assert font in rows, f"NOTICE.md does not list {font}"
+        assert licence_ids(rows[font][0]) & FONT_LICENCES and licence_ids(rows[font][0]) <= ALLOWED, font
+        for text in rows[font][1].split(","):
+            assert (BUNDLE / text.strip(" `")).is_file(), f"{font}: no licence text at {text}"
+
+
+def test_ci_stops_without_the_editors(tmp_path):
+    env = {**os.environ, "CI": "true", "HTML_MCP_EDITORS_DIR": str(tmp_path / "none")}
+    done = subprocess.run([sys.executable, "-c", "import tests.native"], cwd=REPO, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0
+    assert "CI runs the tests with the editors, but the editors bundle" in done.stderr
+
+
+async def test_the_cli_fetches_once_and_names_the_folder(cache, served, monkeypatch, tmp_path, capsys):
+    files, base = served
+    data = files["bundle.tar.gz"] = bundle()
+    manifest = pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data)
+    assert await asyncio.to_thread(cli.main, ["editors", "path"]) == 1
+    assert "html-mcp-web editors fetch" in capsys.readouterr().err
+    assert await asyncio.to_thread(cli.main, ["editors", "fetch"]) == 0
+    folder = cache / manifest["sha256"][:16]
+    assert capsys.readouterr().out.strip().splitlines()[-1] == str(folder)
+    del files["bundle.tar.gz"]  # installed, so not downloaded again
+    assert await asyncio.to_thread(cli.main, ["editors", "fetch"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == str(folder)
+    assert await asyncio.to_thread(cli.main, ["editors", "path"]) == 0
+    assert capsys.readouterr().out.strip() == str(folder)
+    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data, sha256="1" * 64)
+    assert await asyncio.to_thread(cli.main, ["editors", "fetch"]) == 1
+    assert capsys.readouterr().err.strip() == "could not download the editors: HTTP Error 404: Not Found"
+
+
+def test_the_config_names_node(tmp_path):
+    entry = {"artifacts": {"a": {"layout": "report", "main": "a/a.html"}}}
+    assert Config.from_dict(entry).node is None
+    config = Config.from_dict({**entry, "node": "/opt/node/bin/node"})
+    assert config.node == "/opt/node/bin/node"
+    assert config.to_dict()["node"] == "/opt/node/bin/node" and "node" not in Config.from_dict(entry).to_dict()
+    with pytest.raises(ValueError, match="node must be"):
+        Config.from_dict({**entry, "node": 20})
