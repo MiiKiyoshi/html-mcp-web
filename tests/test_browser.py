@@ -2216,6 +2216,111 @@ def test_source_and_page_find_a_formula_by_the_tex_katex_keeps(tmp_path: Path) -
         shared.stop()
 
 
+def test_a_drag_over_a_formula_selects_the_whole_formula(tmp_path: Path) -> None:
+    """KaTeX lays a formula out in inline tables whose cells lie over its letters. A drag over
+    the words under a brace in a figure's formula selected nothing, and one from the words
+    beside an inline formula into it selected a block of cells. A drag with an end on a
+    formula reaches that formula's edge, one with both ends in one formula selects it, and
+    Source then shows the formula's TeX. A press that does not move selects nothing."""
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Math</title>\n'
+        '<body data-author="A" data-meta="B">\n'
+        '<section data-title="Oven">\n'
+        '<svg viewBox="0 0 1000 160" width="1000">\n'
+        '<foreignObject x="0" y="0" width="1000" height="120"><div style="font-size: 24px; text-align: center">'
+        '$t + \\underbrace{\\boxed{a\\,\\mathrm{TOP} + b\\,\\mathrm{BASE}}}_{\\text{bake cost, the crust from oven heat}}$'
+        '</div></foreignObject>\n</svg>\n'
+        '<p id="words">Bake it at $T_{oven} = 220$ for a while.</p>\n</section>\n'
+        '</body>\n', encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html",
+                                 "template": "neutral-slides", "content": "content.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#artifact-frame").contentDocument.querySelectorAll(".katex").length === 2'))
+        # The screen points of words: the first text node holding each, in the frame.
+        points = browser.execute_script('''
+          const frame = document.querySelector("#artifact-frame");
+          const doc = frame.contentDocument;
+          doc.querySelector(".svg-html").scrollIntoView({block: "center"});
+          const outer = frame.getBoundingClientRect();
+          const place = (root, word, side) => {
+            const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const at = node.nodeValue.indexOf(word);
+              if (at < 0 || node.parentElement.closest(".katex-mathml")) continue;
+              const range = doc.createRange();
+              range.setStart(node, at);
+              range.setEnd(node, at + word.length);
+              const box = range.getBoundingClientRect();
+              return [outer.left + (side === "left" ? box.left + 1 : box.right - 1), outer.top + box.top + box.height / 2];
+            }
+          };
+          const figure = doc.querySelector(".svg-html .katex-html");
+          const words = doc.getElementById("words");
+          return {crust: place(figure, "crust", "left"), oven: place(figure, "oven", "right"),
+                  bake: place(words, "Bake", "left"), inside: place(words.querySelector(".katex-html"), "220", "right")};
+        ''')
+
+        def drag(start, end) -> dict:
+            browser.execute_script('document.querySelector("#artifact-frame").contentWindow.getSelection().removeAllRanges()')
+            browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
+                .pointer_move(int(start[0]), int(start[1])).pointer_down() \
+                .pointer_move(int(end[0]), int(end[1]), duration=300).pointer_up().perform()
+            time.sleep(0.3)
+            return browser.execute_script('''
+              const doc = document.querySelector("#artifact-frame").contentDocument;
+              const selection = doc.defaultView.getSelection();
+              if (selection.rangeCount === 0 || selection.isCollapsed) return {collapsed: true};
+              const range = selection.getRangeAt(0);
+              const [figure, inline] = doc.querySelectorAll(".katex");
+              const whole = (formula) => range.comparePoint(formula, 0) === 0
+                && range.comparePoint(formula, formula.childNodes.length) === 0;
+              return {figure: whole(figure), inline: whole(inline), text: range.toString().slice(0, 4),
+                      menu: !document.querySelector("#selection-menu").classList.contains("hidden")};
+            ''')
+
+        under_brace = drag(points["crust"], points["oven"])
+        assert under_brace.get("figure") and not under_brace["inline"] and under_brace["menu"], under_brace
+        backwards = drag(points["oven"], points["crust"])
+        assert backwards.get("figure") and backwards["menu"], backwards
+        into = drag(points["bake"], points["inside"])
+        assert into.get("inline") and into["text"] == "Bake" and into["menu"], into
+        browser.execute_script('document.querySelector("#artifact-frame").contentWindow.getSelection().removeAllRanges()')
+        browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
+            .pointer_move(int(points["oven"][0]), int(points["oven"][1])).pointer_down().pointer_up().perform()
+        time.sleep(0.3)
+        assert browser.execute_script(
+            'return document.querySelector("#artifact-frame").contentWindow.getSelection().isCollapsed')
+
+        drag(points["crust"], points["oven"])
+        wait_until(lambda: browser.execute_script(
+            'return !document.querySelector("#selection-menu").classList.contains("hidden")'))
+        browser.find_element("css selector", "#selection-source-btn").click()
+        picked = wait_until(lambda: browser.execute_script(
+            'return (window.wrappedJSObject || window).ace?.edit("source-editor").getSelectedText() || false'))
+        assert picked == "t + \\underbrace{\\boxed{a\\,\\mathrm{TOP} + b\\,\\mathrm{BASE}}}_{\\text{bake cost, the crust from oven heat}}"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
     """With the box tool on, a drag on a page draws a box even where it starts on text. The box is
     stored in page pixels, drawn back on its page, and cropped by the render as image(bbox)

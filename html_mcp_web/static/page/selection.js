@@ -2,7 +2,8 @@
 // and Source, which shows them where the edit file writes them. The menu comes once a selection
 // has settled, by a mouse, the keys or a finger, and goes with a scroll, a press elsewhere, a
 // gesture that carries the deck, and full screen. This module keeps the anchor the selection
-// would be commented on by, and whether a pointer is down.
+// would be commented on by, and whether a pointer is down. A drag with an end on a formula
+// selects to that formula's edge (formula-drag.js).
 //
 // createSelection takes base(), the route of the artifact's calls; captureTextAnchor(range);
 // pinching(), whether a gesture carries the deck; inFullscreen(); commentOn(anchor); and
@@ -14,6 +15,7 @@
 import { $ } from "../shared/dom.js";
 import { fetchJson } from "./fetch-json.js";
 import { PAGE, deckPages, frameDocument, frameWindow, pageTitle } from "./deck-dom.js";
+import { createFormulaDrag } from "./formula-drag.js";
 import { selectionRects, selectionSpan } from "./selection-rects.js";
 
 export function createSelection({ base, captureTextAnchor, pinching, inFullscreen, commentOn, showInSource }) {
@@ -139,6 +141,7 @@ export function createSelection({ base, captureTextAnchor, pinching, inFullscree
   // other, so it asks the same question; without that the highlighted words waited for the next
   // pan or pinch to bring the button.
   function install(doc) {
+    const formulas = createFormulaDrag(doc);
     doc.addEventListener("mouseup", () => setTimeout(show, 0), true);
     doc.addEventListener("keyup", () => setTimeout(show, 0), true);
     for (const kind of ["touchend", "touchcancel"]) {
@@ -154,11 +157,13 @@ export function createSelection({ base, captureTextAnchor, pinching, inFullscree
     });
     doc.addEventListener("pointerdown", (event) => {
       pointerDown = true;
+      formulas.down(event);
       if (!event.target.closest(".html-mcp-highlight-layer")) hide();
     }, true);
     for (const kind of ["pointerup", "pointercancel"]) {
-      doc.addEventListener(kind, () => {
+      doc.addEventListener(kind, (event) => {
         pointerDown = false;
+        if (kind === "pointerup") formulas.up(event);
         setTimeout(show, 60);
       }, true);
     }
