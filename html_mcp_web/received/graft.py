@@ -33,11 +33,11 @@ from __future__ import annotations
 import copy
 import difflib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Literal
 
 from lxml import etree
 
-from html_mcp_web.received.address import element_children, path_of
+from html_mcp_web.received.address import element_children
 from html_mcp_web.received.canon import RENUMBERED, canonical, items, same
 from html_mcp_web.received.docx_import import R, W
 from html_mcp_web.received.hwpx_import import HP
@@ -62,6 +62,13 @@ _DOCX_REF_ATTRIBUTES = {f"{{{R}}}id": "r:id", f"{{{R}}}embed": "r:embed"}
 _DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyle", "pStyle")}
 #: Word's limit on w14:paraId and w14:textId.
 _WORD_ID_LIMIT = 0x80000000
+#: The most tags (counted as "<") each of o, n0 and n1 may hold, read at each call. The graft is
+#: linear in the part: about 20 microseconds a tag for one edit and 40 when every paragraph is
+#: edited, so this bounds one save near 10 s; a 23-page report is about 6,000 tags.
+MAX_GRAFT_TAGS = 250_000
+#: Past this many pairs (len(a) * len(b)) a range is aligned in linear time, not by difflib,
+#: whose cost grows with the product (18 s for 10,000 paragraphs all edited).
+_DIFFLIB_PAIRS = 250_000
 
 
 @dataclass(frozen=True)
@@ -100,8 +107,13 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
 
     *fmt* is the canonical form the part compares by ("docx", "hwpx", or "opc" for content types
     and relationships). *rules* is asked before each write and may rewrite it or refuse."""
+    if fmt not in ("docx", "hwpx", "opc"):
+        raise ValueError(f"no graft for {fmt!r}")
     if n0 == n1:
         return Grafted(o)
+    if max(o.count(b"<"), n0.count(b"<"), n1.count(b"<")) > MAX_GRAFT_TAGS:
+        raise ReceivedFileError(f"{shown(part)} is too large to save from the editor: it holds more than "
+                                f"{MAX_GRAFT_TAGS:,} tags; nothing was saved")
     n0_root, n1_root = parse_xml(n0, part), parse_xml(n1, part)
     work = _Graft(PartEdit(o, part), fmt, mode, rules)
     if work.same(n0_root, n1_root):
@@ -136,21 +148,62 @@ def _blank(item: etree._Element) -> bool:
     return item.tag in (_HP_RUN, _HP_T) and not item.text and not len(item)
 
 
-def _align(a: list, b: list, key: Callable, tag: Callable) -> list[tuple[int | None, int | None]]:
-    """The pairs (i, j) of *a* and *b* in order: by *key* with difflib, then by *tag* inside each
-    unequal range; (i, None) is a deleted a[i], (None, j) an inserted b[j]."""
-    pairs: list[tuple[int | None, int | None]] = []
-    keys_a, keys_b = [key(x) for x in a], [key(y) for y in b]
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, keys_a, keys_b, autojunk=False).get_opcodes():
-        if op == "equal":
-            pairs += [(i1 + k, j1 + k) for k in range(i2 - i1)]
-            continue
-        tags_a, tags_b = [tag(x) for x in a[i1:i2]], [tag(y) for y in b[j1:j2]]
-        for inner, p1, p2, q1, q2 in difflib.SequenceMatcher(None, tags_a, tags_b, autojunk=False).get_opcodes():
-            if inner == "equal":
+Pairs = list[tuple[int | None, int | None]]
+
+
+def _align(keys_a: list, keys_b: list, tags_a: list, tags_b: list) -> Pairs:
+    """The pairs (i, j) of two lists in order, (i, None) a deleted a[i] and (None, j) an inserted
+    b[j]: equal keys first, then equal tags inside each range the keys leave unequal.
+
+    The common start and end are paired in one pass; what is left goes to difflib only while its
+    size allows, else it is paired in linear time (see _by_tag)."""
+    n, m = len(keys_a), len(keys_b)
+    start = 0
+    while start < min(n, m) and keys_a[start] == keys_b[start]:
+        start += 1
+    end = 0
+    while end < min(n, m) - start and keys_a[n - 1 - end] == keys_b[m - 1 - end]:
+        end += 1
+    pairs: Pairs = [(k, k) for k in range(start)]
+    i1, i2, j1, j2 = start, n - end, start, m - end
+    if (i2 - i1) * (j2 - j1) <= _DIFFLIB_PAIRS:
+        opcodes = difflib.SequenceMatcher(None, keys_a[i1:i2], keys_b[j1:j2], autojunk=False).get_opcodes()
+        for op, p1, p2, q1, q2 in opcodes:
+            if op == "equal":
+                pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
+            else:
+                pairs += _by_tag(tags_a, tags_b, i1 + p1, i1 + p2, j1 + q1, j1 + q2)
+    else:
+        pairs += _by_tag(tags_a, tags_b, i1, i2, j1, j2)
+    pairs += [(n - end + k, m - end + k) for k in range(end)]
+    return pairs
+
+
+def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int) -> Pairs:
+    """tags_a[i1:i2] and tags_b[j1:j2] paired by tag: one for one when the tags agree (a select
+    all and format), by difflib while small, else the common start and end by tag and the rest
+    deleted and inserted."""
+    a, b = tags_a[i1:i2], tags_b[j1:j2]
+    if a == b:
+        return [(i1 + k, j1 + k) for k in range(len(a))]
+    pairs: Pairs = []
+    if len(a) * len(b) <= _DIFFLIB_PAIRS:
+        for op, p1, p2, q1, q2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if op == "equal":
                 pairs += [(i1 + p1 + k, j1 + q1 + k) for k in range(p2 - p1)]
             else:
                 pairs += [(i1 + i, None) for i in range(p1, p2)] + [(None, j1 + j) for j in range(q1, q2)]
+        return pairs
+    start = 0
+    while start < min(len(a), len(b)) and a[start] == b[start]:
+        start += 1
+    end = 0
+    while end < min(len(a), len(b)) - start and a[len(a) - 1 - end] == b[len(b) - 1 - end]:
+        end += 1
+    pairs += [(i1 + k, j1 + k) for k in range(start)]
+    pairs += [(i1 + i, None) for i in range(start, len(a) - end)]
+    pairs += [(None, j1 + j) for j in range(start, len(b) - end)]
+    pairs += [(i2 - end + k, j2 - end + k) for k in range(end)]
     return pairs
 
 
@@ -174,6 +227,7 @@ class _Graft:
         self.placed: list[tuple[str, etree._Element, tuple[int, ...] | None]] = []
         self.written: dict[etree._Element, None] = {}
         self.refs: dict[str, set[str]] = {}
+        self.indexes: dict[etree._Element, dict[etree._Element, int]] = {}  # see path()
         self.rewritten = False  # whether the rules wrote something themselves
         # The renumbered attributes this part's elements carry: (element tag or None, attribute).
         self.renumbered = [(tag or None, attribute) for tag, _, attribute in
@@ -203,9 +257,23 @@ class _Graft:
 
     @staticmethod
     def item_match(item: tuple[str | None, etree._Element]) -> tuple:
-        """What o's item must share with n0's to stand for it: tag, text and look."""
+        """What o's item must share with n0's to stand for it: tag, text and look. A Hangul table
+        is matched by its tag alone: its cells are walked as places of their own."""
         shape, element = item
-        return ("", "", shape) if _blank(element) else (element.tag, "".join(element.itertext()), shape)
+        if _blank(element):
+            return ("", "", shape)
+        return (element.tag, "" if element.tag == _HP_TBL else "".join(element.itertext()), shape)
+
+    def paragraph_key(self, p: etree._Element) -> bytes:
+        """The canonical form of a paragraph without the Hangul tables it holds, which file mode
+        compares: an edit in one cell does not make the paragraph holding the table changed, so
+        edits in two cells of one table are two places."""
+        if self.fmt != "hwpx" or p.find(f"{_HP_RUN}/{_HP_TBL}") is None:
+            return canonical(p, self.fmt)
+        bare = copy.deepcopy(p)
+        for table in bare.findall(f"{_HP_RUN}/{_HP_TBL}"):
+            table.getparent().remove(table)
+        return canonical(bare, self.fmt)
 
     # Walking
 
@@ -222,7 +290,7 @@ class _Graft:
         if self.same(n0, n1):
             return
         if o.tag in _PARAGRAPHS:
-            if self.mode == "file" and canonical(o, self.fmt) != self.key(n0):
+            if self.mode == "file" and self.paragraph_key(o) != self.paragraph_key(n0):
                 raise self.conflict(o)
             if not self.paragraph(o, n0, n1):
                 self.whole(o, n0, n1)
@@ -231,14 +299,21 @@ class _Graft:
             self.whole(o, n0, n1)
             return
         kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
-        if [kid.tag for kid in kids_o] == [kid.tag for kid in kids_0]:
-            o_of = dict(enumerate(kids_o))
-        else:
-            o_of = {i: kids_o[k] for k, i in _align(kids_o, kids_0, self.o_key, lambda kid: kid.tag)
-                    if k is not None and i is not None}
-        pairs = _align(kids_0, kids_1, self.key, lambda kid: kid.tag)
+        keys_o, keys_0, keys_1 = ([self.o_key(kid) for kid in kids_o], [self.key(kid) for kid in kids_0],
+                                  [self.key(kid) for kid in kids_1])
+        tags_o, tags_0, tags_1 = ([kid.tag for kid in kids] for kids in (kids_o, kids_0, kids_1))
+        # o's children are paired with n0's by content, never by position: in file mode o is a
+        # later revision, which may have lost one child and gained another.
+        o_of: dict[int, etree._Element] = {}
+        exact: set[int] = set()  # the children of n0 whose partner in o is the same
+        for k, i in _align(keys_o, keys_0, tags_o, tags_0):
+            if k is not None and i is not None:
+                o_of[i] = kids_o[k]
+                if keys_o[k] == keys_0[i]:
+                    exact.add(i)
+        pairs = _align(keys_0, keys_1, tags_0, tags_1)
         for i, j in pairs:
-            if i is not None and i not in o_of and (j is None or not self.same(kids_0[i], kids_1[j])):
+            if i is not None and i not in o_of and (j is None or keys_0[i] != keys_1[j]):
                 if self.mode == "file":
                     raise self.conflict(kids_0[i])
                 self.whole(o, n0, n1)
@@ -249,31 +324,44 @@ class _Graft:
                 return
             self.retag(o, *merged)
         wrote = merged is not None
-        cursor = None  # the last child of o placed so far, which an insert goes after
+        # In file mode an insert goes right after the o child standing for the n0 child before it,
+        # and only when that child is the same as n0's (else the place n1 names is not known in o);
+        # at the start, before the first o child that is the same as its n0 partner.
+        first = next((o_of[i] for i, _ in pairs if i is not None and i in exact), None)
+        cursor, sure = None, True  # the o child the next insert goes after, and whether it is n0's
+        before = None  # the n0 child before the next insert
+        removing: list[etree._Element] = []  # removed after the inserts are placed beside them
         for i, j in pairs:
-            if i is not None and j is not None:
+            if i is not None:
                 kid = o_of.get(i)
-                if kid is not None:
-                    cursor = kid
-                    if not self.same(kids_0[i], kids_1[j]):
+                cursor, sure, before = kid, kid is not None and i in exact, kids_0[i]
+                if j is not None:
+                    if kid is not None and keys_0[i] != keys_1[j]:
                         self.stack.append((kid, kids_0[i], kids_1[j]))
                         wrote = True
-            elif j is None:
-                kid = o_of[i]
-                if self.mode == "file" and canonical(kid, self.fmt) != self.key(kids_0[i]):
+                    continue
+                if self.mode == "file" and i not in exact:
                     raise self.conflict(kid)
                 if self.allowed(kid, kids_0[i], None):
-                    self.remove(kid)
-                    self.uncache(o)
+                    removing.append(kid)
                 wrote = True
             elif kids_1[j].tag != _HP_LINESEG:
+                wrote = True
+                if self.mode == "file" and not sure:
+                    raise self.conflict(cursor if cursor is not None else before)
+                if cursor is None:
+                    at = o.index(first) if self.mode == "file" and first is not None else 0
+                else:
+                    at = o.index(cursor) + 1
                 if self.allowed(None, None, kids_1[j], where=o):
                     new = self.copied(kids_1[j])
-                    o.insert(0 if cursor is None else o.index(cursor) + 1, new)
+                    o.insert(at, new)
                     self.add(new)
                     self.uncache(new)
-                    cursor = new
-                wrote = True
+                    cursor, sure = new, True
+        for kid in removing:
+            self.remove(kid)
+            self.uncache(o)
         if not wrote:  # a difference no child or attribute holds (a comment, a prefix): write it whole
             self.whole(o, n0, n1)
 
@@ -292,7 +380,8 @@ class _Graft:
             return False
         # Inside a replaced range an item pairs with one of its own tag and look, so a word made bold
         # in the middle of o's text leaves o's element holding the text that kept its look.
-        pairs = _align(items_0, items_1, self.item_key, lambda item: (item[1].tag, item[0]))
+        pairs = _align([self.item_key(item) for item in items_0], [self.item_key(item) for item in items_1],
+                       [(item[1].tag, item[0]) for item in items_0], [(item[1].tag, item[0]) for item in items_1])
 
         def kept(i: int, j: int) -> bool:
             return (self.item_key(items_0[i]) == self.item_key(items_1[j])
@@ -328,11 +417,6 @@ class _Graft:
                 shape, element = items_1[j]
                 if self.allowed(None, None, element, where=o):
                     new = self.copied(element)
-                    if i is not None:  # an item whose look changed: o's attributes merged onto n1's
-                        attributes = self.merged(items_o[i][1], items_0[i][1], element)
-                        if attributes is not None:
-                            new.attrib.clear()
-                            new.attrib.update(attributes[0])
                     previous = self.place(o, new, shape, element, previous, following[index])
                 wrote = True
         if not wrote:
@@ -387,8 +471,8 @@ class _Graft:
         look = source.getparent().find(_W_RPR)
         if look is not None:
             run.append(copy.deepcopy(look))
-        self.collect(run)
         run.append(new)
+        self.collect(run)
         if before is not None:
             rest = list(before)[before.index(previous) + 1:]
             if rest:  # split previous's run: what follows previous goes into a run of the same look
@@ -399,7 +483,7 @@ class _Graft:
                 for kid in rest:
                     split.append(kid)
                 p.insert(p.index(before) + 1, split)
-                if before in self.edit._old:
+                if self.edit.received_path(before) is not None:
                     self.change(before)
                 self.add(split, collect=False)
             p.insert(p.index(before) + 1, run)
@@ -566,23 +650,17 @@ class _Graft:
                     self.refs.setdefault(_DOCX_REF_ELEMENTS[target.tag], set()).add(value)
 
     def uncache(self, node: etree._Element) -> None:
-        """Drop the Hangul line cache of the paragraph holding *node* and of every paragraph
-        holding the table cell or caption it stands in, as PR 3's hwpx_patch.Patch.uncache."""
+        """Drop the Hangul line cache of the paragraph holding *node*. The paragraph holding a table
+        drops its own as well when a cell changes, since the walk reaches the cell through that
+        paragraph's items (PR 3's hwpx_patch.Patch.uncache drops both too)."""
         if self.fmt != "hwpx":
             return
         p = node
         while p is not None and p.tag != _HP_P:
             p = p.getparent()
-        while p is not None:
+        if p is not None:
             for cache in [kid for kid in p if kid.tag == _HP_LINESEG]:
                 self.remove(cache)
-            sublist = p.getparent()
-            box = sublist.getparent() if sublist is not None and sublist.tag == _HP_SUBLIST else None
-            if box is None or box.tag not in (_HP_TC, _HP_CAPTION):
-                return
-            p = box.getparent()
-            while p is not None and p.tag != _HP_P:
-                p = p.getparent()
 
     def add(self, element: etree._Element, collect: bool = True) -> None:
         self.edit.added(element)
@@ -596,9 +674,20 @@ class _Graft:
 
     def remove(self, element: etree._Element) -> None:
         parent = element.getparent()
-        self.placed.append(("removed", element, self.edit._old.get(element)))
+        self.placed.append(("removed", element, self.edit.received_path(element)))
         self.edit.remove(element)
         self.written[parent] = None
+
+    def path(self, element: etree._Element) -> tuple[int, ...]:
+        """*element*'s path in the edited tree, each parent's children indexed once for all calls
+        (the tree no longer changes when paths are asked for)."""
+        steps, node = [], element
+        while (parent := node.getparent()) is not None:
+            if parent not in self.indexes:
+                self.indexes[parent] = {kid: index for index, kid in enumerate(element_children(parent))}
+            steps.append(self.indexes[parent][node])
+            node = parent
+        return tuple(reversed(steps))
 
     def attached(self, element: etree._Element) -> bool:
         return element.getroottree().getroot() is self.edit.root
@@ -635,7 +724,7 @@ class _Graft:
             if kind == "removed":
                 path = received
             elif self.attached(element):
-                path = path_of(element)
+                path = self.path(element)
             else:
                 continue
             if path is not None:
@@ -668,7 +757,7 @@ class _Graft:
         for element in self.written:
             if not self.attached(element):
                 continue
-            path, best = path_of(element), None
+            path, best = self.path(element), None
             while unchanged(element, path):
                 best = path
                 if not path:

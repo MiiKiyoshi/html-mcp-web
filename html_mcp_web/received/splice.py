@@ -152,6 +152,10 @@ class PartEdit:
         # the end of its tail they are and the removed elements they came from.
         self._holds: dict[etree._Element, tuple[int, list[etree._Element]]] = {}
 
+    def received_path(self, element: etree._Element) -> tuple[int, ...] | None:
+        """The path *element* had in the received part, or None for an element the caller made."""
+        return self._old.get(element)
+
     def changed(self, element: etree._Element) -> None:
         """The element is written whole."""
         _element_only(element, "changed")

@@ -6,6 +6,7 @@ back (double quotes, new paragraph ids, rhwp's run grouping and dropped attribut
 the edit."""
 import copy
 import re
+import time
 
 import pytest
 
@@ -358,3 +359,140 @@ def test_rules_are_asked_before_each_write():
     assert rewriting.rewritten == [f"{{{W}}}t"]
     with pytest.raises(ReceivedFileError, match=r"b1 \('The budget is short.'\): the editor changed"):
         graft(o, n0, n1, DOCX_MAIN, "docx", "editor", rules=Asked("refuse"))
+
+
+def texts_of(data: bytes) -> list[str]:
+    return ["".join(t.text or "" for t in p.iter(f"{{{W}}}t")) for p in tree(data)[0] if p.tag == f"{{{W}}}p"]
+
+
+def test_file_mode_places_an_insert_by_content_not_by_position():
+    before = word_part([word_p(text, f"1A00000{index}") for index, text in enumerate("HABCD")])  # rev k-1
+    root = tree(before)
+    root[0].remove(root[0][2])
+    batch = as_bytes(root)  # rev k: an agent batch deleted B
+    root = tree(batch)
+    root[0].remove(root[0][0])
+    root[0].insert(3, etree.fromstring(f'<w:p xmlns:w="{W}"><w:r><w:t>E</w:t></w:r></w:p>'))
+    current = as_bytes(root)  # the owner then deleted H and added E: as many paragraphs as rev k
+    assert texts_of(current) == ["A", "C", "D", "E"]
+    assert texts_of(graft(current, batch, before, DOCX_MAIN, "docx", "file").data) == ["A", "B", "C", "D", "E"]
+
+    # a late save from an editor whose base is rev k, inserting X after A, is rebased onto the file
+    root = tree(batch)
+    root[0].insert(2, etree.fromstring(f'<w:p xmlns:w="{W}"><w:r><w:t>X</w:t></w:r></w:p>'))
+    saved = as_bytes(root)
+    assert texts_of(graft(current, batch, saved, DOCX_MAIN, "docx", "file").data) == ["A", "X", "C", "D", "E"]
+
+    # an insert right after a paragraph changed since has no known place in the file: refused
+    root = tree(current)
+    root[0][0].find(f".//{{{W}}}t").text = "A edited"
+    with pytest.raises(SpliceConflict, match=r"changed since"):
+        graft(as_bytes(root), batch, saved, DOCX_MAIN, "docx", "file")
+
+
+def test_file_mode_refuses_to_take_back_what_changed_since():
+    before = word_part([word_p("A", "1A000001"), word_p("B", "1A000002")])
+    root = tree(before)
+    root[0].insert(1, etree.fromstring(f'<w:p xmlns:w="{W}"><w:r><w:t>X</w:t></w:r></w:p>'))
+    batch = as_bytes(root)  # the agent added X
+    edited = replace_text(batch, "X", "X edited by the owner")
+    with pytest.raises(SpliceConflict, match=r"b1 \('X edited by the owner'\): changed since"):
+        graft(edited, batch, before, DOCX_MAIN, "docx", "file")
+
+    table = ("<w:tbl><w:tblPr><w:jc w:val='left'/></w:tblPr><w:tblGrid><w:gridCol w:w='4000'/></w:tblGrid>"
+             "<w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")
+    before = word_part([word_p("A", "1A000001"), table])
+    batch = before.replace(b"w:val='left'", b"w:val='center'")
+    moved = batch.replace(b"w:val='center'", b"w:val='right'")
+    with pytest.raises(SpliceConflict, match=r"t1 \('cell'\): changed since"):
+        graft(moved, batch, before, DOCX_MAIN, "docx", "file")
+
+
+def hangul_table(cells: list[list[str]]) -> str:
+    rows = "".join(
+        "<hp:tr>" + "".join(
+            f"<hp:tc name='' header='0' borderFillIDRef='1'><hp:subList id='' textDirection='HORIZONTAL'>"
+            f"{hangul_p(100 + 10 * row + col, hangul_run(f'<hp:t>{text}</hp:t>'))}</hp:subList>"
+            f"<hp:cellAddr colAddr='{col}' rowAddr='{row}'/></hp:tc>" for col, text in enumerate(line)) + "</hp:tr>"
+        for row, line in enumerate(cells))
+    return hangul_run(f"<hp:tbl id='1' rowCnt='{len(cells)}' colCnt='{len(cells[0])}'>"
+                      f"<hp:sz width='42520' height='2000'/>{rows}</hp:tbl>")
+
+
+@pytest.mark.parametrize("fmt", ["docx", "hwpx"])
+def test_file_mode_takes_back_one_table_cell_beside_another_changed_since(fmt):
+    cells = [["서울", "1"], ["대전", "2"]]
+    if fmt == "docx":
+        rows = "".join("<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>" for text in line)
+                       + "</w:tr>" for line in cells)
+        before = word_part([word_p("표", "1A000001"), f"<w:tbl><w:tblGrid/>{rows}</w:tbl>"])
+        part = DOCX_MAIN
+    else:
+        before = hangul_part([FIRST, hangul_p(2, hangul_table(cells))])
+        part = SECTION
+    batch = replace_text(before, "서울", "부산")  # the agent changed the first cell
+    current = replace_text(batch, "2", "3")  # then the owner changed another cell of the table
+    undone = graft(current, batch, before, part, fmt, "file").data
+    cell_texts = [t.text for t in tree(undone).iter(f"{{{W}}}t", f"{{{HP}}}t")]
+    assert [text for text in cell_texts if text in ("서울", "부산", "1", "대전", "2", "3")] == ["서울", "1", "대전", "3"]
+    if fmt == "hwpx":
+        holder = tree(undone)[1]
+        cells_p = list(holder.iter(f"{{{HP}}}p"))[1:]
+        caches = [p.find(f"{{{HP}}}linesegarray") is not None for p in [holder, *cells_p]]
+        assert caches == [False, False, True, True, True]  # the cell taken back and its table's paragraph
+        assert block_bytes(undone)[0] == block_bytes(current)[0]
+
+
+def test_new_refs_hold_what_an_item_in_a_new_run_refers_to():
+    note = ("<hp:ctrl><hp:footNote number='1' instId='1'><hp:subList id='' textDirection='HORIZONTAL'>"
+            "<hp:p id='90' paraPrIDRef='12' styleIDRef='0'><hp:run charPrIDRef='13'><hp:t>주석</hp:t></hp:run>"
+            "</hp:p></hp:subList></hp:footNote></hp:ctrl>")
+    o = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>본문</hp:t>"))])
+    n0 = as_rhwp_writes(o)
+    n1 = n0.replace(b"<hp:t>\xeb\xb3\xb8\xeb\xac\xb8</hp:t></hp:run>",
+                    b"<hp:t>\xeb\xb3\xb8\xeb\xac\xb8</hp:t></hp:run>"
+                    + hangul_run(note, "7").replace("'", '"').encode())
+    assert n1 != n0
+    refs = graft(o, n0, n1, SECTION, "hwpx", "editor").new_refs
+    assert refs == {"charPrIDRef": {"7", "13"}, "paraPrIDRef": {"12"}}
+
+    o = word_part([word_p("Dear reader", "1A000001")])
+    n0 = as_word_editor_writes(o)
+    n1 = n0.replace(b"</w:r></w:p>", b'</w:r><w:r><w:rPr><w:i/></w:rPr><w:object><o:OLEObject r:id="rId9"/>'
+                                     b"</w:object></w:r></w:p>")
+    assert n1 != n0
+    refs = graft(o, n0, n1, DOCX_MAIN, "docx", "editor").new_refs
+    assert refs == {"r:id": {"rId9"}}
+
+
+@pytest.mark.parametrize("empty_half", [False, True])
+def test_aligning_ten_thousand_paragraphs_is_linear(empty_half):
+    """Every paragraph with text edited (a select all and format), with or without identical empty
+    paragraphs between them, which make difflib's cost grow with the product of the lengths."""
+    count = 10_000
+    texts = ["" if empty_half and index % 2 else f"문단 {index}" for index in range(count)]
+    o = word_part([f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in texts])
+    n0 = as_word_editor_writes(o)
+    root = tree(n0)
+    edited = [t for t in root[0].iter(f"{{{W}}}t") if t.text]
+    for t in edited:
+        t.text += "."
+    n1 = as_bytes(root)
+    started = time.perf_counter()
+    result = graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
+    took = time.perf_counter() - started
+    assert len(result.placed) == len(edited)
+    # About 2.4 s here with every paragraph written (1.2 s with one), linear in the part; the
+    # quadratic alignment took 18 s.
+    assert took < 5.0, f"{took:.1f} s"
+
+
+def test_a_part_past_the_graft_limit_is_refused(monkeypatch):
+    from html_mcp_web.received import graft as module
+
+    o = word_part([word_p("Dear reader", "1A000001"), word_p("Kind regards", "1A000002")])
+    n0 = as_word_editor_writes(o)
+    n1 = replace_text(n0, "Dear reader", "Dear readers")
+    monkeypatch.setattr(module, "MAX_GRAFT_TAGS", o.count(b"<") - 1)
+    with pytest.raises(ReceivedFileError, match="too large"):
+        graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
