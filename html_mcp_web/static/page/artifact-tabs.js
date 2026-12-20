@@ -74,8 +74,10 @@ export function createArtifactTabs({ project, select }) {
     // browser's tab strip.
     document.title = fileName(artifact.main_file);
     $("#download-pptx-btn").hidden = artifact.layout !== "slides";
-    $("#download-docx-btn").hidden = artifact.layout !== "document";
-    $("#download-hwpx-btn").hidden = artifact.layout !== "document";
+    // An imported document exports only to the format it was received in.
+    const received = artifact.received ?? null;
+    $("#download-docx-btn").hidden = artifact.layout !== "document" || ![null, "docx"].includes(received);
+    $("#download-hwpx-btn").hidden = artifact.layout !== "document" || ![null, "hwpx"].includes(received);
   }
 
   return {

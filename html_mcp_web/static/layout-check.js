@@ -34,13 +34,14 @@ export function createLayoutChecks(dependencies) {
 
   // The words a line of a block shows: the characters whose boxes sit on it. KaTeX's
   // hidden MathML copy is on no line the reader sees.
-  function lineText(block, line) {
+  // The text of `block` on `line`; with `keep`, of the text nodes it keeps alone.
+  function lineText(block, line, keep = () => true) {
     const doc = block.ownerDocument;
     const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     const range = doc.createRange();
     let text = "";
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (node.parentElement.closest(".katex-mathml") !== null) continue;
+      if (node.parentElement.closest(".katex-mathml") !== null || !keep(node)) continue;
       for (let offset = 0; offset < node.length; offset += 1) {
         range.setStart(node, offset);
         range.setEnd(node, offset + 1);
@@ -286,8 +287,36 @@ export function createLayoutChecks(dependencies) {
       }
       return message;
     };
-    const addError = (message, element) => errors.push(withRef(message, element));
-    const addWarning = (message, element) => warnings.push(withRef(message, element));
+    // A block of an imported document the agent left as received (data-received) is laid out
+    // as the sender set it, and nothing the agent can do there would be written back: the
+    // check judges only what the agent changed. In a paragraph the agent changed, the runs it
+    // left alone are marked so too, and a field the agent filled is not, though it stands in one.
+    const received = (element) => {
+      const host = element?.nodeType === Node.ELEMENT_NODE ? element : element?.parentElement;
+      return host?.closest("[data-received], [data-field]")?.hasAttribute("data-received") === true;
+    };
+    const addError = (message, element) => { if (!received(element)) errors.push(withRef(message, element)); };
+    const addWarning = (message, element) => { if (!received(element)) warnings.push(withRef(message, element)); };
+    // A locked item edited in an imported document is reported once, on the page its first
+    // part stands on, whatever block holds it.
+    const lockedEdited = new Set();
+    // Whether what runs past *box*'s right or bottom edge is all an imported document's own:
+    // a received picture or table wider or taller than the text area stands into the margin
+    // as the sender's file draws it, and neither the agent nor the owner can make it smaller.
+    // Only the innermost elements that cross count, so a line holding a received picture is
+    // judged by the picture; a locked picture left as received counts as received wherever
+    // it stands. Nothing found to cross keeps the finding.
+    const onlyReceivedCrosses = (box, wide, tall) => {
+      const edge = box.getBoundingClientRect();
+      const crosses = (element) => {
+        const rect = element.getBoundingClientRect();
+        return (wide && rect.right > edge.right + 1) || (tall && rect.bottom > edge.bottom + 1);
+      };
+      const crossing = Array.from(box.querySelectorAll("*")).filter(crosses);
+      const innermost = crossing.filter((element) => !crossing.some((other) => other !== element && element.contains(other)));
+      return innermost.length > 0 && innermost.every((element) => element.closest("[data-locked-edited]") === null
+        && (received(element) || element.matches('img[data-locked="picture"]')));
+    };
     if (extra.length > 0) {
       addError(`artifact body must contain only <main class="pages">: found ${extra.map(describeElement).join(", ")}`, extra[0]);
     }
@@ -327,9 +356,15 @@ export function createLayoutChecks(dependencies) {
     for (const [index, page] of pages.entries()) {
       const horizontal = page.scrollWidth > page.clientWidth + 1;
       const vertical = page.scrollHeight > page.clientHeight + 1;
-      if (horizontal || vertical) {
+      if ((horizontal || vertical) && !onlyReceivedCrosses(page, horizontal, vertical)) {
         const axes = [horizontal ? "width" : null, vertical ? "height" : null].filter((value) => value !== null).join(" and ");
         addError(`page ${index + 1} exceeds the ${state.artifact.layout} ${axes}`, page);
+      }
+      for (const item of page.querySelectorAll("[data-locked-edited]")) {
+        if (lockedEdited.has(item.dataset.src)) continue;
+        lockedEdited.add(item.dataset.src);
+        errors.push(withRef(`page ${index + 1} locked ${item.dataset.locked} "${readableText(item).slice(0, 40)}" `
+          + "was edited; undo the edit: the export keeps it as received", item));
       }
       // Templates clip their content box (overflow: hidden), so page-level measurement
       // cannot see content spilling into the chrome (top/bottom bars). A template marks
@@ -337,7 +372,7 @@ export function createLayoutChecks(dependencies) {
       for (const guard of page.querySelectorAll("[data-layout-guard]")) {
         const gh = guard.scrollHeight > guard.clientHeight + 1;
         const gw = guard.scrollWidth > guard.clientWidth + 1;
-        if (gh || gw) {
+        if ((gh || gw) && !onlyReceivedCrosses(guard, gw, gh)) {
           const axes = [gw ? "width" : null, gh ? "height" : null].filter((value) => value !== null).join(" and ");
           const over = gh ? ` by ${guard.scrollHeight - guard.clientHeight}px` : "";
           addError(`page ${index + 1} content overflows its content area (${axes}${over})`, guard);
@@ -445,7 +480,10 @@ export function createLayoutChecks(dependencies) {
         // A tail is wasteful when it is tiny in absolute terms (a few characters)
         // or tiny relative to the block's own line width (a wide block whose
         // last line carries a fraction of what the lines above carry).
-        if (last <= Math.max(fontSize * 6, widest * 0.25)) {
+        // In a paragraph of an imported document the agent changed, a last line holding only
+        // the sender's text is the sender's.
+        if (last <= Math.max(fontSize * 6, widest * 0.25) && (block.querySelector("[data-received]") === null
+            || lineText(block, lines[lines.length - 1], (node) => !received(node)) !== "")) {
           const label = readableText(block).slice(0, 24);
           // The tail's own width is the room to make or fill: fitting it took a
           // fix-rebuild-inspect round before, just to learn how far off it was.
@@ -510,7 +548,7 @@ export function createLayoutChecks(dependencies) {
           const lines = [];
           const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            if (node.parentElement.closest('[lang="en"], .katex, code') !== null) continue;
+            if (node.parentElement.closest('[lang="en"], .katex, code') !== null || received(node)) continue;
             for (let offset = 0; offset < node.length; offset += 1) {
               if (!/[\uac00-\ud7a3]/.test(node.data[offset])) continue;
               const range = doc.createRange();
@@ -544,7 +582,7 @@ export function createLayoutChecks(dependencies) {
           let widest = null;
           const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            if (node.parentElement.closest(".katex, code, pre") !== null) continue;
+            if (node.parentElement.closest(".katex, code, pre") !== null || received(node)) continue;
             for (let offset = node.data.indexOf(" "); offset !== -1; offset = node.data.indexOf(" ", offset + 1)) {
               const range = doc.createRange();
               range.setStart(node, offset);
@@ -583,7 +621,7 @@ export function createLayoutChecks(dependencies) {
             + "Move them with dy instead, and set a subscript or superscript as KaTeX math in a <foreignObject>", svg);
         }
       }
-      const marked = neutral ? semicolonsIn(page, true) : [];
+      const marked = neutral ? semicolonsIn(page, true).filter((entry) => !received(entry.element)) : [];
       if (marked.length > 0) addError(semicolonNote(`page ${index + 1} text`, marked), marked[0].element);
       // A grid or flex row stretches its items to the row's height unless told otherwise, so
       // a boxed panel beside a taller one drew its border or background far past its content,
@@ -869,7 +907,7 @@ export function createLayoutChecks(dependencies) {
           const matrix = pageTransform(page, element);
           return { element, stretch: unevenness(matrix.a, matrix.b, matrix.c, matrix.d) };
         })
-        .filter((entry) => entry.stretch > 1 + STRETCH_TOLERANCE);
+        .filter((entry) => entry.stretch > 1 + STRETCH_TOLERANCE && !received(entry.element));
       if (stretchedText.length > 0) {
         const worst = Math.max(...stretchedText.map((entry) => entry.stretch));
         addError(`page ${index + 1} text in ${stretchedText.length} ${stretchedText.length === 1 ? "place" : "places"} `

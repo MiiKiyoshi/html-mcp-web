@@ -117,7 +117,7 @@ async def test_an_account_not_shared_with_gets_403_everywhere(shared, who, path)
 
 
 @pytest.mark.parametrize(("method", "path"), [("post", "/update"), ("get", "/share/accounts"), ("head", "/share/accounts"),
-                                              ("post", "/share")])
+                                              ("post", "/share"), ("post", "/import")])
 async def test_what_acts_as_the_owner_is_the_owners_alone(shared, who, method, path) -> None:
     client, _, _ = shared
     who["uid"] = MATE

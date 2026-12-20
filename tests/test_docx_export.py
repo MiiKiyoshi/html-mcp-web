@@ -919,6 +919,14 @@ def test_export_route_writes_inside_the_project(tmp_path):
             with pytest.raises(urllib.error.HTTPError) as error:
                 call(url, payload)
             assert error.value.code == 400
+        # An out naming the artifact's own main file is refused, for a new document and for slides.
+        for url, payload in ((f"{base}/memo/export/docx", {"out": "memo/document.html"}),
+                             (f"{base}/talk/export/pptx", {"out": "talk/talk.html"})):
+            with pytest.raises(urllib.error.HTTPError) as error:
+                call(url, payload)
+            assert (error.value.code, error.value.read().decode("utf-8")) == (
+                400, "out must not overwrite the artifact's own content or main file")
+        assert (tmp_path / "talk" / "talk.html").read_text(encoding="utf-8") == slides_html()
         assert not (tmp_path.parent / "x.docx").exists()
         before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
         with call(f"{base}/memo/download/docx") as response:
