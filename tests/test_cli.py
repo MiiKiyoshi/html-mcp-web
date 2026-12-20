@@ -431,3 +431,113 @@ def test_render_names_what_it_cannot_print(tmp_path: Path, capsys) -> None:
     assert f"talk: {project / 'a0' / 'slides.html'} does not exist" in capsys.readouterr().err
     assert main(["render", str(tmp_path / "nowhere"), "--out", str(tmp_path / "pages")]) == 1
     assert not (tmp_path / "pages").exists()
+
+
+@pytest.mark.skipif(CHROME is None, reason="a document is set in Chrome")
+def test_import_command(tmp_path: Path, monkeypatch, capsys) -> None:
+    hwpx = pytest.importorskip("hwpx")
+    import yaml
+
+    from tests.received import word_docx
+
+    received = tmp_path / "in" / "Letter.docx"
+    received.parent.mkdir()
+    received.write_bytes(word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    assert main(["import", str(received), "--port", "9011"]) == 0
+    out = capsys.readouterr().out
+    config = project / ".html-mcp-web.yaml"
+    assert out.rstrip().endswith(str(config))
+    assert yaml.safe_load(config.read_text(encoding="utf-8"))["port"] == 9011
+    built = (project / "artifacts/Letter/document.html").read_text(encoding="utf-8")
+    assert '<main class="pages">' in built and "Hello" in built
+
+    # From a folder under the project, the config found from there names the new artifact.
+    (project / "notes").mkdir()
+    monkeypatch.chdir(project / "notes")
+    assert main(["import", str(received), "--name", "Copy"]) == 0
+    assert (project / "artifacts/Copy/document.html").is_file()
+    assert set(yaml.safe_load(config.read_text(encoding="utf-8"))["artifacts"]) == {"Letter", "Copy"}
+    capsys.readouterr()
+
+    # The same name again is refused and the project is left as it was.
+    before = sorted(project.rglob("*"))
+    assert main(["import", str(received)]) == 1
+    assert "give another --name" in capsys.readouterr().err
+    assert sorted(project.rglob("*")) == before
+
+    # An .hwp waits for the owner's word, then comes in as .hwpx.
+    hwp = tmp_path / "in" / "공문.hwp"
+    hwp.write_bytes(hwpx.HwpxDocument.new().to_bytes(format="hwp"))
+    assert main(["import", str(hwp)]) == 2
+    printed = capsys.readouterr()
+    assert "The .hwp file is converted to .hwpx" in printed.out + printed.err
+    assert "Run again with --accept-loss to import it." in printed.out + printed.err
+    assert not (project / "artifacts/공문").exists()
+    assert main(["import", str(hwp), "--accept-loss"]) == 0
+    assert (project / "artifacts/공문/received.hwpx").is_file()
+    assert (project / "artifacts/공문/document.html").is_file()
+
+    # A build that fails takes the import back.
+    from html_mcp_web import cli
+
+    before = sorted(project.rglob("*")), config.read_bytes()
+
+    def failing(builder, content, main_file, project=None):
+        raise ValueError("template build failed: no")
+
+    monkeypatch.setattr(cli, "_build_main", failing)
+    assert main(["import", str(received), "--name", "Third"]) == 1
+    assert "template build failed" in capsys.readouterr().err
+    assert (sorted(project.rglob("*")), config.read_bytes()) == before
+
+
+def test_an_interrupted_import_prints_one_line(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Ctrl-C during the build takes the import back and says so in one line, no traceback."""
+    pytest.importorskip("hwpx")
+    from html_mcp_web import cli
+    from tests.received import word_docx
+
+    received = tmp_path / "Letter.docx"
+    received.write_bytes(word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    def interrupted(builder, content, main_file, project=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_build_main", interrupted)
+    assert main(["import", str(received)]) == 130
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err == "Interrupted; the import was undone and the project is as it was.\n"
+    assert list(project.iterdir()) == []
+
+
+def test_an_import_builds_before_the_config_names_it_and_from_its_project(tmp_path: Path, monkeypatch) -> None:
+    """The command line builds the new document before its config entry is written, so a review
+    server watching the project does not build it at the same time, and reads its pictures from
+    the project folder, which a project the command creates cannot be found by yet. Mutations
+    caught: the entry written first; the build left to find its project from a config that is
+    not there."""
+    pytest.importorskip("hwpx")
+    from html_mcp_web import cli
+    from tests.received import word_docx
+
+    received = tmp_path / "Letter.docx"
+    received.write_bytes(word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    seen = []
+
+    def built(builder, content, main_file, project=None):
+        seen.append((project, (Path.cwd() / ".html-mcp-web.yaml").exists(), content))
+        Path(main_file).write_text("<!doctype html>", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "_build_main", built)
+    assert main(["import", str(received)]) == 0
+    assert seen == [(project.resolve(), False, project.resolve() / "artifacts/Letter/content.html")]
+    assert (project / ".html-mcp-web.yaml").is_file()

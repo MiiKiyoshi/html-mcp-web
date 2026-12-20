@@ -3,7 +3,7 @@ extends: neutral-report
 ---
 # Neutral Document: Content Guideline
 
-This guideline is for a document set as one column on A4: a proposal, an application, a letter, or a filled form. The clauses of neutral-report hold except those restated here, which keep their numbers, and these win where the two differ. Article 6 replaces the paper's.
+This guideline is for a document set as one column on A4: a proposal, an application, a letter, or a filled form. The clauses of neutral-report hold except those restated here, which keep their numbers, and these win where the two differ. Article 6 replaces the paper's. An imported document takes the received file's page size and margins, KITS 12.6.
 
 ## Article 1. Priorities and shared terms
 
@@ -32,3 +32,13 @@ This guideline is for a document set as one column on A4: a proposal, an applica
 6.5 **Clear layout errors by rewriting sentences.** The layout check's errors on text, a short last line, a word space or Korean letters opened too wide, and a head left at a page's foot, are the author's to clear by rewriting the sentences around them, keeping their meaning: cut redundancy, reorder, or choose another established word. Leave approved wording (1.5) unchanged, and report an error that only a change to it would clear.
 
 6.6 **Text the receiver must edit in Word or Hangul stays text.** A drawing or a formula reaches Word or Hangul as a picture, so write as text whatever the receiver must edit there.
+
+## Article 10. An imported document
+
+10.1 **An imported document follows KITS 12.6 and 12.7.** Edit a document made from a received Word or Hangul file only as KITS 12.6 allows. Its export writes back only what changed, in the received format (12.7).
+
+10.2 **The received layout is the sender's.** The received file's layout is Word's or Hangul's, and the layout check judges only the blocks you changed or added, and in a received paragraph you changed only the text you wrote there. Do not reword received text to clear a layout finding, in a changed block either; clear one on your own text under 6.5.
+
+10.3 **The received parts stay as they are.** Keep the received parts, their order, the header and the footer, and a form's own numbering, labels and blanks; 6.1 and 6.3 do not apply. Write answers into the form's fields and into the paragraphs and cells it leaves blank for them.
+
+10.4 **Answer comments by editing text.** Answer the owner's comments on an imported document by editing its text, never by restyling it.

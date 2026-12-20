@@ -7,21 +7,31 @@ the end of the document pours the blocks one column a page.
 """
 
 import html
+import uuid
 from pathlib import Path
 
 from ..kits import COMPONENTS, descendants, document_assets, inline_woff2, prepare_body
 from ..shared import shared_file
 from ..report.build import FAMILIES, PAGINATE_SCRIPT, POUR_HYPHENS, set_pages
-from ..template_content import parse_document_content
+from ..template_content import DocumentContent, Look, parse_document_content
 
 
 HERE = Path(__file__).parent
 SKELETON = HERE / "skeleton.css"
+# The look of an imported document's locked items, fields, tabs and labels.
+RECEIVED = HERE / "received.css"
 
 
 def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
-    content = parse_document_content(content_path)
+    # An import is compared with what the import wrote before anything else is read, so a
+    # mistake in it is named as the import's.
+    diff = _received_diff(content_path)
+    imported = diff is not None
+    content = parse_document_content(content_path, imported=imported)
     lang = content.lang
+    if imported:
+        _mark_received(content, diff)
+        _draw_captions(content)
     # The pour keeps every part of a block it cuts under the block's own number.
     for index, block in enumerate(content.blocks):
         block.attributes["data-block"] = str(index)
@@ -40,9 +50,14 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     # The skin is read last, so it restates what it changes of the frame.
     css = (COMPONENTS.read_text(encoding="utf-8") + "\n" + SKELETON.read_text(encoding="utf-8") + "\n"
            + inline_woff2((skin_dir / "skin.css").read_text(encoding="utf-8"), skin_dir / "fonts"))
-    # A header in Korean needs its letters in the CJK subset too.
-    assets = document_assets(flow_html + "".join(parts.values()), lang)
-    poured = output_path.with_name(f".{output_path.name}.pour.html")
+    if imported:
+        css += "\n" + RECEIVED.read_text(encoding="utf-8") + _look_style(content.look)
+    # A header in Korean needs its letters in the CJK subset too. A received text holds no
+    # math: its dollar signs are the sender's.
+    assets = document_assets(flow_html + "".join(parts.values()), lang, math=not imported)
+    # A pour file of this build's own: the review server and the command line may build one
+    # artifact at once, and each removes its pour file when done.
+    poured = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex[:12]}.pour.html")
     poured.write_text(f'''<!doctype html>
 <html lang="{lang}">
 <head>
@@ -51,7 +66,7 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
   <title>{html.escape(content.title, quote=False)}</title>
   <style>
 {css}
-  </style>{assets[0]}
+  </style>{_page_style(content.page)}{assets[0]}
   <style data-pour>[data-hyphenated] {{ hyphens: manual !important; }}</style>
 </head>
 <body{f' data-tables="{content.tables}"' if content.tables else ""}>
@@ -72,6 +87,120 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     finally:
         poured.unlink()
     print(f"{output_path}: {len(content.blocks)} blocks")
+
+
+def _received_diff(content_path: Path):
+    """For an import (a record of one, received.json, beside the content), the content compared
+    with what the import wrote; None for a new document. The received file must still be the
+    one the record names, and a change the export cannot write stops the build, which the agent
+    sees before the owner presses Export."""
+    from ..received.record import RECORD
+
+    folder = content_path.parent
+    if not (folder / RECORD).exists():
+        return None
+    from ..received.diff import compare
+    from ..received.record import check_received, read_record
+
+    record = read_record(folder)
+    check_received(folder, record)
+    diff = compare(content_path.read_text(encoding="utf-8"), record.content, record.headings)
+    if diff.errors:
+        raise ValueError("\n".join(diff.errors))
+    return diff
+
+
+def _mark_received(content: DocumentContent, diff) -> None:
+    """Mark data-received what is left as received, which the layout check leaves alone: each
+    block, locked item and field, and in a paragraph the agent changed each run the edit did
+    not reach, so a filled field or typed text is judged alone, never the sender's sentences
+    around it. Each edited locked item is marked data-locked-edited, which the check reports."""
+    for part in [*content.blocks, content.header, content.footer]:
+        if part is None:
+            continue
+        for node in [part, *descendants(part)]:
+            src = node.attributes.get("data-src")
+            if (src in diff.unchanged or src in diff.kept_items
+                    or node.attributes.get("data-run") in diff.received_runs):
+                node.attributes["data-received"] = ""
+            if src in diff.locked_edited and "data-locked" in node.attributes:
+                node.attributes["data-locked-edited"] = ""
+
+
+def _draw_captions(content: DocumentContent) -> None:
+    """Draw a Hangul check button's caption (data-caption) beside its box, as Hangul does: the
+    sender's text, which the layout check leaves alone."""
+    from ..template_content import Element
+
+    for part in [*content.blocks, content.header, content.footer]:
+        if part is None:
+            continue
+        for node in [part, *descendants(part)]:
+            if not any(isinstance(child, Element) and child.tag == "input" and child.attributes.get("data-caption")
+                       for child in node.children):
+                continue
+            children = []
+            for child in node.children:
+                children.append(child)
+                if isinstance(child, Element) and child.tag == "input" and child.attributes.get("data-caption"):
+                    children.append(Element("span", {"class": "checkbox-caption", "data-received": ""},
+                                            [html.escape(child.attributes["data-caption"], quote=False)]))
+            node.children = children
+
+
+def _look_style(look: Look | None) -> str:
+    """The received document's defaults in place of the skeleton's, for the whole document (a
+    paragraph the agent edited keeps its neighbours' look): its family and size, its line pitch
+    as a ratio (so a larger run's line grows, as Word's and Hangul's do), its space before and
+    after a paragraph in place of the 6pt between blocks, its alignment, and the same size and
+    pitch in tables and in the header and footer. Space after is padding, so it adds to the
+    next paragraph's space before as in the received file instead of merging with it; a
+    column's last block takes none, so the pour, which fits the block it has just placed last,
+    does not count it at the foot."""
+    if look is None:
+        return ""
+
+    def pt(value: float) -> str:
+        return format(round(value, 2), "g") + "pt"
+
+    family = "var(--serif)" if look.family == "serif" else "var(--sans)"
+    size, pitch = pt(look.size), format(round(look.pitch, 2), "g")
+    blocks = ":is(p, ul, ol, div, pre, table, figure)"
+    return f"""
+/* The received document's own defaults (data-look). */
+:root, html:lang(ko) {{ --size: {size}; --pitch: {pitch}; font-family: {family}; }}
+{blocks} + {blocks} {{ margin-top: 0; }}
+p, {blocks} + p {{ margin-top: {pt(look.before)}; margin-bottom: 0; padding-bottom: {pt(look.after)}; text-align: {look.align}; }}
+.column > :last-child {{ padding-bottom: 0 !important; }}
+table {{ font-size: {size}; }}
+th, td, .page-header, .page-footer {{ line-height: {pitch}; }}
+.page-header, .page-footer {{ font-family: {family}; font-size: {size}; }}
+"""
+
+
+def _page_style(page: tuple[float, ...] | None) -> str:
+    """The page of an imported document: its size, margins and header and footer distances,
+    which the review page's own sheet (artifact.css) and its print rule take too."""
+    if page is None:
+        return ""
+
+    def mm(value: float) -> str:
+        return format(round(value, 2), "g") + "mm"
+
+    width, height, top, right, bottom, left, header, footer = page
+    text, tall = mm(width - left - right), mm(height - top - bottom)
+    width, height, top, left, header, footer = map(mm, (width, height, top, left, header, footer))
+    return f'''
+  <style data-page>
+html[data-html-mcp-layout="document"] {{ --html-mcp-page-width: {width}; --html-mcp-page-height: {height}; --html-mcp-print-width: {width}; --html-mcp-print-height: {height}; }}
+main.pages section.page {{ width: {width}; height: {height}; }}
+#report-flow {{ width: {text}; }}
+.page-header, .page-footer {{ left: {left}; width: {text}; }}
+.page-header {{ top: {header}; }}
+.page-footer {{ bottom: {footer}; }}
+.page-body {{ left: {left}; top: {top}; width: {text}; height: {tall}; }}
+@page {{ size: {width} {height}; }}
+  </style>'''
 
 
 def _prepare(part_html: str, lang: str) -> str:

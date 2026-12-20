@@ -68,3 +68,12 @@ def call(url: str, payload: dict | None = None):
                                      data=None if payload is None else json.dumps(payload).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
     return urllib.request.urlopen(request, timeout=120)
+
+
+def post_bytes(url: str, data: bytes, headers: dict[str, str]):
+    """POST *data* as they are to *url* with *headers*; an answer of 400 or above raises
+    urllib.error.HTTPError, whose read() is the body."""
+    import urllib.request
+
+    request = urllib.request.Request(url, method="POST", data=data, headers=headers)
+    return urllib.request.urlopen(request, timeout=600)

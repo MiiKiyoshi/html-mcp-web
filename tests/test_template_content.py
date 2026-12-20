@@ -888,3 +888,69 @@ def test_an_item_opening_with_a_callout_is_marked_numbered_by_it(tmp_path: Path)
     built = html.read_text(encoding="utf-8")
     assert '<ul data-callouts><li data-callout> <span class="callout">1</span>Rinse</li><li data-callout><span class="callout">2</span>Boil</li></ul>' in built
     assert '<ol><li>Plain</li><li data-callout><span class="callout">3</span>Ringed</li><li>See <span class="callout">4</span></li></ol>' in built
+
+
+def _locked_kinds() -> set[str]:
+    """Every data-locked kind the two importers write, read from their source: the kind maps'
+    values, the kind arguments of the calls that write a locked item and a writer's default,
+    what a kind variable is set to and what a kind-naming function returns."""
+    import ast
+
+    maps = {"_MARKERS", "_SHOWING", "_RUN_KINDS", "_CTRL_KINDS"}
+    writers = {"locked", "locked_parts_html", "locked_paragraph"}
+    namers = {"_run_kind", "_drawing_kind", "ctrl_kind"}
+
+    def results(node: ast.AST | None) -> set[str]:
+        """The strings an expression can come to: a string, either branch of a conditional, a
+        comprehension's value, a dict's values or default looked up with .get."""
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else set()
+        if isinstance(node, ast.IfExp):
+            return results(node.body) | results(node.orelse)
+        if isinstance(node, ast.DictComp):  # a map unpacked into a kind map
+            return results(node.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+            found = results(node.args[1]) if len(node.args) > 1 else set()
+            if isinstance(node.func.value, ast.Dict):
+                found |= {value for item in node.func.value.values for value in results(item)}
+            return found
+        return set()
+
+    kinds: set[str] = set()
+    for name in ("docx_import.py", "hwpx_import.py"):
+        tree = ast.parse((REPO / "html_mcp_web" / "received" / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict) and any(
+                    isinstance(target, ast.Name) and target.id in maps for target in node.targets):
+                kinds |= {value for item in node.value.values for value in results(item)}
+            elif isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "kind" for target in node.targets):
+                kinds |= results(node.value)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+                if called in writers:
+                    kinds |= {value for arg in node.args[1:] for value in results(arg)}
+            elif isinstance(node, ast.FunctionDef) and node.name in writers:
+                kinds |= {value for default in node.args.defaults for value in results(default)}
+            elif isinstance(node, ast.FunctionDef) and node.name in namers:
+                for inner in ast.walk(node):
+                    if isinstance(inner, ast.Return):
+                        kinds |= results(inner.value)
+    return kinds
+
+
+def test_kits_12_6_names_every_run_style_and_locked_kind_of_an_import() -> None:
+    """KITS 12.6 is what an agent reads to edit an imported document: it names every property a
+    received run's style takes and every kind of locked item the importers write, so a property
+    or kind added to the code without a line in 12.6 fails here."""
+    from html_mcp_web.received.markup import RUN_STYLE
+
+    kits = (REPO / "templates" / "KITS.md").read_text(encoding="utf-8")
+    clause = kits.split("\n12.6 ", 1)[1].split("\n12.7 ", 1)[0]
+    kinds = _locked_kinds()
+    # The reading above finds the kinds the review named, so it cannot pass by finding none.
+    assert {"page break", "table", "hidden text", "joined paragraph", "tracked insertion", "tracked deletion",
+            "tracked change", "comment", "field", "mark", "form control", "picture"} <= kinds
+    assert [name for name in RUN_STYLE if f"`{name}`" not in clause] == []
+    assert sorted(kind for kind in kinds if f"`{kind}`" not in clause) == []
