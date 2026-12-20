@@ -1126,3 +1126,43 @@ def test_a_built_document_is_moved_into_place_whole(tmp_path, monkeypatch, kind)
     assert [(target, before) for _, target, before in moved] == [(out, "the last build, whole")]
     assert "Knead the dough" in out.read_text(encoding="utf-8")
     assert list(tmp_path.glob("*.building")) == []
+
+
+@needs_browser
+def test_a_picture_that_loads_late_still_takes_its_height_in_the_pages(tmp_path):
+    """A picture written without its size is 0 px tall until it has loaded. The pour waited
+    for the type alone, so when the type was ready first a 700 px picture was poured as
+    nothing, and the same document came out of two pages or of three, as the macOS runners
+    found. A picture that arrives two seconds late takes its height as one read at once does."""
+    import http.server
+    import threading
+    import time
+
+    picture = tall_png()
+
+    class Late(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(2)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(picture)))
+            self.end_headers()
+            self.wfile.write(picture)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Late)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        paragraphs = "".join(f"<p>Paragraph {n} of the memo, long enough to take a line.</p>\n" for n in range(40))
+        body = ("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Memo</title>\n<body data-lang=\"en\">\n<h1>Memo</h1>\n"
+                f"<figure><img src=\"PICTURE\" alt=\"A tall box\"></figure>\n{paragraphs}</body>\n")
+        (tmp_path / "now").mkdir()
+        (tmp_path / "now" / "tall.png").write_bytes(picture)
+        at_once = build_document(tmp_path / "now", body.replace("PICTURE", "tall.png"))
+        (tmp_path / "late").mkdir()
+        late = build_document(tmp_path / "late", body.replace("PICTURE", f"http://127.0.0.1:{server.server_address[1]}/tall.png"))
+        assert page_count(late) == page_count(at_once) == 3
+    finally:
+        server.shutdown()

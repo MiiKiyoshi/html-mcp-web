@@ -772,7 +772,11 @@ PAGINATE_SCRIPT = r"""<script>
   };
 
   pour();
-  document.fonts.ready.then(() => {
+  // A picture written without its size is 0 px tall until it has loaded, so the pour waits for
+  // the pictures as well as the type. Waiting for the type alone poured a 700 px picture as
+  // nothing when the type was ready first, and one document came out of two pages or of three.
+  const pictures = Array.from(document.images, (picture) => picture.decode().catch(() => {}));
+  Promise.all([document.fonts.ready, ...pictures]).then(() => {
     pour();
     document.documentElement.setAttribute("data-poured", "");
   });
