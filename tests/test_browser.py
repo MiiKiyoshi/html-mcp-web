@@ -7343,7 +7343,9 @@ def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_
         # Fit gives the whole page back.
         browser.find_element("css selector", "#zoom-reset-btn").click()
         back = wait_until(lambda: (lambda now: now if not now["fit"] else None)(script(text)))
-        assert abs(back["px"] - before["px"]) < .2 and back["offered"], back
+        # Within a scrollbar's share: Safari, showing scrollbars, fits the page back while the zoomed
+        # page's scrollbar still takes 17 px of the pane.
+        assert abs(back["px"] - before["px"]) < .06 * before["px"] and back["offered"], (before, back)
 
         # A document: its one column fits too.
         script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "memo").click()')
