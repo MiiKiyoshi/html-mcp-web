@@ -239,6 +239,28 @@ ssh -L <port>:localhost:<port> <server>
 
 With the page token on, open the link `html-mcp-web link` prints on the server instead, once.
 
+On a phone the artifact tabs give way to one button naming the artifact shown, which lists
+them all, and **Fit column** over a document or a paper zooms to one column of text; pressed
+again, it goes to the next column. **Fit** gives the whole page back.
+
+## Inside another page
+
+The page can run in another page's frame, as in labdeck, where labdeck's tabs are the projects
+and the page's own tabs the artifacts of one. It takes the frame for labdeck's when the frame
+is named `labdeck-dark` or `labdeck-light`, and for any host when the address carries
+`?embedded=1`. In a window 900 px wide or wider, where labdeck shows tabs of its own, the
+artifact tabs become a second, quieter row of small tabs, the status keeps its dot without
+its word, and Settings moves into the ⋯ menu. Narrower, the page keeps its usual bar.
+
+The address keeps `?artifact=<alias>` for the artifact shown. In a frame the page also tells its
+host each artifact it shows, on load and on every switch, with this message, posted to the
+host's origin only (taken from `location.ancestorOrigins`, or else from the referrer; a host
+whose origin cannot be told is told nothing):
+
+```js
+{ type: "html-mcp-artifact", alias: "talk", kind: "slides" }   // kind: document, slides or paper
+```
+
 ## Working with others on this machine
 
 On a Linux server that several people log in to, you can let chosen accounts open your review

@@ -1,5 +1,5 @@
-// The layout check's result on the page: the status beside the file's name in the top bar, and the
-// Problems tab, which lists the artifact's error and the build's, then the layout's errors and
+// The layout check's result on the page: the status after the artifact tabs in the top bar, a band
+// over the artifact while its last save did not build, and the Problems tab, which lists the artifact's error and the build's, then the layout's errors and
 // warnings for the revision shown, each leading to its element. The server checks a revision in a
 // browser of its own, which loads this page with a token; only there does this page measure, and
 // it measures again as the deck's fonts and images arrive (layout-check.js). Every other page shows
@@ -47,8 +47,20 @@ export function createLayoutResults({ project, showing }) {
     }
   }
 
+  // The band over the artifact while its last save did not build, with the builder's last line.
+  function show() {
+    checks.updateLayoutUi();
+    const failed = project.artifact()?.build_error ?? null;
+    const band = $("#build-band");
+    band.hidden = !failed;
+    // A builder's last line says what went wrong; a traceback's first says only that one follows.
+    const said = (failed ?? "").trim().split("\n").filter((line) => line.trim() !== "");
+    $("#build-band-error").textContent = said.at(-1) ?? "";
+    $("#build-band-error").title = failed ?? "";
+  }
+
   return {
-    show: checks.updateLayoutUi,
+    show,
     schedule: checks.scheduleLayoutCheck,
     watch,
   };

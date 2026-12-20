@@ -1,4 +1,5 @@
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -962,15 +963,18 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         wait_until(lambda: browser.execute_script(
             f'return document.querySelector("[data-comment-id=\\"{comment["id"]}\\"] .stale") !== null'))
 
-        assert browser.execute_script('return document.title') == "slides.html"
+        # The browser's tab names the artifact shown, and its tab's title holds its kind and its file.
+        assert browser.execute_script('return document.title') == "slides"
         assert browser.execute_script('return window.heldTab.isConnected && window.heldTab.textContent') == "report"
         # The tabs are drawn again as the server's state comes in, and a tab found just before
         # one such drawing is gone when it is clicked: the click goes to the tab drawn since.
         wait_until(lambda: browser.find_element("css selector", '.artifact-tab:nth-child(2)').click() or True)
         wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#main-file").textContent === "report.html"'
-            ' && document.querySelector("#main-file").title === "paper/report.html"'))
-        assert browser.execute_script('return document.title') == "report.html"
+            'return document.querySelector(".artifact-tab.active").dataset.alias === "report"'
+            ' && document.querySelector(".artifact-tab.active").title === "report\\nPaper: A4, two columns like a journal,'
+            ' exports PDF\\npaper/report.html"'))
+        assert browser.execute_script('return document.title') == "report"
+        assert browser.execute_script('return new URLSearchParams(location.search).get("artifact")') == "report"
         # The PDF button is busy while the server prints and takes no second press, so
         # pressing it again before the file arrives downloads one copy.
         browser.execute_script('''
@@ -1042,15 +1046,13 @@ def test_browser_review_contract(tmp_path: Path) -> None:
             .map((tab) => tab.textContent).join("|") === "slides|Draft 2/3 (초안)";
         '''))
         browser.find_element("css selector", '.artifact-tab:nth-child(2)').click()
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#main-file").textContent === "report.html"'))
+        wait_until(lambda: browser.execute_script('return document.title') == renamed)
 
         # The reviewer picks comments and closes what was picked, which is how a batch the
         # agent answered and deliberately left open is signed off. Each button counts what
         # it will touch, and what was not picked is left alone.
         browser.find_element("css selector", '.artifact-tab:nth-child(1)').click()
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#main-file").textContent === "slides.html"'))
+        wait_until(lambda: browser.execute_script('return document.title') == "slides")
         for note in ("First of the batch", "Second of the batch", "Third of the batch"):
             post_json(f"{base}/artifacts/slides/comments",
                       {"anchor": {"kind": "artifact"}, "text": note})
@@ -2406,8 +2408,8 @@ def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
 @needs_browser
 def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its_words_in_the_middle(
         tmp_path: Path) -> None:
-    """The top bar starts with the folder button and the artifact's file, with no name of the tool
-    and no line between them. The view tabs, the artifacts' tabs, the sidebar's tabs and Help's tabs each have as much
+    """The top bar starts with the folder button and the artifacts' tabs, the page's subject, with
+    no name of the tool and no line between them, and the status after them. The view tabs, the artifacts' tabs, the sidebar's tabs and Help's tabs each have as much
     room above their words as below them, the line under the tab shown included."""
     for name, html in (("slides", slides_html()), ("report", report_html())):
         (tmp_path / name).mkdir()
@@ -2432,11 +2434,18 @@ def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its
             'return document.querySelector("#artifact-status")?.textContent === "ready"'),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script('return document.querySelector(".topbar h1")') is None
-        assert browser.execute_script('return [...document.querySelector(".topbar").children].slice(0, 2)'
-                                      '.map((child) => child.id || child.className)') == ["files-btn", "artifact-meta"]
-        # No line parts the file from the folder button before it.
+        assert browser.execute_script('return [...document.querySelector(".topbar").children].slice(0, 3)'
+                                      '.map((child) => child.id || child.className)') == [
+            "files-btn", "artifact-switch", "artifact-meta"]
+        # No line parts the tabs from the folder button before them, and no file name stands in
+        # the bar: it was the same for every deck.
         assert browser.execute_script(
-            'return getComputedStyle(document.querySelector(".artifact-meta")).borderLeftWidth') == "0px"
+            'return getComputedStyle(document.querySelector("#artifact-switch")).borderLeftWidth') == "0px"
+        assert browser.execute_script('return document.querySelector("#main-file")') is None
+        # Each tab carries its kind, drawn before its name, which stays the tab's whole text.
+        assert browser.execute_script(
+            'return [...document.querySelectorAll(".artifact-tab")].map((tab) => [tab.textContent, tab.dataset.kind,'
+            ' getComputedStyle(tab, "::before").width]);') == [["slides", "slides", "13px"], ["report", "paper", "10px"]]
         browser.execute_script('document.querySelector("#help-btn").click()')
         wait_until(lambda: browser.execute_script('return document.querySelector("#help-dialog")?.open === true'))
         tabs = browser.execute_script('''
@@ -2500,7 +2509,8 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
                   opens: tabs.querySelector(".active").getBoundingClientRect().left >= tabs.getBoundingClientRect().left - 1,
                   steps: [...bar.classList].filter((name) => name !== "topbar"),
                   kept: ["#files-btn", "#fullscreen-btn", "#more-btn", "#sidebar-toggle-btn"].every(shown),
-                  tabs: tabs.clientWidth, reach: tabs.scrollWidth};
+                  tabs: tabs.clientWidth, reach: tabs.scrollWidth, phone: matchMedia("(max-width: 560px)").matches,
+                  current: document.querySelector("#artifact-current-btn").getBoundingClientRect().width};
         })();'''
         order = ["no-meta", "icons", "tight", "tabs-cut"]
         sizes = script('return [...document.querySelectorAll("[data-text-choice]")].map((button) => button.dataset.textChoice)')
@@ -2516,10 +2526,17 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
                     now = script(bar)
                     assert now["fits"] and now["kept"] and now["row"] and now["bare"] and now["opens"], (width, size, now)
                     assert abs(now["height"] - high) < 1, (width, size, now, high)
-                    assert now["tabs"] >= 72 and now["reach"] >= now["tabs"], (width, size, now)
+                    # On a phone one button names the artifact shown in place of the row.
+                    if now["phone"]:
+                        assert now["tabs"] == 0 and now["current"] >= 48, (width, size, now)
+                    else:
+                        assert now["tabs"] >= 72 and now["reach"] >= now["tabs"] and now["current"] == 0, (
+                            width, size, now)
+                    if width == 705:
+                        cut = now
                     assert now["steps"] == order[:len(now["steps"])], (width, size, now)
         # The tabs past the row's end are reached by scrolling it sideways.
-        assert now["reach"] > now["tabs"]
+        assert cut["reach"] > cut["tabs"]
         steps = now["steps"]
         script('document.querySelector(\'[data-text-choice="100"]\').click()')
         browser.set_window_rect(width=1500, height=900)
@@ -2826,7 +2843,7 @@ def test_slide_previews_open_from_the_first_button_and_lead_to_a_page(tmp_path: 
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         order = browser.execute_script(
             'return Array.from(document.querySelector(".workspace-toolbar").children).map((child) => child.id || child.className)')
-        assert order == ["thumbs-btn", "area-btn", "zoom-reset-btn", "scripts-btn", "search-btn"], order
+        assert order == ["thumbs-btn", "area-btn", "zoom-reset-btn", "fit-column-btn", "scripts-btn", "search-btn"], order
         closed = browser.execute_script(geometry)
         assert not closed["open"] and not closed["shown"] and abs(closed["frameLeft"]) <= 1, closed
 
@@ -4392,7 +4409,7 @@ def test_full_screen_shows_a_deck_as_a_slide_show_and_a_report_as_its_page(tmp_p
         wait_until(lambda: browser.find_element("css selector", '.artifact-tab:nth-child(2)').click() or True)
         wait_until(lambda: browser.execute_script('''
           const doc = document.querySelector("#artifact-frame").contentDocument;
-          return document.querySelector("#main-file").textContent === "report.html"
+          return document.title === "report"
             && doc?.title === "Report" && doc.readyState === "complete";
         '''))
         browser.find_element("css selector", "#fullscreen-btn").click()
@@ -7051,6 +7068,346 @@ def test_a_browser_that_darkens_sites_leaves_the_pages_of_an_artifact_light(tmp_
         # Naming both schemes in the tag does not turn the page's own words light.
         assert browser.execute_script("return getComputedStyle(document.querySelector('.page h1')).color") == "rgb(17, 17, 17)"
         assert browser.execute_script("return getComputedStyle(document.documentElement).colorScheme") == "light only"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+def _project(tmp_path: Path, artifacts: dict[str, dict], port: int) -> Path:
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({"artifacts": artifacts, "watch": ["**/*.html"], "port": port},
+                                          sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return config_path
+
+
+@needs_browser
+def test_many_artifacts_fade_at_the_cut_and_n_more_lists_them_all(tmp_path: Path) -> None:
+    """Twenty artifacts: a row cut at its end fades out there, "N more" after it counts the tabs
+    not wholly in view and lists every artifact with its kind, a search field narrowing the list
+    once there are more than ten, and a choice in it shows that artifact, named in the address
+    and the browser's tab. On a phone one button naming the artifact shown opens the same list
+    in place of the row, and a project of one artifact shows no row at all."""
+    kinds = ["document", "slides", "report"]
+    names = [f"art-{number:02d}" for number in range(1, 21)]
+    for name in names:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "main.html").write_text(report_html(), encoding="utf-8")
+    port = available_port()
+    config_path = _project(tmp_path, {name: {"layout": kinds[index % 3], "main": f"{name}/main.html"}
+                                      for index, name in enumerate(names)}, port)
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1000, height=800)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        row = '''return (async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const tabs = document.querySelector("#artifact-tabs"), more = document.querySelector("#artifact-more-btn");
+          const box = tabs.getBoundingClientRect();
+          const out = [...tabs.children].filter((tab) => {
+            const at = tab.getBoundingClientRect(); return at.left < box.left - 1 || at.right > box.right + 1; }).length;
+          return {cut: [...tabs.classList].filter((name) => name.startsWith("cut-")), out,
+                  more: more.hidden ? null : more.textContent, moreShown: more.getBoundingClientRect().width > 0,
+                  mask: getComputedStyle(tabs).webkitMaskImage || getComputedStyle(tabs).maskImage};
+        })();'''
+        first = wait_until(lambda: (lambda now: now if now["more"] else None)(script(row)))
+        assert first["cut"] == ["cut-end"] and first["out"] > 0 and first["moreShown"], first
+        assert first["more"] == f'{first["out"]} more' and "gradient" in first["mask"], first
+        # The list holds every artifact with its kind, and a search field past ten.
+        script('document.querySelector("#artifact-more-btn").click()')
+        listed = script('''
+          return {shown: !document.querySelector("#artifact-list").hidden,
+                  search: !document.querySelector("#artifact-search").hidden,
+                  items: [...document.querySelectorAll("#artifact-list .artifact-item")].map((item) =>
+                    [item.dataset.alias, item.querySelector(".artifact-item-kind").textContent]),
+                  expanded: document.querySelector("#artifact-more-btn").getAttribute("aria-expanded")};''')
+        assert listed["shown"] and listed["search"] and listed["expanded"] == "true", listed
+        assert listed["items"][:3] == [["art-01", "Document"], ["art-02", "Slides"], ["art-03", "Paper"]], listed
+        assert len(listed["items"]) == 20
+        script('''const field = document.querySelector("#artifact-search");
+          field.value = "art-17"; field.dispatchEvent(new Event("input", {bubbles: true}));''')
+        assert script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
+                      '.map((item) => item.dataset.alias)') == ["art-17"]
+        script('document.querySelector("#artifact-list .artifact-item").click()')
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active")?.dataset.alias') == "art-17")
+        assert script('return [document.querySelector("#artifact-list").hidden, document.title,'
+                      ' new URLSearchParams(location.search).get("artifact")]') == [True, "art-17", "art-17"]
+        # The row turned to the tab chosen, so the edge before it is cut too.
+        assert "cut-start" in wait_until(lambda: script(row))["cut"]
+
+        # A phone: one button names the artifact shown, and opens the list in place of the row.
+        browser.set_window_rect(width=390, height=844)
+        phone = wait_until(lambda: (lambda now: now if now["row"] == 0 else None)(script('''
+          const current = document.querySelector("#artifact-current-btn");
+          return {row: document.querySelector("#artifact-tabs").getBoundingClientRect().width,
+                  more: document.querySelector("#artifact-more-btn").getBoundingClientRect().width,
+                  current: current.getBoundingClientRect().width, name: current.textContent, kind: current.dataset.kind,
+                  label: current.getAttribute("aria-label")};''')))
+        assert phone["more"] == 0 and phone["current"] > 40 and phone["name"] == "art-17", phone
+        assert phone["kind"] == "slides" and phone["label"] == "Artifact art-17: list every artifact", phone
+        browser.find_element("css selector", "#artifact-current-btn").click()
+        wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
+        script('[...document.querySelectorAll("#artifact-list .artifact-item")].find((item) =>'
+               ' item.dataset.alias === "art-03").click()')
+        wait_until(lambda: script('return document.querySelector("#artifact-current-name").textContent') == "art-03")
+        assert script('return document.querySelector("#artifact-current-btn").dataset.kind') == "paper"
+
+        # One artifact: no row, though its tab is there for the page to mark.
+        browser.set_window_rect(width=1000, height=800)
+        _project(tmp_path, {"art-03": {"layout": "report", "main": "art-03/main.html"}}, port)
+        wait_until(lambda: script('return document.querySelectorAll(".artifact-tab").length') == 1)
+        assert script('return [document.querySelector("#artifact-switch").getBoundingClientRect().width,'
+                      ' document.querySelector(".artifact-tab.active")?.dataset.alias]') == [0, "art-03"]
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+class _HostPage(http.server.BaseHTTPRequestHandler):
+    """A host page that frames the review page as labdeck does, named labdeck-light, sends its
+    origin as the referrer, and keeps every message the frame posts to it."""
+    frame = ""
+
+    def do_GET(self) -> None:
+        body = (f'<!doctype html><title>Host</title><body style="margin:0">'
+                f'<script>window.told = []; addEventListener("message", (event) => '
+                f'window.told.push({{origin: event.origin, data: event.data}}));</script>'
+                f'<iframe name="labdeck-light" referrerpolicy="origin" src="{self.frame}"'
+                f' style="width:100vw;height:100vh;border:0"></iframe></body>').encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+
+@needs_browser
+@not_in_safari("its driver loads a host page over another origin's frame only from a file of its own sandbox")
+def test_inside_labdecks_frame_the_tabs_are_a_second_row_and_the_host_is_told(tmp_path: Path) -> None:
+    """In labdeck's frame, named labdeck-light or labdeck-dark, the page knows it is embedded:
+    in a window wide enough for labdeck's own tabs its artifact tabs are a second row of small
+    pills, still shown, the status keeps its dot without its word and Settings moves into the ⋯
+    menu; narrower, where labdeck shows no tabs, the bar keeps its usual look. Each artifact the
+    page shows, on load and on every switch, is posted to the host at its origin, and the frame's
+    address names it. ?embedded=1 asks for the same outside a frame."""
+    import threading
+
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "main.html").write_text(report_html(), encoding="utf-8")
+    port = available_port()
+    config_path = _project(tmp_path, {"one": {"layout": "document", "main": "one/main.html"},
+                                      "two": {"layout": "report", "main": "two/main.html"}}, port)
+    host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Host", (_HostPage,), {
+        "frame": f"http://localhost:{port}/?artifact=one"}))
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    host_origin = f"http://127.0.0.1:{host.server_address[1]}"
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(host_origin + "/")
+        script = browser.execute_script
+        wait_until(lambda: script('return window.told.length') >= 1)
+        assert script('return window.told') == [
+            {"origin": f"http://localhost:{port}", "data": {"type": "html-mcp-artifact", "alias": "one", "kind": "document"}}]
+        browser.driver.switch_to.frame(browser.find_element("css selector", "iframe"))
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        look = '''return (async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const tab = document.querySelector(".artifact-tab"), status = document.querySelector("#artifact-status");
+          return {root: [...document.documentElement.classList].filter((name) => name.startsWith("embedded")),
+                  tabs: tab.getBoundingClientRect().width > 0, radius: parseFloat(getComputedStyle(tab).borderTopLeftRadius),
+                  height: tab.getBoundingClientRect().height, word: parseFloat(getComputedStyle(status).fontSize),
+                  dot: getComputedStyle(status, "::before").width,
+                  settings: document.querySelector("#settings-btn").getBoundingClientRect().width,
+                  bar: document.querySelector(".topbar").getBoundingClientRect().height};
+        })();'''
+        wide = script(look)
+        assert wide["root"] == ["embedded", "embedded-wide"] and wide["tabs"], wide
+        assert wide["radius"] > 6 and wide["word"] == 0 and wide["dot"] == "8px" and wide["settings"] == 0, wide
+        browser.find_element("css selector", '.artifact-tab:nth-child(2)').click()
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active")?.dataset.alias') == "two")
+        assert script('return new URLSearchParams(location.search).get("artifact")') == "two"
+        browser.driver.switch_to.default_content()
+        wait_until(lambda: script('return window.told.length') == 2)
+        assert script('return window.told[1]') == {
+            "origin": f"http://localhost:{port}", "data": {"type": "html-mcp-artifact", "alias": "two", "kind": "paper"}}
+        # Narrower than labdeck's own tabs: the page's tabs keep their usual look. The frame reads
+        # the browser window's width, which the viewport's emulation leaves alone, so the window
+        # itself is narrowed.
+        browser.driver.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
+        browser.driver.set_window_rect(width=760, height=900)
+        browser.driver.switch_to.frame(browser.find_element("css selector", "iframe"))
+        narrow = wait_until(lambda: (lambda now: now if now["root"] == ["embedded"] else None)(script(look)),
+                            seen=lambda: script("return [outerWidth, innerWidth, top === window]"))
+        assert narrow["radius"] == 0 and narrow["word"] > 0 and narrow["tabs"], narrow
+        browser.driver.switch_to.default_content()
+
+        # Opened by itself with ?embedded=1, it is embedded too, and tells no one.
+        browser.driver.set_window_rect(width=1500, height=1000)
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}/?embedded=1")
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active") !== null'))
+        assert script('return [...document.documentElement.classList].filter((name) => name.startsWith("embedded"))') == [
+            "embedded", "embedded-wide"]
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active") !== null'))
+        assert script('return document.documentElement.classList.contains("embedded")') is False
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+        host.shutdown()
+        host.server_close()
+
+
+@needs_browser
+def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_path: Path, monkeypatch) -> None:
+    """On a phone a paper's A4 page was drawn at 0.47 of its size, its 9 pt body text 5.65 px
+    high, two columns side by side. Fit column zooms to one column of text, its words at a size
+    that reads, and pressed again goes to the next column; Fit gives the page back. A document
+    gets it too. A wide screen, and slides, do not offer it. The previews' button says pages, and
+    a paper shows no speaker scripts' button."""
+    from html_mcp_web.cli import main as cli
+
+    monkeypatch.chdir(tmp_path)
+    assert cli(["init", "--name", "paper", "--layout", "paper", "--main", "paper/report.html", "--template",
+                "neutral-report", "--content", "paper/content.html"]) == 0
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    (tmp_path / "talk").mkdir()
+    (tmp_path / "talk" / "slides.html").write_text(slides_html(), encoding="utf-8")
+    (tmp_path / "memo").mkdir()
+    port = available_port()
+    data["artifacts"]["memo"] = {"layout": "document", "main": "memo/document.html", "template": "neutral-document",
+                                 "content": "memo/content.html"}
+    data["artifacts"]["talk"] = {"layout": "slides", "main": "talk/slides.html"}
+    data["port"] = port
+    (tmp_path / "memo" / "content.html").write_text(
+        (Path(__file__).resolve().parents[1] / "html_mcp_web" / "document" / "starter.html").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    config_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=390, height=844)
+        browser.navigate(f"http://127.0.0.1:{port}/?artifact=paper")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        text = '''
+          const doc = document.querySelector("#artifact-frame").contentDocument;
+          const view = doc.documentElement;
+          const button = document.querySelector("#fit-column-btn");
+          const columns = [...doc.querySelectorAll("section.page .page-body .column")].map((column) => {
+            const box = column.getBoundingClientRect(); return {left: box.left, top: box.top, right: box.right}; });
+          const p = doc.querySelector(".column p"), box = p.getBoundingClientRect();
+          return {offered: !button.classList.contains("hidden") && button.getBoundingClientRect().width > 0,
+                  px: parseFloat(getComputedStyle(p).fontSize) * box.width / p.offsetWidth, columns,
+                  width: view.clientWidth, fit: !document.querySelector("#zoom-reset-btn").classList.contains("hidden"),
+                  previews: document.querySelector("#thumbs-btn").title,
+                  scripts: document.querySelector("#scripts-btn").getBoundingClientRect().width};'''
+        before = wait_until(lambda: (lambda now: now if now["offered"] else None)(script(text)),
+                            seen=lambda: script(text))
+        assert before["px"] < 7 and not before["fit"], before
+        assert before["previews"] == "Show or hide page previews" and before["scripts"] == 0, before
+        browser.find_element("css selector", "#fit-column-btn").click()
+        fitted = wait_until(lambda: (lambda now: now if now["fit"] else None)(script(text)))
+        # One column fills the width, less a small margin on each side, its words 12 px or more.
+        assert fitted["px"] >= 12, fitted
+        shown = [column for column in fitted["columns"] if column["left"] > -1 and column["right"] < fitted["width"] + 1]
+        assert len(shown) == 1 and abs(shown[0]["left"] - 8) <= 2 and abs(fitted["width"] - 8 - shown[0]["right"]) <= 2, fitted
+        first = fitted["columns"].index(shown[0])
+        # Again: the next column, from its top.
+        browser.find_element("css selector", "#fit-column-btn").click()
+        nexts = wait_until(lambda: (lambda now: now if abs(now["columns"][first + 1]["left"] - 8) <= 2 else None)(
+            script(text)), seen=lambda: script(text))
+        assert abs(nexts["columns"][first + 1]["top"] - 8) <= 2 and nexts["px"] >= 12, nexts
+        # Fit gives the whole page back.
+        browser.find_element("css selector", "#zoom-reset-btn").click()
+        back = wait_until(lambda: (lambda now: now if not now["fit"] else None)(script(text)))
+        assert abs(back["px"] - before["px"]) < .2 and back["offered"], back
+
+        # A document: its one column fits too, its 11 pt text at 9 px or more where it was 6.9.
+        script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "memo").click()')
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'
+                                  ' && document.title === "memo"'), timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN)
+        memo = wait_until(lambda: (lambda now: now if now["offered"] else None)(script(text)))
+        assert memo["px"] < 8, memo
+        browser.find_element("css selector", "#fit-column-btn").click()
+        memo = wait_until(lambda: (lambda now: now if now["fit"] else None)(script(text)))
+        assert memo["px"] >= 9 and abs(memo["columns"][0]["left"] - 8) <= 2, memo
+
+        # Slides have no column to fit, and say slides.
+        script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "talk").click()')
+        wait_until(lambda: script('return document.title') == "talk")
+        assert wait_until(lambda: script('return document.querySelector("#thumbs-btn").title') == "Show or hide slide previews")
+        assert script('return document.querySelector("#fit-column-btn").classList.contains("hidden")') is True
+        # A wide screen draws a paper's page large enough to read: no Fit column.
+        script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "paper").click()')
+        browser.set_window_rect(width=1500, height=900)
+        wait_until(lambda: script('return document.title === "paper"'
+                                  ' && document.querySelector("#fit-column-btn").classList.contains("hidden")'))
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_save_that_does_not_build_says_so_over_the_page_and_is_not_ready(tmp_path: Path) -> None:
+    """A document's content written as a paper's fails to build, and the page kept the last
+    build with "ready" beside it, naming the error only in the Problems tab. The status says the
+    build failed and a band over the page says so, with the builder's words; a content that
+    builds again takes both away."""
+    (tmp_path / "memo").mkdir()
+    content = tmp_path / "memo" / "content.html"
+    content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body><h1>Memo</h1>'
+                       '<p>It builds.</p></body>', encoding="utf-8")
+    port = available_port()
+    config_path = _project(tmp_path, {"memo": {"layout": "document", "main": "memo/document.html",
+                                               "template": "neutral-document", "content": "memo/content.html"}}, port)
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1300, height=900)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        band = '''const band = document.querySelector("#build-band"), status = document.querySelector("#artifact-status");
+          return {band: !band.hidden && band.getBoundingClientRect().height > 0, error: band.querySelector("code").textContent,
+                  state: status.dataset.state, word: status.textContent, red: status.classList.contains("error")};'''
+        assert script(band)["band"] is False
+        content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body>'
+                           '<section data-title="Abstract"><p>Written as a paper.</p></section></body>', encoding="utf-8")
+        failed = wait_until(lambda: (lambda now: now if now["band"] else None)(script(band)),
+                            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(band))
+        assert failed["state"] == "build failed" and failed["word"] == "build failed" and failed["red"], failed
+        assert "without section" in failed["error"], failed
+        content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body><h1>Memo</h1>'
+                           '<p>It builds again.</p></body>', encoding="utf-8")
+        wait_until(lambda: (lambda now: not now["band"] and now["state"] == "ready")(script(band)),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(band))
     finally:
         if browser is not None:
             browser.quit()

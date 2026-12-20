@@ -1,7 +1,7 @@
 // The speaker scripts a slides template puts after each page, shown or hidden by the button in the
 // artifact's bar. The choice is the reader's, kept by the browser, and set on the artifact's
 // document as an attribute its stylesheet reads, so it holds through reloads and tab switches. The
-// button rests while the artifact has no scripts.
+// button is hidden while the artifact has no scripts.
 //
 // createScripts takes nothing. It gives apply(), the choice set on the document shown and on the
 // button; changed(listener), which hands in a function called when the reader shows or hides
@@ -29,6 +29,8 @@ export function createScripts() {
     button.setAttribute("aria-pressed", off ? "false" : "true");
     const hasScripts = doc?.querySelector("main.pages > .script-block") !== null;
     button.disabled = !hasScripts;
+    // A document or a paper has no speaker scripts, and a button for them only puzzled there.
+    button.hidden = !hasScripts;
   }
 
   return {

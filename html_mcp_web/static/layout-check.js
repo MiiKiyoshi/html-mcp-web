@@ -1840,11 +1840,19 @@ export function createLayoutChecks(dependencies) {
     // so every review page it served stopped at start until the agent reconnected.
     const warnings = checked ? (layoutCheck.warnings ?? []) : [];
     // An artifact whose main file is missing is not "checking": there is nothing to check,
-    // and saying otherwise reads as "wait a moment" forever. Warnings leave it ready.
-    status.textContent = state.artifact.error ? "missing"
-      : checked ? (errors.length === 0 ? "ready" : "layout error")
-      : state.project.layout_checker ? "checking" : "unchecked";
-    status.classList.toggle("error", errors.length > 0 || Boolean(state.artifact.error));
+    // and saying otherwise reads as "wait a moment" forever. A save that did not build is not
+    // ready either, though the last build on show checked clean: the page said "ready" over a
+    // build error, which only the Problems tab named. Warnings leave it ready.
+    const [word, title] = state.artifact.error ? ["file missing", "The artifact's file is missing"]
+      : state.artifact.build_error ? ["build failed", "The last save did not build: the page shows the last version that built"]
+      : checked ? (errors.length === 0 ? ["ready", "The layout check found no problem"]
+        : ["layout error", "The layout check found problems: see the Problems tab"])
+      : state.project.layout_checker ? ["checking layout", "The layout of this version is being checked"]
+      : ["not checked", "Layouts are not checked here"];
+    status.textContent = word;
+    status.title = title;
+    status.dataset.state = word;
+    status.classList.toggle("error", errors.length > 0 || Boolean(state.artifact.error) || Boolean(state.artifact.build_error));
     renderProblems(checked, errors, warnings);
   }
 

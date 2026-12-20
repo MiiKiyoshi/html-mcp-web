@@ -7,7 +7,11 @@
 // at once. This module keeps the reader's zoom, each artifact's as it was left, and the gesture
 // under way.
 //
-// createZoom takes showing(), whether the slide show is on. It gives fit(), the pages drawn at
+// A document or a paper drawn much smaller than its own size, as on a phone, offers Fit column,
+// which zooms to one column of text and, pressed again, goes to the next.
+//
+// createZoom takes showing(), whether the slide show is on, and layout(), the shown artifact's
+// layout. It gives fitColumn(), the press of Fit column; fit(), the pages drawn at
 // the size they should be; apply(), the reader's zoom applied and Fit shown when there is one;
 // reset(), the zoom given back about the window's middle; pinching(), whether a gesture carries
 // the deck; scrolled(win), told of each scroll of the deck, which puts back what the browser
@@ -24,7 +28,15 @@ import { pageIsZoomed } from "../shared/page-zoom.js";
 import { frameDocument, frameWindow, pageNear } from "./deck-dom.js";
 import { createListeners } from "../shared/listeners.js";
 
-export function createZoom({ showing }) {
+// A column of text on a document's or a paper's page (html_mcp_web/document and report).
+const COLUMNS = "body > main.pages > section.page .page-body .column";
+// Fit column is offered while a page is drawn at less than this share of its own size: on a phone
+// a paper's 9 pt text was drawn 5.65 px high, and a document's 11 pt text 6.9 px.
+const SHRUNK = 0.8;
+// The room left on each side of a fitted column.
+const COLUMN_MARGIN = 8;
+
+export function createZoom({ showing, layout = () => null }) {
   const carrying = createListeners();
   const settled = createListeners();
   const applied = createListeners();
@@ -42,6 +54,9 @@ export function createZoom({ showing }) {
   let settledScroll = null;
   // A settled pinch is told 60 ms after the last scroll it causes.
   let placeAfterSettle = null;
+  // The column Fit column last fitted, and the zoom it was fitted at: a press while it is still
+  // so goes to the next column.
+  let columnShown = null;
 
   function fit() {
     const doc = frameDocument();
@@ -59,6 +74,9 @@ export function createZoom({ showing }) {
       ? Math.min(widthScale, frameWindow().innerHeight / page.offsetHeight)
       : Math.min(1, widthScale);
     const scale = showing() ? fitted : fitted * artifactZoom;
+    // Fit column, for a document or a paper drawn much smaller than its own size, as on a phone.
+    $("#fit-column-btn").classList.toggle("hidden", showing() || !["document", "report"].includes(layout())
+      || fitted >= SHRUNK || doc.querySelector(COLUMNS) === null);
     const root = frameDocument().documentElement;
     root.style.setProperty("--html-mcp-page-scale", String(scale));
     root.style.setProperty("--html-mcp-zoom", String(showing() ? 1 : artifactZoom));
@@ -451,10 +469,60 @@ export function createZoom({ showing }) {
     settlePinch();
   }
 
+  // One column of text fitted to the pane's width, its words at a size that reads on a phone. The
+  // first press fits the column nearest the middle of the view and keeps what is there at the
+  // same height; a press while a column is so fitted goes to the top of the next column, the
+  // first again after the last. It is the reader's zoom like a pinch's, so Fit gives the page
+  // back and the artifact keeps it when the reader leaves and returns.
+  function fitColumn() {
+    if (showing()) return;
+    if (pinch !== null) settlePinch();
+    const doc = frameDocument();
+    const win = frameWindow();
+    const columns = Array.from(doc.querySelectorAll(COLUMNS));
+    if (columns.length === 0) return;
+    const view = doc.documentElement;
+    const middle = { x: view.clientWidth / 2, y: view.clientHeight / 2 };
+    const last = columnShown !== null && Math.abs(columnShown.zoom - artifactZoom) < 0.001
+      ? columns.indexOf(columnShown.column) : -1;
+    let target;
+    let kept = null;
+    if (last >= 0) {
+      target = columns[(last + 1) % columns.length];
+    } else {
+      const away = (column) => {
+        const box = column.getBoundingClientRect();
+        return Math.hypot(Math.max(box.left - middle.x, middle.x - box.right, 0),
+                          Math.max(box.top - middle.y, middle.y - box.bottom, 0));
+      };
+      target = columns.reduce((best, column) => (away(column) < away(best) ? column : best));
+      const page = target.closest("section.page");
+      const box = page.getBoundingClientRect();
+      kept = { page, y: (middle.y - box.top) / (box.width / page.offsetWidth) };
+    }
+    const page = target.closest("section.page");
+    const drawn = page.getBoundingClientRect().width / page.offsetWidth;
+    const wanted = (view.clientWidth - 2 * COLUMN_MARGIN) / target.offsetWidth;
+    carrying.tell();
+    artifactZoom = Math.min(4, Math.max(0.5, wanted / (drawn / artifactZoom)));
+    apply();
+    doc.body.getBoundingClientRect();
+    const column = target.getBoundingClientRect();
+    let top = win.scrollY + column.top - COLUMN_MARGIN;
+    if (kept !== null) {
+      const box = kept.page.getBoundingClientRect();
+      top = win.scrollY + box.top + kept.y * (box.width / kept.page.offsetWidth) - middle.y;
+    }
+    win.scrollTo(win.scrollX + column.left - COLUMN_MARGIN, top);
+    columnShown = { column: target, zoom: artifactZoom };
+    setTimeout(() => settled.tell(), 60);
+  }
+
   return {
     fit,
     apply,
     reset,
+    fitColumn,
     pinching: () => pinch !== null,
     scrolled(win) {
       placeAfterScroll();
@@ -484,6 +552,7 @@ export function createZoom({ showing }) {
       $("#zoom-reset-btn").addEventListener("click", () => {
         reset();
       });
+      $("#fit-column-btn").addEventListener("click", () => fitColumn());
     },
   };
 }

@@ -73,11 +73,12 @@ export function createWorkspace({ source }) {
   }
 
   // On a touch screen the view tabs sit in the artifact's bar, by the previews button, where a
-  // thumb reaches them. With a mouse, or while the panes are arranged, they sit on the left of the
-  // top bar. They are moved only to go elsewhere, so a tab pressed keeps the focus.
+  // thumb reaches them. With a mouse, or while the panes are arranged, they sit in the top bar after
+  // the artifacts' tabs and their status. They are moved only to go elsewhere, so a tab pressed
+  // keeps the focus.
   function placeViewTabs() {
     const tabs = $(".view-tabs");
-    const before = touch.matches && !arranged() ? $("#thumbs-btn").nextElementSibling : $("#artifact-tabs");
+    const before = touch.matches && !arranged() ? $("#thumbs-btn").nextElementSibling : $(".topbar-actions");
     if (tabs !== before && tabs.nextElementSibling !== before) before.before(tabs);
   }
 

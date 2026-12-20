@@ -616,3 +616,25 @@ def test_an_import_builds_before_the_config_names_it_and_from_its_project(tmp_pa
     assert main(["import", str(received)]) == 0
     assert seen == [(project.resolve(), False, project.resolve() / "artifacts/Letter/content.html")]
     assert (project / ".html-mcp-web.yaml").is_file()
+
+
+def test_init_guide_asks_one_question_and_maps_a_report_to_a_document():
+    """A newcomer who asked for a report (보고서) got a two-column paper: the guide asked seven
+    questions and offered "report (A4, two columns)". It asks for the kind alone, Document
+    first, each named by what it exports, maps a report, a proposal and a memo to a document,
+    and keeps the paper for a paper."""
+    guide = (REPO / "html_mcp_web" / "agent" / "init.md").read_text(encoding="utf-8")
+    flat = " ".join(guide.split())
+    assert "Ask the user one question: what they are making." in flat
+    rows = [line for line in guide.splitlines() if line.startswith("| ") and "exports" in line]
+    assert [row.split("|")[1].strip() for row in rows] == ["Document", "Slides", "Paper"]
+    assert "A4, one column, exports Word, Hangul and PDF" in rows[0] and "exports PowerPoint" in rows[1]
+    assert "A4, two columns like a journal, exports PDF" in rows[2]
+    mapping = flat[flat.index("Recommend the kind the request implies."):]
+    to_document = mapping[:mapping.index("mean a document")]
+    for word in ('"report"', '"보고서"', '"proposal"', '"memo"'):
+        assert word in to_document, word
+    to_paper = mapping[mapping.index("mean a document"):mapping.index("mean a paper")]
+    assert '"paper"' in to_paper and '"논문"' in to_paper and '"two columns"' in to_paper and "Only" in to_paper
+    assert "## 6. Change an artifact's kind" in guide
+    assert "Seven choices" not in guide and "report (A4, two columns)" not in guide
