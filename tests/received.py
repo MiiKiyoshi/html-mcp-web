@@ -372,6 +372,56 @@ def entries(data: bytes) -> dict[str, tuple[zipfile.ZipInfo, bytes]]:
         return {info.filename: (info, archive.read(info)) for info in archive.infolist()}
 
 
+def zip_report(a: bytes, b: bytes) -> dict:
+    """How the zip *b* differs from *a*, part by part, as the editor spike's diffzip.py measured
+    it: the names whose bytes are the same and those that changed (in *a*'s order), those *b*
+    added and *a*'s it lacks, the changed lines of each changed part (the bytes split at "><",
+    diffed without context; None for a part that is not UTF-8), and whether the names both hold
+    come in the same order."""
+    import difflib
+
+    def lines(data: bytes) -> list[str] | None:
+        try:
+            return data.decode("utf-8").replace("><", ">\n<").splitlines()
+        except UnicodeDecodeError:
+            return None
+
+    before, after = entries(a), entries(b)
+    same = [name for name in before if name in after and before[name][1] == after[name][1]]
+    changed = [name for name in before if name in after and before[name][1] != after[name][1]]
+    counted = {}
+    for name in changed:
+        old, new = lines(before[name][1]), lines(after[name][1])
+        counted[name] = None if old is None or new is None else sum(
+            1 for line in difflib.unified_diff(old, new, n=0, lineterm="")
+            if line[:1] in "+-" and not line.startswith(("+++", "---")))
+    return {"same": same, "changed": changed, "added": [name for name in after if name not in before],
+            "removed": [name for name in before if name not in after], "lines": counted,
+            "order_kept": [name for name in before if name in after] == [name for name in after if name in before]}
+
+
+def changed_blocks(a: bytes, b: bytes, part: str, fmt: str) -> list[int]:
+    """The top-level blocks of *part* (w:body's children in Word, the section's in Hangul) that
+    differ between the zips *a* and *b*, compared by canon.canonical as the spike's blockdiff.py
+    compared them: the blocks are aligned, and each block of an unequal range counts once (the
+    longer side's length), numbered from the range's start in *b*."""
+    import difflib
+
+    from lxml import etree
+
+    from html_mcp_web.received.canon import canonical
+    from html_mcp_web.received.docx_import import W
+
+    def blocks(data: bytes) -> list[bytes]:
+        root = etree.fromstring(entries(data)[part][1])
+        holder = root.find(f"{{{W}}}body") if fmt == "docx" else root
+        return [canonical(block, fmt) for block in holder if isinstance(block.tag, str)]
+
+    matcher = difflib.SequenceMatcher(None, blocks(a), blocks(b), autojunk=False)
+    return [j1 + k for op, i1, i2, j1, j2 in matcher.get_opcodes() if op != "equal"
+            for k in range(max(i2 - i1, j2 - j1))]
+
+
 # The received files the native editors are probed and tested on, part for part the files the
 # owner checked: word_sample and hangul_sample are the received files of PR 3's Word and Hangul
 # samples, and hard_docx and hard_hwpx the editor spike's 23-page Korean report (3-level

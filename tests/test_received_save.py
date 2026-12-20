@@ -1,0 +1,423 @@
+"""A whole editor save spliced into the received package: each part kept, grafted, merged into
+the file's tables or appended; the agent's rewrites; the checks a written file passes; and the
+worker job that runs it in a process of its own.
+
+The editor's outputs are built here as the probes saw rhwp and eigenpal write a file back: every
+XML part re-serialised (double quotes, its own declaration), the paragraph ids renumbered,
+Hangul's line caches dropped and its character shapes' shadeColor written "#FFFFFFFF", and for
+Hangul rhwp's two parts of its own added and the entries in another order. The real editors'
+round trips are Task 6's (they need the hosts)."""
+import io
+import json
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+
+from lxml import etree  # noqa: E402
+
+from html_mcp_web.received.docx_import import W, W14  # noqa: E402
+from html_mcp_web.received.graft import SpliceConflict  # noqa: E402
+from html_mcp_web.received.hwpx_import import HP  # noqa: E402
+from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.received.save import Rewrite, check_written, splice_package  # noqa: E402
+from tests.received import (  # noqa: E402
+    RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, changed_blocks, entries, hangul_sample, hard_docx, hard_hwpx,
+    sample_png, word_docx, word_sample, zip_report)
+
+REPO = Path(__file__).resolve().parent.parent
+DOCUMENT, SECTION, HEADER = "word/document.xml", "Contents/section0.xml", "Contents/header.xml"
+RELS, STYLES = "word/_rels/document.xml.rels", "word/styles.xml"
+
+
+def parts_of(data: bytes) -> dict[str, bytes]:
+    return {name: payload for name, (_, payload) in entries(data).items()}
+
+
+def zipped(parts: dict[str, bytes]) -> bytes:
+    """The parts as an editor zips them: in the dict's order, dated now, all deflated but mimetype."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, payload in parts.items():
+            info = zipfile.ZipInfo(name, (2026, 12, 20, 12, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+            archive.writestr(info, payload)
+    return buffer.getvalue()
+
+
+def as_editor_writes(o: bytes) -> dict[str, bytes]:
+    """The received file as an editor writes it back right after loading it (see the module)."""
+    parts = parts_of(o)
+    out = {}
+    for name, data in parts.items():
+        if name.endswith((".xml", ".rels", ".hpf", ".rdf")):
+            root = etree.fromstring(data)
+            for number, p in enumerate(root.iter(f"{{{HP}}}p", f"{{{W}}}p")):
+                if p.tag == f"{{{HP}}}p":
+                    p.set("id", str(number))
+                else:
+                    p.set(f"{{{W14}}}paraId", f"{number + 0x100:08X}")
+            for cache in list(root.iter(f"{{{HP}}}linesegarray")):
+                cache.getparent().remove(cache)
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            if name == HEADER:
+                data = data.replace(b'shadeColor="none"', b'shadeColor="#FFFFFFFF"')
+        out[name] = data
+    if "mimetype" in parts:
+        out["Preview/PrvImage.png"] = sample_png()
+        out["META-INF/rhwp-byte-alpha"] = b"rhwp"
+        out = {"mimetype": out.pop("mimetype"), **dict(reversed(list(out.items())))}
+    return out
+
+
+def edited(parts: dict[str, bytes], part: str, old: str, new: str) -> dict[str, bytes]:
+    assert old.encode() in parts[part], old
+    return {**parts, part: parts[part].replace(old.encode(), new.encode(), 1)}
+
+
+def saved(o: bytes, n0: dict[str, bytes], n1: dict[str, bytes], **options):
+    return splice_package(o, zipped(n0), zipped(n1), mode="editor", **options)
+
+
+def test_no_change_returns_the_file():
+    for o in (word_sample(), hangul_sample()):
+        n = zipped(as_editor_writes(o))
+        assert splice_package(o, n, n, mode="editor").data is o
+        assert splice_package(o, o, o, mode="file").data is o
+        spliced = splice_package(o, n, n, mode="editor")
+        assert (spliced.parts, spliced.added, spliced.placed) == ([], [], {})
+
+
+@pytest.mark.parametrize("build, part, fmt, old, new, block", [
+    (hangul_sample, SECTION, "hwpx", "예산 검토", "예산 재검토", 2),
+    (word_sample, DOCUMENT, "docx", "plain ending", "changed ending", 1),
+    (hard_hwpx, SECTION, "hwpx", "연구사업 추진", "연구사업 진행", 0),
+    (hard_docx, DOCUMENT, "docx", "연구사업 추진", "연구사업 진행", 0),
+], ids=["hangul", "word", "hard_hwpx", "hard_docx"])
+def test_one_word_changes_one_part_and_one_block(build, part, fmt, old, new, block):
+    o = build()
+    n0 = as_editor_writes(o)
+    out = saved(o, n0, edited(n0, part, old, new))
+    report = zip_report(o, out.data)
+    assert report["changed"] == [part] and report["added"] == [] and report["removed"] == []
+    assert report["order_kept"] and report["lines"][part] <= 8
+    assert changed_blocks(o, out.data, part, fmt) == [block]
+    assert new.encode() in entries(out.data)[part][1]
+    assert out.parts == [part] and out.added == [] and list(out.placed) == [part]
+
+
+def test_a_refused_part_writes_nothing(tmp_path):
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    n1 = edited(n0, DOCUMENT, 'w:w="11906"', 'w:w="12240"')
+    with pytest.raises(ReceivedFileError, match="the editor changed the section settings"):
+        saved(o, n0, n1)
+    answer, out = run_worker(tmp_path, o, zipped(n0), zipped(n1))
+    assert set(answer) == {"refused"} and "the section settings" in answer["refused"]
+    assert not out.exists()
+
+
+def run_worker(tmp_path: Path, o: bytes, n0: bytes, n1: bytes, *, mode: str = "editor",
+               pristine: bytes | None = None, rewrites: list[dict] | None = None, known: dict | None = None):
+    paths = {}
+    for name, data in (("o", o), ("n0", n0), ("n1", n1), ("pristine", pristine)):
+        if data is not None:
+            paths[name] = tmp_path / f"{name}.bin"
+            paths[name].write_bytes(data)
+    for name, value in (("rewrites", rewrites), ("known", known)):
+        if value is not None:
+            paths[name] = tmp_path / f"{name}.json"
+            paths[name].write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+    out = tmp_path / "out.bin"
+    job = {"do": "splice", "mode": mode, "out": str(out),
+           **{name: str(paths[name]) if name in paths else None for name in ("o", "n0", "n1", "pristine", "rewrites",
+                                                                             "known")}}
+    finished = subprocess.run([sys.executable, "-X", "utf8", "-m", "html_mcp_web.received.worker", json.dumps(job)],
+                              cwd=REPO, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    assert finished.returncode == 0, finished.stderr.decode(errors="replace")[-2000:]
+    return json.loads(finished.stdout), out
+
+
+def test_the_worker_splices_in_its_own_process(tmp_path):
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    n1 = edited(n0, SECTION, "예산 검토", "예산 재검토")
+    # The rewrites travel in a file the job names, so a long batch is not held to a command line's length.
+    rewrites = [{"kind": "checkbox", "name": "동의", "checked": index % 2 == 1} for index in range(200)]
+    answer, out = run_worker(tmp_path, o, zipped(n0), zipped(n1), rewrites=rewrites)
+    expected = splice_package(o, zipped(n0), zipped(n1), mode="editor",
+                              rewrites=[Rewrite(**rewrite) for rewrite in rewrites])
+    assert out.read_bytes() == expected.data
+    result = answer["result"]
+    assert result["parts"] == [SECTION] and result["added"] == [] and result["maps"] == {}
+    assert b'value="CHECKED"' in entries(out.read_bytes())[SECTION][1]
+    assert {"part": SECTION, "kind": "changed", "tag": f"{{{HP}}}t", "text": "둘째 문단: 예산 재검토"} in [
+        {key: placed[key] for key in ("part", "kind", "tag", "text")} for placed in result["placed"]]
+    assert result["notes"] == expected.notes
+
+    # A place the file changed at since: the conflict is told apart from a refusal, with its block.
+    owner = splice_package(expected.data, zipped(n1), zipped(edited(n1, SECTION, "재검토", "확정")),
+                           mode="editor").data
+    with pytest.raises(SpliceConflict):
+        splice_package(owner, expected.data, o, mode="file", pristine=o)
+    (tmp_path / "conflict").mkdir()
+    answer, out = run_worker(tmp_path / "conflict", owner, expected.data, o, mode="file", pristine=o)
+    assert answer["ref"] == "b2" and answer["text"] == "둘째 문단: 예산 확정"
+    assert "changed since" in answer["conflict"] and not out.exists()
+
+
+def numbering_added(n0: dict[str, bytes]) -> dict[str, bytes]:
+    """The editor's output after the owner's first list item in a file without numbering: a new
+    part, its relationship and content type, and the paragraph's numPr."""
+    n1 = dict(n0)
+    n1["word/numbering.xml"] = (
+        f'{WORD_DECLARATION}<w:numbering {WORD_NAMESPACES}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">'
+        '<w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>").encode()
+    n1[RELS] = n0[RELS].replace(b"</Relationships>", f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/numbering" '
+                                                      'Target="numbering.xml"/></Relationships>'.encode())
+    n1["[Content_Types].xml"] = n0["[Content_Types].xml"].replace(
+        b"</Types>", b'<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-'
+                     b'officedocument.wordprocessingml.numbering+xml"/></Types>')
+    return edited(n1, DOCUMENT, "<w:r><w:t>Dear reader", '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>'
+                                                         "</w:numPr></w:pPr><w:r><w:t>Dear reader")
+
+
+def test_a_new_part_goes_after_the_received_entries():
+    o = word_docx("<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>")
+    n0 = as_editor_writes(o)
+    out = saved(o, n0, numbering_added(n0))
+    assert out.added == ["word/numbering.xml"]
+    assert out.parts == sorted(["[Content_Types].xml", DOCUMENT, RELS])
+    received, written = entries(o), entries(out.data)
+    assert list(written) == [*received, "word/numbering.xml"]
+    for name, (info, payload) in received.items():
+        kept = written[name][0]
+        assert (kept.external_attr, kept.flag_bits, kept.date_time, kept.compress_type) == (
+            info.external_attr, info.flag_bits, info.date_time, info.compress_type), name
+        # The local header's flags too.
+        assert out.data[kept.header_offset + 6:kept.header_offset + 8] == o[info.header_offset + 6:
+                                                                            info.header_offset + 8], name
+        if name not in out.parts:
+            assert written[name][1] == payload, name
+    assert written["word/numbering.xml"][0].compress_type == zipfile.ZIP_DEFLATED
+    assert b'<w:numId w:val="1"/>' in written[DOCUMENT][1]
+    # Undone, the document is the received one again; the part and its relationship stay, unused.
+    undone = splice_package(out.data, out.data, o, mode="file", pristine=o)
+    assert entries(undone.data)[DOCUMENT][1] == received[DOCUMENT][1]
+    assert "word/numbering.xml" in entries(undone.data)
+
+
+def bold_last_word(n0: dict[str, bytes], char: str) -> dict[str, bytes]:
+    """rhwp's output after the owner made 마지막 bold: a new character shape under rhwp's own id."""
+    header = n0[HEADER].decode()
+    first = header[header.index('<hh:charPr id="0"'):header.index("</hh:charPr>") + len("</hh:charPr>")]
+    count = header.count("<hh:charPr ")
+    header = (header.replace(f'<hh:charProperties itemCnt="{count}">', f'<hh:charProperties itemCnt="{count + 1}">')
+              .replace("</hh:charProperties>", first.replace('id="0"', f'id="{char}"').replace(
+                  "<hh:underline", "<hh:bold/><hh:underline", 1) + "</hh:charProperties>"))
+    n1 = {**n0, HEADER: header.encode()}
+    return edited(n1, SECTION, '<hp:run charPrIDRef="0"><hp:t>마지막 문단입니다.</hp:t></hp:run>',
+                  f'<hp:run charPrIDRef="{char}"><hp:t>마지막</hp:t></hp:run>'
+                  '<hp:run charPrIDRef="0"><hp:t> 문단입니다.</hp:t></hp:run>')
+
+
+def test_ids_an_earlier_save_made_are_kept_by_the_next():
+    o = hangul_sample()
+    n0 = as_editor_writes(o)
+    n1 = bold_last_word(n0, "7")  # rhwp numbers the new look 7; the file's next is 3
+    first = saved(o, n0, n1)
+    assert first.maps == {"charPr": {"7": "3"}}
+    assert first.parts == [HEADER, SECTION]
+    section = entries(first.data)[SECTION][1]
+    assert '<hp:run charPrIDRef="3"><hp:t>마지막</hp:t></hp:run>'.encode() in section and b'charPrIDRef="7"' not in section
+
+    # The next save of the same editor session types into that paragraph; the editor still says 7.
+    n2 = edited(n1, SECTION, "<hp:t> 문단입니다.</hp:t>", "<hp:t> 문단이에요.</hp:t>")
+    second = saved(first.data, n1, n2, known=first.maps)
+    assert second.maps == first.maps and second.parts == [SECTION]
+    assert entries(second.data)[HEADER][1] == entries(first.data)[HEADER][1]
+    section = entries(second.data)[SECTION][1]
+    assert '<hp:run charPrIDRef="3"><hp:t>마지막</hp:t></hp:run>'.encode() in section and "문단이에요".encode() in section
+    # Without the map the editor's 7 names nothing in the file: refused, not written.
+    with pytest.raises(ReceivedFileError, match="Contents/section0.xml charPrIDRef=7"):
+        saved(first.data, n1, n2)
+    # Undone, the section is the received one again; the look appended stays in the header, unused.
+    undone = splice_package(first.data, first.data, o, mode="file", pristine=o)
+    assert entries(undone.data)[SECTION][1] == entries(o)[SECTION][1]
+    assert b'<hh:charPr id="3"' in entries(undone.data)[HEADER][1]
+
+
+def test_a_style_id_an_earlier_save_moved_is_kept_by_the_next():
+    styles = ('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>')
+    o = word_docx("<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>", styles=styles)
+    n0 = as_editor_writes(o)
+    n0[STYLES] = n0[STYLES].replace(b'<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/>'
+                                    b"</w:style>", b"")  # the editor keeps no style nothing uses
+    n1 = edited(n0, STYLES, "</w:styles>", '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="Mine"/>'
+                                           "<w:rPr><w:b/></w:rPr></w:style></w:styles>")
+    n1 = edited(n1, DOCUMENT, "<w:r><w:t>Dear", '<w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Dear')
+    first = saved(o, n0, n1)
+    assert first.maps == {"styleId": {"Heading2": "Heading2-2"}}
+    assert b'<w:pStyle w:val="Heading2-2"/>' in entries(first.data)[DOCUMENT][1]
+    second = saved(first.data, n1, edited(n1, DOCUMENT, "Dear reader", "Dear readers"), known=first.maps)
+    document = entries(second.data)[DOCUMENT][1]
+    assert b'<w:pStyle w:val="Heading2-2"/>' in document and b"Dear readers" in document
+    assert second.parts == [DOCUMENT]
+
+
+def test_only_references_the_file_did_not_already_leave_dangling_refuse():
+    # PR 3's Word sample names a PlaceholderText style it does not define; a save is not refused for it.
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    assert saved(o, n0, edited(n0, DOCUMENT, "Closing paragraph", "Last paragraph")).parts == [DOCUMENT]
+    n1 = edited(n0, DOCUMENT, "<w:r><w:t>Closing", '<w:pPr><w:pStyle w:val="Missing"/></w:pPr><w:r><w:t>Closing')
+    with pytest.raises(ReceivedFileError, match="word/document.xml w:pStyle=Missing"):
+        saved(o, n0, n1)
+
+
+def test_a_relationship_the_editor_numbered_otherwise_is_not_written():
+    """The editor calls the picture rId3 and the header rId10, in both of its outputs, so its
+    relationships part does not change between them. It also drops the spelling mark in the
+    picture's paragraph, so typing there writes the paragraph whole from its output, whose rId3
+    is the file's header."""
+    parts = parts_of(word_sample())
+    picture = b'<w:r><w:t xml:space="preserve">A picture: '
+    parts[DOCUMENT] = parts[DOCUMENT].replace(picture, b'<w:proofErr w:type="spellStart"/>' + picture)
+    o = zipped(parts)
+    plain = as_editor_writes(o)
+    plain[DOCUMENT] = plain[DOCUMENT].replace(b'<w:proofErr w:type="spellStart"/>', b"")
+    n0 = dict(plain)
+    n0[RELS] = n0[RELS].replace(b'Id="rId3"', b'Id="swap"').replace(b'Id="rId10"', b'Id="rId3"').replace(
+        b'Id="swap"', b'Id="rId10"')
+    n0 = edited(n0, DOCUMENT, 'r:embed="rId10"', 'r:embed="rId3"')
+    n0 = edited(n0, DOCUMENT, 'w:type="default" r:id="rId3"', 'w:type="default" r:id="rId10"')
+    n1 = edited(n0, DOCUMENT, "A picture: ", "A small picture: ")
+    with pytest.raises(ReceivedFileError, match="relationship rId3, which the editor numbers as the file does not"):
+        saved(o, n0, n1)
+    # Numbered as the file numbers them, the same edit is written, the picture still the file's.
+    out = saved(o, plain, edited(plain, DOCUMENT, "A picture: ", "A small picture: "))
+    document = entries(out.data)[DOCUMENT][1]
+    assert b"A small picture: " in document and b'r:embed="rId10"' in document and b"proofErr" not in document
+
+
+def test_rewrites_write_check_boxes_and_delete_rows_in_the_files_own_form():
+    o = word_sample()
+    n = zipped(as_editor_writes(o))
+    out = splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="동의", checked=True),
+                                                           Rewrite("checkbox", name="Check", checked=True)])
+    document = entries(out.data)[DOCUMENT][1].decode()
+    assert '<w14:checked w14:val="1"/>' in document and "<w:t>☒</w:t>" in document
+    assert '<w:checkBox><w:sizeAuto/><w:default w:val="0"/><w:checked w:val="1"/></w:checkBox>' in document
+    assert zip_report(o, out.data)["changed"] == [DOCUMENT] and out.parts == [DOCUMENT]
+    # A box already in the state asked for writes nothing (a legacy box unticked by its default too).
+    for name in ("동의", "Check"):
+        unticked = Rewrite("checkbox", name=name, checked=False)
+        assert splice_package(o, n, n, mode="editor", rewrites=[unticked]).data is o
+    with pytest.raises(ReceivedFileError, match="no check box named '없음'"):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("checkbox", name="없음", checked=True)])
+
+    # The last row (a merged cell's continuation and F) goes; the row that starts the merge does not.
+    out = splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
+    document = entries(out.data)[DOCUMENT][1].decode()
+    assert document.count("<w:tr ") == 2 and ">F<" not in document and ">D<" in document
+    with pytest.raises(ReceivedFileError, match="row 1 of table 0 .* starts a merged cell"):
+        splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+    pictured = word_docx('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r>'
+                         '<w:drawing><wp:inline><wp:extent cx="1" cy="1"/></wp:inline></w:drawing></w:r></w:p></w:tc>'
+                         '</w:tr></w:tbl><w:p/>')
+    p = zipped(as_editor_writes(pictured))
+    with pytest.raises(ReceivedFileError, match="row 1 of table 0 .* a drawing"):
+        splice_package(pictured, p, p, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+
+    hangul = hangul_sample()
+    h = zipped(as_editor_writes(hangul))
+    for name in ("동의", "agree"):
+        out = splice_package(hangul, h, h, mode="editor", rewrites=[Rewrite("checkbox", name=name, checked=True)])
+        section = entries(out.data)[SECTION][1]
+        assert '<hp:checkBtn caption="동의" value="CHECKED" name="agree"'.encode() in section
+        assert zip_report(hangul, out.data)["changed"] == [SECTION]
+    with pytest.raises(ReceivedFileError, match="a Hangul table row"):
+        splice_package(hangul, h, h, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
+
+
+def recompressed(data: bytes, level: int) -> bytes:
+    """*data* with every deflated entry compressed at *level*, its ZipInfo otherwise as it was."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(buffer, "w") as archive:
+        for info in source.infolist():
+            archive.writestr(info, source.read(info), compresslevel=level)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("build, part, old, new", [
+    (hangul_sample, SECTION, "예산 검토", "예산 재검토"),
+    (word_sample, DOCUMENT, "plain ending", "changed ending"),
+], ids=["hangul", "word"])
+def test_undo_in_file_mode_gives_the_received_file_back(build, part, old, new):
+    # Compressed otherwise than zipfile compresses a part it writes, as Word and Hangul compress.
+    received = recompressed(build(), 1)
+    n0 = as_editor_writes(received)
+    after = saved(received, n0, edited(n0, part, old, new)).data
+    assert splice_package(after, after, received, mode="file", pristine=received).data == received
+
+
+def test_undo_puts_back_a_deleted_paragraph_holding_a_field():
+    """An agent batch deleted the paragraph holding the 누름틀 성명 (a deleted paragraph may take
+    its field with it). Undo writes it back from html-mcp's own file, which the editor-mode rules,
+    refusing a new paragraph holding a field, would not allow."""
+    received = hangul_sample()
+    n0 = as_editor_writes(received)
+    section = n0[SECTION].decode()
+    start = section.rindex("<hp:p ", 0, section.index('name="성명"'))
+    n1 = {**n0, SECTION: (section[:start] + section[section.index("</hp:p>", start) + len("</hp:p>"):]).encode()}
+    after = saved(received, n0, n1).data
+    assert "성명".encode() not in entries(after)[SECTION][1]
+    assert splice_package(after, after, received, mode="file", pristine=received).data == received
+
+
+def test_parts_the_editor_rewrites_for_itself_keep_the_files_bytes():
+    hangul = hangul_sample()
+    n0 = as_editor_writes(hangul)
+    n1 = {**n0, "Preview/PrvText.txt": "공문 제목\r\n".encode(),
+          "Contents/content.hpf": n0["Contents/content.hpf"].replace(b"tester", b"rhwp"),
+          "settings.xml": n0["settings.xml"].replace(b'pos="0"', b'pos="4"')}
+    out = saved(hangul, n0, n1)
+    assert out.data is hangul
+    assert "Contents/content.hpf, Preview/PrvText.txt and settings.xml are kept as received" in " ".join(out.notes)
+
+    word = word_sample()
+    n0 = as_editor_writes(word)
+    n1 = edited(edited(n0, "docProps/app.xml", "<Pages>1", "<Pages>2"), DOCUMENT, "plain ending", "changed ending")
+    out = saved(word, n0, n1)
+    assert out.parts == [DOCUMENT] and entries(out.data)["docProps/app.xml"][1] == entries(word)["docProps/app.xml"][1]
+
+    # A part html-mcp knows nothing of, changed or taken away by the editor, is refused by name.
+    other = zipped({**parts_of(word), "word/people.xml": f"{WORD_DECLARATION}<w15:people {WORD_NAMESPACES}/>".encode()})
+    n0 = as_editor_writes(other)
+    with pytest.raises(ReceivedFileError, match="word/people.xml"):
+        saved(other, n0, edited(n0, "word/people.xml", "/>", "><w15:person/></w15:people>"))
+    with pytest.raises(ReceivedFileError, match="word/people.xml"):
+        saved(other, n0, {name: data for name, data in n0.items() if name != "word/people.xml"})
+
+
+def test_a_hangul_save_adds_no_part():
+    hangul = hangul_sample()
+    n0 = as_editor_writes(hangul)
+    with pytest.raises(ReceivedFileError, match="BinData/image2.png"):
+        saved(hangul, n0, {**n0, "BinData/image2.png": sample_png()})
+
+
+def test_check_written_reopens_word_files():
+    o = word_sample()
+    broken = parts_of(o)
+    broken["_rels/.rels"] = broken["_rels/.rels"].replace(b'Target="word/document.xml"', b'Target="word/missing.xml"')
+    with pytest.raises(ReceivedFileError, match="Word"):
+        check_written(zipped(broken), o, "docx")
+    check_written(o, o, "docx")
+    check_written(hangul_sample(), hangul_sample(), "hwpx")

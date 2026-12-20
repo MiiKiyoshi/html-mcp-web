@@ -1,0 +1,540 @@
+"""Write an editor's save, or an agent's batch, into a received file: the three-tree splice of a whole
+package.
+
+splice_package(o, n0, n1) takes three versions of the file: o, the file on disk; n0, what the editor
+(or html-mcp, in file mode) wrote before the edit; n1, what it wrote after. Each part of o is:
+
+- kept as received when n0 and n1 hold the same bytes for it, or the same canonical XML;
+- merged when it is a table the content refers into (Hangul's Contents/header.xml; Word's styles,
+  numbering, relationships and content types): registry appends what n1 adds, under ids the file
+  has free, and the maps from the editor's ids to the file's are applied to n0 and n1 before the
+  graft;
+- grafted when it holds content (Hangul's sections; Word's document, headers, footers and notes),
+  each with one Rules of its format in editor mode. In file mode all three trees are html-mcp's own
+  files, already judged when they were written, so the graft takes no rules: an undo puts back a
+  paragraph holding a field, which an editor may not add;
+- kept as received when it is one an editor rewrites for itself (Word's docProps, settings, fonts
+  and theme; Hangul's preview, settings, version, content.hpf and META-INF), as PR 3's export keeps
+  them. No phase 1 edit needs them changed, and a new Hangul part, which content.hpf would have to
+  list, is refused;
+- refused when it is any other part the editor changed or took away. In file mode a part n1 lacks
+  is kept: an undo of a save that added a part (Word's numbering) keeps it, as the merged tables
+  keep the entries and relationships a save appended, unused but resolving.
+
+Parts n1 adds (registry.new_parts) are appended after the received entries, in n1's order. Then the
+agent's rewrites (operations the editor cannot make: a check box set in the file's own form, a Word
+table row deleted) are applied. The written file must leave no reference naming nothing that the
+received file did not already leave so, must give every relationship a written element names the
+target the editor meant, and must pass check_written and python-hwpx's mutation report that every
+untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
+is the pristine file's (typing a word and undoing it) returns the pristine bytes.
+
+The editor keeps its own ids between saves: *known* is what the previous save of the same editor
+session returned as Spliced.maps, and the maps returned include it.
+"""
+from __future__ import annotations
+
+import io
+import posixpath
+import zipfile
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import unquote
+
+from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
+
+if TYPE_CHECKING:
+    from lxml import etree
+
+    from html_mcp_web.received.graft import Placed
+    from html_mcp_web.received.registry import Maps
+    from html_mcp_web.received.splice import PartEdit
+
+_HEADER = "Contents/header.xml"
+_CONTENT_TYPES = "[Content_Types].xml"
+_WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
+#: Word's content parts by the end of their content type.
+_WORD_CONTENT = (".main+xml", ".header+xml", ".footer+xml", ".footnotes+xml", ".endnotes+xml")
+_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
+_PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_ON = ("1", "true", "on")
+
+
+def _kept(name: str, fmt: str) -> bool:
+    """Whether *name* is a part an editor rewrites for itself, kept as received."""
+    if fmt == "docx":
+        return (name.startswith(("docProps/", "word/theme/"))
+                or name in ("word/settings.xml", "word/webSettings.xml", "word/fontTable.xml"))
+    return name in ("mimetype", "version.xml", "settings.xml", "Contents/content.hpf") or name.startswith(
+        ("Preview/", "META-INF/"))
+
+
+def _reference(name: str, fmt: str) -> bool:
+    if fmt == "hwpx":
+        return name == _HEADER
+    return name == _CONTENT_TYPES or name in _WORD_TABLES or name.endswith(".rels")
+
+
+@dataclass(frozen=True)
+class Rewrite:
+    """An agent operation the editor cannot make, applied to the file after the graft: a check box
+    named *name* set to *checked* (the content control's alias or tag, or the legacy field's name,
+    in Word; the caption or name in Hangul), or row *row* of the body's table *table* deleted
+    (both counted from 0, Word only)."""
+
+    kind: Literal["checkbox", "delete_row"]
+    name: str | None = None
+    table: int | None = None
+    row: int | None = None
+    checked: bool | None = None
+
+
+@dataclass
+class Spliced:
+    """The file's bytes; the received parts rewritten and the parts added, by name; what each grafted
+    part had written, by part; one line saying what changed; and the maps from the editor's ids to
+    the file's, for the next save of the same editor session."""
+
+    data: bytes
+    parts: list[str]
+    added: list[str]
+    placed: dict[str, list[Placed]]
+    notes: list[str]
+    maps: Maps = field(default_factory=dict)
+
+
+def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "file"],
+                   pristine: bytes | None = None, rewrites: list[Rewrite] = [],
+                   known: Maps | None = None) -> Spliced:
+    """*o* with the change from *n0* to *n1* and the *rewrites* written in, as the module says. A
+    ReceivedFileError (a graft.SpliceConflict in file mode) names what could not be written, and
+    nothing is."""
+    if mode not in ("editor", "file"):
+        raise ValueError(f"no splice mode {mode!r}")
+    maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
+    if n0 == n1 and not rewrites:
+        return Spliced(o, [], [], {}, [_NOTHING], maps)
+    work = _Save(o, n0, n1, mode, pristine)
+    return work.run(list(rewrites), maps)
+
+
+_NOTHING = "nothing changed: the file is kept as it was"
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+class _Save:
+    def __init__(self, o: bytes, n0: bytes, n1: bytes, mode: str, pristine: bytes | None):
+        self.o, self.mode, self.pristine = o, mode, pristine
+        self.pristine_file = Package.open(pristine) if pristine is not None else None
+        file = Package.open(o)
+        self.fmt = file.format
+        self.o_parts = _parts(file)
+        self.n0_parts, self.n1_parts = (_parts(Package.open(data), self.fmt, which)
+                                        for data, which in ((n0, "before"), (n1, "after")))
+        self.content = self.content_parts(file)
+        self.written: dict[str, bytes] = {}
+        self.placed: dict[str, list[Placed]] = {}
+        self.refs: dict[str, dict[str, set[str]]] = {}
+        self.notes: list[str] = []
+
+    def content_parts(self, file: Package) -> list[str]:
+        """The parts the graft writes, in the file's order: Hangul's sections; Word's main
+        document, headers, footers, footnotes and endnotes, by their content types."""
+        if self.fmt == "hwpx":
+            return list(file.sections)
+        names = {name.lower(): name for name in file.names}
+        found = {file.main}
+        for item in file.xml(_CONTENT_TYPES):
+            kind = item.get("ContentType", "")
+            name = names.get((item.get("PartName") or "").lstrip("/").lower())
+            if (item.tag == f"{{{_TYPES}}}Override" and name is not None and "wordprocessingml" in kind
+                    and kind.endswith(_WORD_CONTENT)):
+                found.add(name)
+        return [name for name in file.names if name in found]
+
+    def run(self, rewrites: list[Rewrite], maps: Maps) -> Spliced:
+        from html_mcp_web.received.registry import new_parts
+
+        kept = self.sort_parts()
+        added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts)
+        maps = self.merge(maps)
+        for name in self.content:
+            self.graft(name, maps)
+        if added and self.fmt == "hwpx":
+            raise ReceivedFileError(f"the editor added {_listed([shown(name) for name in added])}, a part html-mcp "
+                                    "cannot add to a Hangul file yet; nothing was saved")
+        done = self.rewrite(rewrites)
+        self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
+        if kept:
+            self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
+                              f"rewrites {'it' if len(kept) == 1 else 'them'} for itself")
+        if not self.written and not added:
+            return Spliced(self.o, [], [], {}, [_NOTHING, *self.notes], maps)
+        self.check_references(maps, added)
+        parts = sorted(self.written)
+        lines = [f"{_listed(parts)} rewritten" if parts else "",
+                 f"{_listed(list(added))} added" if added else ""]
+        self.notes.insert(0, ", ".join(line for line in lines if line) + ", every other part kept as received"
+                          + "".join(f"; {line}" for line in done))
+        data = self.package(added)
+        placed = {name: self.placed[name] for name in parts if self.placed.get(name)}
+        return Spliced(data, parts, list(added), placed, self.notes, maps)
+
+    # The parts
+
+    def sort_parts(self) -> list[str]:
+        """Refuse a part of the file the editor took away or changed that html-mcp neither grafts,
+        merges nor keeps, and one the editor has but the file has not that it changed; give the
+        kept parts the editor changed."""
+        kept = []
+        for name in self.o_parts:
+            before, after = self.n0_parts.get(name), self.n1_parts.get(name)
+            if before == after or before is None:
+                continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
+            if _kept(name, self.fmt):
+                if after is not None and not self.same(name, before, after):
+                    kept.append(name)
+                continue
+            if after is None:
+                if self.mode == "file":
+                    continue  # a part the save being undone added: its relationships stay, so it does too
+                raise ReceivedFileError(f"the editor took {shown(name)} out of the file, which html-mcp cannot write "
+                                        "yet; nothing was saved")
+            if name not in self.content and not _reference(name, self.fmt) and not self.same(name, before, after):
+                raise ReceivedFileError(f"the editor changed {shown(name)}, which html-mcp cannot write into the file "
+                                        "yet; nothing was saved")
+        for name, before in self.n0_parts.items():
+            after = self.n1_parts.get(name)
+            if (name not in self.o_parts and after is not None and before != after and not _kept(name, self.fmt)
+                    and not _reference(name, self.fmt) and not self.same(name, before, after)):
+                raise ReceivedFileError(f"the editor changed {shown(name)}, a part the file does not have; "
+                                        "nothing was saved")
+        return sorted(kept)
+
+    def same(self, name: str, a: bytes, b: bytes) -> bool:
+        """Whether a reader cannot tell the part's two versions apart: canonical XML, else bytes."""
+        from html_mcp_web.received.canon import canonical, fmt_of
+
+        if not name.endswith((".xml", ".rels", ".hpf", ".rdf")):
+            return a == b
+        try:
+            kind = fmt_of(name, self.fmt)
+            return canonical(parse_xml(a, name), kind) == canonical(parse_xml(b, name), kind)
+        except ReceivedFileError:
+            return a == b
+
+    def merge(self, maps: Maps) -> Maps:
+        """The reference tables merged; the maps from the editor's ids to the file's."""
+        from html_mcp_web.received.registry import merge_docx_tables, merge_header
+
+        if self.fmt == "hwpx":
+            if all(_HEADER in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
+                header, maps = merge_header(self.o_parts[_HEADER], self.n0_parts[_HEADER], self.n1_parts[_HEADER],
+                                            maps)
+                if header is not self.o_parts[_HEADER]:
+                    self.written[_HEADER] = header
+            return maps
+        changed, maps = merge_docx_tables(self.o_parts, self.n0_parts, self.n1_parts, maps)
+        self.written.update(changed)
+        return maps
+
+    def graft(self, name: str, maps: Maps) -> None:
+        from html_mcp_web.received.graft import graft
+        from html_mcp_web.received.rules import DocxRules, HwpxRules
+
+        before, after = self.n0_parts.get(name), self.n1_parts.get(name)
+        if before is None or after is None or before == after:
+            return
+        part_maps = {**maps, "rId": maps.get(f"rId:{name}", {})} if self.fmt == "docx" else maps
+        if any(part_maps.values()):
+            before, after = (self.remapped(data, name, part_maps) for data in (before, after))
+        rules = None if self.mode == "file" else DocxRules() if self.fmt == "docx" else HwpxRules()
+        grafted = graft(self.o_parts[name], before, after, name, self.fmt, self.mode,
+                        pristine=self.pristine_part(name), rules=rules)
+        if grafted.data is not self.o_parts[name]:
+            self.written[name] = grafted.data
+            self.placed[name] = grafted.placed
+            self.refs[name] = grafted.new_refs
+
+    def remapped(self, data: bytes, name: str, maps: Maps) -> bytes:
+        from lxml import etree
+
+        from html_mcp_web.received.registry import remap
+
+        root = parse_xml(data, name)
+        remap(root, maps, self.fmt)
+        return etree.tostring(root, encoding="UTF-8")
+
+    def pristine_part(self, name: str) -> bytes | None:
+        file = self.pristine_file
+        return file.read(name) if file is not None and name in file.names else None
+
+    # The agent's rewrites
+
+    def rewrite(self, rewrites: list[Rewrite]) -> list[str]:
+        """Apply *rewrites* to the grafted file; what they did, for the notes (a box set more than
+        once by its last state)."""
+        if not rewrites:
+            return []
+        edits: dict[str, PartEdit] = {}
+        touched: set[str] = set()
+        done: dict[tuple, str] = {}
+        for rewrite in rewrites:
+            if rewrite.kind == "checkbox":
+                if rewrite.name is None or rewrite.checked is None:
+                    raise ReceivedFileError("a check box rewrite needs a name and a state; nothing was saved")
+                part, changed = self.set_box(edits, rewrite.name, bool(rewrite.checked))
+                if changed:
+                    touched.add(part)
+                    state = "checked" if rewrite.checked else "unchecked"
+                    done[("box", rewrite.name)] = f"check box {rewrite.name} {state}"
+            elif rewrite.kind == "delete_row":
+                touched.add(self.delete_row(edits, rewrite))
+                done[("row", len(done))] = f"row {rewrite.row} of table {rewrite.table} deleted"
+            else:
+                raise ReceivedFileError(f"no rewrite {rewrite.kind!r}; nothing was saved")
+        for name in touched:
+            self.written[name] = edits[name].to_bytes()
+        return list(done.values())
+
+    def edit(self, edits: dict[str, PartEdit], name: str) -> PartEdit:
+        from html_mcp_web.received.splice import PartEdit
+
+        if name not in edits:
+            edits[name] = PartEdit(self.written.get(name, self.o_parts[name]), name)
+        return edits[name]
+
+    def set_box(self, edits: dict[str, PartEdit], name: str, checked: bool) -> tuple[str, bool]:
+        """Set the one check box called *name* to *checked*: the part it is in, and whether it
+        changed (not when it already was)."""
+        found = [(part, box) for part in self.content for box in self.boxes(self.edit(edits, part).root, name)]
+        if len(found) != 1:
+            why = "no check box" if not found else f"{len(found)} check boxes"
+            raise ReceivedFileError(f"the file has {why} named {shown(name)!r}; nothing was saved")
+        part, box = found[0]
+        edit = edits[part]
+        if self.fmt == "hwpx":
+            value = "CHECKED" if checked else "UNCHECKED"
+            if box.get("value") == value:
+                return part, False
+            box.set("value", value)
+            edit.retagged(box)
+            return part, True
+        from html_mcp_web.received.docx_patch import write_docx_checkbox
+
+        if _word_box_state(box) == checked:
+            return part, False
+        write_docx_checkbox(edit, box, checked)
+        return part, True
+
+    def boxes(self, root: etree._Element, name: str) -> list[etree._Element]:
+        """The check boxes under *root* called *name*: a Hangul hp:checkBtn by caption or name; a
+        Word check box content control (its w:sdt) by alias or tag, or a legacy one (its
+        w:checkBox) by its field's name."""
+        if self.fmt == "hwpx":
+            from html_mcp_web.received.hwpx_import import HP
+
+            return [box for box in root.iter(f"{{{HP}}}checkBtn") if name in (box.get("caption"), box.get("name"))]
+        from html_mcp_web.received.docx_import import W, W14
+
+        found = []
+        for sdt in root.iter(f"{{{W}}}sdt"):
+            properties = sdt.find(f"{{{W}}}sdtPr")
+            if properties is None or properties.find(f"{{{W14}}}checkbox") is None:
+                continue
+            names = [setting.get(f"{{{W}}}val") for setting in (properties.find(f"{{{W}}}alias"),
+                                                                 properties.find(f"{{{W}}}tag")) if setting is not None]
+            if name in names:
+                found.append(sdt)
+        for box in root.iter(f"{{{W}}}checkBox"):
+            label = box.getparent().find(f"{{{W}}}name") if box.getparent() is not None else None
+            if label is not None and label.get(f"{{{W}}}val") == name:
+                found.append(box)
+        return found
+
+    def delete_row(self, edits: dict[str, PartEdit], rewrite: Rewrite) -> str:
+        """Delete row *rewrite.row* of the body's table *rewrite.table*, judged as the editor-mode
+        rules judge a deleted row; the part it is in."""
+        if self.fmt == "hwpx":
+            raise ReceivedFileError("a Hangul table row is deleted by the editor, not rewritten by html-mcp; "
+                                    "nothing was saved")
+        from html_mcp_web.received.docx_import import W
+        from html_mcp_web.received.rules import DocxRules
+
+        name = self.content[0]
+        edit = self.edit(edits, name)
+        body = edit.root.find(f"{{{W}}}body")
+        tables = [kid for kid in body if kid.tag == f"{{{W}}}tbl"] if body is not None else []
+        table, index = rewrite.table, rewrite.row
+        rows = ([kid for kid in tables[table] if kid.tag == f"{{{W}}}tr"]
+                if isinstance(table, int) and 0 <= table < len(tables) else [])
+        if not isinstance(index, int) or not 0 <= index < len(rows):
+            raise ReceivedFileError(f"the file has no row {index} in table {table}; nothing was saved")
+        row = rows[index]
+        text = "".join(row.itertext())
+        where = f"row {index} of table {table} ('{shown(text[:40])}')"
+        if len(rows) == 1:
+            raise ReceivedFileError(f"{where} is the table's only row, which html-mcp does not delete; "
+                                    "nothing was saved")
+        if any(merge.get(f"{{{W}}}val") == "restart" for merge in row.iter(f"{{{W}}}vMerge")):
+            raise ReceivedFileError(f"{where} starts a merged cell, which html-mcp cannot delete yet; "
+                                    "nothing was saved")
+        rules = DocxRules()
+        if rules.decide(row, row, None, name) != "copy":
+            raise ReceivedFileError(f"{where}: deleting it would take {rules.what(row, row, None)} with it, which "
+                                    "html-mcp cannot write into the file yet; nothing was saved")
+        edit.remove(row)
+        return name
+
+    # The checks and the package
+
+    def check_references(self, maps: Maps, added: dict[str, bytes]) -> None:
+        """Refuse a written reference that names nothing, unless the received file already left it
+        so, and a written Word relationship id whose target is not the one the editor meant."""
+        from html_mcp_web.received.registry import unresolved
+
+        out = {**self.o_parts, **self.written, **added}
+        names = [name for name in self.written if name in self.content]
+
+        def subset(parts: dict[str, bytes]) -> dict[str, bytes]:
+            return {name: parts[name] for name in parts
+                    if name in names or (_reference(name, self.fmt) and name != _CONTENT_TYPES)}
+
+        had = set(unresolved(subset(self.o_parts), self.fmt))
+        dangling = [reference for reference in unresolved(subset(out), self.fmt) if reference not in had]
+        if dangling:
+            raise ReceivedFileError(f"the save would leave {_listed([shown(item) for item in dangling[:5]])} naming "
+                                    "nothing in the file; nothing was saved")
+        if self.fmt != "docx":
+            return
+        for name, refs in self.refs.items():
+            ids = refs.get("r:id", set()) | refs.get("r:embed", set())
+            if not ids:
+                continue
+            folder, _, base = name.rpartition("/")
+            rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+            mine, theirs = _relationships(out.get(rels), rels), _relationships(self.n1_parts.get(rels), rels)
+            editor = {value: key for key, value in maps.get(f"rId:{name}", {}).items()}
+            for rid in sorted(ids):
+                meant = theirs.get(editor.get(rid, rid))
+                if rid in mine and mine[rid] != meant:
+                    raise ReceivedFileError(f"{shown(rels)}: relationship {rid}, which the editor numbers as the file "
+                                            f"does not (the file's names {shown(mine[rid][1], 80)}, the editor's "
+                                            f"{shown(meant[1], 80) if meant else 'nothing'}); nothing was saved")
+
+    def package(self, added: dict[str, bytes]) -> bytes:
+        """The written file: the received package with the written parts replaced and the new
+        ones appended, checked; the pristine bytes when every part is the pristine file's."""
+        from hwpx.mutation_report import project_byte_splice
+        from hwpx.patch import rewrite_package_parts
+
+        from html_mcp_web.received.export import keep_zip_info
+
+        if self.pristine_file is not None:
+            pristine = _parts(self.pristine_file)
+            if list(pristine) == [*self.o_parts, *added] and all(
+                    pristine[name] == self.written.get(name, added.get(name, self.o_parts.get(name)))
+                    for name in pristine):
+                return self.pristine
+        data = keep_zip_info(self.o, rewrite_package_parts(self.o, self.written)) if self.written else self.o
+        if added:
+            data = _appended(data, added, self.o)
+        check_written(data, self.o, self.fmt)
+        report = project_byte_splice(data=data, changed_part_names=sorted(self.written), byte_identical=False,
+                                     open_safety=None, source=self.o)
+        if report.preservation.untouched_part_payloads.changed != 0:
+            raise ReceivedFileError("the written file would change parts the save does not reach; nothing was saved")
+        return data
+
+
+def _parts(package: Package, fmt: str | None = None, which: str = "") -> dict[str, bytes]:
+    """Every entry of *package*, in its order; refused when it is not of the format *fmt*."""
+    if fmt is not None and package.format != fmt:
+        raise ReceivedFileError(f"the editor's output {which} the edit is not a .{fmt} file; nothing was saved")
+    return {name: package.read(name) for name in package.names}
+
+
+def _word_box_state(box: etree._Element) -> bool:
+    """Whether a Word check box (a content control's w:sdt or a legacy w:checkBox) is ticked."""
+    from html_mcp_web.received.docx_import import W, W14
+
+    if box.tag == f"{{{W}}}checkBox":
+        flag = box.find(f"{{{W}}}checked")
+        if flag is None:
+            flag = box.find(f"{{{W}}}default")
+            return flag is not None and flag.get(f"{{{W}}}val", "1") in _ON
+        return flag.get(f"{{{W}}}val", "1") in _ON
+    flag = box.find(f"{{{W}}}sdtPr/{{{W14}}}checkbox/{{{W14}}}checked")
+    return flag is not None and flag.get(f"{{{W14}}}val") in _ON
+
+
+def _relationships(data: bytes | None, rels: str) -> dict[str, tuple[str, str, str]]:
+    """The relationships of a .rels part by id: type, target (resolved inside the package and
+    lowercased, or as written for an external one) and target mode."""
+    if data is None:
+        return {}
+    source = rels.replace("_rels/", "", 1)[:-len(".rels")]
+    folder = source.rpartition("/")[0]
+    out = {}
+    for entry in parse_xml(data, rels):
+        if entry.tag != f"{{{_PACKAGE_RELS}}}Relationship":
+            continue
+        target, mode = entry.get("Target", ""), entry.get("TargetMode", "Internal")
+        if mode != "External":
+            path = unquote(target)
+            target = posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(folder, path)).lower()
+        out[entry.get("Id", "")] = (entry.get("Type", ""), target, mode)
+    return out
+
+
+def _appended(data: bytes, added: dict[str, bytes], received: bytes) -> bytes:
+    """*data* with *added* appended after its entries, deflated, dated and with the file attributes
+    of the received file's first entry, so the same save gives the same bytes."""
+    with zipfile.ZipFile(io.BytesIO(received)) as source:
+        like = source.infolist()[0]
+    buffer = io.BytesIO(data)
+    with zipfile.ZipFile(buffer, "a") as archive:
+        for name, payload in added.items():
+            info = zipfile.ZipInfo(name, like.date_time)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = like.external_attr
+            archive.writestr(info, payload)
+    return buffer.getvalue()
+
+
+def check_written(data: bytes, received: bytes, fmt: str) -> None:
+    """Refuse a written file Hangul or Word would not open: a Hangul file must pass python-hwpx's
+    open check with no error the received file did not already have, and a Word file must reopen
+    in python-docx."""
+    if fmt == "hwpx":
+        from collections import Counter
+
+        # Looked up at call time, so a test can stand in for it.
+        import hwpx
+
+        check = hwpx.validate_editor_open_safety(data)
+        if check.blocking_package_errors or not check.reopen_ok:
+            # Only what the write added is refused: the received file is checked as well, and an
+            # error it already had (Hangul opened it) is no reason to refuse its edit. Errors are
+            # counted, since many messages name no place: one more of a kind the file has is
+            # refused. Limit: an edit that removes one such error and adds another of the same
+            # message is not seen, since nothing tells the two apart.
+            had = hwpx.validate_editor_open_safety(received)
+            added = Counter(check.blocking_package_errors) - Counter(had.blocking_package_errors)
+            reopen = not check.reopen_ok and (had.reopen_ok or check.reopen_error != had.reopen_error)
+            if added or reopen:
+                raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
+                                        f"{tuple(added.elements()) or check.reopen_error}")
+    elif fmt == "docx":
+        import docx
+
+        try:
+            docx.Document(io.BytesIO(data))
+        except Exception as error:  # noqa: BLE001 - whatever python-docx raises, the file does not reopen
+            raise ReceivedFileError(f"the written Word file does not reopen in python-docx "
+                                    f"({shown(str(error) or type(error).__name__)}); nothing was saved") from None
+    else:
+        raise ValueError(f"no check for {fmt!r}")
