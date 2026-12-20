@@ -55,7 +55,7 @@ the layout, the template and the guideline:
 | Paper | A4, two columns like a journal, exports PDF | `paper` (written `report` in the config) | `neutral-report` |
 
 Recommend the kind the request implies. "report", "보고서", "proposal", "제안서", "memo",
-"letter", "document" and "문서" mean a document. Only "paper", "논문" or "two columns" mean a
+"letter", "document", "문서", "white paper" and "백서" mean a document. Only "paper", "논문" or "two columns" mean a
 paper. "slides", "deck", "presentation", "발표" and
 "슬라이드" mean slides. With no such word, recommend a document. Say the kinds in the user's
 language and in the order above, each with what it exports, as in the table.

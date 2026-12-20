@@ -55,13 +55,14 @@ class ArtifactConfig:
             raise ValueError(f"artifact {alias!r} requires layout")
         if "main" not in data:
             raise ValueError(f"artifact {alias!r} requires main")
-        layout = str(data["layout"])
+        # A paper may be written by its kind, and is kept under its layout's key.
+        layout = LAYOUT_OF_KIND.get(str(data["layout"]), str(data["layout"]))
         main = str(data["main"])
         template = str(data["template"]) if "template" in data and data["template"] else None
         content = str(data["content"]) if "content" in data and data["content"] else None
         received = str(data["received"]) if "received" in data and data["received"] else None
         if layout not in LAYOUT_MODES:
-            raise ValueError(f"artifact {alias!r} layout must be slides, report or document")
+            raise ValueError(f"artifact {alias!r} layout must be document, slides or paper (written report)")
         if not main.endswith((".html", ".htm")):
             raise ValueError(f"artifact {alias!r} main must name an HTML file")
         if (template is None) != (content is None):
@@ -109,12 +110,16 @@ class Config:
     # The accounts of this machine the page is shared with (shared/accounts.py): once set, even
     # empty, the page answers only its owner and them, and the page token is not used.
     share: list[str] | None = None
+    # The origins of pages other than loopback ones (localhost, *.localhost, 127.0.0.1, [::1]) that
+    # may frame the review page and be told which artifact it shows, as a tunnel's https address
+    # for labdeck seen from another machine. None by default.
+    frame_hosts: list[str] = field(default_factory=list)
     config_path: Path | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
         unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
-                                "page_token", "share"}
+                                "page_token", "share", "frame_hosts"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -171,7 +176,8 @@ class Config:
             raise ValueError("page_token must be true or false")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
-                   page_token=page_token, share=_share(data), config_path=config_path)
+                   page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),
+                   config_path=config_path)
 
     def shared_uids(self) -> frozenset[int] | None:
         """The uids of the accounts in share, or None while the page is not shared."""
@@ -194,7 +200,22 @@ class Config:
             data["page_token"] = True
         if self.share is not None:
             data["share"] = list(self.share)
+        if self.frame_hosts:
+            data["frame_hosts"] = list(self.frame_hosts)
         return data
+
+
+def _frame_hosts(data: dict[str, Any]) -> list[str]:
+    """The origins frame_hosts names, each a scheme, a host and an optional port, as
+    https://tool.example.org or http://box.lan:8765."""
+    raw = data.get("frame_hosts") or []
+    if not isinstance(raw, list) or not all(isinstance(origin, str) for origin in raw):
+        raise ValueError("frame_hosts must be a list of origins, as https://tool.example.org")
+    for origin in raw:
+        if not re.fullmatch(r"https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?", origin):
+            raise ValueError(f"frame_hosts: {origin!r} is not an origin: a scheme, a host and an optional port, "
+                             "as https://tool.example.org, with no path")
+    return [origin.lower() for origin in raw]
 
 
 def _share(data: dict[str, Any]) -> list[str] | None:

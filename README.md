@@ -252,10 +252,13 @@ is named `labdeck-dark` or `labdeck-light`, and for any host when the address ca
 artifact tabs become a second, quieter row of small tabs, the status keeps its dot without
 its word, and Settings moves into the ⋯ menu. Narrower, the page keeps its usual bar.
 
-The address keeps `?artifact=<alias>` for the artifact shown. In a frame the page also tells its
-host each artifact it shows, on load and on every switch, with this message, posted to the
-host's origin only (taken from `location.ancestorOrigins`, or else from the referrer; a host
-whose origin cannot be told is told nothing):
+Once you switch artifacts, or when the address already names one, the address keeps
+`?artifact=<alias>` for the artifact shown. In a frame the page also tells its host each artifact
+it shows, on load and on every switch, with this message. It is posted to the host's own origin
+only (taken from `location.ancestorOrigins`, or else from the referrer), and only when that host
+is on this machine: `localhost`, a name under `.localhost`, `127.0.0.1` or `[::1]`. Any website can
+frame the page's port, so another host is told nothing unless `frame_hosts` in the config names
+its origin, as a tunnel's `https` address does for labdeck seen from another machine:
 
 ```js
 { type: "html-mcp-artifact", alias: "talk", kind: "slides" }   // kind: document, slides or paper
@@ -310,6 +313,7 @@ port: 8765
 | `artifacts.<alias>.layout` | `document` (A4, one column, exports Word, Hangul and PDF), `slides` (16:9, exports PowerPoint) or `report`, a paper (A4, two columns like a journal, exports PDF). The layout and the template are one choice: `html-mcp-web config` refuses a template of another layout, and sets both in one command, `html-mcp-web config artifacts.<alias>.layout document artifacts.<alias>.template neutral-document`. |
 | `artifacts.<alias>.main` | The HTML file the page shows. Each artifact keeps its `main` and `content` in a folder of its own, and two artifacts with either file in one folder stop the configuration with an error naming both. |
 | `artifacts.<alias>.template`, `.content` | A template name and the content file it builds `main` from. |
+| `frame_hosts` | Origins besides this machine's own (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) whose pages may frame the review page and be told which artifact it shows, as `[https://tool.example.org]`. None by default. |
 | `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides`, `neutral-report`, or `neutral-document` (which extends `neutral-report`). A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of any other layout follows that layout's own neutral guideline. |
 | `watch` | Files whose saves refresh the page. The file panel lists them, and pictures and PDFs. |
 | `ignore` | Patterns excluded even when they match `watch`. |

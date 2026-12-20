@@ -812,6 +812,9 @@ class HtmlReviewServer:
             "artifacts": artifacts,
             # Whether the layout can be checked at all: only the server checks it, in Chrome.
             "layout_checker": chrome.binary() is not None,
+            # The origins besides loopback ones that a framing page may be told the artifact
+            # shown from (page/embedded.js).
+            "frame_hosts": list(self.config.frame_hosts),
         }
 
     def runtime(self, request: web.Request) -> ArtifactRuntime:

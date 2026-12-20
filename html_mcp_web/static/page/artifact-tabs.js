@@ -115,22 +115,25 @@ export function createArtifactTabs({ project, select }) {
       const shown = alias === project.alias();
       items.appendChild(h("button", {
         type: "button",
-        role: "menuitem",
         class: `artifact-item${shown ? " active" : ""}`,
         title: titleOf(alias),
         data: { alias, kind: kindKey(layout) },
         "aria-current": shown ? "true" : null,
         onclick: () => {
-          closeList();
+          closeList(true);
           choose(alias);
         },
-      }, h("span", { class: "artifact-item-name", text: alias }),
+      }, h("span", { class: "artifact-item-name", text: alias, dir: "auto" }),
       h("span", { class: "artifact-item-kind", text: kindOf(layout).name })));
     }
     if (items.children.length === 0) items.appendChild(h("p", { class: "artifact-none", text: "No artifact by that name" }));
   }
 
+  // The button that opened the list, which takes the focus back when a choice closes it.
+  let opener = null;
+
   function openList(from) {
+    opener = from;
     search.hidden = Object.keys(project.project().artifacts).length < SEARCH_FROM;
     search.value = "";
     drawList();
@@ -139,33 +142,41 @@ export function createArtifactTabs({ project, select }) {
     (search.hidden ? items.querySelector(".artifact-item.active") ?? items.firstElementChild : search)?.focus();
   }
 
-  function closeList() {
+  // focus: whether the focus, inside the list, goes back to the button that opened it.
+  function closeList(focus = false) {
     if (list.hidden) return;
+    const inside = list.contains(document.activeElement);
     list.hidden = true;
     more.setAttribute("aria-expanded", "false");
     current.setAttribute("aria-expanded", "false");
+    if ((focus || inside) && opener !== null && opener.offsetWidth > 0) opener.focus();
   }
 
-  for (const opener of [more, current]) {
-    opener.addEventListener("click", (event) => {
+  for (const button of [more, current]) {
+    button.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (list.hidden) openList(opener);
+      if (list.hidden) openList(button);
       else closeList();
     });
   }
   search.addEventListener("input", drawList);
+  // Enter that ends a word being composed, as Hangul is, finishes the word and picks nothing.
   search.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") items.querySelector(".artifact-item")?.click();
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+      items.querySelector(".artifact-item")?.click();
+    }
   });
   list.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
-    closeList();
-    (current.offsetWidth > 0 ? current : more).focus();
+    closeList(true);
   });
   document.addEventListener("click", (event) => {
     if (!event.target.closest("#artifact-list")) closeList();
   });
+  // A tap on the artifact, which is in a frame of its own, reaches this document only as the
+  // window losing the focus.
+  window.addEventListener("blur", () => closeList());
 
   function renderTabs() {
     // The buttons are made again only when the project names other artifacts. A press is a
@@ -181,6 +192,7 @@ export function createArtifactTabs({ project, select }) {
           type: "button",
           class: "artifact-tab",
           text: alias,
+          dir: "auto",
           data: { alias },
           onclick: () => choose(alias),
         }));

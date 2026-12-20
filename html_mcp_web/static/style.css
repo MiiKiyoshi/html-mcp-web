@@ -370,9 +370,16 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .search-bar input { flex: 1 1 220px; width: 220px; min-width: 0; padding: 3px 6px; font-size: var(--text-body); }
 .search-count { flex: none; min-width: 3.6em; color: var(--fg-dim); font-size: var(--text-small); text-align: right; font-variant-numeric: tabular-nums; }
 .search-bar button { flex: none; padding: 2px 7px; line-height: 1.2; }
-/* Over the top of the artifact while its last save did not build (page/layout-results.js): the
-   builder's last line, which says what went wrong, the whole message in its title and in the Problems tab. */
-.build-band { position: absolute; z-index: 34; top: 0; left: 0; right: 0; padding: .45rem .8rem; border-bottom: 1px solid var(--err); background: var(--bg-elev); color: var(--fg); font-size: var(--text-body); box-shadow: 0 2px 8px rgba(0, 0, 0, .14); }
+/* Above the artifact while its last save did not build (page/layout-results.js): the builder's
+   last line, which says what went wrong, the whole message in its title and in the Problems tab.
+   It takes the top of the pane and the frames start under it, so it covers neither the page nor
+   the touch screen's Comment button. A slide show and full screen leave it out: the status and
+   Problems still say it once they end. */
+.build-band { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: .45rem .8rem; border-bottom: 1px solid var(--err); background: var(--bg-elev); color: var(--fg); font-size: var(--text-body); }
+#artifact-pane.has-build-band :is(.artifact-frame, #thumbs-pane) { top: var(--build-band-height, 0px); height: auto; }
+#artifact-pane.has-build-band .search-bar { top: calc(var(--build-band-height, 0px) + 8px); }
+#artifact-pane:is(:fullscreen, .fills-page, .slide-show) .build-band { display: none; }
+#artifact-pane.has-build-band:is(:fullscreen, .fills-page, .slide-show) :is(.artifact-frame, #thumbs-pane) { top: 0; }
 .build-band[hidden] { display: none; }
 .build-band p { margin: 0 0 .2rem; }
 .build-band b { color: var(--err); }
@@ -491,6 +498,14 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 }
 #artifact-pane:fullscreen .selection-menu,
 #artifact-pane.fills-page .selection-menu { display: none !important; }
+/* A finger's room for each artifact in the list. */
+@media (pointer: coarse) {
+  .artifact-item { min-height: 44px; }
+}
+/* Under the build band, which holds the top of the pane while a save does not build. */
+@media (pointer: coarse) {
+  #artifact-pane.has-build-band .selection-menu { top: calc(var(--build-band-height, 0px) + 8px) !important; }
+}
 
 #sidebar {
   min-width: 0;

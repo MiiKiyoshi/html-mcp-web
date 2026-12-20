@@ -7376,11 +7376,15 @@ def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_
 
 
 @needs_browser
-def test_a_save_that_does_not_build_says_so_over_the_page_and_is_not_ready(tmp_path: Path) -> None:
+@pytest.mark.parametrize("touch", [False, pytest.param(True, marks=not_in_safari("its pointer cannot be made a finger"))])
+def test_a_save_that_does_not_build_says_so_above_the_page_and_is_not_ready(tmp_path: Path, touch: bool) -> None:
     """A document's content written as a paper's fails to build, and the page kept the last
     build with "ready" beside it, naming the error only in the Problems tab. The status says the
-    build failed and a band over the page says so, with the builder's words; a content that
-    builds again takes both away."""
+    build failed and a band above the page says so, with the builder's words. The band takes its
+    own room and the artifact starts under it: drawn over the page, it hid the top of page 1 and,
+    on a touch screen, the Comment button pinned to the pane's top corner, the moment a reader
+    most needs it. A slide show and full screen leave it out. A content that builds again takes
+    both away."""
     (tmp_path / "memo").mkdir()
     content = tmp_path / "memo" / "content.html"
     content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body><h1>Memo</h1>'
@@ -7392,27 +7396,108 @@ def test_a_save_that_does_not_build_says_so_over_the_page_and_is_not_ready(tmp_p
     browser = None
     try:
         shared.ensure()
-        browser = launch()
-        browser.set_window_rect(width=1300, height=900)
+        browser = launch(touch=touch)
+        browser.set_window_rect(width=390 if touch else 1300, height=844 if touch else 900)
         browser.navigate(f"http://127.0.0.1:{port}")
         script = browser.execute_script
         wait_until(lambda: script('return document.querySelector("#artifact-status")?.dataset.state === "ready"'),
                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
         band = '''const band = document.querySelector("#build-band"), status = document.querySelector("#artifact-status");
-          return {band: !band.hidden && band.getBoundingClientRect().height > 0, error: band.querySelector("code").textContent,
-                  state: status.dataset.state, word: status.textContent, red: status.classList.contains("error")};'''
-        assert script(band)["band"] is False
+          const box = band.getBoundingClientRect(), frame = document.querySelector("#artifact-frame").getBoundingClientRect();
+          return {band: !band.hidden && box.height > 0, error: band.querySelector("code").textContent,
+                  state: status.dataset.state, word: status.textContent, red: status.classList.contains("error"),
+                  bandBottom: box.bottom, frameTop: frame.top,
+                  paneTop: document.querySelector("#artifact-pane").getBoundingClientRect().top};'''
+        before = script(band)
+        assert before["band"] is False and abs(before["frameTop"] - before["paneTop"]) < 1, before
         content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body>'
                            '<section data-title="Abstract"><p>Written as a paper.</p></section></body>', encoding="utf-8")
         failed = wait_until(lambda: (lambda now: now if now["band"] else None)(script(band)),
                             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(band))
         assert failed["state"] == "build failed" and failed["word"] == "build failed" and failed["red"], failed
         assert "without section" in failed["error"], failed
+        # The artifact starts where the band ends, under it rather than behind it.
+        assert abs(failed["frameTop"] - failed["bandBottom"]) < 1, failed
+        if touch:
+            # The Comment button, pinned to the pane's top on a touch screen, is the topmost
+            # element at its own middle, under the band.
+            reach = script('''const menu = document.querySelector("#selection-menu");
+              menu.classList.remove("hidden");
+              const box = menu.getBoundingClientRect();
+              const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+              const answer = {reached: menu.contains(hit), top: box.top,
+                              bandBottom: document.querySelector("#build-band").getBoundingClientRect().bottom,
+                              coarse: matchMedia("(pointer: coarse)").matches};
+              menu.classList.add("hidden");
+              return answer;''')
+            assert reach["coarse"] and reach["reached"] and reach["top"] >= reach["bandBottom"], reach
+        # A slide show, and the pane filling the page in place of full screen, show no band, and
+        # the artifact takes the whole pane.
+        for state in ("slide-show", "fills-page"):
+            shown = script(f'''const pane = document.querySelector("#artifact-pane");
+              pane.classList.add("{state}");
+              const answer = [getComputedStyle(document.querySelector("#build-band")).display,
+                              document.querySelector("#artifact-frame").getBoundingClientRect().top
+                                - pane.getBoundingClientRect().top];
+              pane.classList.remove("{state}");
+              return answer;''')
+            assert shown[0] == "none" and abs(shown[1]) < 1, (state, shown)
         content.write_text('<!doctype html><meta charset="utf-8"><title>Memo</title><body><h1>Memo</h1>'
                            '<p>It builds again.</p></body>', encoding="utf-8")
-        wait_until(lambda: (lambda now: not now["band"] and now["state"] == "ready")(script(band)),
-                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(band))
+        after = wait_until(lambda: (lambda now: now if not now["band"] and now["state"] == "ready" else None)(
+            script(band)), timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(band))
+        assert abs(after["frameTop"] - after["paneTop"]) < 1, after
     finally:
         if browser is not None:
             browser.quit()
         shared.stop()
+
+
+@needs_browser
+@not_in_safari("the host is served from 127.0.0.2, which a Mac does not answer on")
+def test_a_host_not_on_this_machine_is_told_nothing_unless_the_config_names_it(tmp_path: Path) -> None:
+    """Any website can frame the page's port, and was told the alias and kind of the artifact
+    shown. Only a host on this machine is told: localhost, a name under .localhost, 127.0.0.1 or
+    [::1]. A host at another origin, here 127.0.0.2, which is not one of those, is told nothing,
+    as posting to "*" would have told it, until frame_hosts in the config names its origin."""
+    import threading
+
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one" / "main.html").write_text(report_html(), encoding="utf-8")
+    port = available_port()
+    artifacts = {"one": {"layout": "document", "main": "one/main.html"}}
+    config_path = _project(tmp_path, artifacts, port)
+    try:
+        host = http.server.ThreadingHTTPServer(("127.0.0.2", 0), type("Host", (_HostPage,), {
+            "frame": f"http://localhost:{port}/?artifact=one"}))
+    except OSError as error:
+        pytest.skip(f"127.0.0.2 cannot be served here: {error}")
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    host_origin = f"http://127.0.0.2:{host.server_address[1]}"
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1400, height=900)
+        browser.navigate(host_origin + "/")
+        script = browser.execute_script
+        browser.driver.switch_to.frame(browser.find_element("css selector", "iframe"))
+        wait_until(lambda: script('return document.querySelector(".artifact-tab.active") !== null'
+                                  ' && document.documentElement.classList.contains("embedded")'))
+        assert script('return location.ancestorOrigins[0]') == host_origin
+        browser.driver.switch_to.default_content()
+        time.sleep(1)
+        assert script('return window.told') == []
+        # Named in the config, the host is told.
+        config_path.write_text(yaml.safe_dump({"artifacts": artifacts, "watch": ["**/*.html"], "port": port,
+                                               "frame_hosts": [host_origin]}, sort_keys=False), encoding="utf-8")
+        wait_until(lambda: script('return window.told.length') == 1)
+        assert script('return window.told[0]') == {
+            "origin": f"http://localhost:{port}", "data": {"type": "html-mcp-artifact", "alias": "one", "kind": "document"}}
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+        host.shutdown()
+        host.server_close()

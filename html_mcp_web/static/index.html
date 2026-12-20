@@ -32,18 +32,18 @@
            "N more" lists them all when the row cannot hold them, and on a phone one button
            naming the artifact shown opens that list instead of the row. -->
       <div id="artifact-switch" class="artifact-switch">
-        <button id="artifact-current-btn" class="artifact-current" type="button" aria-haspopup="menu"
-                aria-expanded="false" aria-controls="artifact-list"><span id="artifact-current-name"></span></button>
+        <button id="artifact-current-btn" class="artifact-current" type="button"
+                aria-expanded="false" aria-controls="artifact-list"><span id="artifact-current-name" dir="auto"></span></button>
         <nav id="artifact-tabs" class="artifact-tabs" aria-label="Artifacts"></nav>
-        <button id="artifact-more-btn" class="artifact-more" type="button" aria-haspopup="menu" aria-expanded="false"
+        <button id="artifact-more-btn" class="artifact-more" type="button" aria-expanded="false"
                 aria-controls="artifact-list" hidden></button>
-        <div id="artifact-list" class="artifact-list" role="menu" aria-label="Artifacts" hidden>
+        <div id="artifact-list" class="artifact-list" role="group" aria-label="Every artifact" hidden>
           <input id="artifact-search" type="search" placeholder="Find an artifact" aria-label="Find an artifact" hidden>
           <div id="artifact-list-items"></div>
         </div>
       </div>
       <div class="artifact-meta" aria-label="Current artifact">
-        <span id="artifact-status" class="artifact-status" data-state="connecting" role="status">connecting</span>
+        <span id="artifact-status" class="artifact-status" data-state="connecting">connecting</span>
       </div>
       <nav class="view-tabs" aria-label="Workspace view">
         <button class="view-tab active" type="button" data-view="preview">Preview</button>

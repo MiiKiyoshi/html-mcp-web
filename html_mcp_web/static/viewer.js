@@ -344,7 +344,7 @@ function showStatus(word, title, state = word) {
 // The address and a host's frame are told the artifact shown (page/embedded.js), and the parts
 // of the page that differ by its kind follow it.
 function shownArtifact(switched = false) {
-  tellShown(project.alias(), project.artifact().layout, switched);
+  tellShown(project.alias(), project.artifact().layout, switched, project.project().frame_hosts ?? []);
   showKind(project.artifact().layout);
 }
 
