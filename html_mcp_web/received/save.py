@@ -477,7 +477,11 @@ class _Save:
                     or name == self.main or name.startswith("BinData/")}
 
         had = set(unresolved(subset(self.o_parts), self.fmt))
-        dangling = [reference for reference in unresolved(subset(out), self.fmt) if reference not in had]
+        # A hyperlink's bookmark is checked where the save wrote the link: one the owner deleted
+        # leaves the file's own links to it as Word does.
+        anchors = {f"{name} w:anchor={value}" for name, refs in self.refs.items() for value in refs.get("w:anchor", ())}
+        dangling = [reference for reference in unresolved(subset(out), self.fmt) if reference not in had
+                    and (" w:anchor=" not in reference or reference in anchors)]
         if dangling:
             raise ReceivedFileError(say("dangling", references=_listed([shown(item) for item in dangling[:5]])))
         if self.fmt != "docx":
@@ -517,7 +521,7 @@ class _Save:
         report = project_byte_splice(data=data, changed_part_names=sorted(self.written), byte_identical=False,
                                      open_safety=None, source=self.o)
         if report.preservation.untouched_part_payloads.changed != 0:
-            raise ReceivedFileError("the written file would change parts the save does not reach; nothing was saved")
+            raise ReceivedFileError(say("untouched changed"))
         return data
 
 
@@ -525,8 +529,7 @@ def _editor_output(data: bytes, which: str) -> Package:
     try:
         return Package.open(data)
     except ReceivedFileError as error:
-        raise ReceivedFileError(f"the editor's output {which} the edit cannot be read: {error}; nothing was saved") \
-            from None
+        raise ReceivedFileError(say("unreadable", which=which, why=str(error))) from None
 
 
 def _parts(package: Package, label: str, fmt: str | None = None) -> dict[str, bytes]:
@@ -534,7 +537,7 @@ def _parts(package: Package, label: str, fmt: str | None = None) -> dict[str, by
     budgets (bytes and tags summed over the parts, counted before anything parses them); refused
     when it is not of the format *fmt*."""
     if fmt is not None and package.format != fmt:
-        raise ReceivedFileError(f"{label} is not a .{fmt} file; nothing was saved")
+        raise ReceivedFileError(say("other format", version=label, fmt=fmt))
     out, size, tags = {}, 0, 0
     for name in package.names:
         if not name.endswith(_XML_NAMES):
@@ -551,8 +554,7 @@ def _parts(package: Package, label: str, fmt: str | None = None) -> dict[str, by
 
 
 def _too_large(name: str, label: str, what: str) -> ReceivedFileError:
-    return ReceivedFileError(f"{shown(name)}: the XML parts of {label} pass {what} together, more than is read "
-                             "from one file; nothing was saved")
+    return ReceivedFileError(say("budget", part=shown(name), version=label, what=what))
 
 
 def _well_formed(rewrite: Rewrite) -> None:
@@ -643,15 +645,14 @@ def check_written(data: bytes, received: bytes, fmt: str) -> None:
             added = Counter(check.blocking_package_errors) - Counter(had.blocking_package_errors)
             reopen = not check.reopen_ok and (had.reopen_ok or check.reopen_error != had.reopen_error)
             if added or reopen:
-                raise ReceivedFileError(f"the hwpx failed Hangul's open check: "
-                                        f"{tuple(added.elements()) or check.reopen_error}")
+                raise ReceivedFileError(say("hangul open check", errors=str(tuple(added.elements())
+                                                                            or check.reopen_error)))
     elif fmt == "docx":
         import docx
 
         try:
             docx.Document(io.BytesIO(data))
         except Exception as error:  # noqa: BLE001 - whatever python-docx raises, the file does not reopen
-            raise ReceivedFileError(f"the written Word file does not reopen in python-docx "
-                                    f"({shown(str(error) or type(error).__name__)}); nothing was saved") from None
+            raise ReceivedFileError(say("word reopen", why=shown(str(error) or type(error).__name__))) from None
     else:
         raise ValueError(f"no check for {fmt!r}")

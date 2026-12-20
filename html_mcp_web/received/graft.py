@@ -68,6 +68,7 @@ _DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyl
 #: The ids a new drawing carries that must not be another's in the part: a Word picture's
 #: wp:docPr id, and a Hangul object's id and instid (every Hangul object has a zOrder).
 _WP_DOC_PR = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+_W_HYPERLINK, _W_ANCHOR = f"{{{W}}}hyperlink", f"{{{W}}}anchor"
 #: Word's limit on w14:paraId and w14:textId.
 _WORD_ID_LIMIT = 0x80000000
 #: The most tags (counted as "<") each of o, n0 and n1 may hold, read at each call. The graft is
@@ -104,7 +105,7 @@ class SpliceConflict(ReceivedFileError):
     """In file mode, a place the file changed at since the version the splice takes back from."""
 
     def __init__(self, ref: str, text: str):
-        super().__init__(f"{ref} ('{shown(text[:40])}'): changed since, so it was not written")
+        super().__init__(say("changed since", where=say("block", ref=ref, text=shown(text[:40]))))
         self.ref = ref
         self.text = text
 
@@ -137,8 +138,7 @@ def too_large(part: str, *versions: bytes) -> None:
     """Refuse a part one of whose *versions* holds more than MAX_GRAFT_TAGS tags, counted as "<"
     before anything parses it."""
     if max(data.count(b"<") for data in versions) > MAX_GRAFT_TAGS:
-        raise ReceivedFileError(f"{shown(part)} is too large to save from the editor: it holds more than "
-                                f"{MAX_GRAFT_TAGS:,} tags; nothing was saved")
+        raise ReceivedFileError(say("too large", part=shown(part), tags=f"{MAX_GRAFT_TAGS:,}"))
 
 
 def _row_key(row: etree._Element) -> bytes:
@@ -413,8 +413,7 @@ class _Graft:
     def walk(self, n0_root: etree._Element, n1_root: etree._Element) -> None:
         o_root = self.edit.root
         if not o_root.tag == n0_root.tag == n1_root.tag:
-            raise ReceivedFileError(f"the editor wrote {shown(self.edit.part)} with another root element; "
-                                    "nothing was saved")
+            raise ReceivedFileError(say("other root", part=shown(self.edit.part)))
         self.stack.append((o_root, n0_root, n1_root))
         while self.stack:
             self.frame(*self.stack.pop())
@@ -879,7 +878,7 @@ class _Graft:
         self.cursor[name] = value + 1
         if self.fmt == "docx":
             if value >= _WORD_ID_LIMIT:
-                raise ReceivedFileError(f"{shown(self.edit.part)} has no paragraph id left for a new paragraph")
+                raise ReceivedFileError(say("no paragraph id", part=shown(self.edit.part)))
             used.add(value)
             return f"{value:08X}"
         used.add(value)
@@ -899,6 +898,8 @@ class _Graft:
                     self.refs.setdefault(_DOCX_REF_ATTRIBUTES[name], set()).add(value)
                 elif self.fmt == "docx" and name == _W_VAL and target.tag in _DOCX_REF_ELEMENTS:
                     self.refs.setdefault(_DOCX_REF_ELEMENTS[target.tag], set()).add(value)
+                elif self.fmt == "docx" and name == _W_ANCHOR and target.tag == _W_HYPERLINK:
+                    self.refs.setdefault("w:anchor", set()).add(value)
 
     def uncache(self, node: etree._Element) -> None:
         """Drop the Hangul line cache of the paragraph holding *node*. The paragraph holding a table

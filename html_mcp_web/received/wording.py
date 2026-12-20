@@ -7,7 +7,10 @@ element through thing(); the English here is the only copy of the words.
 """
 from __future__ import annotations
 
-from lxml import etree
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from lxml import etree
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -31,6 +34,17 @@ PHRASES: dict[str, str] = {
                      "nothing was saved",
     "link refused": "{part}: the editor added {link}, {why}; nothing was saved",
     "dangling": "the save would leave {references} naming nothing in the file; nothing was saved",
+    "too large": "{part} is too large to save from the editor: it holds more than {tags} tags; nothing was saved",
+    "changed since": "{where}: changed since, so it was not written",
+    "other root": "the editor wrote {part} with another root element; nothing was saved",
+    "no paragraph id": "{part} has no paragraph id left for a new paragraph",
+    "budget": "{part}: the XML parts of {version} pass {what} together, more than is read from one file; nothing was "
+              "saved",
+    "unreadable": "the editor's output {which} the edit cannot be read: {why}; nothing was saved",
+    "other format": "{version} is not a .{fmt} file; nothing was saved",
+    "hangul open check": "the hwpx failed Hangul's open check: {errors}",
+    "word reopen": "the written Word file does not reopen in python-docx ({why}); nothing was saved",
+    "untouched changed": "the written file would change parts the save does not reach; nothing was saved",
     "renumbered": "{part}: relationship {id}, which the editor numbers as the file does not (the file's names "
                   "{mine}, the editor's {theirs}); nothing was saved",
     # Why a part or a link is refused.
@@ -146,5 +160,5 @@ def thing(element: etree._Element) -> str:
             return say(_THINGS[held.tag])
     if element.tag in _THINGS:
         return say(_THINGS[element.tag])
-    local = etree.QName(element).localname
+    local = element.tag.rpartition("}")[2]
     return say("unknown", tag=f"{element.prefix}:{local}" if element.prefix else local)

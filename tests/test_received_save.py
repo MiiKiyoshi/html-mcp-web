@@ -688,6 +688,15 @@ def test_a_hyperlink_a_new_table_and_a_new_picture_are_written_into_a_word_file(
     assert b'w:anchor="mark"' in entries(saved(o, n0, anchored).data)[DOCUMENT][1]
     with pytest.raises(ReceivedFileError, match="^the save would leave word/document.xml w:anchor=nowhere naming "):
         saved(o, n0, edited(anchored, DOCUMENT, 'w:anchor="mark"', 'w:anchor="nowhere"'))
+    # The bookmarked paragraph deleted while the file's own link names it: the link is left as Word
+    # leaves it, since the save did not write it.
+    linked = parts_of(saved(o, n0, anchored).data)
+    later = as_editor_writes(zipped(linked))
+    root = etree.fromstring(later[DOCUMENT])
+    marked = next(root.iter(f"{{{W}}}bookmarkStart")).getparent()
+    marked.getparent().remove(marked)
+    unmarked = {**later, DOCUMENT: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
+    assert b"bookmarked text" not in entries(saved(zipped(linked), later, unmarked).data)[DOCUMENT][1]
     # A link in the header to the document's bookmark, the document itself unchanged.
     headed = edited(n0, "word/header1.xml", "<w:t>Letterhead text</w:t></w:r>",
                     '<w:t>Letterhead </w:t></w:r><w:hyperlink w:anchor="mark"><w:r><w:t>text</w:t></w:r></w:hyperlink>')
@@ -717,9 +726,31 @@ def test_a_hyperlink_a_new_table_and_a_new_picture_are_written_into_a_word_file(
     assert len(docx.Document(io.BytesIO(out.data)).inline_shapes) == 2
     assert [found.get("id") for found in etree.fromstring(entries(out.data)[DOCUMENT][1]).iter(
         "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr")] == ["1", "2"]
-    # The next save takes it out again: the paragraph loses it, the part stays, unused.
-    later = splice_package(out.data, zipped(picture), zipped({**picture, DOCUMENT: n0[DOCUMENT]}), mode="editor")
-    assert later.parts == [DOCUMENT] and b"image1" not in entries(later.data)[DOCUMENT][1]
+    # Undone by html-mcp (file mode), the document comes back as received; the part stays, unused.
+    undone = splice_package(out.data, out.data, o, mode="file", pristine=o)
+    assert entries(undone.data)[DOCUMENT][1] == entries(o)[DOCUMENT][1]
+    assert "word/media/image1.png" in entries(undone.data)
+    # The header's first picture: a relationships part the editor adds whole, its relationships
+    # checked as any other (an image linked from outside is refused).
+    headed = edited(n0, "word/header1.xml", "<w:t>Letterhead text</w:t>",
+                    "<w:t>Letterhead text</w:t>" + NEW_PICTURE.replace("{id}", "5").replace("'", '"'))
+    headed = edited(headed, "[Content_Types].xml", "</Types>",
+                    '<Override ContentType="image/png" PartName="/word/media/image1.png"/></Types>')
+    headed["word/media/image1.png"] = sample_png()
+    rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/'
+            f'2006/relationships"><Relationship Id="rId11" Type="{RELATIONSHIPS}/image" Target="{{}}"/>'
+            "</Relationships>")
+    headed["word/_rels/header1.xml.rels"] = rels.format("media/image1.png").encode()
+    assert saved(o, n0, headed).added == ["word/media/image1.png", "word/_rels/header1.xml.rels"]
+    outside = {**headed, "word/_rels/header1.xml.rels": rels.format("http://example.com/a.png").replace(
+        "/>", ' TargetMode="External"/>', 1).encode()}
+    with pytest.raises(ReceivedFileError, match=r"^word/_rels/header1.xml.rels: the editor added a link rId11 to "
+                                                r"http://example.com/a.png, an outside address a save cannot add; "):
+        saved(o, n0, outside)
+    template = {**n0, "word/_rels/settings.xml.rels": rels.format("file:///x.dotm").replace(
+        "/image", "/attachedTemplate").encode()}
+    with pytest.raises(ReceivedFileError, match=r"a link of a kind a save cannot add \(attachedTemplate\)"):
+        saved(o, n0, edited(template, DOCUMENT, "plain ending", "changed ending"))
     # A picture that is not one is refused before anything is written.
     with pytest.raises(ReceivedFileError, match=r"^the editor added word/media/image1.png, which is not the picture "):
         saved(o, n0, {**picture, "word/media/image1.png": b"<script/>"})

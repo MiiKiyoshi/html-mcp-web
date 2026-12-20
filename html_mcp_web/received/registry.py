@@ -260,8 +260,9 @@ def _header_change(before: etree._Element, after: etree._Element) -> str:
 
 def _merge_fonts(edit: PartEdit, before: etree._Element, after: etree._Element, maps: Maps) -> bool:
     """The fonts new in the editor's header (*after*, each language's hh:fontface) appended to
-    the file's under the next id of that language, fontCnt raised. Whether anything was written. An embedded font is refused (its
-    bytes would be a part to add), and so is a font n0 has that n1 changed."""
+    the file's under the next id of that language, fontCnt raised; whether anything was written.
+    An embedded font is refused (its bytes would be a part to add), and so is a font n0 has that
+    n1 changed."""
     faces = {face.get("lang"): face for face in edit.root.iter(f"{{{_HH}}}fontface")}
     faces_before = {face.get("lang"): face for face in before.iter(f"{{{_HH}}}fontface")}
     wrote = False
@@ -535,6 +536,14 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                 _check_relationship(name, new, parts, content_type, kinds)
                 kinds.append(new.get("Type"))
                 pending.append((table, new, last, []))
+    # A relationships part the editor added whole (the first picture or link of a header) is
+    # new_parts', but each of its relationships is one a save adds, checked the same way.
+    for name, data in new_parts(list(o_parts), list(n0_parts), n1_parts, "docx").items():
+        if name.endswith(".rels"):
+            kinds: list[str] = []
+            for entry in parse_xml(data, name).iter(f"{{{_PACKAGE_RELS}}}Relationship"):
+                _check_relationship(name, entry, parts, content_type, kinds)
+                kinds.append(entry.get("Type"))
     for table, new, after, before in pending:
         if table.name in (_NUMBERING, _STYLES):
             remap(new, maps, "docx")  # a style's numbering, a level's paragraph style

@@ -722,11 +722,13 @@ def test_a_new_picture_is_copied_under_a_drawing_id_the_part_does_not_use():
     new = docx(o, lambda root: root[0].insert(1, etree.fromstring(
         f"<w:p xmlns:w='{W}'><w:r>{NEW_PICTURE.replace('{id}', '1')}</w:r></w:p>")))
     assert [element.get("id") for element in tree(new).iter(f"{{{WP}}}docPr")] == ["2", "1"]
-    # Taken out again by the next save; the file's own picture, a drawing of another form, is not.
+    # A picture deleted is refused, as since Task 3 (a deleted row holding a picture): the one just
+    # inserted as well, since the file it is now in cannot tell it from its own.
     n0 = as_word_editor_writes(inserted)
-    gone = graft(inserted, n0, edited(n0, lambda root: [d.getparent().remove(d) for d in list(root.iter(
-        f"{{{W}}}drawing"))[1:]]), DOCX_MAIN, "docx", "editor", rules=DocxRules()).data
-    assert len(list(tree(gone).iter(f"{{{W}}}drawing"))) == 1
+    with pytest.raises(ReceivedFileError, match=r"^b2 \('Closing paragraph of the letter.'\): the editor changed a "
+                                                r"drawing, "):
+        graft(inserted, n0, edited(n0, lambda root: [d.getparent().remove(d) for d in list(root.iter(
+            f"{{{W}}}drawing"))[1:]]), DOCX_MAIN, "docx", "editor", rules=DocxRules())
     with pytest.raises(ReceivedFileError, match=r"^b1 \('A picture: '\): the editor changed a drawing, "):
         graft(inserted, n0, edited(n0, lambda root: first(root, "drawing").getparent().remove(first(root, "drawing"))),
               DOCX_MAIN, "docx", "editor", rules=DocxRules())
@@ -783,14 +785,13 @@ def test_a_new_hangul_picture_is_copied_under_ids_the_part_does_not_use():
     pictures = list(tree(out).iter(f"{{{HP}}}pic"))
     assert [(pic.get("id"), pic.get("instid")) for pic in pictures] == [("1", "1"), ("0", "0")]
     assert first(tree(out), "img", "http://www.hancom.co.kr/hwpml/2011/core").get("binaryItemIDRef") == "image2"
-    # A new paragraph holding one; and taken out again.
+    # A new paragraph holding one; its deletion refused, as a deleted picture is.
     out = hwpx(o, lambda root: root.insert(2, etree.fromstring(
         f"<hp:p xmlns:hp='{HP}' id='20' paraPrIDRef='0'><hp:run charPrIDRef='0'>{RHWP_PICTURE}</hp:run></hp:p>")))
     assert len(list(tree(out).iter(f"{{{HP}}}pic"))) == 2
     n0 = as_rhwp_writes(out)
-    gone = graft(out, n0, edited(n0, lambda root: root.remove(root[2])), SECTION, "hwpx", "editor",
-                 rules=HwpxRules()).data
-    assert len(list(tree(gone).iter(f"{{{HP}}}pic"))) == 1
+    with pytest.raises(ReceivedFileError, match=r"^b2 \(''\): the editor changed a picture, "):
+        graft(out, n0, edited(n0, lambda root: root.remove(root[2])), SECTION, "hwpx", "editor", rules=HwpxRules())
     # A picture with a link on it, or a caption, is refused; so is a change to the file's picture.
     for wrong in (RHWP_PICTURE.replace("href=''", "href='http://example.com'"),
                   RHWP_PICTURE.replace("<hp:effects></hp:effects>", "<hp:caption/>")):
@@ -956,6 +957,16 @@ def test_a_check_box_in_a_paragraph_written_whole_keeps_the_files_glyph():
     box = etree.tostring(first(tree(out), "sdt"), encoding="unicode")
     assert '<w14:checked w14:val="1"/>' in box and "<w:t>☒</w:t>" in box and "w:sym" not in box
     assert "eastAsia" not in box and "동의함: " in etree.tostring(tree(out), encoding="unicode")
+
+
+def test_a_box_written_whole_holds_its_glyph_alone_and_a_link_is_made_in_a_paragraph_written_whole():
+    o = word_part([word_p("Dear reader", "1A000001"), CONTROL_BOX.replace(
+        "<w:r><w:t xml:space='preserve'>동의: ", "<w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>동의: ")])
+    n0 = without_proofing(o)
+    with pytest.raises(ReceivedFileError, match=r"^b1 \('동의: ☐'\): the editor changed a check box, "):
+        docx(o, lambda root: (set_text(root, "동의: ", "동의함: "), set_text(root, "☐", "☐ yes")), n0)
+    out = docx(o, link_on("동의", {f"{{{R_NS}}}id": "rId11"}), n0)
+    assert b"proofErr" not in out and b'<w:hyperlink xmlns:r=' not in out and b'r:id="rId11"' in out
 
 
 def test_a_form_fields_choices_are_compared_in_a_paragraph_written_whole():

@@ -147,9 +147,7 @@ class _Rules:
         decide() applies."""
         element = o if o is not None else n1
         chain = _chain(element)
-        # A picture inserted, or one deleted (a picture just inserted taken out again).
-        new = (o is None and n0 is None or n1 is None and n0 is not None and self.new_object(n0)) \
-            and self.new_object(element)
+        new = o is None and n0 is None and self.new_object(element)  # a picture inserted
         for node in (chain[1:] if new else chain):
             if node.tag in self.refused:
                 return "refuse", say(self.refused[node.tag])
@@ -291,7 +289,7 @@ class _Rules:
                     return say(tags[found[0].tag])
                 continue
             if n1 is None:  # a delete may take a guarded one with its paragraph, not a refused one
-                found = [node for node in find(o, tags) if not self.new_object(node)] if tags is self.refused else []
+                found = find(o, tags) if tags is self.refused else []
                 if found:
                     return say(tags[found[0].tag])
                 continue
@@ -510,6 +508,10 @@ class DocxRules(_Rules):
                 return "copy", ""
         if element.tag == _w("showingPlcHdr") and n1 is None and element.getparent().tag == _SDT_PR:
             return "copy", ""  # a placeholder control given a value, as PR 3's writer does
+        # Written whole, a box holds only its glyph, which whole() draws in the file's form.
+        boxes = n1.iter(_SDT) if o is not None and n1 is not None else ()
+        if any(_content_box(box) and not _glyph_only(box) for box in boxes):
+            return "refuse", say("a check box")
         if element.tag == _HYPERLINK:  # a link made, re-aimed or taken off; its target is checked with the package
             if n1 is not None and (set(n1.attrib) - _HYPERLINK_SETTINGS
                                    or n1.get(f"{{{R}}}id") is None and n1.get(_w("anchor")) is None):
