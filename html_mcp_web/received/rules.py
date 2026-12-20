@@ -137,10 +137,20 @@ class _Rules:
                 stack += reversed([kid for kid in node if isinstance(kid.tag, str)])
         return found
 
+    def every(self, root: etree._Element, tags) -> list[etree._Element]:
+        """The elements of *tags* under *root*, in document order, those inside another included."""
+        return [node for node in root.iter(*tags) if node is not root]
+
+    def compared(self, element: etree._Element) -> dict[str, str]:
+        """The attributes a guarded element is compared by."""
+        return dict(element.attrib)
+
     def start_tag(self, element: etree._Element) -> bytes:
-        """*element*'s tag and attributes, compared for a guarded element (its content is walked
-        or copied as any other)."""
-        return canonical(etree.Element(element.tag, dict(element.attrib)), self.fmt)
+        """A guarded element's tag, attributes and own text (a field's instruction), not its
+        children: each guarded one among them is compared on its own."""
+        bare = etree.Element(element.tag, self.compared(element))
+        bare.text = element.text
+        return canonical(bare, self.fmt)
 
     def refused_inside(self, o, n0, n1) -> str | None:
         """What a copy at this write point would change of a refused or guarded element in its
@@ -148,14 +158,14 @@ class _Rules:
         editor dropped from the file's or added on its own (o's against n0's, by tag), which a
         paragraph written whole from n1 would lose or gain."""
         for tags, key in ((self.refused, lambda element: canonical(element, self.fmt)), (self.guarded, self.start_tag)):
+            find = self.outermost if tags is self.refused else self.every
             if o is None or n1 is None:
                 # An insert may carry none; a delete may take a guarded one with its paragraph.
-                found = (self.outermost(n1, tags) if o is None else
-                         self.outermost(o, tags) if tags is self.refused else [])
+                found = (find(n1, tags) if o is None else find(o, tags) if tags is self.refused else [])
                 if found:
                     return tags[found[0].tag]
                 continue
-            mine, before, after = (self.outermost(side, tags) for side in (o, n0, n1))
+            mine, before, after = (find(side, tags) for side in (o, n0, n1))
             differing = _differing(mine, before, lambda element: element.tag)
             if differing is None:
                 differing = _differing(before, after, lambda element: (element.tag, key(element)))
@@ -256,7 +266,8 @@ class DocxRules(_Rules):
                **{_w(name): "a comment" for name in ("commentReference", "commentRangeStart", "commentRangeEnd")},
                **{_w(name): "a tracked change" for name in ("ins", "del", "moveFrom", "moveTo", "rPrChange",
                                                             "pPrChange")},
-               _w("fldSimple"): "a field", _w("dataBinding"): "a content control's data binding",
+               **{_w(name): "a field" for name in ("fldSimple", "fldChar", "instrText")},
+               _w("dataBinding"): "a content control's data binding",
                _w("subDoc"): "a subdocument", _w("altChunk"): "imported content"}
 
     def special(self, o, n0, n1, element, chain):
@@ -335,18 +346,18 @@ class HwpxRules(_Rules):
                _hp("pic"): "a picture", _hp("ole"): "an OLE object", _hp("equation"): "an equation",
                _hp("chart"): "a chart", **{_hp(name): "a drawing" for name in _DRAWINGS}}
     guarded = {_hp("footNote"): "a footnote", _hp("endNote"): "an endnote", _hp("fieldBegin"): "a field",
-               _hp("fieldEnd"): "a field"}
+               _hp("fieldEnd"): "a field", _hp("hiddenComment"): "a memo"}
 
     def __init__(self) -> None:
         #: The tables (o's, n0's and n1's) whose row count the editor changed.
         self.resized: set[etree._Element] = set()
 
-    def start_tag(self, element: etree._Element) -> bytes:
+    def compared(self, element: etree._Element) -> dict[str, str]:
         """As _Rules', but a field's dirty flag, which Hangul sets when it is filled, is not compared."""
         attributes = dict(element.attrib)
         if element.tag == _FIELD_BEGIN:
             attributes.pop("dirty", None)
-        return canonical(etree.Element(element.tag, attributes), self.fmt)
+        return attributes
 
     def special(self, o, n0, n1, element, chain):
         both = o is not None and n1 is not None

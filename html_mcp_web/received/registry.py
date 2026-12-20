@@ -51,11 +51,16 @@ _MACROS = frozenset(("vbaproject.bin", "vbadata.xml"))
 _PROGRAMS = frozenset(("bin", "exe", "dll", "com", "bat", "cmd", "js", "jse", "vbs", "vbe", "wsf", "ps1", "msi", "scr",
                        "jar", "hta", "lnk"))
 #: The relationships a save may add, by type: the parts phase 1 merges or adds. An external target
-#: is allowed only to a hyperlink (http, https, mailto) or a linked image (http, https).
+#: is allowed only to a hyperlink (http, https, mailto): Word fetches a linked image whenever the
+#: file is opened.
 _NEW_RELATIONSHIPS = {f"{_OFFICE_RELS}/{name}" for name in ("image", "hyperlink", "numbering", "styles", "header",
                                                              "footer")}
-_EXTERNAL_SCHEMES = {f"{_OFFICE_RELS}/hyperlink": ("http://", "https://", "mailto:"),
-                     f"{_OFFICE_RELS}/image": ("http://", "https://")}
+_EXTERNAL_SCHEMES = {f"{_OFFICE_RELS}/hyperlink": ("http://", "https://", "mailto:")}
+#: What the part a relationship of each type names must be, by its content type.
+_TARGET_TYPES = {f"{_OFFICE_RELS}/{name}": (lambda content, suffix=suffix: content.endswith(suffix))
+                 for name, suffix in (("header", ".header+xml"), ("footer", ".footer+xml"),
+                                      ("numbering", ".numbering+xml"), ("styles", ".styles+xml"))}
+_TARGET_TYPES[f"{_OFFICE_RELS}/image"] = lambda content: content.startswith("image/")
 
 _STYLES, _NUMBERING, _CONTENT_TYPES = "word/styles.xml", "word/numbering.xml", "[Content_Types].xml"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -366,12 +371,12 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     free rId), and [Content_Types].xml what a part new_parts takes needs. An entry n0 has that n1
     changed, or any other change to these parts, is refused; an entry n0 already had that the file
     lacks is the editor's own and is left out. A new relationship must be of a kind a save makes
-    (image, hyperlink, numbering, styles, header, footer) and name a part of the package, or be a
-    hyperlink to an http(s) or mailto address or an image linked from http(s); a new part needs a
-    content type. Only the parts that change are returned; a part n1 adds whole is new_parts',
-    not merged here."""
+    (image, hyperlink, numbering, styles, header, footer) and name a part of the package of that
+    kind, or be a hyperlink to an http(s) or mailto address; a new part needs a content type. Only
+    the parts that change are returned; a part n1 adds whole is new_parts', not merged here."""
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
     parts = {name.lower() for name in [*o_parts, *new_parts(list(o_parts), list(n0_parts), n1_parts)]}
+    content_type = _content_type_of(o_parts, n1_parts)
     tables: dict[str, _Table] = {}
     for name in [_NUMBERING, _STYLES, *sorted(name for name in n1_parts if name.endswith(".rels"))]:
         if name not in n1_parts or name not in n0_parts or n0_parts[name] == n1_parts[name]:
@@ -416,7 +421,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                     raise _refused(name, f"relationship {ref}, which the editor numbered as the file does not")
             last = table.edit.root.findall(relationship)
             for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid):
-                _check_relationship(name, new, parts)
+                _check_relationship(name, new, parts, content_type)
                 pending.append((table, new, last, []))
     for table, new, after, before in pending:
         if table.name in (_NUMBERING, _STYLES):
@@ -430,10 +435,28 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     return changed, {kind: ids for kind, ids in maps.items() if ids}
 
 
-def _check_relationship(rels: str, entry: etree._Element, parts: set[str]) -> None:
+def _content_type_of(o_parts: dict[str, bytes], n1_parts: dict[str, bytes]):
+    """The content type of a part by its lowercase name, as the file's [Content_Types].xml gives
+    it, else n1's (for a part n1 adds); "" for none."""
+    overrides: dict[str, str] = {}
+    defaults: dict[str, str] = {}
+    for parts in (n1_parts, o_parts):  # the file's last, so its own entries win
+        if _CONTENT_TYPES in parts:
+            for kid in parse_xml(parts[_CONTENT_TYPES], _CONTENT_TYPES):
+                if kid.tag == f"{{{_TYPES}}}Override":
+                    overrides[(kid.get("PartName") or "").lower()] = kid.get("ContentType", "")
+                elif kid.tag == f"{{{_TYPES}}}Default":
+                    defaults[(kid.get("Extension") or "").lower()] = kid.get("ContentType", "")
+
+    def content_type(name: str) -> str:
+        return overrides.get(f"/{name}", defaults.get(name.rpartition(".")[2] if "." in name else "", ""))
+    return content_type
+
+
+def _check_relationship(rels: str, entry: etree._Element, parts: set[str], content_type) -> None:
     """Refuse a relationship the editor added unless its type is one a save may add and its
-    target is a part of the package (*parts*, lowercase) or, for a hyperlink or a linked image,
-    an http(s) or mailto address."""
+    target is a part of the package (*parts*, lowercase) of the kind the type names (by
+    *content_type*), or, for a hyperlink, an http(s) or mailto address."""
     kind, target = entry.get("Type", ""), entry.get("Target", "")
     named = f"relationship {entry.get('Id')} to {target[:80]}"
     if kind not in _NEW_RELATIONSHIPS:
@@ -448,6 +471,9 @@ def _check_relationship(rels: str, entry: etree._Element, parts: set[str]) -> No
     resolved = posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(folder, path))
     if "\\" in path or resolved == ".." or resolved.startswith(("../", "/")) or resolved.lower() not in parts:
         raise _refused(rels, f"{named}, which names no part of the package")
+    expected = _TARGET_TYPES.get(kind)
+    if expected is not None and not expected(content_type(resolved.lower())):
+        raise _refused(rels, f"{named}, which is not a {kind.rpartition('/')[2]} part")
 
 
 def _relationship(entry: etree._Element) -> tuple:

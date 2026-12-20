@@ -322,3 +322,20 @@ def test_an_entry_the_editor_had_before_the_edit_is_not_appended():
         b"</w:styles>", b'<w:style w:type="character" w:styleId="Strong"/></w:styles>')}
     changed, _ = merge_docx_tables(o, n0, n1)
     assert b"Strong" in changed["word/styles.xml"] and b"TableNormal" not in changed["word/styles.xml"]
+
+
+def test_a_relationship_names_a_part_of_its_own_kind_and_no_outside_image():
+    footer = '<w:p><w:r><w:t>Footer</w:t></w:r></w:p>'
+    o = parts_of(word_docx('<w:p><w:r><w:t>Dear reader</w:t></w:r></w:p>', header=footer))
+
+    def adding(relationship: str) -> dict[str, bytes]:
+        return {**o, RELS: o[RELS].replace(b"</Relationships>", relationship.encode() + b"</Relationships>")}
+
+    with pytest.raises(ReceivedFileError, match=r"relationship rId9 to document.xml, which is not a header"):
+        merge_docx_tables(o, o, adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/header" '
+                                       'Target="document.xml"/>'))
+    with pytest.raises(ReceivedFileError, match=r"relationship rId9 to http://example.com/a.png, an outside address"):
+        merge_docx_tables(o, o, adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/image" '
+                                       'Target="http://example.com/a.png" TargetMode="External"/>'))
+    header = adding(f'<Relationship Id="rId9" Type="{RELATIONSHIPS}/header" Target="header1.xml"/>')
+    assert b'Id="rId9"' in merge_docx_tables(o, o, header)[0][RELS]

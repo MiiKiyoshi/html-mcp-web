@@ -482,3 +482,81 @@ def test_a_row_added_inside_a_vertical_merge_widens_it():
     assert table["rowCnt"] == "3" and cells[0][0][2]["rowSpan"] == "3"
     assert [[cell[0] for cell in line] for line in cells] == [["가", "나", "다"], ["새", "줄"], ["마", "바"]]
     assert [{cell[1]["rowAddr"] for cell in line} for line in cells] == [{"0"}, {"1"}, {"2"}]
+
+
+KIM = ("<w:p w14:paraId='1A000002'><w:proofErr w:type='spellStart'/><w:r><w:t xml:space='preserve'>Review: </w:t></w:r>"
+       "<w:ins w:id='1' w:author='Kim' w:date='2026-12-01T00:00:00Z'><w:r><w:t>inserted by Kim</w:t></w:r></w:ins>"
+       "</w:p>")
+INCLUDE_PICTURE = ("<w:r><w:fldChar w:fldCharType='begin'/></w:r>"
+                   "<w:r><w:instrText xml:space='preserve'> INCLUDEPICTURE \"http://example.com/a.png\" \\d "
+                   "</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r>"
+                   "<w:r><w:fldChar w:fldCharType='end'/></w:r>")
+
+
+def test_guarded_content_is_refused_however_deep_it_is_put():
+    o = word_part([word_p("Title", "1A000001"), KIM])
+
+    def into_kim(xml: str):
+        def change(root):
+            insertion = first(root, "ins")
+            for run in etree.fromstring(f"<w:x xmlns:w='{W}'>{xml}</w:x>"):
+                insertion.append(run)
+        return change
+
+    whole = without_proofing(o)  # the paragraph is written whole
+    for xml, what in (("<w:r><w:footnoteReference w:id='99'/></w:r>", "a note reference"),
+                      ("<w:del w:id='8' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>",
+                       "a tracked change"),
+                      ("<w:commentRangeStart w:id='4'/>", "a comment"),
+                      (INCLUDE_PICTURE, "a field")):
+        with pytest.raises(ReceivedFileError, match=rf"b1 \('Review: inserted by Kim'\): the editor changed {what}, "):
+            docx(o, into_kim(xml), whole)
+    # Item by item (the paragraph keeps its proofing marks), a complex field's runs put inside
+    # Kim's insertion are refused too.
+    with pytest.raises(ReceivedFileError, match="the editor changed a field, "):
+        docx(o, into_kim(INCLUDE_PICTURE))
+    # Text typed inside Kim's insertion is copied, in either way.
+    for n0 in (None, whole):
+        out = docx(o, lambda root: set_text(root, "inserted by Kim", "inserted by Kim and me"), n0)
+        assert b"inserted by Kim and me" in out
+
+    # An existing field's instruction changed in a paragraph written whole is refused.
+    paged = word_part([word_p("Title", "1A000001"), BOOKMARKED])
+
+    def fetch(root):
+        first(root, "instrText").text = ' INCLUDEPICTURE "http://example.com/a.png" '
+
+    with pytest.raises(ReceivedFileError, match=r"b1 \('Before mark1'\): the editor changed a field, "):
+        docx(paged, fetch, without_proofing(paged))
+    # A new paragraph holding a complex field (Word would fetch the address) is refused.
+    with pytest.raises(ReceivedFileError, match="the editor changed a field, "):
+        docx(o, lambda root: root[0].insert(1, etree.fromstring(f"<w:p xmlns:w='{W}'>{INCLUDE_PICTURE}</w:p>")))
+
+
+def test_a_deleted_paragraph_takes_its_note_comment_or_field_with_it():
+    noted = word_part([word_p("Title", "1A000001"),
+                       "<w:p w14:paraId='1A000002'><w:commentRangeStart w:id='3'/><w:r><w:t>Body</w:t></w:r>"
+                       "<w:r><w:footnoteReference w:id='1'/></w:r><w:commentRangeEnd w:id='3'/>" + INCLUDE_PICTURE
+                       + "</w:p>", KIM])
+
+    def delete_second(root):
+        root[0].remove(root[0][1])
+
+    out = tree(docx(noted, delete_second))
+    assert out.find(f".//{{{W}}}footnoteReference") is None and "Body" not in "".join(out.itertext())
+    hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>주석</hp:t><hp:ctrl><hp:footNote number='1'/></hp:ctrl>")),
+                          hangul_p(3, hangul_run("<hp:t>끝</hp:t>"))])
+    out = tree(hwpx(hangul, lambda root: root.remove(root[1])))
+    assert out.find(f".//{{{HP}}}footNote") is None and "끝" in "".join(out.itertext())
+
+
+def test_a_new_hangul_memo_is_refused():
+    hangul = hangul_part([FIRST, hangul_p(2, hangul_run("<hp:t>본문</hp:t>"))])
+
+    def new_memo(root):
+        root.append(etree.fromstring(
+            f"<hp:p xmlns:hp='{HP}' id='9' paraPrIDRef='0' styleIDRef='0'><hp:run charPrIDRef='0'><hp:ctrl>"
+            "<hp:hiddenComment><hp:subList/></hp:hiddenComment></hp:ctrl><hp:t>메모</hp:t></hp:run></hp:p>"))
+
+    with pytest.raises(ReceivedFileError, match="the editor changed a memo, "):
+        hwpx(hangul, new_memo)
