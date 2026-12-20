@@ -5,10 +5,14 @@ import io
 import time
 import zipfile
 
-from lxml import etree
+import pytest
 
-from html_mcp_web.received.canon import RENUMBERED, canonical, fmt_of, items, same
-from tests.received import hard_docx, hard_hwpx
+pytest.importorskip("hwpx")
+
+from lxml import etree  # noqa: E402
+
+from html_mcp_web.received.canon import RENUMBERED, canonical, fmt_of, items, same  # noqa: E402
+from tests.received import hard_docx, hard_hwpx  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
@@ -98,6 +102,16 @@ def test_items_are_the_paragraphs_own_elements_in_order():
     assert listed[1][1] is p[0][1]
     canonical(p, "hwpx")
     assert etree.tostring(p) == before
+
+
+def test_word_items_are_run_children_in_their_runs_look():
+    p = word('<w:pPr><w:jc w:val="center"/></w:pPr><w:r w:rsidR="00AA"><w:rPr><w:b/></w:rPr><w:t>가</w:t><w:tab/></w:r>'
+             '<w:bookmarkStart w:id="0" w:name="a"/><w:r><w:t>나</w:t></w:r>')
+    listed = items(p, "docx")
+    bold = canonical(p[1][0], "docx").decode()
+    assert [(shape, etree.QName(item).localname) for shape, item in listed] == [
+        (None, "pPr"), (bold, "t"), (bold, "tab"), (None, "bookmarkStart"), ("", "t")]
+    assert listed[1][1] is p[1][1]
 
 
 def test_opc_parts_compare_by_c14n_alone():
