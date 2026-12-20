@@ -823,6 +823,25 @@ FIELDS = (
     '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> kept</w:t></w:r></w:p>')
 
 
+def test_a_filled_placeholder_takes_the_controls_own_run_format(tmp_path):
+    """Catches: a filled placeholder keeping the prompt run's look (italic, grey) instead of the
+    control's w:sdtPr/w:rPr, which Word gives text typed into a shown placeholder; and a control
+    whose placeholder is off (w:showingPlcHdr w:val="0") losing its own run's format."""
+    data = word_docx('<w:p><w:sdt><w:sdtPr><w:rPr><w:b/></w:rPr><w:tag w:val="이름"/><w:showingPlcHdr/></w:sdtPr>'
+                     '<w:sdtContent><w:r><w:rPr><w:rStyle w:val="PlaceholderText"/><w:i/></w:rPr>'
+                     '<w:t>이름을 입력하세요</w:t></w:r></w:sdtContent></w:sdt>'
+                     '<w:sdt><w:sdtPr><w:rPr><w:b/></w:rPr><w:tag w:val="부서"/><w:showingPlcHdr w:val="0"/></w:sdtPr>'
+                     '<w:sdtContent><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>개발</w:t></w:r></w:sdtContent></w:sdt></w:p>')
+    folder = received_folder(tmp_path, data)
+    html = content_of(folder)
+    edited(folder, field_value(html, "/0/0/0", "이영희"), field_value(html, "/0/0/1", "연구"))
+    out, _ = exported(folder)
+    text = part(out).decode()
+    assert '<w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">이영희</w:t></w:r></w:sdtContent>' in text
+    assert '<w:sdtContent><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">연구</w:t></w:r></w:sdtContent>' in text
+    assert "<w:i/>" not in text and "PlaceholderText" not in text
+
+
 def test_fields_and_checkboxes_write_only_their_value(tmp_path):
     """Catches: a field written by rewriting its paragraph's other runs; a filled placeholder
     still showing as one (w:showingPlcHdr or the PlaceholderText style kept); a dropdown's
@@ -852,7 +871,9 @@ def test_fields_and_checkboxes_write_only_their_value(tmp_path):
     assert '<w:date w:fullDate="2026-12-25T00:00:00Z">' in text
     assert '<w14:checked w14:val="1"/>' in text and "<w:t>☒</w:t>" in text
     assert "showingPlcHdr" not in text and "PlaceholderText" not in text
-    assert '<w:rPr><w:i/></w:rPr><w:t xml:space="preserve">이영희</w:t>' in text
+    # The placeholder run's italic is the prompt's look: Word types into a shown placeholder with
+    # the control's own w:sdtPr/w:rPr, which this control has none of.
+    assert '<w:sdtContent><w:r><w:t xml:space="preserve">이영희</w:t></w:r></w:sdtContent>' in text
     assert ('<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:noProof/></w:rPr>'
             '<w:t xml:space="preserve">2027</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>') in text
     assert '<w:checkBox><w:sizeAuto/><w:default w:val="0"/><w:checked w:val="1"/></w:checkBox>' in text

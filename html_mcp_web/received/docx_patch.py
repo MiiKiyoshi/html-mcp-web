@@ -1094,7 +1094,11 @@ class Patch:
             pattern = kind.find(_q("dateFormat"))
             full_date = _full_date(value, pattern.get(_q("val"), "") if pattern is not None else "")
         showing = properties.find(_q("showingPlcHdr"))
-        run = self.field_run(next((child for child in inner if child.tag == _q("r")), None), value, content)
+        # Text typed into a shown placeholder takes the control's own w:sdtPr/w:rPr, as in Word; the
+        # placeholder run's look (italic, grey) belongs to the prompt.
+        prompt = showing is not None and showing.get(_q("val"), "1") not in ("0", "false", "off")
+        source = properties if prompt else next((child for child in inner if child.tag == _q("r")), None)
+        run = self.field_run(source, value, content)
 
         def apply_text() -> None:
             content.append(run)
