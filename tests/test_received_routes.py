@@ -73,7 +73,10 @@ def test_an_imported_document_exports_only_its_format(tmp_path: Path) -> None:
     shared, port, folder = imported_project(tmp_path)
     base = f"http://127.0.0.1:{port}/artifacts/letter"
     try:
-        assert get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["letter"]["received"] == "docx"
+        # The server answers once its first build of the document has run, a process of its own
+        # that a loaded Windows runner took more than get_json's 3 s to finish.
+        state = wait_until(lambda: get_json(f"http://127.0.0.1:{port}/state"), timeout=60)
+        assert state["artifacts"]["letter"]["received"] == "docx"
         with call(f"{base}/download/docx") as response:
             assert response.read() == LETTER
             notes = json.loads(urllib.parse.unquote(response.headers["X-Export-Notes"]))
