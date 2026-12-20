@@ -163,6 +163,9 @@ export function createArtifactTabs({ project, select }) {
   // Enter that ends a word being composed, as Hangul is, finishes the word and picks nothing.
   search.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+      // The choice gives the focus back to the button that opened the list, within this key's
+      // press, and the browser then gave that button the key's activation: the list opened again.
+      event.preventDefault();
       items.querySelector(".artifact-item")?.click();
     }
   });

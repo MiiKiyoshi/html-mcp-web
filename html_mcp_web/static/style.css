@@ -498,9 +498,9 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 }
 #artifact-pane:fullscreen .selection-menu,
 #artifact-pane.fills-page .selection-menu { display: none !important; }
-/* A finger's room for each artifact in the list. */
+/* A finger's room for each artifact in the list, the phone's artifact button and Fit column. */
 @media (pointer: coarse) {
-  .artifact-item { min-height: 44px; }
+  .artifact-item, .artifact-current, .fit-column { min-height: 44px; }
 }
 /* Under the build band, which holds the top of the pane while a save does not build. */
 @media (pointer: coarse) {

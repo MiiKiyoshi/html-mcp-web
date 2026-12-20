@@ -535,6 +535,14 @@ def test_frame_hosts_names_origins_and_is_none_by_default(tmp_path: Path) -> Non
     for wrong in ("tool.example.org", "https://tool.example.org/page", "*", "ftp://x.org"):
         with pytest.raises(ValueError, match="frame_hosts"):
             Config.from_dict({**base, "frame_hosts": [wrong]})
+    # A browser writes no default port and no trailing dot in an origin, so such an entry would
+    # never match: it is refused with what to write.
+    for wrong, said in (("https://tool.example.org:443", "'https://tool.example.org'"), ("http://box:80", "'http://box'"),
+                        ("https://tool.example.org.", "dot"), ("http://box.lan.:8765", "dot")):
+        with pytest.raises(ValueError, match=said):
+            Config.from_dict({**base, "frame_hosts": [wrong]})
+    assert Config.from_dict({**base, "frame_hosts": ["http://box:8443", "https://box:80"]}).frame_hosts == [
+        "http://box:8443", "https://box:80"]
 
 
 def test_a_paper_may_be_written_by_its_kind() -> None:

@@ -215,6 +215,15 @@ def _frame_hosts(data: dict[str, Any]) -> list[str]:
         if not re.fullmatch(r"https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?", origin):
             raise ValueError(f"frame_hosts: {origin!r} is not an origin: a scheme, a host and an optional port, "
                              "as https://tool.example.org, with no path")
+        # A browser writes an origin without its scheme's own port and without a trailing dot,
+        # so an entry written with either would never match.
+        if origin.lower().startswith("https://") and origin.endswith(":443") or \
+                origin.lower().startswith("http://") and origin.endswith(":80"):
+            raise ValueError(f"frame_hosts: write {origin!r} without its scheme's own port, as "
+                             f"{origin.rsplit(':', 1)[0]!r}: a browser leaves it out of an origin")
+        if re.search(r"\.(:\d+)?$", origin):
+            raise ValueError(f"frame_hosts: write {origin!r} without the dot after its host: "
+                             "a browser leaves it out of an origin")
     return [origin.lower() for origin in raw]
 
 

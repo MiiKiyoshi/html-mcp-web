@@ -7130,14 +7130,20 @@ def test_many_artifacts_fade_at_the_cut_and_n_more_lists_them_all(tmp_path: Path
         assert listed["shown"] and listed["search"] and listed["expanded"] == "true", listed
         assert listed["items"][:3] == [["art-01", "Document"], ["art-02", "Slides"], ["art-03", "Paper"]], listed
         assert len(listed["items"]) == 20
-        script('''const field = document.querySelector("#artifact-search");
-          field.value = "art-17"; field.dispatchEvent(new Event("input", {bubbles: true}));''')
-        assert script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
-                      '.map((item) => item.dataset.alias)') == ["art-17"]
-        script('document.querySelector("#artifact-list .artifact-item").click()')
+        # Typed and picked with a real Enter: the list closes and stays closed. The choice gave the
+        # focus back to "N more" within the key's press, which then took the key and opened the
+        # list again over the page, its search emptied.
+        field = browser.find_element("css selector", "#artifact-search")
+        field.send_keys("art-17")
+        wait_until(lambda: script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
+                                  '.map((item) => item.dataset.alias)') == ["art-17"])
+        field.send_keys(Keys.ENTER)
         wait_until(lambda: script('return document.querySelector(".artifact-tab.active")?.dataset.alias') == "art-17")
+        time.sleep(0.5)
         assert script('return [document.querySelector("#artifact-list").hidden, document.title,'
-                      ' new URLSearchParams(location.search).get("artifact")]') == [True, "art-17", "art-17"]
+                      ' new URLSearchParams(location.search).get("artifact"),'
+                      ' document.querySelector("#artifact-more-btn").getAttribute("aria-expanded"),'
+                      ' document.activeElement.id]') == [True, "art-17", "art-17", "false", "artifact-more-btn"]
         # The row turned to the tab chosen, so the edge before it is cut too.
         assert "cut-start" in wait_until(lambda: script(row))["cut"]
 
