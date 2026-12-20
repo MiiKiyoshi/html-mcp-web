@@ -1348,15 +1348,18 @@ const packed = items.reduce((sum, item) => sum + item.getBoundingClientRect().he
   + parseFloat(getComputedStyle(list).marginTop) + note.getBoundingClientRect().height + parseFloat(getComputedStyle(note).marginTop);
 filler.style.height = `${rest.clientHeight - packed - 8}px`;
 ''')
-        time.sleep(0.3)
-        tight = browser.execute_script('''
+        # The list is spread again when the resize is observed, which a slow runner took more
+        # than a fixed wait to do: the gaps are awaited.
+        def tight() -> dict:
+            return browser.execute_script('''
 const rest = document.getElementById('filler').parentElement;
 const items = Array.from(document.getElementById('tight-notes').children).map((item) => item.getBoundingClientRect());
 return {gaps: items.slice(1).map((item, at) => item.top - items[at].bottom), over: rest.scrollHeight - rest.clientHeight,
         below: rest.getBoundingClientRect().bottom - document.getElementById('tight-note').getBoundingClientRect().bottom};
 ''')
-        assert tight["over"] <= 0 and abs(tight["below"]) < 1, tight
-        assert all(abs(gap - 7) < 1 for gap in tight["gaps"]), tight
+        wait_until(lambda: all(abs(gap - 7) < 1 for gap in tight()["gaps"]), seen=tight)
+        settled = tight()
+        assert settled["over"] <= 0 and abs(settled["below"]) < 1, settled
     finally:
         if browser is not None:
             browser.quit()
