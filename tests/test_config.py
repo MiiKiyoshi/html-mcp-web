@@ -63,7 +63,7 @@ def test_config_rejects_non_html_main() -> None:
 def test_config_requires_supported_layout() -> None:
     with pytest.raises(ValueError, match="requires layout"):
         Config.from_dict({"artifacts": {"brief": {"main": "brief.html"}}})
-    with pytest.raises(ValueError, match="slides, report or document"):
+    with pytest.raises(ValueError, match=r"document, slides or paper \(written report\)"):
         Config.from_dict({"artifacts": {"brief": artifact("book")}})
 
 
@@ -521,3 +521,34 @@ def test_add_artifact_writes_after_the_last_entrys_own_comments(tmp_path: Path) 
     text = path.read_text(encoding="utf-8")
     assert text.startswith("artifacts:\n  a:\n    layout: slides\n    main: a/s.html\n    # a's tail\n  b:\n")
     assert text.endswith("# the port\nport: 9000\n")
+
+
+def test_frame_hosts_names_origins_and_is_none_by_default(tmp_path: Path) -> None:
+    """Only a host on this machine is told which artifact the page shows, unless frame_hosts
+    names its origin: a scheme, a host and an optional port, with no path."""
+    base = {"artifacts": {"a": {"layout": "document", "main": "a/main.html"}}}
+    assert Config.from_dict(base).frame_hosts == []
+    assert "frame_hosts" not in Config.from_dict(base).to_dict()
+    named = Config.from_dict({**base, "frame_hosts": ["https://Tool.Example.org", "http://box.lan:8765"]})
+    assert named.frame_hosts == ["https://tool.example.org", "http://box.lan:8765"]
+    assert named.to_dict()["frame_hosts"] == named.frame_hosts
+    for wrong in ("tool.example.org", "https://tool.example.org/page", "*", "ftp://x.org"):
+        with pytest.raises(ValueError, match="frame_hosts"):
+            Config.from_dict({**base, "frame_hosts": [wrong]})
+    # A browser writes no default port and no trailing dot in an origin, so such an entry would
+    # never match: it is refused with what to write.
+    for wrong, said in (("https://tool.example.org:443", "'https://tool.example.org'"), ("http://box:80", "'http://box'"),
+                        ("https://tool.example.org.", "dot"), ("http://box.lan.:8765", "dot")):
+        with pytest.raises(ValueError, match=said):
+            Config.from_dict({**base, "frame_hosts": [wrong]})
+    assert Config.from_dict({**base, "frame_hosts": ["http://box:8443", "https://box:80"]}).frame_hosts == [
+        "http://box:8443", "https://box:80"]
+
+
+def test_a_paper_may_be_written_by_its_kind() -> None:
+    """The README and the command line call the two-column layout a paper: a config that says
+    paper loads, as report, the key existing configs keep."""
+    config = Config.from_dict({"artifacts": {"a": {"layout": "paper", "main": "a/main.html"}}})
+    assert config.artifacts["a"].layout == "report"
+    with pytest.raises(ValueError, match="document, slides or paper"):
+        Config.from_dict({"artifacts": {"a": {"layout": "poster", "main": "a/main.html"}}})

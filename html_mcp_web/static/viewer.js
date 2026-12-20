@@ -44,6 +44,8 @@ import { attachImport } from "./page/import.js";
 import { attachMenu } from "./page/menu.js";
 import { attachTopBar } from "./page/top-bar.js";
 import { attachFrameTheme, markFrameThemes } from "./page/frame-theme.js";
+import { shownArtifact as tellShown } from "./page/embedded.js";
+import { showKind } from "./page/kind-words.js";
 
 // What the browser keeps this page's shared choices under, named once, in index.html.
 const PREFIX = document.querySelector("script[data-prefix]").dataset.prefix;
@@ -60,7 +62,7 @@ const pages = createPages({ showing: () => presentation.showing(), commentOn });
 
 const presentation = createPresentation({ pages, layout: () => project.artifact().layout });
 
-const zoom = createZoom({ showing: presentation.showing });
+const zoom = createZoom({ showing: presentation.showing, layout: () => project.artifact()?.layout ?? null });
 
 const anchors = createAnchors({ digest: () => project.artifact().artifact_digest });
 
@@ -272,7 +274,7 @@ const socket = createSocket({
   heard: handleSocketMessage,
   closed: () => {
     panel.bell.show({ waiters: 0 });
-    $("#artifact-status").textContent = "reconnecting";
+    showStatus("reconnecting", "The page cannot reach the server; it tries again");
   },
 });
 
@@ -330,6 +332,22 @@ function commentOn(anchor) {
     anchor.kind === "source" ? { source_revision: source.revision() } : {});
 }
 
+// The status after the artifact tabs, when it is the connection's or the config's rather than the
+// layout check's (layout-check.js).
+function showStatus(word, title, state = word) {
+  const status = $("#artifact-status");
+  status.textContent = word;
+  status.title = title;
+  status.dataset.state = state;
+}
+
+// The address and a host's frame are told the artifact shown (page/embedded.js), and the parts
+// of the page that differ by its kind follow it.
+function shownArtifact(switched = false) {
+  tellShown(project.alias(), project.artifact().layout, switched, project.project().frame_hosts ?? []);
+  showKind(project.artifact().layout);
+}
+
 // The server is told which artifact the page shows.
 function announceArtifact() {
   if (socket.open() && project.alias() !== null) socket.send({ type: "active_artifact", artifact: project.alias() });
@@ -350,6 +368,7 @@ async function selectArtifact(alias) {
   deck.open(alias);
   zoom.restore(alias);
   tabs.render();
+  shownArtifact(true);
   layout.show();
   await panel.refreshComments();
   if (workspace.view() !== "preview") await source.load(true);
@@ -373,7 +392,7 @@ async function openArtifactFile(path) {
 
 async function handleSocketMessage(message) {
   if (message.type === "config_error") {
-    $("#artifact-status").textContent = `config error: ${message.error}`;
+    showStatus(`config error: ${message.error}`, "The project's .html-mcp-web.yaml cannot be read", "config-error");
     return;
   }
   if (message.type === "state") {
@@ -431,6 +450,7 @@ async function handleSocketMessage(message) {
     const changed = !deck.shows(artifact.revision) || project.revision() !== artifact.revision;
     project.take(artifact);
     tabs.render();
+    shownArtifact();
     layout.show();
     if (gone) await panel.refreshComments();
     if (changed) deck.load(true);
@@ -479,6 +499,7 @@ async function init() {
   attachControls();
   if (await project.read()) {
     tabs.render();
+    shownArtifact();
     layout.show();
   }
   await panel.refreshComments();

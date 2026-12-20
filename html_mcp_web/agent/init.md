@@ -14,7 +14,7 @@ startup directory as its parent. A project's artifacts are gathered in one folde
 chooses, `artifacts/` by default, and each has a folder of its own in it named after the
 artifact, `artifacts/<name>/`, holding its main, its content and its floorplan. Two artifacts
 never keep their main or content in one folder: the configuration stops on it. Inspect first,
-then ask the user every choice in section 2 before writing anything. Setup is complete only
+then ask the user the one question in section 2 before writing anything. Setup is complete only
 when the current MCP connection resolves the intended document.
 
 These steps set up the current MCP session. If the user explicitly requests setup for another
@@ -45,63 +45,62 @@ separately.
 
 ## 2. Confirm
 
-Seven choices are the user's to make: the artifact's name, the folder the project's artifacts
-are gathered in, the layout, the template, the guideline, the page's port and the page token.
-Write nothing until the user has answered every one of them. A request to set up, such as "do
-html init" or "do it yourself", answers none of them. A choice the user has named, in this
-request or earlier, or "use the defaults", settles what it covers, and a settled choice is not
-asked again.
+Ask the user one question: what they are making. There are three kinds, and the kind settles
+the layout, the template and the guideline:
 
-Recommend a value for each: a short name for the artifact taken from the user's request,
-`artifacts/` for the folder, the layout the request implies, that layout's default template
-and guideline, the free port found in section 1, and the page token off. The artifact's own
-folder is then `<folder>/<name>/`.
+| Kind | What the user gets | `--layout` | Template and guideline |
+|---|---|---|---|
+| Document | A4, one column, exports Word, Hangul and PDF | `document` | `neutral-document` |
+| Slides | 16:9, exports PowerPoint | `slides` | `neutral-slides` |
+| Paper | A4, two columns like a journal, exports PDF | `paper` (written `report` in the config) | `neutral-report` |
 
-Every account on a machine can reach the page's port. Under page token, ask whether other
-people log in to this machine, as on a lab server. With the token on, the page opens only from
-a link carrying a token that only this account can read; the link is needed once per browser,
-after which the plain address works there as a bookmark. With it off, the plain address opens
-the page for anyone on the machine, as it does on a personal computer.
+Recommend the kind the request implies. "report", "보고서", "proposal", "제안서", "memo",
+"letter", "document", "문서", "white paper" and "백서" mean a document. Only "paper", "논문" or "two columns" mean a
+paper. "slides", "deck", "presentation", "발표" and
+"슬라이드" mean slides. With no such word, recommend a document. Say the kinds in the user's
+language and in the order above, each with what it exports, as in the table.
 
-On Linux, ask after the page token which accounts of this machine, if any, will work on the
-artifacts with the user, typed in plain chat. Sharing lets those accounts open the page,
-comment and call the user's agent; the page then answers only the user and them, and the page
-token is not used. A teammate who saves the source works in the user's files as the user, so
-tell the user to share only with people they would let work in their account.
+Derive the rest and show it in the same message, so one answer settles everything: a short name
+for the artifact taken from the request, `artifacts/` for the folder, the kind's template and
+guideline, and the first free port found in section 1. The artifact's own folder is then
+`<folder>/<name>/`. Ask, in the same breath, whether to use these defaults. A user who names
+another value for any of them settles that value, and a settled value is not asked again. A
+request to set up, such as "do html init" or "do it yourself", settles no kind: still ask.
+Include available user templates and guidelines of the chosen kind only when they exist, as
+alternatives beside the default; if a user copy replaces an included choice of the same name,
+say only "uses your version" beside it.
 
-When your client has a tool that lets the user pick among options, ask every choice with it,
-the recommended value first, in as few calls as the tool allows. Where there are more entries
-than the tool takes, offer the recommended one and the user's own first, and name the rest in
-the question. Ask the name, the folder and the port with it only when the tool also takes an
-answer the user types; otherwise ask them in plain chat with their recommended values.
-Without such a tool, show every choice in one short list in the user's language and wait for
-the answer:
+Ask about the page token and sharing only when other people use this machine: when `who` lists
+another account than the user's, or the machine is a server the user says others log in to.
+Then ask whether to turn the page token on: with it on, the page opens only from a link
+carrying a token that only this account can read; the link is needed once per browser, after
+which the plain address works there as a bookmark. On Linux, ask after it which accounts of
+this machine, if any, will work on the artifacts with the user, typed in plain chat. Sharing
+lets those accounts open the page, comment and call the user's agent; the page then answers only
+the user and them, and the page token is not used. A teammate who saves the source works in the
+user's files as the user, so tell the user to share only with people they would let work in
+their account. On a machine only the user logs in to, leave the token off and share nothing
+without asking.
 
-    Name      : talk  (the page's tab and the tools call the artifact by it)
-    Folder    : artifacts/  (the project's artifacts, each in a folder named after it: artifacts/talk/)
-    Layout    : slides (16:9, default), report (A4, two columns) or document (A4, one column)
-    Template  : neutral-slides, plain slides without organization marks (slide default)
-                neutral-report, a two-column paper (report default)
-                neutral-document, a Word-style document, one column (document default)
-    Guideline : neutral-slides, writing rules the agent follows for slides (slide default)
-                neutral-report, writing rules the agent follows for a paper (report default)
-                neutral-document, writing rules the agent follows for a document (document default)
-    Port      : 8765  (the page opens at http://localhost:8765)
-    Page token: off  (on: the page opens only from its link, for a machine others log in to)
-    Share     : none (accounts on this machine that may open the page and call your agent)
-    File      : artifacts/talk/slides.html (to be created)
+When your client has a tool that lets the user pick among options, ask the kind with it, the
+recommended kind first, and put the derived defaults in the question. Without such a tool, ask
+in one short message in the user's language and wait for the answer:
 
-Show whether the document file will be created or reused. Include available user templates
-and guidelines beside the included choices, without grouping them by directory. If a user copy
-replaces an included choice of the same name, say only "uses your version" beside it. Keep the
-config path, content and build details and watch patterns out of the choices. A port the user
-names must be free: if it is taken, say so and recommend the first free one.
+    What are you making?
+      1. Document: A4, one column, exports Word, Hangul and PDF  (recommended)
+      2. Slides: 16:9, exports PowerPoint
+      3. Paper: A4, two columns like a journal, exports PDF
+    Defaults for the rest: name talk, file artifacts/talk/content.html (to be created),
+    port 8765 (http://localhost:8765). Use these?
+
+Show whether the document file will be created or reused. Keep the config path, content and
+build details and watch patterns out of the question. A port the user names must be free: if it
+is taken, say so and recommend the first free one.
 
 If a documented default is missing or unusable, check the installation, lookup paths, and
-overrides before presenting the list as complete or writing the configuration. If a problem
-remains, explain which choice is unavailable and what decision is needed, without showing
-internal details unless that decision requires them. Do not present the remaining entries as
-the complete set of choices.
+overrides before writing the configuration. If a problem remains, explain which choice is
+unavailable and what decision is needed, without showing internal details unless that decision
+requires them.
 
 ## 3. Write
 
@@ -110,10 +109,19 @@ working directory. Keep the document's subfolder in `--main` and `--content` ins
 running init from that subfolder. Changing the shell's working directory does not change the
 MCP process's startup directory.
 
-    html-mcp-web init --name <name> --layout <slides|report|document> --main <file> --port <port> \
+    html-mcp-web init --name <name> --layout <document|slides|paper> --main <file> --port <port> \
       [--template <name> --content <file>] [--guideline <name>]
 
-For example, `--name talk --main artifacts/talk/slides.html --content artifacts/talk/content.html`.
+For example, a document: `--name memo --layout document --main artifacts/memo/document.html
+--template neutral-document --content artifacts/memo/content.html --guideline neutral-document`.
+Slides: `--layout slides --main artifacts/talk/slides.html --template neutral-slides
+--content artifacts/talk/content.html --guideline neutral-slides`. A paper: `--layout paper
+--main artifacts/paper/report.html --template neutral-report --content
+artifacts/paper/content.html --guideline neutral-report`. A new document or paper starts with a
+one-page starter whose placeholders say what goes in each part, so the user sees the kind they
+picked before anything is written; replace it with the user's content. init refuses a template
+of another kind than `--layout`.
+
 When the user turned the page token on, run this next, in the same directory:
 
     html-mcp-web config page_token true
@@ -145,3 +153,29 @@ page token on, the link that `html-mcp-web link` prints in the setup directory, 
 in each browser. If restarting the MCP process remains necessary, say that the files are
 prepared but this session is not ready yet, and state the remaining action. With the plugin, a
 Claude Code session started in the folder later listens on its own.
+
+## 6. Change an artifact's kind
+
+A user who picked the wrong kind, such as a paper where they wanted a document, asks to change
+it. Running init again refuses an existing config, and the layout and the template are one
+choice: `html-mcp-web config` refuses one without the other. The two kinds also write their
+content differently, so the content is rewritten, not reconfigured:
+
+1. Read the new kind's rules in full before writing: the new template's `README.md` and the new
+   guideline's `GUIDELINE.md`, in the template and guideline folders `setup_info()` reports
+   (`neutral-document`, `neutral-slides` or `neutral-report`).
+2. Write the content in the new kind's format into a new content file in the artifact's folder.
+   From a paper to a document: each `<section data-title="T">` becomes a heading `<h2>T</h2>`
+   followed by its blocks, the `<title>` becomes the `h1`, `data-author` and `data-meta` become
+   a paragraph under it, the abstract becomes a section, and references become a list. From a
+   document to a paper: the reverse. To or from slides, rewrite the text page by page.
+3. Set the layout, the template, the main file and the content file in one command, so the
+   config is never left with a pair that does not build:
+
+       html-mcp-web config artifacts.<name>.layout document artifacts.<name>.template neutral-document \
+         artifacts.<name>.content artifacts/<name>/content.html artifacts.<name>.main artifacts/<name>/document.html
+
+   Set the guideline to the new kind's when the project has only this artifact.
+4. Call `guide()` and `layout()` again and confirm that `edit_file` names the new content file
+   and that the build has no `build_error`. Keep the old files until the user has seen the new
+   page, then remove them.

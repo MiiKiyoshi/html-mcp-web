@@ -38,27 +38,57 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
   background: var(--bg-elev);
 }
 
-/* The file starts the bar, and a line parts it from the view tabs after it. */
-.artifact-meta { align-self: stretch; display: flex; align-items: center; padding-right: 1rem; border-right: 1px solid var(--border); }
-/* More tabs than the row holds scroll sideways, each label on one line: on a phone the
-   labels broke over three lines and the tabs past the screen's right edge could not be
-   reached. */
-/* The view tabs sit on the left, as in the LaTeX review page, and the artifacts' tabs on the
-   right beside the actions. A tab has a clear border above as thick as the line under the one
-   shown, which keeps its words in the middle, as the sidebar's tabs have. */
-.artifact-tabs { display: flex; align-self: stretch; min-width: 72px; gap: 2px; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+/* The artifacts' tabs start the bar after the folder button, the page's subject, and a line
+   parts them from the status and the view tabs after them (page/artifact-tabs.js). More tabs than
+   the row holds scroll sideways, each label on one line: on a phone the labels broke over three
+   lines and the tabs past the screen's right edge could not be reached. A cut edge fades out and
+   "N more" after the row lists them all. A project of one artifact shows no row. A tab has a
+   clear border above as thick as the line under the one shown, which keeps its words in the
+   middle, as the sidebar's tabs have. */
+.artifact-switch { position: relative; display: flex; flex: 0 1 auto; align-self: stretch; align-items: stretch; min-width: 72px; gap: 2px; padding-right: .75rem; border-right: 1px solid var(--border); }
+.artifact-switch.single { display: none; }
+.artifact-tabs { display: flex; flex: 0 1 auto; align-self: stretch; min-width: 72px; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 /* The row shows no scrollbar, which would make the bar higher where the tabs outnumber it (page/artifact-tabs.js). */
 .artifact-tabs::-webkit-scrollbar { display: none; }
+.artifact-tabs.cut-end { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.artifact-tabs.cut-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px); mask-image: linear-gradient(to right, transparent, #000 28px); }
+.artifact-tabs.cut-start.cut-end { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .artifact-tab { flex: none; min-width: 72px; padding: .1rem .8rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .artifact-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+/* Each artifact's kind, drawn before its name: a slide is wide, a document's page tall, and a
+   paper's page tall with two columns. */
+.artifact-tab::before, .artifact-current::before, .artifact-item::before { content: ""; display: inline-block; flex: none; box-sizing: border-box; width: 8px; height: 11px; margin-right: .45em; border: 1.5px solid currentColor; border-radius: 1px; vertical-align: -1px; opacity: .65; }
+:is(.artifact-tab, .artifact-current, .artifact-item)[data-kind="slides"]::before { width: 13px; height: 9px; vertical-align: 0; }
+:is(.artifact-tab, .artifact-current, .artifact-item)[data-kind="paper"]::before { width: 10px; background: linear-gradient(currentColor, currentColor) center / 1.5px 70% no-repeat; }
+.artifact-more { flex: none; align-self: center; padding: .1rem .5rem; border-radius: 3px; color: var(--fg-dim); font-size: var(--text-fine); white-space: nowrap; }
+.artifact-more::after, .artifact-current::after { content: "▾"; margin-left: .35em; }
+.artifact-more[hidden] { display: none; }
+/* On a phone one button names the artifact shown and opens the list instead of the row. */
+.artifact-current { display: none; align-items: center; align-self: center; min-width: 0; padding: .1rem .5rem; border-radius: 3px; font-size: var(--text-fine); font-weight: 600; }
+#artifact-current-name { overflow: hidden; text-overflow: ellipsis; }
+.artifact-list { position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; display: flex; flex-direction: column; gap: 2px; min-width: 15rem; max-width: min(24rem, calc(100vw - 1rem)); max-height: min(60vh, 28rem); overflow-y: auto; padding: .25rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); white-space: normal; }
+.artifact-list[hidden] { display: none; }
+#artifact-search { margin: .15rem .15rem .3rem; padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; font-size: var(--text-body); }
+#artifact-search[hidden] { display: none; }
+#artifact-list-items { display: flex; flex-direction: column; gap: 2px; }
+.artifact-item { display: flex; align-items: center; gap: .2rem; padding: .35rem .6rem; border: 0; border-radius: 3px; background: transparent; text-align: left; font-size: var(--text-body); }
+.artifact-item.active { background: var(--accent-soft); font-weight: 600; }
+.artifact-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-item-kind { flex: none; margin-left: .8rem; color: var(--fg-dim); font-size: var(--text-fine); font-weight: 400; }
+.artifact-none { margin: .3rem .6rem; color: var(--fg-dim); font-size: var(--text-fine); }
+/* The status of the artifact shown, after its tab: a dot coloured by it, and its word. */
+.artifact-meta { align-self: stretch; display: flex; align-items: center; }
 .view-tabs { display: flex; align-self: stretch; }
-.topbar .view-tabs { padding-right: .75rem; border-right: 1px solid var(--border); }
+
 .view-tab { min-width: 58px; padding: .1rem .6rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .view-tab.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
-.main-file { padding-right: .75rem; color: var(--fg-dim); font-family: var(--mono); font-size: var(--text-fine); }
-.artifact-status { align-self: stretch; display: flex; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); color: var(--fg-dim); font-size: var(--text-body); }
+.artifact-status { align-self: stretch; display: flex; align-items: center; color: var(--fg-dim); font-size: var(--text-body); }
+.artifact-status::before { content: ""; flex: none; width: 8px; height: 8px; margin-right: .45em; border-radius: 50%; background: var(--fg-dim); opacity: .6; }
+.artifact-status[data-state="ready"]::before { background: var(--ok); opacity: 1; }
+.artifact-status:is([data-state="checking layout"], [data-state="connecting"], [data-state="reconnecting"])::before { background: var(--warn); opacity: 1; }
+.artifact-status.error::before, .artifact-status[data-state="config-error"]::before { background: var(--err); opacity: 1; }
 .artifact-status.error { color: var(--err); }
-.topbar-actions { display: flex; flex: 0 0 auto; align-self: stretch; gap: .5rem; align-items: center; padding-left: .75rem; border-left: 1px solid var(--border); }
+.topbar-actions { display: flex; flex: 0 0 auto; align-self: stretch; gap: .5rem; align-items: center; margin-left: auto; padding-left: .75rem; border-left: 1px solid var(--border); }
 .download-btn { white-space: nowrap; }
 /* The steps of a bar that would spill over, in the order they are taken. The file and its
    status go, as they do under 1100px. Settings is in the ⋯ menu. The bar's parts draw closer
@@ -68,15 +98,18 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .topbar.icons #settings-btn { display: none; }
 .topbar.icons .more-menu #settings-menu-btn { display: block; }
 .topbar.tight { gap: .4rem; }
-.topbar.tight .view-tabs { padding-right: .4rem; }
-.topbar.tight .artifact-tabs, .topbar.tight .topbar-actions { padding-left: .4rem; }
+.topbar.tight .artifact-switch { padding-right: .4rem; }
+.topbar.tight .topbar-actions { padding-left: .4rem; }
+.topbar.tight .toggle-label { display: none; }
 .topbar.tight .topbar-actions { gap: .3rem; }
 .topbar.tight .topbar-actions > button, .topbar.tight .more > button { padding: .1rem .35rem; }
 .topbar.tight .view-tab { min-width: 0; padding: .1rem .4rem; }
 .topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
 .topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; }
-#more-btn, #fullscreen-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
-#more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
+#more-btn, #fullscreen-btn, #settings-btn, #sidebar-toggle-btn { display: inline-flex; align-items: center; line-height: 1; }
+#more-btn svg, #fullscreen-btn svg, #settings-btn svg, #sidebar-toggle-btn svg { display: block; }
+/* The comments' button says what it shows and hides, its word going when the bar is tight. */
+.toggle-label { margin-left: .35em; }
 /* The folder button starts the bar, drawn as the buttons at its end are. */
 #files-btn { display: inline-flex; align-items: center; padding: .1rem .55rem; border-radius: 3px; line-height: 1; }
 #files-btn svg { display: block; }
@@ -134,6 +167,7 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 #scripts-btn svg { display: block; }
 #scripts-btn.active { background: var(--accent-soft); border-color: var(--accent); }
 #scripts-btn:disabled { opacity: .45; }
+#scripts-btn[hidden] { display: none; }
 /* Download is an anchor, styled to match the buttons next to it */
 .download-btn { padding: .1rem .55rem; border: 1px solid var(--border); border-radius: 3px; background: var(--bg); color: var(--fg); font-size: var(--text-body); text-decoration: none; }
 .download-btn:hover { background: var(--accent-soft); }
@@ -336,6 +370,20 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .search-bar input { flex: 1 1 220px; width: 220px; min-width: 0; padding: 3px 6px; font-size: var(--text-body); }
 .search-count { flex: none; min-width: 3.6em; color: var(--fg-dim); font-size: var(--text-small); text-align: right; font-variant-numeric: tabular-nums; }
 .search-bar button { flex: none; padding: 2px 7px; line-height: 1.2; }
+/* Above the artifact while its last save did not build (page/layout-results.js): the builder's
+   last line, which says what went wrong, the whole message in its title and in the Problems tab.
+   It takes the top of the pane and the frames start under it, so it covers neither the page nor
+   the touch screen's Comment button. A slide show and full screen leave it out: the status and
+   Problems still say it once they end. */
+.build-band { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: .45rem .8rem; border-bottom: 1px solid var(--err); background: var(--bg-elev); color: var(--fg); font-size: var(--text-body); }
+#artifact-pane.has-build-band :is(.artifact-frame, #thumbs-pane) { top: var(--build-band-height, 0px); height: auto; }
+#artifact-pane.has-build-band .search-bar { top: calc(var(--build-band-height, 0px) + 8px); }
+#artifact-pane:is(:fullscreen, .fills-page, .slide-show) .build-band { display: none; }
+#artifact-pane.has-build-band:is(:fullscreen, .fills-page, .slide-show) :is(.artifact-frame, #thumbs-pane) { top: 0; }
+.build-band[hidden] { display: none; }
+.build-band p { margin: 0 0 .2rem; }
+.build-band b { color: var(--err); }
+.build-band code { display: block; overflow: hidden; color: var(--fg-dim); font: var(--text-fine) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 #thumbs-pane { display: none; position: absolute; top: 0; bottom: 0; left: 0; width: 200px; border-right: 1px solid var(--border); background: #efede6; z-index: 2; }
 #thumbs-pane iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; background: #efede6; }
 #thumbs-frame { z-index: 1; }
@@ -413,8 +461,8 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .selection-menu svg { flex: none; }
 
 /* Fit sizes the artifact, so Source has none. */
-.layout.view-source #zoom-reset-btn { display: none; }
-.zoom-reset {
+.layout.view-source #zoom-reset-btn, .layout.view-source #fit-column-btn { display: none; }
+.zoom-reset, .fit-column {
   padding: .1rem .55rem;
   border-radius: 3px;
   font-size: var(--text-small);
@@ -450,6 +498,14 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 }
 #artifact-pane:fullscreen .selection-menu,
 #artifact-pane.fills-page .selection-menu { display: none !important; }
+/* A finger's room for each artifact in the list, the phone's artifact button and Fit column. */
+@media (pointer: coarse) {
+  .artifact-item, .artifact-current, .fit-column { min-height: 44px; }
+}
+/* Under the build band, which holds the top of the pane while a save does not build. */
+@media (pointer: coarse) {
+  #artifact-pane.has-build-band .selection-menu { top: calc(var(--build-band-height, 0px) + 8px) !important; }
+}
 
 #sidebar {
   min-width: 0;
@@ -557,7 +613,6 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 
 @media (max-width: 1100px) {
   .artifact-meta { display: none; }
-  .artifact-tabs { padding-left: 0; border-left: 0; }
 }
 
 /* Beside the artifact or under it is decided by the shape of the screen rather than its
@@ -592,12 +647,32 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
      are gone, Settings is in the ⋯ menu, and the parts draw closer together. */
   .topbar { gap: .4rem; padding: .3rem .5rem; }
   .artifact-meta { display: none; }
-  .artifact-tabs { flex: 1 1 auto; padding-left: 0; border-left: 0; }
+  .artifact-switch { flex: 0 1 auto; min-width: 4.5rem; padding-right: .4rem; }
+  .artifact-switch .artifact-tabs, .artifact-switch .artifact-more { display: none; }
+  .artifact-current { display: inline-flex; }
   .topbar-actions { gap: .3rem; padding-left: .4rem; }
   .topbar-actions button { padding: .1rem .35rem; }
   .topbar #settings-btn { display: none; }
   .more-menu #settings-menu-btn { display: block; }
 }
+
+/* ----- Inside a host's frame -----
+   Framed by labdeck, or opened with ?embedded=1, in a window wide enough for the host's own tabs
+   (page/embedded-early.js), the host's tabs are the projects and these are the artifacts in one:
+   a second row of small, quiet pills under the host's tabs, still shown, and a bar that leaves
+   out what the host's bar shows: the status keeps its dot and loses its word unless something
+   failed, Settings goes into
+   the ⋯ menu and the comments' button keeps its icon. Narrower, the host shows no tabs of its own
+   and the bar keeps its usual look. */
+.embedded-wide .topbar { gap: .6rem; padding: .1rem .6rem; background: var(--bg); }
+.embedded-wide .artifact-switch { align-items: center; padding-right: .6rem; }
+.embedded-wide .artifact-tabs { align-self: center; gap: 4px; padding: 3px 0; }
+.embedded-wide .artifact-tab { min-width: 0; padding: .05rem .65rem; border: 1px solid var(--border); border-radius: 999px; font-size: var(--text-fine); }
+.embedded-wide .artifact-tab.active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"]) { font-size: 0; }
+.embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"])::before { margin-right: 0; }
+.embedded-wide #settings-btn, .embedded-wide .toggle-label { display: none; }
+.embedded-wide .more-menu #settings-menu-btn { display: block; }
 
 /* ----- Dark and warm themes -----
    The colours come from shared/look.css. What follows is for this page's own parts. The
