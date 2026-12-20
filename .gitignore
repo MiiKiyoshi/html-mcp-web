@@ -18,3 +18,7 @@ examples/.html-mcp-web/
 
 # Scripts that make the README pictures, kept out of the repository
 private/
+
+# The editors are installed and built here, never committed.
+/editors/node_modules
+/editors/dist

@@ -370,3 +370,399 @@ def entries(data: bytes) -> dict[str, tuple[zipfile.ZipInfo, bytes]]:
     """Each entry of a zip by name: its ZipInfo and its uncompressed bytes."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         return {info.filename: (info, archive.read(info)) for info in archive.infolist()}
+
+
+# The received files the native editors are probed and tested on, part for part the files the
+# owner checked: word_sample and hangul_sample are the received files of PR 3's Word and Hangul
+# samples, and hard_docx and hard_hwpx the editor spike's 23-page Korean report (3-level
+# numbering, a 91-row table spanning pages with a repeated header, a horizontal and a vertical
+# merge, a header, and a PAGE field in the footer).
+
+def sample_png() -> bytes:
+    """A 60 x 30 red PNG, chunk by chunk, with the filters an image library picks for it."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    width, height = 60, 30
+    first = b"\x01" + bytes((200, 30, 30)) + bytes(3 * width - 3)
+    rows = first + (b"\x02" + bytes(3 * width)) * (height - 1)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+_SAMPLE_STYLES = (
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/>'
+    '<w:basedOn w:val="Normal"/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Numbered"><w:name w:val="Numbered"/><w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>')
+_SAMPLE_NUMBERING = (
+    '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+    '<w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>')
+_LISTED = '<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+_KIM = 'w:author="Kim" w:date="2026-12-01T00:00:00Z"'
+
+
+def _form_field(name: str, kind: str, data: str, result: str = "") -> str:
+    """A legacy form field: its begin with *data* in w:ffData, its instruction, and *result*
+    between separate and end when it has one."""
+    begin = (f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="{name}"/><w:enabled/>'
+             f'<w:calcOnExit w:val="0"/>{data}</w:ffData></w:fldChar></w:r>'
+             f'<w:r><w:instrText xml:space="preserve"> {kind} </w:instrText></w:r>')
+    if result:
+        begin += f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+    return begin + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+
+
+def _merged_cell(text: str, para_id: str, merge: str = "") -> str:
+    return (f'<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/>{merge}</w:tcPr>'
+            f'<w:p w14:paraId="{para_id}"><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>')
+
+
+def word_sample() -> bytes:
+    """PR 3's Word sample: a letter with a bold word, a centred and two numbered paragraphs, a
+    bookmark, Kim's tracked insertion and deletion, struck and highlighted words, content controls
+    (text 성명, drop-down 반, date 날짜, check box 동의, placeholder 이름), legacy form fields
+    (FORMTEXT Year, FORMCHECKBOX Check, FORMDROPDOWN Pick), a table whose cell C spans two rows,
+    a picture, a header 'Letterhead text' and a footer 'Footer note'."""
+    controls = (
+        '<w:r><w:t xml:space="preserve">Name: </w:t></w:r>'
+        '<w:sdt><w:sdtPr><w:alias w:val="성명"/><w:text/></w:sdtPr><w:sdtContent>'
+        '<w:r><w:rPr><w:b/></w:rPr><w:t>홍길동</w:t></w:r></w:sdtContent></w:sdt>'
+        '<w:r><w:t xml:space="preserve"> Class: </w:t></w:r>'
+        '<w:sdt><w:sdtPr><w:alias w:val="반"/><w:dropDownList w:lastValue="b">'
+        '<w:listItem w:displayText="가" w:value="a"/><w:listItem w:displayText="나" w:value="b"/>'
+        '<w:listItem w:displayText="다" w:value="c"/></w:dropDownList></w:sdtPr>'
+        '<w:sdtContent><w:r><w:t>나</w:t></w:r></w:sdtContent></w:sdt>'
+        '<w:sdt><w:sdtPr><w:alias w:val="날짜"/><w:date w:fullDate="2026-12-01T00:00:00Z">'
+        '<w:dateFormat w:val="yyyy년 M월 d일"/><w:lid w:val="ko-KR"/></w:date></w:sdtPr>'
+        '<w:sdtContent><w:r><w:t>2026년 12월 1일</w:t></w:r></w:sdtContent></w:sdt>'
+        '<w:sdt><w:sdtPr><w:alias w:val="동의"/><w14:checkbox><w14:checked w14:val="0"/>'
+        '<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>'
+        '</w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic"/></w:rPr>'
+        '<w:t>☐</w:t></w:r></w:sdtContent></w:sdt>'
+        '<w:sdt><w:sdtPr><w:tag w:val="이름"/><w:placeholder><w:docPart w:val="X"/></w:placeholder><w:showingPlcHdr/>'
+        '</w:sdtPr><w:sdtContent><w:r><w:rPr><w:rStyle w:val="PlaceholderText"/><w:i/></w:rPr>'
+        '<w:t>이름을 입력하세요</w:t></w:r></w:sdtContent></w:sdt>')
+    fields = (
+        _form_field("Year", "FORMTEXT", '<w:textInput><w:maxLength w:val="4"/></w:textInput>',
+                    '<w:r><w:rPr><w:noProof/></w:rPr><w:t>2026</w:t></w:r>')
+        + '<w:r><w:t xml:space="preserve"> </w:t></w:r>'
+        + _form_field("Check", "FORMCHECKBOX", '<w:checkBox><w:sizeAuto/><w:default w:val="0"/></w:checkBox>')
+        + _form_field("Pick", "FORMDROPDOWN",
+                      '<w:ddList><w:listEntry w:val="가"/><w:listEntry w:val="나"/><w:listEntry w:val="다"/></w:ddList>')
+        + '<w:r><w:t xml:space="preserve"> kept</w:t></w:r>')
+    row = '<w:tr w:rsidR="00AA0001">{}</w:tr>'.format
+    table = (
+        '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>'
+        '<w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>'
+        + row(_merged_cell("A", "50000000") + _merged_cell("B", "50100000"))
+        + row(_merged_cell("C", "51000000", '<w:vMerge w:val="restart"/>') + _merged_cell("D", "51100000"))
+        + row(_merged_cell("", "52000000", "<w:vMerge/>") + _merged_cell("F", "52100000"))
+        + "</w:tbl>")
+    picture = (
+        '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/>'
+        '<wp:docPr id="1" name="Picture 1"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:nvPicPr><pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+        '<pic:blipFill><a:blip r:embed="rId10"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic>'
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
+    body = (
+        '<w:p><w:r><w:t>Quarterly letter</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t xml:space="preserve">Dear reader, this paragraph has a </w:t></w:r>'
+        '<w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r>'
+        '<w:r><w:t xml:space="preserve"> word and a plain ending.</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>A centred paragraph about the budget.</w:t></w:r></w:p>'
+        f'<w:p>{_LISTED}<w:r><w:t>First numbered item</w:t></w:r></w:p>'
+        f'<w:p>{_LISTED}<w:r><w:t>Second numbered item</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:bookmarkStart w:id="0" w:name="mark"/>'
+        '<w:r><w:t>bookmarked text</w:t></w:r><w:bookmarkEnd w:id="0"/>'
+        '<w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t xml:space="preserve">Review: </w:t></w:r>'
+        f'<w:ins w:id="1" {_KIM}><w:r><w:t>inserted by Kim</w:t></w:r></w:ins>'
+        f'<w:del w:id="2" {_KIM}><w:r><w:delText xml:space="preserve"> deleted by Kim</w:delText></w:r></w:del></w:p>'
+        '<w:p><w:r><w:rPr><w:strike/></w:rPr><w:t>struck words</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r>'
+        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>highlighted words</w:t></w:r></w:p>'
+        f'<w:p>{controls}</w:p><w:p>{fields}</w:p>'
+        '<w:p><w:r><w:t>Table with a merged cell:</w:t></w:r></w:p>'
+        + table
+        + f'<w:p><w:r><w:t xml:space="preserve">A picture: </w:t></w:r>{picture}</w:p>'
+        '<w:p><w:r><w:t>Closing paragraph of the letter.</w:t></w:r></w:p>')
+    return word_docx(
+        body, styles=_SAMPLE_STYLES, numbering=_SAMPLE_NUMBERING,
+        header="<w:p><w:r><w:t>Letterhead text</w:t></w:r></w:p>",
+        footer='<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>Footer note</w:t></w:r></w:p>',
+        media={"a.png": sample_png()},
+        rels=f'<Relationship Id="rId10" Type="{RELATIONSHIPS}/image" Target="media/a.png"/>')
+
+
+#: The line cache Hangul writes for a one-line paragraph on A4.
+_LINESEG = (
+    '<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" '
+    'spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>')
+_SUB_LIST = (
+    '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" '
+    'linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">')
+
+
+def _sample_p(id: int, runs: str) -> str:
+    return (f'<hp:p id="{id}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+            f'{runs}{_LINESEG}</hp:p>')
+
+
+def _sample_run(inner: str, char: str = "0") -> str:
+    return f'<hp:run charPrIDRef="{char}">{inner}</hp:run>'
+
+
+def _sample_cell(text: str, id: int, col: int, row: int, span: int = 1) -> str:
+    return ('<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1">'
+            + _SUB_LIST + _sample_p(id, _sample_run(f"<hp:t>{text}</hp:t>")) + '</hp:subList>'
+            f'<hp:cellAddr colAddr="{col}" rowAddr="{row}"/><hp:cellSpan colSpan="{span}" rowSpan="1"/>'
+            '<hp:cellSz width="1000" height="1000"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc>')
+
+
+def hangul_sample() -> bytes:
+    """PR 3's Hangul sample: a title paragraph holding the section settings, a header '머리말 글'
+    and a footer '꼬리말 글'; a paragraph with a bold word; '둘째 문단: 예산 검토'; the empty
+    누름틀 성명 showing its guide '이름을 쓰세요'; the check box 동의; a 3 x 3 table whose second
+    row has a cell spanning two columns and whose last row reads 주소, 서울, 끝; a picture; a
+    paragraph with footnote 1; and '마지막 문단입니다.'."""
+    title = _sample_run(
+        SECT_PR + '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>'
+        f'<hp:ctrl><hp:header id="1" applyPageType="BOTH">{_SUB_LIST}'
+        + _sample_p(20, _sample_run("<hp:t>머리말 글</hp:t>")) + '</hp:subList></hp:header></hp:ctrl>'
+        f'<hp:ctrl><hp:footer id="1" applyPageType="BOTH">{_SUB_LIST}'
+        + _sample_p(21, _sample_run("<hp:t>꼬리말 글</hp:t>")) + '</hp:subList></hp:footer></hp:ctrl>'
+        "<hp:t>공문 제목</hp:t>")
+    # The 누름틀 run is written with single quotes, as PR 3's tests write it.
+    prompt = (
+        "<hp:run charPrIDRef='0'><hp:t>성명: </hp:t><hp:ctrl><hp:fieldBegin id=\"7\" type=\"CLICK_HERE\" name=\"성명\" "
+        'editable="1" dirty="0" zorder="-1" fieldid="627272811"><hp:parameters cnt="3" name="">'
+        '<hp:integerParam name="Prop">9</hp:integerParam>'
+        '<hp:stringParam name="Command">Clickhere:set:0:Direction:wstring:0:</hp:stringParam>'
+        '<hp:stringParam name="Direction">이름을 쓰세요</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>'
+        '<hp:t>이름을 쓰세요</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="627272811"/></hp:ctrl>'
+        "<hp:t> (인)</hp:t></hp:run>")
+    box = _sample_run(
+        '<hp:checkBtn caption="동의" value="UNCHECKED" name="agree" foreColor="#000000" backColor="#FFFFFF" '
+        'groupName="" tabStop="1" editable="1" tabOrder="1" enabled="1" borderTypeIDRef="0" drawFrame="1" '
+        'printable="1" command="" triState="0" backStyle="TRANSPARENT">'
+        '<hp:formCharPr charPrIDRef="0" followContext="0" autoSz="0" wordWrap="0"/></hp:checkBtn><hp:t> 동의합니다</hp:t>')
+    rows = [[("이름", 100, 0, 1), ("김철수", 101, 1, 1), ("나이", 102, 2, 1)],
+            [("가로로 합친 칸", 150, 0, 2), ("41", 151, 2, 1)],
+            [("주소", 120, 0, 1), ("서울", 121, 1, 1), ("끝", 122, 2, 1)]]
+    table = _sample_run(
+        '<hp:tbl id="1" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" '
+        'dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="3" colCnt="3" cellSpacing="0" borderFillIDRef="1" '
+        'noAdjust="0"><hp:sz width="42520" widthRelTo="ABSOLUTE" height="2000" heightRelTo="ABSOLUTE" protect="0"/>'
+        '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" '
+        'vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
+        '<hp:outMargin left="283" right="283" top="283" bottom="283"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
+        + "".join("<hp:tr>" + "".join(_sample_cell(text, id, col, number, span) for text, id, col, span in cells) + "</hp:tr>"
+                  for number, cells in enumerate(rows))
+        + "</hp:tbl>")
+    identity = 'e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"'
+    picture = _sample_run(
+        '<hp:t>그림: </hp:t><hp:pic id="5" zOrder="1" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" '
+        'textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="5" reverse="0">'
+        '<hp:offset x="0" y="0"/><hp:orgSz width="7200" height="3600"/><hp:curSz width="7200" height="3600"/>'
+        '<hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="0" centerY="0" rotateimage="1"/>'
+        f'<hp:renderingInfo><hc:transMatrix {identity}/><hc:scaMatrix {identity}/><hc:rotMatrix {identity}/></hp:renderingInfo>'
+        '<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="7200" y="0"/><hc:pt2 x="7200" y="3600"/><hc:pt3 x="0" y="3600"/></hp:imgRect>'
+        '<hp:imgClip left="0" right="7200" top="0" bottom="3600"/><hp:inMargin left="0" right="0" top="0" bottom="0"/>'
+        '<hp:imgDim dimwidth="7200" dimheight="3600"/>'
+        '<hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>'
+        '<hp:sz width="7200" widthRelTo="ABSOLUTE" height="3600" heightRelTo="ABSOLUTE" protect="0"/>'
+        '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" '
+        'horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic>')
+    note = _sample_run(
+        '<hp:t>각주가 있는 문단</hp:t><hp:ctrl><hp:footNote number="1" suffixChar="41" instId="1">' + _SUB_LIST
+        + _sample_p(0, _sample_run(
+            '<hp:ctrl><hp:autoNum num="1" numType="PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" '
+            'suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl><hp:t>각주 글</hp:t>'))
+        + "</hp:subList></hp:footNote></hp:ctrl>")
+    section = (
+        _sample_p(1, title)
+        + _sample_p(2, _sample_run("<hp:t>본문 첫째 문단입니다. </hp:t>") + _sample_run("<hp:t>굵은</hp:t>", "1")
+                    + _sample_run("<hp:t> 글자가 섞여 있습니다.</hp:t>"))
+        + _sample_p(3, _sample_run("<hp:t>둘째 문단: 예산 검토</hp:t>"))
+        + _sample_p(4, prompt) + _sample_p(5, box) + _sample_p(6, table) + _sample_p(7, picture) + _sample_p(8, note)
+        + _sample_p(9, _sample_run("<hp:t>마지막 문단입니다.</hp:t>")))
+    return hangul_hwpx(section, media={"image1.png": sample_png()})
+
+
+def _escaped(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+_REPORT_TITLE = "2026년도 지역혁신 연구사업 추진 실적 보고"
+_REPORT_HEADER = "지역혁신 연구사업 실적 보고서"
+_REPORT_TABLE = "표 1. 세부 과제별 예산 집행 현황 (여러 쪽에 걸침)"
+_REPORT_HEADS = ["사업 개요", "추진 경과", "예산 집행 현황", "성과 지표", "향후 계획", "건의 사항"]
+_REPORT_COLUMNS = ["구분", "과제명", "집행액(천원)", "비고"]
+_REPORT_SENTENCE = ("본 사업은 지역 연구 기반을 강화하고 산학 협력 성과를 높이기 위하여 추진하며, "
+                    "세부 과제별 예산 집행 현황과 향후 계획을 다음과 같이 보고합니다. ")
+
+
+def _report_rows(rows: int = 90):
+    """Each of the table's body rows: its number, task, amount and remark."""
+    for i in range(1, rows + 1):
+        yield i, f"세부 과제 {i}: 연구 장비 구축", f"{i * 1250:,}", "정상 집행" if i % 3 else "이월"
+
+
+def _report_outline():
+    """The report's body after its title, as (kind, text): kind is "head", "item", "sub",
+    "text", "table title" or "table"."""
+    for number, head in enumerate(_REPORT_HEADS):
+        yield "head", head
+        for item in range(3):
+            yield "item", f"세부 항목 {item + 1}"
+            for sub in range(2):
+                yield "sub", f"하위 내용 {sub + 1}: " + _REPORT_SENTENCE * 2
+            for _ in range(5):
+                yield "text", _REPORT_SENTENCE * 4
+        if number == 2:
+            yield "table title", _REPORT_TABLE
+            yield "table", ""
+
+
+def hard_docx() -> bytes:
+    """The spike's hard Word file: a 23-page Korean report (gen/make_samples.py)."""
+    def paragraph(text: str, level: int | None = None, style: str | None = None, bold: bool = False) -> str:
+        properties = ""
+        if style or level is not None:
+            properties = "<w:pPr>" + (f'<w:pStyle w:val="{style}"/>' if style else "")
+            if level is not None:
+                properties += f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>'
+            properties += "</w:pPr>"
+        look = "<w:rPr><w:b/></w:rPr>" if bold else ""
+        return f'<w:p>{properties}<w:r>{look}<w:t xml:space="preserve">{_escaped(text)}</w:t></w:r></w:p>'
+
+    def cell(text: str, width: int, extra: str = "") -> str:
+        return (f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{extra}</w:tcPr>'
+                f'<w:p><w:r><w:t xml:space="preserve">{_escaped(text)}</w:t></w:r></w:p></w:tc>')
+
+    widths = [1800, 3000, 2200, 2000]
+    borders = "".join(f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>'
+                      for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
+    table = [f'<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr>'
+             "<w:tblGrid>" + "".join(f'<w:gridCol w:w="{width}"/>' for width in widths) + "</w:tblGrid>",
+             "<w:tr><w:trPr><w:tblHeader/></w:trPr>"
+             + "".join(cell(text, width) for text, width in zip(_REPORT_COLUMNS, widths)) + "</w:tr>"]
+    for i, task, amount, remark in _report_rows():
+        if i == 5:  # a horizontal merge
+            table.append("<w:tr>" + cell("5", widths[0]) + cell("가로 병합 칸 (과제명+집행액)", 5200, '<w:gridSpan w:val="2"/>')
+                         + cell("병합", widths[3]) + "</w:tr>")
+            continue
+        first = cell(str(i), widths[0])
+        if i in (10, 11, 12):  # a vertical merge in the first column
+            first = cell("세로 병합" if i == 10 else "", widths[0],
+                         '<w:vMerge w:val="restart"/>' if i == 10 else "<w:vMerge/>")
+        table.append("<w:tr>" + first + cell(task, widths[1]) + cell(amount, widths[2]) + cell(remark, widths[3]) + "</w:tr>")
+    table.append("</w:tbl>")
+
+    shapes = {"head": {"level": 0, "style": "1"}, "item": {"level": 1}, "sub": {"level": 2}, "text": {},
+              "table title": {"bold": True}}
+    body = [paragraph(_REPORT_TITLE, style="Title")]
+    body += ["".join(table) if kind == "table" else paragraph(text, **shapes[kind]) for kind, text in _report_outline()]
+    numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/>'
+        '<w:pPr><w:ind w:left="400" w:hanging="400"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="ganada"/><w:lvlText w:val="%2."/><w:lvlJc w:val="left"/>'
+        '<w:pPr><w:ind w:left="800" w:hanging="400"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2.%3)"/><w:lvlJc w:val="left"/>'
+        '<w:pPr><w:ind w:left="1200" w:hanging="500"/></w:pPr></w:lvl>'
+        '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Malgun Gothic" w:eastAsia="Malgun Gothic" '
+        'w:hAnsi="Malgun Gothic"/><w:sz w:val="22"/><w:lang w:val="en-US" w:eastAsia="ko-KR"/></w:rPr></w:rPrDefault>'
+        '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/>'
+        '<w:pPr><w:keepNext/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="a"/>'
+        '<w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="44"/></w:rPr></w:style>')
+    footer = ('<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">- </w:t></w:r>'
+              '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+              '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+              '<w:r><w:t xml:space="preserve"> -</w:t></w:r></w:p>')
+    return word_docx("".join(body), styles=styles, numbering=numbering,
+                     header=f"<w:p><w:r><w:t>{_REPORT_HEADER}</w:t></w:r></w:p>", footer=footer)
+
+
+def hard_hwpx() -> bytes:
+    """The spike's hard Hangul file: the same report (gen/make_samples.py), its paragraphs
+    numbered from 1001 in the order they are written and with no line caches."""
+    import itertools
+
+    ids = itertools.count(1001)
+
+    def paragraph(text: str, para: int = 0, char: int = 0) -> str:
+        return (f'<hp:p id="{next(ids)}" paraPrIDRef="{para}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+                f'<hp:run charPrIDRef="{char}"><hp:t>{_escaped(text)}</hp:t></hp:run></hp:p>')
+
+    def cell(text: str, col: int, row: int, width: int, colspan: int = 1, rowspan: int = 1) -> str:
+        return ('<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="3">'
+                '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" '
+                'linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">'
+                + paragraph(text) + '</hp:subList>'
+                f'<hp:cellAddr colAddr="{col}" rowAddr="{row}"/><hp:cellSpan colSpan="{colspan}" rowSpan="{rowspan}"/>'
+                f'<hp:cellSz width="{width}" height="1500"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc>')
+
+    def table() -> str:
+        widths = [7000, 16000, 10000, 9520]
+        rows = ["<hp:tr>" + "".join(cell(text, col, 0, width) for col, (text, width) in
+                                    enumerate(zip(_REPORT_COLUMNS, widths))) + "</hp:tr>"]
+        for i, task, amount, remark in _report_rows():
+            if i == 5:
+                cells = [cell("5", 0, i, widths[0]), cell("가로 병합 칸 (과제명+집행액)", 1, i, widths[1] + widths[2], colspan=2),
+                         cell("병합", 3, i, widths[3])]
+            else:
+                cells = []
+                if i == 10:
+                    cells.append(cell("세로 병합", 0, i, widths[0], rowspan=3))
+                elif i not in (11, 12):
+                    cells.append(cell(str(i), 0, i, widths[0]))
+                cells += [cell(task, 1, i, widths[1]), cell(amount, 2, i, widths[2]), cell(remark, 3, i, widths[3])]
+            rows.append("<hp:tr>" + "".join(cells) + "</hp:tr>")
+        return (f'<hp:p id="{next(ids)}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+                '<hp:run charPrIDRef="0"><hp:tbl id="7" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" '
+                'textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" '
+                f'rowCnt="{len(rows)}" colCnt="4" cellSpacing="0" borderFillIDRef="3" noAdjust="0">'
+                '<hp:sz width="42520" widthRelTo="ABSOLUTE" height="0" heightRelTo="ABSOLUTE" protect="0"/>'
+                '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" '
+                'vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
+                '<hp:outMargin left="283" right="283" top="283" bottom="283"/>'
+                '<hp:inMargin left="510" right="510" top="141" bottom="141"/>'
+                + "".join(rows) + "</hp:tbl></hp:run></hp:p>")
+
+    # The head with a solid cell border (borderFill 3) and paragraph shapes 1 to 3 on the
+    # outline levels 1 to 3 of numbering 1.
+    head = HEADER
+    solid = _border_fill(3, "").replace('type="NONE" width="0.1 mm"', 'type="SOLID" width="0.12 mm"')
+    head = head.replace('<hh:borderFills itemCnt="2">', '<hh:borderFills itemCnt="3">').replace(
+        "</hh:borderFills>", solid + "</hh:borderFills>")
+    plain = head[head.index('<hh:paraPr id="0"'):head.index("</hh:paraProperties>")]
+    levels = "".join(
+        plain.replace('<hh:paraPr id="0"', f'<hh:paraPr id="{level}"')
+        .replace('<hh:heading type="NONE" idRef="0" level="0"/>', f'<hh:heading type="NUMBER" idRef="1" level="{level - 1}"/>')
+        .replace('<hc:left value="0" unit="HWPUNIT"/>', f'<hc:left value="{level * 1500}" unit="HWPUNIT"/>')
+        for level in (1, 2, 3))
+    head = head.replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="4">').replace(
+        "</hh:paraProperties>", levels + "</hh:paraProperties>")
+
+    story = paragraph(_REPORT_HEADER)
+    body = [
+        '<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="1">'
+        + SECT_PR + '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>'
+        f'<hp:ctrl><hp:header id="1" applyPageType="BOTH">{_SUB_LIST}{story}</hp:subList></hp:header></hp:ctrl>'
+        f"<hp:t>{_REPORT_TITLE}</hp:t></hp:run></hp:p>"]
+    shapes = {"head": (1, 1), "item": (2, 0), "sub": (3, 0), "text": (0, 0), "table title": (0, 1)}
+    body += [table() if kind == "table" else paragraph(text, *shapes[kind]) for kind, text in _report_outline()]
+    return hangul_hwpx("".join(body), header=head)
