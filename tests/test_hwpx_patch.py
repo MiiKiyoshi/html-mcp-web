@@ -33,7 +33,8 @@ from html_mcp_web.received.hwpx_import import import_hwpx  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from html_mcp_web.received.splice import element_spans  # noqa: E402
-from tests.received import HEADER, SECT_PR, _as_office_writes, _char_pr, entries, hangul_hwpx  # noqa: E402
+from tests.received import (  # noqa: E402
+    HEADER, SECT_PR, _as_office_writes, _char_pr, assert_peak_under, entries, hangul_hwpx)
 from tests.test_docx_patch import ADDRESS, kept_entries, shape  # noqa: E402
 from tests.test_hwpx_import import (  # noqa: E402
     COLPR, LINESEG, cell, click_here, field_end, r, story, struck_char_pr, t, tbl)
@@ -892,12 +893,21 @@ def test_several_edits_at_once_change_only_what_they_reach(tmp_path):
 
 
 COST = """
-import resource, sys, time, tempfile
+import sys, time, tempfile
 from pathlib import Path
 sys.path.insert(0, {root!r})
-from tests.received import SECT_PR, hangul_hwpx
+from tests.received import SECT_PR, hangul_hwpx, peak_mib
 from html_mcp_web.received.importer import import_file
 from html_mcp_web.received.export import export_received
+import hwpx
+open_check, checking = [0.0], hwpx.validate_editor_open_safety
+def timed(*args, **keywords):
+    started = time.perf_counter()
+    try:
+        return checking(*args, **keywords)
+    finally:
+        open_check[0] += time.perf_counter() - started
+hwpx.validate_editor_open_safety = timed
 paragraphs = {paragraphs}
 cache = ('<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" '
          'spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>')
@@ -920,11 +930,12 @@ with tempfile.TemporaryDirectory(dir={cache_dir!r}) as project:
     started = time.perf_counter()
     result = export_received(folder, folder / "content.html", project / "out.hwpx")
     seconds = time.perf_counter() - started
-print(len(data), tags, round(seconds, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), tags, round(seconds, 1), round(open_check[0], 1), peak_mib())
 print(result["notes"][0])
 """
 
 
+@pytest.mark.timeout(600)
 def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memory(tmp_path):
     """Hostile cost. Catches: an export whose cost for one change grows faster than the
     document (the whole part rewritten, a tree kept twice, a scan per paragraph, a header
@@ -938,11 +949,12 @@ def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memo
                           capture_output=True, text=True, timeout=900, cwd=root)
     assert done.returncode == 0, done.stderr[-3000:]
     sizes, notes = done.stdout.strip().splitlines()
-    _, tags, seconds, peak_mib = sizes.split()
+    _, tags, seconds, open_check, peak_mib = sizes.split()
     assert int(tags) > 600_000
     assert notes == "1 paragraph changed; Contents/section0.xml rewritten, every other part kept as received"
-    assert float(seconds) < 90, f"{seconds} s, peak {peak_mib} MiB"
-    assert int(peak_mib) < 1300, f"{seconds} s, peak {peak_mib} MiB"
+    spent = f"{seconds} s ({open_check} s of it Hangul's open check), peak {peak_mib} MiB"
+    assert float(seconds) < 90, spent
+    assert_peak_under(peak_mib, 1300, spent)
 
 
 def test_an_empty_run_typed_into_takes_its_look_and_a_cleared_paragraph_keeps_a_run(tmp_path):

@@ -344,6 +344,28 @@ def hangul_hwpx(section: str, *, header: str = HEADER, media: dict[str, bytes] =
     return _zip(parts)
 
 
+def peak_mib() -> int:
+    """This process's peak resident memory in MiB, or -1 where it cannot be read: ru_maxrss is
+    in KiB on Linux and in bytes on macOS, and Windows has no resource module."""
+    try:
+        import resource
+    except ImportError:
+        return -1
+    import sys
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (1024 * 1024 if sys.platform == "darwin" else 1024)
+
+
+def assert_peak_under(peak: str, bound: int, message: str) -> None:
+    """The probe's peak (peak_mib, printed) under *bound* MiB; the check skipped where the peak
+    cannot be read. Called after the probe's other checks, which run on every system."""
+    import pytest
+
+    if int(peak) < 0:
+        pytest.skip("Windows has no ru_maxrss: the peak memory is checked on Linux and macOS")
+    assert int(peak) < bound, message
+
+
 def entries(data: bytes) -> dict[str, tuple[zipfile.ZipInfo, bytes]]:
     """Each entry of a zip by name: its ZipInfo and its uncompressed bytes."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:

@@ -475,7 +475,9 @@ def test_add_artifact_keeps_the_mode_and_writes_through_a_symlink(tmp_path: Path
     link.symlink_to(real)
     add_artifact(link, "b", artifact(main="b/s.html"))
     assert link.is_symlink() and "b:" in real.read_text(encoding="utf-8")
-    assert os.stat(real).st_mode & 0o777 == 0o600
+    # Windows keeps no mode but read-only, which a file being written cannot have.
+    if os.name != "nt":
+        assert os.stat(real).st_mode & 0o777 == 0o600
 
 
 def test_add_artifact_turns_a_broken_yaml_into_a_value_error(tmp_path: Path) -> None:

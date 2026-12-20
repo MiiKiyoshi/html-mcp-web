@@ -34,7 +34,7 @@ from html_mcp_web.received.hwpx_import import import_hwpx  # noqa: E402
 from html_mcp_web.received.markup import (  # noqa: E402
     Field, Locked, Para, Piece, Tab, TableBlock, Text, locked_text, read_content)
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
-from tests.received import HEADER, SECT_PR, _char_pr, hangul_hwpx  # noqa: E402
+from tests.received import HEADER, SECT_PR, _char_pr, assert_peak_under, hangul_hwpx  # noqa: E402
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 ROOT = str(Path(__file__).resolve().parent.parent)
@@ -1210,9 +1210,9 @@ def test_fields_and_checkboxes_are_counted_before_they_write(monkeypatch):
 
 
 EXPANDING = """
-import resource, sys, time
+import sys, time
 sys.path.insert(0, {root!r})
-from tests.received import hangul_hwpx
+from tests.received import hangul_hwpx, peak_mib
 from html_mcp_web.received.package import Package, ReceivedFileError
 from html_mcp_web.received.hwpx_import import import_hwpx
 text = {text!r} * 9_000_000
@@ -1226,7 +1226,7 @@ try:
     outcome = "imported"
 except ReceivedFileError as error:
     outcome = str(error)
-print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), round(time.perf_counter() - started, 1), peak_mib())
 print(outcome)
 """
 
@@ -1253,7 +1253,7 @@ def test_text_that_expands_is_refused_before_its_html_is_built(text, body):
     zipped, seconds, peak_mib = sizes.split()
     assert int(zipped) < 300_000
     assert "passes 64 MiB" in outcome, outcome
-    assert int(peak_mib) < 500, f"peak {peak_mib} MiB in {seconds} s"
+    assert_peak_under(peak_mib, 500, f"peak {peak_mib} MiB in {seconds} s")
 
 
 def test_many_marks_in_one_paragraph_are_bounded():

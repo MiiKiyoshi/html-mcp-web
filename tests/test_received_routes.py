@@ -373,7 +373,10 @@ def test_the_worker_takes_back_an_import_it_is_stopped_in(tmp_path: Path) -> Non
         shared.review.received_seconds = 4.0
         status, message = refused(upload, port, LETTER, "dying.docx")
         assert (status, message) == (503, "import failed: it took longer than 4 s and was stopped")
-        assert json.loads(log.read_text()) == {"folder": False, "entry": False}
+        # Windows stops a process outright (TerminateProcess), with no signal it could take as an
+        # interrupt: there the server's take-back is all that undoes the import.
+        if sys.platform != "win32":
+            assert json.loads(log.read_text()) == {"folder": False, "entry": False}
         assert snapshot(tmp_path) == before
     finally:
         shared.stop()

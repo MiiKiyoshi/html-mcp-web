@@ -180,7 +180,13 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         made, missing = missing, missing.parent
     config_before = config_path.read_bytes() if config_path.exists() else None
     try:
-        target.mkdir(parents=True, exist_ok=True)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            # Windows takes a name it cannot hold (one past 255 characters) for missing, so it
+            # is refused here rather than by the checks above.
+            raise ReceivedFileError(f"{given!r} cannot be a folder here ({error.strerror}); give another --folder") \
+                from None
         (target / received).write_bytes(data)
         if imported.media:
             (target / "media").mkdir()

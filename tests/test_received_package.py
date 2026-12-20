@@ -114,7 +114,10 @@ BASE = word_docx("<w:p/>")
     pytest.param(lambda: rewritten(hangul_hwpx(FIRST_PARAGRAPH), "Contents/content.hpf",
                                    b'<opf:package xmlns:opf="http://www.idpf.org/2007/opf/"/>'),
                  "Contents/content.hpf names no section", id="no-spine"),
-    *(pytest.param(lambda twin=twin: added(BASE, twin, b"<x/>"), "name the same part", id=f"twin-{index}")
+    # zipfile reads a backslash in a name as / on Windows, where that twin is one name twice.
+    *(pytest.param(lambda twin=twin: added(BASE, twin, b"<x/>"),
+                   "more than one entry under one name" if "\\" in twin and sys.platform == "win32"
+                   else "name the same part", id=f"twin-{index}")
       for index, twin in enumerate(("Word/Document.xml", "word//document.xml", "word/./document.xml",
                                     "word\\document.xml", "./word/document.xml", "word/document.xml "))),
 ])

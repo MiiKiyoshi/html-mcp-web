@@ -32,7 +32,7 @@ from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.markup import Locked, Para, Piece, TableBlock, Text, read_content  # noqa: E402
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from html_mcp_web.received.splice import element_spans  # noqa: E402
-from tests.received import entries, word_docx  # noqa: E402
+from tests.received import assert_peak_under, entries, word_docx  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
@@ -1167,10 +1167,10 @@ def test_several_edits_at_once_change_only_what_they_reach(tmp_path):
 
 
 COST = """
-import resource, sys, time, tempfile
+import sys, time, tempfile
 from pathlib import Path
 sys.path.insert(0, {root!r})
-from tests.received import word_docx
+from tests.received import peak_mib, word_docx
 from html_mcp_web.received.importer import import_file
 from html_mcp_web.received.export import export_received
 paragraphs = {paragraphs}
@@ -1191,7 +1191,7 @@ with tempfile.TemporaryDirectory(dir={cache!r}) as project:
     started = time.perf_counter()
     result = export_received(folder, folder / "content.html", project / "out.docx")
     seconds = time.perf_counter() - started
-print(len(data), tags, round(seconds, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), tags, round(seconds, 1), peak_mib())
 print(result["notes"][0])
 """
 
@@ -1210,7 +1210,7 @@ def test_a_large_document_with_one_word_changed_exports_in_bounded_time_and_memo
     assert int(tags) > 600_000
     assert notes == "1 paragraph changed; word/document.xml rewritten, every other part kept as received"
     assert float(seconds) < 60, f"{seconds} s, peak {peak_mib} MiB"
-    assert int(peak_mib) < 800, f"{seconds} s, peak {peak_mib} MiB"
+    assert_peak_under(peak_mib, 800, f"{seconds} s, peak {peak_mib} MiB")
 
 
 def test_typed_text_beside_a_plain_rewritten_run_of_its_look_joins_that_run(tmp_path):

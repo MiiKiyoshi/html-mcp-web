@@ -31,7 +31,7 @@ from html_mcp_web.received.docx_import import Imported, import_docx  # noqa: E40
 from html_mcp_web.received.markup import (  # noqa: E402
     Field, Locked, Marks, Para, Piece, Tab, TableBlock, Text, read_content)
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
-from tests.received import DATE, entries, word_docx  # noqa: E402
+from tests.received import DATE, assert_peak_under, entries, word_docx  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 MAIN = "word/document.xml"
@@ -956,9 +956,9 @@ def test_a_small_file_of_deep_blocks_is_refused_in_reasonable_time():
 
 
 PROBE = """
-import resource, sys, time
+import sys, time
 sys.path.insert(0, {root!r})
-from tests.received import word_docx
+from tests.received import peak_mib, word_docx
 from html_mcp_web.received.package import Package, ReceivedFileError
 from html_mcp_web.received.docx_import import import_docx
 depth, markers = 250, 400_000
@@ -971,7 +971,7 @@ try:
     outcome = "imported"
 except ReceivedFileError as error:
     outcome = str(error)
-print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), round(time.perf_counter() - started, 1), peak_mib())
 print(outcome)
 """
 
@@ -992,13 +992,13 @@ def test_one_deep_paragraph_is_refused_before_its_html_is_built():
     zipped, seconds, peak_mib = sizes.split()
     assert int(zipped) < 50_000
     assert "passes 64 MiB" in outcome
-    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+    assert_peak_under(peak_mib, 450, f"peak {peak_mib} MiB in {seconds} s")
 
 
 EXPANDING = """
-import resource, sys, time
+import sys, time
 sys.path.insert(0, {root!r})
-from tests.received import word_docx
+from tests.received import peak_mib, word_docx
 from html_mcp_web.received.package import Package, ReceivedFileError
 from html_mcp_web.received.docx_import import import_docx
 text = {text!r} * 9_000_000
@@ -1012,7 +1012,7 @@ try:
     outcome = "imported"
 except ReceivedFileError as error:
     outcome = str(error)
-print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), round(time.perf_counter() - started, 1), peak_mib())
 print(outcome)
 """
 
@@ -1039,7 +1039,7 @@ def test_text_that_expands_is_refused_before_its_html_is_built(text, body, tag):
     zipped, seconds, peak_mib = sizes.split()
     assert int(zipped) < 300_000
     assert "passes 64 MiB" in outcome
-    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+    assert_peak_under(peak_mib, 450, f"peak {peak_mib} MiB in {seconds} s")
 
 
 def test_the_size_check_counts_what_the_writer_writes():
@@ -1613,9 +1613,9 @@ def test_the_field_size_check_counts_what_the_writers_write():
 
 
 QUOTED = """
-import resource, sys, time
+import sys, time
 sys.path.insert(0, {root!r})
-from tests.received import word_docx
+from tests.received import peak_mib, word_docx
 from html_mcp_web.received.package import Package, ReceivedFileError
 from html_mcp_web.received.docx_import import import_docx
 quotes = '"' * 3_000_000
@@ -1629,7 +1629,7 @@ try:
     outcome = "imported"
 except ReceivedFileError as error:
     outcome = str(error)
-print(len(data), round(time.perf_counter() - started, 1), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+print(len(data), round(time.perf_counter() - started, 1), peak_mib())
 print(outcome)
 """
 
@@ -1657,7 +1657,7 @@ def test_a_field_that_expands_is_refused_before_its_html_is_built(body):
     zipped, seconds, peak_mib = sizes.split()
     assert int(zipped) < 300_000
     assert "passes 64 MiB" in outcome, outcome
-    assert int(peak_mib) < 450, f"peak {peak_mib} MiB in {seconds} s"
+    assert_peak_under(peak_mib, 450, f"peak {peak_mib} MiB in {seconds} s")
 
 
 DEFAULTS = ('<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>'
