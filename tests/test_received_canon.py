@@ -1,0 +1,182 @@
+"""Canonical forms: what two versions of a received part are compared by, so that an editor's
+ids, line caches and run grouping are no change and a changed character is one."""
+import copy
+import io
+import time
+import zipfile
+
+from lxml import etree
+
+from html_mcp_web.received.canon import RENUMBERED, canonical, fmt_of, items, same
+from tests.received import hard_docx, hard_hwpx
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def word(inner: str):
+    return etree.fromstring(f'<w:p xmlns:w="{W}" xmlns:w14="{W14}">{inner}</w:p>')
+
+
+def hangul(inner: str, id: int = 1):
+    return etree.fromstring(f'<hp:p xmlns:hp="{HP}" id="{id}" paraPrIDRef="0" styleIDRef="0">{inner}</hp:p>')
+
+
+LINESEG = '<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000"/></hp:linesegarray>'
+SEC_PR = '<hp:secPr id="" textDirection="HORIZONTAL"/>'
+COL_PR = '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" colCount="1"/></hp:ctrl>'
+HEADER = ('<hp:ctrl><hp:header id="1" applyPageType="BOTH"><hp:subList><hp:p id="20" paraPrIDRef="0">'
+          '<hp:run charPrIDRef="0"><hp:t>머리말 글</hp:t></hp:run></hp:p></hp:subList></hp:header></hp:ctrl>')
+
+
+def test_renumbered_attributes_are_clark_names():
+    assert RENUMBERED == {"docx": (f"{{{W14}}}paraId", f"{{{W14}}}textId"), "hwpx": (f"{{{HP}}}p@id",)}
+
+
+def test_docx_ids_and_rsids_do_not_count():
+    a = word('<w:r><w:t>가나</w:t></w:r>')
+    b = word('<w:r w:rsidRPr="00AB12CD"><w:t>가나</w:t></w:r>')
+    b.set(f"{{{W14}}}paraId", "1A2B3C4D")
+    b.set(f"{{{W14}}}textId", "77EE88FF")
+    b.set(f"{{{W}}}rsidR", "00112233")
+    assert same(a, b, "docx")
+    b.find(f"{{{W}}}r/{{{W}}}t").text = "가다"
+    assert not same(a, b, "docx")
+
+
+def test_docx_space_preserve_counts_only_where_it_matters():
+    def t(inner: str):
+        return word(f"<w:r>{inner}</w:r>")
+
+    assert same(t('<w:t xml:space="preserve">a b</w:t>'), t("<w:t>a b</w:t>"), "docx")
+    assert not same(t('<w:t xml:space="preserve"> a</w:t>'), t("<w:t>a</w:t>"), "docx")
+    assert same(t('<w:t xml:space="preserve">\n</w:t>'), t("<w:t/>"), "docx")
+    # Only XML's whitespace: a no-break or full-width space is text a reader sees.
+    assert not same(t('<w:t xml:space="preserve">　</w:t>'), t("<w:t/>"), "docx")
+    assert not same(t('<w:t xml:space="preserve"> a</w:t>'), t("<w:t>a</w:t>"), "docx")
+    # As the brief reads it, a run holding one space reads as empty (see the report's concerns).
+    assert same(t('<w:t xml:space="preserve"> </w:t>'), t("<w:t/>"), "docx")
+
+
+def test_hwpx_ids_and_line_caches_do_not_count():
+    a = hangul(f'<hp:run charPrIDRef="0"><hp:t>본문</hp:t></hp:run>{LINESEG}', id=7)
+    b = hangul('<hp:run charPrIDRef="0"><hp:t>본문</hp:t></hp:run>', id=2147483650)
+    assert same(a, b, "hwpx")
+    b.find(f"{{{HP}}}run/{{{HP}}}t").text = "분문"
+    assert not same(a, b, "hwpx")
+
+
+def test_hwpx_run_grouping_of_controls_does_not_count():
+    together = hangul(f'<hp:run charPrIDRef="0">{SEC_PR}{COL_PR}{HEADER}</hp:run>'
+                      '<hp:run charPrIDRef="0"><hp:t>공문 제목</hp:t></hp:run>')
+    split = hangul(f'<hp:run charPrIDRef="0">{SEC_PR}{COL_PR}</hp:run>'
+                   f'<hp:run charPrIDRef="1">{HEADER}</hp:run><hp:run charPrIDRef="0"><hp:t>공문 제목</hp:t></hp:run>')
+    assert same(together, split, "hwpx")
+    assert not same(hangul('<hp:run charPrIDRef="0"><hp:t>제목</hp:t></hp:run>'),
+                    hangul('<hp:run charPrIDRef="1"><hp:t>제목</hp:t></hp:run>'), "hwpx")
+
+
+def test_hwpx_adjacent_text_under_one_shape_reads_as_one():
+    whole = hangul('<hp:run charPrIDRef="0"><hp:t>가<hp:tab/>나다</hp:t></hp:run>')
+    split = hangul('<hp:run charPrIDRef="0"><hp:t>가<hp:tab/>나</hp:t></hp:run>'
+                   '<hp:run charPrIDRef="0"><hp:t>다</hp:t></hp:run>')
+    assert same(whole, split, "hwpx")
+    assert not same(whole, hangul('<hp:run charPrIDRef="0"><hp:t>가나<hp:tab/>다</hp:t></hp:run>'), "hwpx")
+    # Text either side of a control stays two items.
+    around = hangul(f'<hp:run charPrIDRef="0"><hp:t>가</hp:t>{COL_PR}<hp:t>나</hp:t></hp:run>')
+    assert not same(around, hangul(f'<hp:run charPrIDRef="0"><hp:t>가나</hp:t>{COL_PR}</hp:run>'), "hwpx")
+
+
+def test_items_are_the_paragraphs_own_elements_in_order():
+    p = hangul(f'<hp:run charPrIDRef="3">{SEC_PR}<hp:t>가</hp:t></hp:run><hp:run charPrIDRef="4"><hp:t>나</hp:t></hp:run>'
+               f'{LINESEG}')
+    before = etree.tostring(p)
+    listed = items(p, "hwpx")
+    assert [(shape, etree.QName(item).localname) for shape, item in listed] == [(None, "secPr"), ("3", "t"), ("4", "t")]
+    assert listed[1][1] is p[0][1]
+    canonical(p, "hwpx")
+    assert etree.tostring(p) == before
+
+
+def test_opc_parts_compare_by_c14n_alone():
+    assert fmt_of("[Content_Types].xml", "docx") == "opc"
+    assert fmt_of("word/_rels/document.xml.rels", "docx") == "opc"
+    assert fmt_of("word/document.xml", "docx") == "docx"
+    assert fmt_of("Contents/section0.xml", "hwpx") == "hwpx"
+    a = etree.fromstring('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Id="rId1" Target="a.xml" Type="t"/></Relationships>')
+    b = etree.fromstring('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Type="t" Target="a.xml" Id="rId1"/></Relationships>')
+    assert same(a, b, "opc")
+
+
+def _part(data: bytes, name: str):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return etree.fromstring(archive.read(name))
+
+
+def _as_rhwp_writes(section):
+    """A copy of a Hangul section as rhwp exports it: every paragraph renumbered from 0 and given
+    a line cache, the first paragraph's controls moved to runs of their own under another
+    character shape, and the second paragraph's text split across two runs of its shape."""
+    out = copy.deepcopy(section)
+    for number, p in enumerate(out.iter(f"{{{HP}}}p")):
+        p.set("id", str(number))
+        p.append(etree.fromstring(f'<hp:linesegarray xmlns:hp="{HP}"><hp:lineseg textpos="0"/></hp:linesegarray>'))
+    first = out[0][0]
+    controls = etree.SubElement(out[0], f"{{{HP}}}run", charPrIDRef="0")
+    title = etree.SubElement(out[0], f"{{{HP}}}run", charPrIDRef=first.get("charPrIDRef"))
+    for item in list(first):
+        (title if item.tag == f"{{{HP}}}t" else controls).append(item)
+    out[0].remove(first)
+    out[0].insert(0, controls)
+    second = out[1][0]
+    tail = etree.Element(f"{{{HP}}}run", charPrIDRef=second.get("charPrIDRef"))
+    second.addnext(tail)
+    text = second[0].text
+    second[0].text = text[:2]
+    etree.SubElement(tail, f"{{{HP}}}t").text = text[2:]
+    return out
+
+
+def _as_eigenpal_writes(document):
+    """A copy of a Word body as eigenpal exports it: every paragraph and row given a paraId and
+    a textId, and xml:space dropped from each w:t without an edge space."""
+    out = copy.deepcopy(document)
+    for number, element in enumerate(e for e in out.iter() if e.tag in (f"{{{W}}}p", f"{{{W}}}tr")):
+        element.set(f"{{{W14}}}paraId", f"{number:08X}")
+        element.set(f"{{{W14}}}textId", "77777777")
+    for t in out.iter(f"{{{W}}}t"):
+        if t.text and t.text == t.text.strip(" \t\r\n"):
+            t.attrib.pop(XML_SPACE, None)
+    return out
+
+
+def _changed_blocks(a, b, fmt: str) -> list[int]:
+    assert len(a) == len(b)
+    return [i for i, (x, y) in enumerate(zip(a, b)) if not same(x, y, fmt)]
+
+
+def test_hard_files_survive_an_editors_rewrite():
+    section = _part(hard_hwpx(), "Contents/section0.xml")
+    rewritten = _as_rhwp_writes(section)
+    assert etree.tostring(rewritten) != etree.tostring(section)
+    assert _changed_blocks(section, rewritten, "hwpx") == []
+    next(rewritten[40].iter(f"{{{HP}}}t")).text += "."
+    assert _changed_blocks(section, rewritten, "hwpx") == [40]
+
+    body = _part(hard_docx(), "word/document.xml")[0]
+    rewritten = _as_eigenpal_writes(body)
+    assert etree.tostring(rewritten) != etree.tostring(body)
+    assert _changed_blocks(body, rewritten, "docx") == []
+    table = next(i for i, block in enumerate(rewritten) if block.tag == f"{{{W}}}tbl")
+    list(rewritten[table].iter(f"{{{W}}}t"))[-1].text += "."
+    assert _changed_blocks(body, rewritten, "docx") == [table]
+
+    for data, name, fmt in ((hard_hwpx(), "Contents/section0.xml", "hwpx"), (hard_docx(), "word/document.xml", "docx")):
+        root = _part(data, name)
+        start = time.perf_counter()
+        canonical(root, fmt)
+        assert time.perf_counter() - start < 5, f"canonical of {name} took longer than 5 s"
