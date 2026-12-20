@@ -500,15 +500,16 @@ export function createZoom({ showing, layout = () => null }) {
       const box = page.getBoundingClientRect();
       kept = { page, y: (middle.y - box.top) / (box.width / page.offsetWidth) };
     }
-    const page = target.closest("section.page");
     carrying.tell();
-    // Measured twice: a page drawn larger can bring a scrollbar that a browser draws beside the
-    // page rather than over it, as Safari does with scrollbars always shown, and the width the
-    // column is fitted to narrows by it.
-    for (let pass = 0; pass < 2; pass += 1) {
-      const drawn = page.getBoundingClientRect().width / page.offsetWidth;
-      const wanted = (view.clientWidth - 2 * COLUMN_MARGIN) / target.offsetWidth;
-      artifactZoom = Math.min(4, Math.max(0.5, wanted / (drawn / artifactZoom)));
+    // The zoom is set from the column as drawn, and set again until the column fills the width: a
+    // page drawn larger can bring a scrollbar that a browser draws beside the page rather than
+    // over it, as Safari does with scrollbars always shown, which narrows both the room the
+    // column is fitted to and the pane the page is fitted in.
+    for (let pass = 0; pass < 4; pass += 1) {
+      const wanted = view.clientWidth - 2 * COLUMN_MARGIN;
+      const drawn = target.getBoundingClientRect().width;
+      if (drawn === 0 || Math.abs(drawn - wanted) < 0.5) break;
+      artifactZoom = Math.min(4, Math.max(0.5, artifactZoom * wanted / drawn));
       apply();
       doc.body.getBoundingClientRect();
     }
