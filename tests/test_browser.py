@@ -7361,7 +7361,7 @@ def test_fit_column_makes_a_papers_and_a_documents_text_readable_on_a_phone(tmp_
         script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "talk").click()')
         wait_until(lambda: script('return document.title') == "talk")
         assert wait_until(lambda: script('return document.querySelector("#thumbs-btn").title') == "Show or hide slide previews")
-        assert script('return document.querySelector("#fit-column-btn").classList.contains("hidden")') is True
+        wait_until(lambda: script('return document.querySelector("#fit-column-btn").classList.contains("hidden")'))
         # A wide screen draws a paper's page large enough to read: no Fit column.
         script('[...document.querySelectorAll(".artifact-tab")].find((tab) => tab.dataset.alias === "paper").click()')
         browser.set_window_rect(width=1500, height=900)
