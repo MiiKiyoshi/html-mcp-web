@@ -102,9 +102,9 @@ def _docx(root: etree._Element) -> None:
         if element.tag == _W_T:
             text = element.text or ""
             inner = text.strip(_XML_WHITESPACE)
-            if not inner:
+            if not inner and ("\n" in text or "\r" in text):  # a lone space or tab is text
                 element.text = None
-            if not inner or inner == text:
+            if not element.text or inner == text:
                 element.attrib.pop(_XML_SPACE, None)
 
 

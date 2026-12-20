@@ -60,8 +60,15 @@ def test_docx_space_preserve_counts_only_where_it_matters():
     # Only XML's whitespace: a no-break or full-width space is text a reader sees.
     assert not same(t('<w:t xml:space="preserve">　</w:t>'), t("<w:t/>"), "docx")
     assert not same(t('<w:t xml:space="preserve"> a</w:t>'), t("<w:t>a</w:t>"), "docx")
-    # As the brief reads it, a run holding one space reads as empty (see the report's concerns).
-    assert same(t('<w:t xml:space="preserve"> </w:t>'), t("<w:t/>"), "docx")
+    # A lone space between two words is text: emptying its run or deleting the run is an edit.
+    assert not same(t('<w:t xml:space="preserve"> </w:t>'), t("<w:t/>"), "docx")
+    assert not same(t('<w:t xml:space="preserve">\t</w:t>'), t("<w:t/>"), "docx")
+    spaced = word('<w:r><w:t>가</w:t></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r><w:r><w:t>나</w:t></w:r>')
+    emptied = word('<w:r><w:t>가</w:t></w:r><w:r><w:t/></w:r><w:r><w:t>나</w:t></w:r>')
+    deleted = word('<w:r><w:t>가</w:t></w:r><w:r><w:t>나</w:t></w:r>')
+    assert not same(spaced, emptied, "docx")
+    assert not same(spaced, deleted, "docx")
+    assert same(t('<w:t xml:space="preserve">\r\n </w:t>'), t("<w:t/>"), "docx")
 
 
 def test_hwpx_ids_and_line_caches_do_not_count():
