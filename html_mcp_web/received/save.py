@@ -130,7 +130,7 @@ class _Save:
         self.o, self.mode, self.pristine = o, mode, pristine
         self.pristine_file = Package.open(pristine) if pristine is not None else None
         file = Package.open(o)
-        self.fmt = file.format
+        self.fmt, self.main = file.format, file.main
         self.o_parts = _parts(file)
         self.n0_parts, self.n1_parts = (_parts(Package.open(data), self.fmt, which)
                                         for data, which in ((n0, "before"), (n1, "after")))
@@ -364,7 +364,7 @@ class _Save:
         from html_mcp_web.received.docx_import import W
         from html_mcp_web.received.rules import DocxRules
 
-        name = self.content[0]
+        name = self.main
         edit = self.edit(edits, name)
         body = edit.root.find(f"{{{W}}}body")
         tables = [kid for kid in body if kid.tag == f"{{{W}}}tbl"] if body is not None else []

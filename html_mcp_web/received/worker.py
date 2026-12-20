@@ -7,8 +7,9 @@ it freed for itself, so in the long-lived server that memory stayed taken after 
 
 The job is the one argument, as JSON; files travel by the paths it names, never on the command
 line: an import's received file is read from "data", and a splice reads "o", "n0", "n1" and
-"pristine" (or null), its rewrites and the editor's known ids from the JSON files "rewrites" and
-"known" (or null), and writes the file to "out". The process is given no input, as every process
+"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
+given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
+line; or null), and writes the file to "out". The process is given no input, as every process
 the package starts. The answer is one JSON object on stdout: {"result": ...},
 {"needs_confirmation": true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a
 splice that meets a place changed since, {"refused": message} for a ReceivedFileError, or
@@ -40,7 +41,9 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         return Path(job[name]).read_bytes() if job.get(name) else None
 
     def loaded(name: str) -> Any:
-        return json.loads(Path(job[name]).read_text("utf-8")) if job.get(name) else None
+        """The job's value *name*, or the JSON in the file a string names."""
+        value = job.get(name)
+        return json.loads(Path(value).read_text("utf-8")) if isinstance(value, str) else value
 
     spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],

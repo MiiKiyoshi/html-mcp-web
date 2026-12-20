@@ -128,14 +128,17 @@ def run_worker(tmp_path: Path, o: bytes, n0: bytes, n1: bytes, *, mode: str = "e
         if data is not None:
             paths[name] = tmp_path / f"{name}.bin"
             paths[name].write_bytes(data)
+    inline = {}
     for name, value in (("rewrites", rewrites), ("known", known)):
-        if value is not None:
+        if value is not None and len(json.dumps(value)) > 1000:
             paths[name] = tmp_path / f"{name}.json"
             paths[name].write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+        else:
+            inline[name] = value  # a short value goes in the job as it is
     out = tmp_path / "out.bin"
     job = {"do": "splice", "mode": mode, "out": str(out),
-           **{name: str(paths[name]) if name in paths else None for name in ("o", "n0", "n1", "pristine", "rewrites",
-                                                                             "known")}}
+           **{name: str(paths[name]) if name in paths else None for name in ("o", "n0", "n1", "pristine")},
+           **{name: str(paths[name]) if name in paths else inline.get(name) for name in ("rewrites", "known")}}
     finished = subprocess.run([sys.executable, "-X", "utf8", "-m", "html_mcp_web.received.worker", json.dumps(job)],
                               cwd=REPO, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     assert finished.returncode == 0, finished.stderr.decode(errors="replace")[-2000:]
@@ -164,6 +167,18 @@ def test_the_worker_splices_in_its_own_process(tmp_path):
                            mode="editor").data
     with pytest.raises(SpliceConflict):
         splice_package(owner, expected.data, o, mode="file", pristine=o)
+    # The editor's ids from an earlier save, and an undo with the pristine file, given in the job.
+    (tmp_path / "known").mkdir()
+    first = saved(o, n0, bold_last_word(n0, "7"))
+    n2 = edited(bold_last_word(n0, "7"), SECTION, "<hp:t> 문단입니다.</hp:t>", "<hp:t> 문단이에요.</hp:t>")
+    answer, out = run_worker(tmp_path / "known", first.data, zipped(bold_last_word(n0, "7")), zipped(n2),
+                             known=first.maps)
+    assert answer["result"]["maps"] == {"charPr": {"7": "3"}}
+    assert '<hp:run charPrIDRef="3"><hp:t>마지막</hp:t></hp:run>'.encode() in entries(out.read_bytes())[SECTION][1]
+    (tmp_path / "undo").mkdir()
+    answer, out = run_worker(tmp_path / "undo", expected.data, expected.data, o, mode="file", pristine=o)
+    assert answer["result"]["parts"] == [SECTION] and out.read_bytes() == o
+
     (tmp_path / "conflict").mkdir()
     answer, out = run_worker(tmp_path / "conflict", owner, expected.data, o, mode="file", pristine=o)
     assert answer["ref"] == "b2" and answer["text"] == "둘째 문단: 예산 확정"
@@ -326,6 +341,11 @@ def test_rewrites_write_check_boxes_and_delete_rows_in_the_files_own_form():
     out = splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
     document = entries(out.data)[DOCUMENT][1].decode()
     assert document.count("<w:tr ") == 2 and ">F<" not in document and ">D<" in document
+    # Found in the main document wherever the package lists it.
+    parts = parts_of(o)
+    first = zipped({"word/header1.xml": parts.pop("word/header1.xml"), **parts})
+    out = splice_package(first, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=2)])
+    assert entries(out.data)[DOCUMENT][1].decode().count("<w:tr ") == 2
     with pytest.raises(ReceivedFileError, match="row 1 of table 0 .* starts a merged cell"):
         splice_package(o, n, n, mode="editor", rewrites=[Rewrite("delete_row", table=0, row=1)])
     pictured = word_docx('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r>'
