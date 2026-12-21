@@ -467,6 +467,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
   border-radius: 3px;
   font-size: var(--text-small);
   background: var(--bg);
+  white-space: nowrap;
 }
 
 /* A touch screen answers a long press with a bar of its own (copy, look up, share) drawn
@@ -498,9 +499,10 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 }
 #artifact-pane:fullscreen .selection-menu,
 #artifact-pane.fills-page .selection-menu { display: none !important; }
-/* A finger's room for each artifact in the list, the phone's artifact button and Fit column. */
+/* A finger's room for each artifact in the list. The phone's artifact button and Fit column keep
+   the height of the buttons beside them: at a finger's height they doubled the bars they sit in. */
 @media (pointer: coarse) {
-  .artifact-item, .artifact-current, .fit-column { min-height: 44px; }
+  .artifact-item { min-height: 44px; }
 }
 /* Under the build band, which holds the top of the pane while a save does not build. */
 @media (pointer: coarse) {

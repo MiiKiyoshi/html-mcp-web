@@ -4709,6 +4709,52 @@ def test_two_fingers_move_a_zoomed_deck_both_ways_at_once(tmp_path: Path) -> Non
 
 @needs_browser
 @not_in_safari("its pointer cannot be made a finger")
+def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thin(tmp_path: Path) -> None:
+    """On a phone with a finger, the button naming the artifact shown and Fit column are as tall
+    as the buttons beside them, and the rows in the list of artifacts have a finger's height. At a
+    finger's height the artifact button doubled the top bar."""
+    for name in ("bread", "crust"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "deck.html").write_text(slides_html(), encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {name: {"layout": "slides", "main": f"{name}/deck.html"} for name in ("bread", "crust")},
+        "watch": ["*/*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch(touch=True)
+        browser.set_window_rect(width=390, height=844)
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        heights = '''
+          const tall = (selector) => document.querySelector(selector).getBoundingClientRect().height;
+          return {finger: matchMedia("(pointer: coarse)").matches, bar: tall(".topbar"),
+                  current: tall("#artifact-current-btn"), files: tall("#files-btn"),
+                  fitColumn: tall("#fit-column-btn"), fit: tall("#zoom-reset-btn")};'''
+        script('for (const id of ["#fit-column-btn", "#zoom-reset-btn"]) document.querySelector(id).classList.remove("hidden")')
+        seen = script(heights)
+        assert seen["finger"] and seen["current"] == seen["files"] and seen["fitColumn"] == seen["fit"], seen
+        assert seen["bar"] < 34, seen
+        browser.find_element("css selector", "#artifact-current-btn").click()
+        wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
+        rows = script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
+                      '.map((item) => item.getBoundingClientRect().height)')
+        assert len(rows) == 2 and min(rows) >= 44, rows
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+@not_in_safari("its pointer cannot be made a finger")
 def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(tmp_path: Path) -> None:
     """Two fingers on the artifact zoom the artifact while the browser shows the page at its own
     size, and give the page back to its own size while the browser shows it zoomed in: alone, and
