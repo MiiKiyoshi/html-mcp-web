@@ -60,7 +60,7 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     n1 = edit(o, "Beta two", "Beta 2")
     baseline = hashlib.sha256(o).hexdigest()
     reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)
-    assert reply.status == 409 and await reply.json() == {"need": "baseline"}
+    assert reply.status == 409 and (await reply.json())["need"] == "baseline"
     reply = await client.post(f"{BASE}/native/baseline", data=o)
     assert await reply.json() == {"baseline": baseline}
     reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)

@@ -199,6 +199,97 @@ def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -
     shutil.rmtree(config_path.parent / ".html-mcp-web" / "revisions" / alias_folder(alias), ignore_errors=True)
 
 
+#: The steps of drawing one page of a received file in its editor's page (the app at /_editors/),
+#: loaded at the top of a headless browser, where the app takes the page's own messages: the file
+#: posted to it, then the page found. Each answers null while the editor is still drawing.
+_NATIVE_LOAD = """
+const [address, name] = arguments;
+const bytes = new Uint8Array(await (await fetch(address)).arrayBuffer());
+window.postMessage({type: 'load', bytes, revision: 0, name}, location.origin);
+return bytes.length;
+"""
+_NATIVE_FIND = {
+    # eigenpal lays every page out at once, and fills a page's content once it is in sight.
+    "docx": """
+const [n] = arguments;
+const pages = document.querySelectorAll('.docx-page');
+if (!pages.length) return null;
+if (n > pages.length) return {count: pages.length};
+const page = pages[n - 1];
+page.scrollIntoView({block: 'start'});
+await new Promise((done) => setTimeout(done, 400));
+if (!page.querySelector('.docx-page-content')) return null;
+const box = page.getBoundingClientRect();
+return {count: pages.length, box: [box.x + scrollX, box.y + scrollY, box.width, box.height]};
+""",
+    # rhwp-studio draws only the pages in sight, each a canvas placed at its top in the scrolled
+    # content: the tops seen while the view moves down give the pages in order.
+    "hwp": """
+const [n] = arguments;
+const frame = document.querySelector('iframe');
+const studio = frame && frame.contentDocument;
+const view = studio && studio.getElementById('scroll-container');
+if (!view || !studio.querySelector('canvas.document-page-canvas')) return null;
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const tops = new Set();
+let top = null;
+for (let y = 0; ; y += view.clientHeight / 2) {
+  view.scrollTop = y;
+  await wait(150);
+  for (const canvas of studio.querySelectorAll('canvas.document-page-canvas')) tops.add(parseFloat(canvas.style.top));
+  const sorted = [...tops].sort((a, b) => a - b);
+  if (sorted.length >= n) { top = sorted[n - 1]; break; }
+  if (y + view.clientHeight >= view.scrollHeight) return {count: sorted.length};
+}
+view.scrollTop = Math.max(0, top - 10);
+await wait(800);
+const canvas = [...studio.querySelectorAll('canvas.document-page-canvas')].find((c) => parseFloat(c.style.top) === top);
+if (!canvas) return null;
+const outer = frame.getBoundingClientRect();
+const box = canvas.getBoundingClientRect();
+return {count: tops.size, box: [outer.x + box.x + scrollX, outer.y + box.y + scrollY, box.width, box.height]};
+""",
+}
+#: How long the editor may take to open the file and draw the page.
+NATIVE_PAGE_SECONDS = 90.0
+
+
+def _native_png(url: str, address: str, name: str, app: str, page: int, dpi: int, gray: bool) -> bytes | int:
+    """The PNG of page *page* of the file at *address*, drawn by the editor's page at *url*; or the
+    number of pages, when the file has fewer (said twice, a second apart, as a long file is still
+    being laid out)."""
+    def run(script: str, *args):
+        return tab.execute_script(f"return (async () => {{{script}}})();", args)
+
+    with chrome.chrome("--window-size=1280,1800") as tab:
+        tab.call("Emulation.setDeviceMetricsOverride", width=1280, height=1800, deviceScaleFactor=dpi / 96,
+                 mobile=False)
+        tab.navigate(url)
+        deadline = time.monotonic() + NATIVE_PAGE_SECONDS
+        posted, counted = 0.0, None
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"the editor did not draw page {page} in {NATIVE_PAGE_SECONDS:g} s")
+            # The editor listens once it is up, which cannot be told from outside: the file is
+            # posted again until a page shows.
+            if counted is None and time.monotonic() - posted > 8:
+                run(_NATIVE_LOAD, address, name)
+                posted = time.monotonic()
+            time.sleep(0.5)
+            found = run(_NATIVE_FIND[app], page)
+            if found is None:
+                continue
+            if "box" in found:
+                break
+            if counted == found["count"]:
+                return counted
+            counted = found["count"]
+            time.sleep(1)
+        if gray:
+            tab.execute_script("document.documentElement.style.filter = 'grayscale(1)';")
+        return tab.screenshot(found["box"])
+
+
 def _page_words(message: str) -> str:
     """An import's refusal for the page, which has no --name or --folder: another file name."""
     return re.sub(r"give (another )?--name( or --folder)?|give another --folder", "rename the file", message)
@@ -1583,6 +1674,8 @@ class HtmlReviewServer:
         """Every page, or the pages named, as pngs in one folder from one print: a reviewer
         handed a deck's pages took one call per page, each answer spent in the transcript."""
         runtime = self.runtime(request)
+        if runtime.alias in self.native_records:
+            raise web.HTTPBadRequest(text="a received file's pages are drawn by its editor: render one page at a time")
         dpi, gray = self._render_options(request)
         if "save" not in request.query:
             raise web.HTTPBadRequest(text="save names the folder the pages go into")
@@ -1606,6 +1699,13 @@ class HtmlReviewServer:
         # A box in page pixels, as an area comment holds one, crops the same way.
         target_ref = request.query.get("target")
         drawn = request.query.get("bbox")
+        if runtime.alias in self.native_records:
+            if target_ref is not None or drawn is not None:
+                raise web.HTTPBadRequest(text="a received file's page is drawn whole: give page alone")
+            png = await self._native_page(runtime, page, dpi, gray)
+            if "save" not in request.query:
+                return web.Response(body=png, content_type="image/png")
+            return web.json_response({"path": str(self._save_render(request.query["save"], png))})
         if target_ref is not None and drawn is not None:
             raise web.HTTPBadRequest(text="target and bbox each name a part of the page, so give one")
         target_box = None
@@ -1658,6 +1758,27 @@ class HtmlReviewServer:
         if "save" not in request.query:
             return web.Response(body=png, content_type="image/png")
         return web.json_response({"path": str(self._save_render(request.query["save"], png))})
+
+    async def _native_page(self, runtime: ArtifactRuntime, page: int, dpi: int, gray: bool) -> bytes:
+        """Page *page* of a received file edited in place as its editor draws it: the editor's
+        page opened in a headless browser on this server, the file loaded into it, the page found
+        and shot."""
+        coordinator = self.natives.get(runtime.alias)
+        editors = self.native_editors()
+        if coordinator is None or editors["editors"] is None:
+            raise web.HTTPServiceUnavailable(text=editors["reason"] or f"{runtime.alias}'s file cannot be read")
+        app = "hwp" if coordinator.fmt == "hwpx" else "docx"
+        url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
+        address = f"{artifact_address(runtime.alias)}/native/file"
+        try:
+            async with self.pdf_lock:
+                answer = await asyncio.get_running_loop().run_in_executor(
+                    None, _native_png, url, address, f"document.{coordinator.fmt}", app, page, dpi, gray)
+        except Exception as error:  # noqa: BLE001 - the browser or the editor failed; nothing was drawn
+            raise web.HTTPServiceUnavailable(text=f"the page could not be drawn: {error}") from error
+        if isinstance(answer, int):
+            raise web.HTTPBadRequest(text=f"page must be in 1..{answer}")
+        return answer
 
     async def render_figure(self, request: web.Request) -> web.Response:
         """One figure of a report or a document as a vector PDF of the drawing's own size,
@@ -2002,6 +2123,8 @@ class HtmlReviewServer:
         receives a count that means "not yet" and has to ask again.
         """
         runtime = self.runtime(request)
+        if runtime.alias in self.native_records:
+            raise web.HTTPBadRequest(text="a received file keeps its own layout; check it with image()")
         if runtime.digest() is None:
             # Nothing to check: say what is missing now rather than wait on a browser.
             return web.json_response({"revision": runtime.revision, "errors": None,
@@ -2418,6 +2541,7 @@ class HtmlReviewServer:
     async def suggest_comment(self, request: web.Request) -> web.Response:
         """The agent proposes a change to the editable source on one thread."""
         runtime = self.runtime(request)
+        self._refuse_native_source(runtime)
         data = await request.json()
         path, relative = self.source_file(runtime)
         try:

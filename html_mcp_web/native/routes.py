@@ -35,14 +35,17 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
     async def answer(self: Any, request: web.Request) -> web.StreamResponse:
         try:
             return await handler(self, request)
+        # Each answer also says it in words, as "error", as the agent's tools read a refusal.
         except NeedBaseline:
-            return web.json_response({"need": "baseline"}, status=409)
+            return web.json_response({"need": "baseline", "error": "the editor's previous output is not known; "
+                                                                   "send it and save again"}, status=409)
         except Stale as stale:
             return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
         except Conflict as conflict:
-            return web.json_response({"conflict": conflict.path.name, "message": str(conflict)}, status=409)
+            return web.json_response({"conflict": conflict.path.name, "message": str(conflict),
+                                      "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
-            return web.json_response({"refused": str(error)}, status=400)
+            return web.json_response({"refused": str(error), "error": str(error)}, status=400)
         except web.HTTPException:
             raise
         except Exception as error:  # noqa: BLE001 - the worker, the host or Node failed; nothing was written

@@ -81,8 +81,9 @@ class NeedBaseline(Exception):
 class Stale(Exception):
     """The agent's batch was made on a revision the file has moved on from."""
 
-    def __init__(self, current: int):
-        super().__init__(f"the file changed since that revision (now {current}); read it again")
+    def __init__(self, current: int, asked: int | None = None):
+        since = f"revision {asked}" if asked is not None else "that revision"
+        super().__init__(f"the file changed since {since} (now {current}); read it again")
         self.current = current
 
 
@@ -512,7 +513,7 @@ class Coordinator:
         """Apply the agent's batch *ops*, made on *revision*, as the module says."""
         current = self.revisions.current().number
         if revision != current:
-            raise Stale(current)
+            raise Stale(current, revision)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
         token = uuid.uuid4().hex
