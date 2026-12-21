@@ -1,6 +1,8 @@
 import hashlib
 import io
+import json
 import re
+import shutil
 import warnings
 from pathlib import Path
 
@@ -11,11 +13,13 @@ hwpx = pytest.importorskip("hwpx")
 
 from PIL import Image  # noqa: E402
 
+from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.received import importer  # noqa: E402
 from html_mcp_web.received.diff import compare  # noqa: E402
 from html_mcp_web.received.importer import NeedsConfirmation, import_file  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
-from html_mcp_web.received.record import check_received, read_record  # noqa: E402
+from html_mcp_web.received.export import export_received  # noqa: E402
+from html_mcp_web.received.record import RECORD, check_received, read_record  # noqa: E402
 from tests.received import word_docx  # noqa: E402
 
 IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
@@ -65,7 +69,7 @@ def test_an_import_writes_the_artifact_and_its_record(tmp_path: Path) -> None:
     folder = tmp_path / "artifacts/Letter"
     picture = f"{hashlib.sha256(png()).hexdigest()[:16]}.png"
     assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()) == [
-        "content.html", f"media/{picture}", "received.docx", "received.json"]
+        "content.html", "document.docx", f"media/{picture}", "received.docx", "received.json"]
     assert (folder / "received.docx").read_bytes() == data
     record = read_record(folder)
     assert record.sha256 == hashlib.sha256(data).hexdigest() and check_received(folder, record) == data
@@ -301,3 +305,82 @@ def test_an_existing_folder_or_alias_is_refused(tmp_path: Path) -> None:
                          folder=str(tmp_path / "artifacts/fresh") + "/")
     assert result["folder"] == "artifacts/fresh"
     assert 'src="artifacts/fresh/media/' in (tmp_path / "artifacts/fresh/content.html").read_text(encoding="utf-8")
+
+
+def test_an_import_is_native_by_default(tmp_path: Path) -> None:
+    """Catches: an import that edits the received file itself, a working file that is not the
+    received bytes, a record that does not say native, no revision 1."""
+    data = word_docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>")
+    result = import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Letter.docx")
+    folder = tmp_path / result["folder"]
+    assert (folder / "received.docx").read_bytes() == data and (folder / "document.docx").read_bytes() == data
+    assert "Hello" in (folder / "content.html").read_text("utf-8")
+    record = read_record(folder)
+    assert record.mode == "native" and record.received == "received.docx"
+    revisions = Revisions(tmp_path, "Letter", "docx")
+    first = revisions.current()
+    assert (first.number, first.by, first.batch, first.blocks) == (1, "import", None, [])
+    assert first.sha256 == record.sha256 and revisions.bytes(1) == data
+    # The content file is the projection of revision 1, which is not made again.
+    assert (revisions.folder / "projected").read_text("utf-8") == record.sha256
+
+    html = import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Plain.docx", native=False)
+    plain = tmp_path / html["folder"]
+    assert read_record(plain).mode == "html" and not (plain / "document.docx").exists()
+    assert not Revisions(tmp_path, "Plain", "docx").folder.exists()
+
+
+def test_an_old_record_reads_as_html(tmp_path: Path) -> None:
+    """Catches: a record PR 3 wrote (no mode) refused as damaged, or read as native; a mode that is
+    neither; PR 3's export changed for it."""
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>")
+    result = import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Letter.docx", native=False)
+    folder = tmp_path / result["folder"]
+    written = json.loads((folder / RECORD).read_text("utf-8"))
+    del written["mode"]
+    (folder / RECORD).write_text(json.dumps(written), "utf-8")
+    assert read_record(folder).mode == "html"
+    content = folder / "content.html"
+    content.write_text(content.read_text("utf-8").replace(">Two<", ">Three<"), "utf-8")
+    out = export_received(folder, content, tmp_path / "out.docx")
+    assert out["notes"] == ["1 paragraph changed; word/document.xml rewritten, every other part kept as received"]
+    for mode in ("", "other", None, 1):
+        (folder / RECORD).write_text(json.dumps({**written, "mode": mode}), "utf-8")
+        with pytest.raises(ReceivedFileError, match="missing or damaged"):
+            read_record(folder)
+
+
+def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_files(tmp_path: Path,
+                                                                                     monkeypatch) -> None:
+    """Catches (F19): revisions that outlive a failed import or a removed artifact, read by the
+    next import under the same alias as its own history."""
+    config = tmp_path / ".html-mcp-web.yaml"
+    stale = Revisions(tmp_path, "Letter", "docx")
+    for text in ("old one", "old two"):
+        stale.append(text.encode(), "owner", None, [])
+
+    def refused(config_path, alias, artifact, port):
+        assert Revisions(tmp_path, "Letter", "docx").current().by == "import"
+        raise OSError("disk full")
+
+    monkeypatch.setattr(importer, "add_artifact", refused)
+    with pytest.raises(OSError, match="disk full"):
+        import_file(tmp_path, config, letter(), "Letter.docx")
+    monkeypatch.undo()
+    assert not stale.folder.exists()
+
+    # A failed import that made .html-mcp-web/ takes it back whole.
+    assert not any((tmp_path / ".html-mcp-web/revisions").iterdir())
+    shutil.rmtree(tmp_path / ".html-mcp-web")
+    expected = snapshot(tmp_path)
+    monkeypatch.setattr(importer, "add_artifact", refused)
+    with pytest.raises(OSError):
+        import_file(tmp_path, config, letter(), "Letter.docx")
+    monkeypatch.undo()
+    assert snapshot(tmp_path) == expected
+
+    data = letter("Again")
+    import_file(tmp_path, config, data, "Letter.docx")
+    revisions = Revisions(tmp_path, "Letter", "docx")
+    assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
+    assert revisions.bytes(1) == data

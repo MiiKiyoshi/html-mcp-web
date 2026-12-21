@@ -22,7 +22,14 @@ says when a Read counts, and starts again with the context.
                  image() while this context has not read the rules.
   before-edit    PreToolUse on Edit, Write, MultiEdit and NotebookEdit: refuse a change to an
                  artifact's main or content file while guide() has not answered for that
-                 artifact in this context or a file it listed has not been read in full.
+                 artifact in this context or a file it listed has not been read in full; and
+                 always one to an imported document's received file or record, to a received
+                 file edited in place's working file or content file, to the server's revisions,
+                 and, in a project holding a received file edited in place, to its config: the
+                 server alone writes them.
+
+guide() for a received file edited in place names no edit file but the artifact's folder, which
+finds the project; its tools are read_document and edit_document.
 
 A project is a folder holding .html-mcp-web.yaml, found from the file or folder upward. The
 script reads the artifacts from it, and needs only the standard library, since it runs outside
@@ -57,6 +64,19 @@ GATE = Gate("html-mcp-web", CONFIG, REMINDER, NO_GUIDE, open_tools=("guide", "se
 NO_GUIDE_EDIT = ("guide() has not answered for the artifact {alias!r} in this context. Call "
                  "guide(artifact={alias!r}), then use Read without offset or limit for every file in "
                  "its read list. Read each file in full before retrying this edit.")
+NATIVE_EDIT = ("{name} belongs to the received file {alias!r}, edited in place: the server writes it. "
+               "Change the file with read_document and edit_document.")
+RECEIVED_EDIT = ("{name} is {alias!r}'s received file or its record, kept as it came; it is never edited.")
+STATE_EDIT = ("{name} is the review server's own record of a received file edited in place; the server "
+              "alone writes it. Change the file with read_document and edit_document.")
+
+
+def _same(path: str) -> str:
+    """*path* as the file system tells it apart: without case on macOS and Windows, whose volumes
+    ignore it, and without the trailing dots and spaces Windows drops from a name."""
+    if sys.platform == "win32":
+        path = "\\".join(part.rstrip(". ") or part for part in path.split("\\"))
+    return os.path.normcase(path).casefold() if sys.platform in ("darwin", "win32") else path
 
 
 def _key_and_rest(text: str) -> tuple[str, str]:
@@ -132,6 +152,22 @@ def artifacts(project: Path) -> dict[str, dict[str, object]]:
     return found
 
 
+def received_files(project: Path) -> dict[str, tuple[str, bool]]:
+    """Each imported document's folder, as a real path, and whether its record says it is edited
+    in place."""
+    found = {}
+    for alias, keys in artifacts(project).items():
+        received = keys.get("received")
+        if isinstance(received, str) and received:
+            folder = Path(os.path.realpath(project / received)).parent
+            try:
+                record = json.loads((folder / "received.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = None
+            found[alias] = (str(folder), isinstance(record, dict) and record.get("mode") == "native")
+    return found
+
+
 def artifact_files(project: Path) -> dict[str, tuple[str, str | None]]:
     """Each artifact's main file and its content file, or None, as real paths."""
     files = {}
@@ -149,7 +185,13 @@ def guide_read(event: dict) -> None:
         answer = json.loads(text)
     except ValueError:
         answer = None
-    if isinstance(answer, dict) and "edit_file" in answer:
+    if isinstance(answer, dict) and answer.get("edit_file") is None and isinstance(answer.get("folder"), str):
+        # A received file edited in place: no edit file; the project's tools wait for its reads.
+        project = GATE.project_of(Path(answer["folder"]))
+        if project is not None:
+            GATE.listed(event, answer.get("read") or [], str(project))
+        return
+    if isinstance(answer, dict) and isinstance(answer.get("edit_file"), str):
         edit_file, to_read = answer["edit_file"], answer["read"]
         if "consult" not in answer:
             # A server started before the answer listed the reference apart put it in the
@@ -180,7 +222,24 @@ def before_edit(event: dict) -> None:
         return
     cwd = Path(event["cwd"])
     path = os.path.realpath(cwd / target)
+    name = Path(_same(path)).name.casefold()
     for project in dict.fromkeys(p for p in (GATE.project_of(Path(path).parent), GATE.project_of(cwd)) if p):
+        imported = received_files(project)
+        state = _same(os.path.realpath(project / ".html-mcp-web" / "revisions")) + os.sep
+        if _same(path).startswith(state) or (
+                _same(path) == _same(os.path.realpath(project / CONFIG))
+                and any(native for _, native in imported.values())):
+            GATE.deny(STATE_EDIT.format(name=Path(path).name))
+            return
+        for alias, (folder, native) in imported.items():
+            if _same(str(Path(path).parent)) != _same(folder):
+                continue
+            if name.startswith("received."):
+                GATE.deny((NATIVE_EDIT if native else RECEIVED_EDIT).format(name=Path(path).name, alias=alias))
+                return
+            if native and name in ("document.docx", "document.hwpx", "content.html"):
+                GATE.deny(NATIVE_EDIT.format(name=Path(path).name, alias=alias))
+                return
         for alias, (main, content) in artifact_files(project).items():
             if path in (main, content):
                 files = GATE.unread(event).get(EDIT + (content or main))

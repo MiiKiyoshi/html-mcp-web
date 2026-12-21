@@ -184,8 +184,9 @@ def test_mcp_check_names_the_tools_without_serving(tmp_path: Path, monkeypatch, 
     monkeypatch.chdir(tmp_path)
     assert main(["mcp", "--check"]) == 0
     said = capsys.readouterr().out
-    assert said.startswith("html-mcp: 8 tools ("), said
-    for tool in ("guide", "read_comments", "write_comments", "image", "figure", "layout", "listen", "setup_info"):
+    assert said.startswith("html-mcp: 10 tools ("), said
+    for tool in ("guide", "read_comments", "write_comments", "image", "figure", "layout", "read_document",
+                 "edit_document", "listen", "setup_info"):
         assert tool in said
 
 
@@ -370,7 +371,8 @@ def _own_calls():
 def test_no_process_the_package_starts_is_given_the_servers_own_input() -> None:
     """Under an agent the server's input is the pipe the agent talks to it through. A child
     that inherits it holds it, and on Windows a child then may never start: every process the
-    package starts is given stdin=DEVNULL."""
+    package starts is given stdin=DEVNULL, or a pipe of its own (PIPE) that it is sent its job
+    through, as the editors' host is."""
     import ast
 
     missing = []
@@ -380,7 +382,7 @@ def test_no_process_the_package_starts_is_given_the_servers_own_input() -> None:
         if node.func.attr in ("create_subprocess_exec", "Popen") or (
                 node.func.attr == "run" and getattr(node.func.value, "id", "") == "subprocess"):
             stdin = {keyword.arg: keyword.value for keyword in node.keywords}.get("stdin")
-            if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
+            if not (isinstance(stdin, ast.Attribute) and stdin.attr in ("DEVNULL", "PIPE")):
                 missing.append(f"{name}:{node.lineno}")
     assert missing == []
 

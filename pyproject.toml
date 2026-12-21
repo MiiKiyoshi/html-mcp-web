@@ -67,5 +67,6 @@ testpaths = ["tests"]
 # instead of eight. A machine with fewer logical cores runs one worker per core. A single
 # test runs faster with -n 0. A test still running after two minutes fails, with where each
 # thread stood.
-addopts = "-n logical --maxprocesses 12"
+# Tests marked xdist_group("hard") (the large Hangul files' hosts) share one worker.
+addopts = "-n logical --maxprocesses 12 --dist loadgroup"
 timeout = 120

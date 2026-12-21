@@ -421,7 +421,7 @@ def build_and_check(tmp_path: Path, data: bytes, name: str, edit=lambda content:
 
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
-    result = import_file(tmp_path, config_path, data, name, port=port)
+    result = import_file(tmp_path, config_path, data, name, port=port, native=False)
     if guideline is not None:
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         config["guideline"] = guideline
@@ -684,7 +684,7 @@ def served_page(tmp_path: Path, imports: tuple = ()):
         "artifacts": {"memo": {"layout": "document", "main": "memo/document.html"}},
         "watch": ["**/*.html"], "port": port}, sort_keys=False), encoding="utf-8")
     for data, name in imports:
-        import_file(tmp_path, config_path, data, name, port=port)
+        import_file(tmp_path, config_path, data, name, port=port, native=False)
     shared = SharedProjectServer(load_config(config_path))
     browser = None
     try:

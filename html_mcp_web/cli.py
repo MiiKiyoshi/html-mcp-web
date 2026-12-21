@@ -169,6 +169,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     # Written only when on, and read and set like the keys always written.
     data.setdefault("page_token", False)
     data.setdefault("share", None)
+    data.setdefault("node", None)
     data.setdefault("frame_hosts", [])
     # Several keys are set together, as an artifact's layout and template, which are checked as a pair.
     pairs = [(args.key, args.value), *zip(args.more[::2], args.more[1::2])]
@@ -229,6 +230,44 @@ def cmd_link(args: argparse.Namespace) -> int:
 
     config = load_config()
     print(link(config.port, config.page_token))
+    return 0
+
+
+def cmd_editors(args: argparse.Namespace) -> int:
+    """Install the editors bundle editors.json names, or say where it is."""
+    from .native import editors
+
+    found = editors.installed()
+    if args.action == "path":
+        if found is None:
+            print("the editors are not installed; run html-mcp-web editors fetch", file=sys.stderr)
+            return 1
+        print(found)
+        return 0
+    if found is None:
+        shown = sys.stderr.isatty()
+
+        def progress(done: int, total: int) -> None:
+            if shown:
+                whole = f" of {total / 2**20:.0f}" if total else ""
+                print(f"\rdownloading the editors: {done / 2**20:.0f}{whole} MB", end="", file=sys.stderr, flush=True)
+
+        try:
+            found = editors.fetch(progress)
+        except (editors.EditorsError, OSError) as error:
+            print(("\n" if shown else "") + str(error), file=sys.stderr)
+            return 1
+        if shown:
+            print(file=sys.stderr)
+    config_path = find_config(Path.cwd())
+    try:
+        config_node = load_config(config_path).node if config_path is not None else None
+    except (OSError, ValueError):
+        config_node = None
+    if editors.node(config_node) is None:
+        print("Node 20.16 or later was not found, so received files open in the Read view only; install it, "
+              "or name it as node: in .html-mcp-web.yaml", file=sys.stderr)
+    print(found)
     return 0
 
 
@@ -303,6 +342,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     link = subcommands.add_parser("link", help="print the page's address, with its token when page_token is on")
     link.set_defaults(handler=cmd_link)
+
+    editors = subcommands.add_parser(
+        "editors", help="install the editors received Word and Hangul files open in, or print where they are")
+    editors.add_argument("action", choices=["fetch", "path"],
+                         help="fetch downloads, checks and keeps the pinned bundle once; path prints its folder")
+    editors.set_defaults(handler=cmd_editors)
 
     render = subcommands.add_parser(
         "render", help="print a project's artifacts into folders of png pages, the project left as it was")

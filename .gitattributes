@@ -6,3 +6,5 @@ plugin/hooks/guide_record.py -text
 tests/chrome.py -text
 # Shell scripts keep their line ends where git would turn them into the system's.
 *.sh text eol=lf
+# The editors' lockfile is hashed into the bundle manifest, so its line ends never change.
+editors/package-lock.json -text

@@ -349,7 +349,7 @@ def import_into(project: Path, data: bytes, name: str) -> Path:
     """Import *data*, received as *name*, into *project*, and return the artifact's folder."""
     from html_mcp_web.received.importer import import_file
 
-    return project / import_file(project, project / ".html-mcp-web.yaml", data, name)["folder"]
+    return project / import_file(project, project / ".html-mcp-web.yaml", data, name, native=False)["folder"]
 
 
 def word_paragraphs(*inner: str) -> str:

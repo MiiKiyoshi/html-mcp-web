@@ -21,6 +21,7 @@ shell Claude Code itself uses there, and write `Scripts` where the commands say 
   The server takes Chrome, else Chromium, else Edge. Record the directory of the one found,
   unless it is one of the places named here, where the server finds it by itself. Missing:
   offer to install Chrome.
+- Node 20.16 or newer, or 22.3 or newer: `node --version`. Missing or older: offer to install it.
 - Install directory: `$HOME/.local/share/html-mcp-web`, unless the user named another.
   Note whether it already holds a checkout. The checkout stays: its templates and guidelines are read from it.
 - Agents: `command -v claude` and `command -v codex`. Register with each one found.
@@ -31,8 +32,8 @@ shell Claude Code itself uses there, and write `Scripts` where the commands say 
 ## 2. Confirm
 
 Show one summary, in the user's language: install directory (new or update), Python,
-Chrome (found, or offered), the agents to register with, and any existing registration that
-will be replaced.
+Chrome and Node (found, or offered), the editors download, the agents to register with, and any
+existing registration that will be replaced.
 Registration is user-level, available in every folder. Do not ask about scope. Ask once.
 
 When Chrome is offered, give both outcomes so the user can choose:
@@ -45,6 +46,13 @@ When Chrome is offered, give both outcomes so the user can choose:
 - Decline: the review page, comments, editing and building a deck work. `layout()`,
   `image()`, PDF, PPTX, DOCX and HWPX export and building a report or a document do not,
   since all of them render the pages in a headless Chrome, until it is installed.
+
+When Node is offered, give both outcomes:
+
+- Install: a received Word or Hangul file is edited in place, by the agent now and in its own
+  editor on the page. The editors are one download of about 76 MB, fetched once into the user's
+  cache, checked against the sha256 html-mcp-web pins, and used offline from then on.
+- Decline: a received file opens in the Read view only, and the agent cannot edit it.
 
 ## 3. Install
 
@@ -59,6 +67,9 @@ its file.
     "$DIR/.venv/bin/python" -m pip install -q -U pip                    # editable installs need a recent pip
     "$DIR/.venv/bin/python" -m pip install -e "${DIR}[mcp]"
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
+    "$DIR/.venv/bin/html-mcp-web" editors fetch                        # with Node: the editors, once per release
+
+Run `editors fetch` again after each update: it downloads only when the pinned editors changed.
 
 The `[mcp]` extra brings python-pptx, which writes the PPTX export, python-docx, which
 writes the DOCX export, and python-hwpx, which writes the HWPX export, reads the received

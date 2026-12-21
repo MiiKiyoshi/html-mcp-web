@@ -213,6 +213,13 @@ losses the command printed are read, and `--port` sets the port of a project the
 makes, 8765 by default. [`templates/KITS.md`](templates/KITS.md) 12.6 and 12.7 say how the
 agent edits an imported document and what its export writes.
 
+A received file imported now is edited in place: the agent reads it as numbered blocks and edits
+it with `read_document` and `edit_document`, which write each change into the file's own XML and
+keep every other byte, and Export DOCX or Export HWPX hands the file over as it is. The page shows
+it in the Read view. Each write is a numbered revision, and the received file stays as it came.
+This needs Node 20.16 or newer and the editors, fetched once with `html-mcp-web editors fetch`
+(about 76 MB, checked against a pinned sha256, offline after).
+
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
 saves each page as `p1.png`, `p2.png` and on:
 

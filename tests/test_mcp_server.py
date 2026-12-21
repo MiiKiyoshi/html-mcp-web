@@ -140,6 +140,8 @@ async def test_stdio_mcp_starts_without_project_config(tmp_path: Path) -> None:
                 "image",
                 "figure",
                 "layout",
+                "read_document",
+                "edit_document",
                 "listen",
                 "setup_info",
             ]
@@ -245,6 +247,8 @@ def test_mcp_connects_after_config_is_created_without_restarting(tmp_path: Path)
             "image",
             "figure",
             "layout",
+            "read_document",
+            "edit_document",
             "listen",
             "setup_info",
         ]
