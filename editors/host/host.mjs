@@ -20,6 +20,13 @@ for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
   console[name] = (...args) => process.stderr.write(`${format(...args)}\n`);
 }
 
+/** Each [path, bytes] written whole: under a name of its own first, then renamed, so a host
+ * stopped part way leaves no half-written export at the job's paths. */
+function written(files) {
+  for (const [path, bytes] of files) fs.writeFileSync(`${path}.part`, bytes);
+  for (const [path] of files) fs.renameSync(`${path}.part`, path);
+}
+
 async function engine(name) {
   if (name === 'hwpx') return import('./hwp.mjs');
   if (name === 'docx') return import('./docx.mjs');
@@ -37,18 +44,17 @@ async function run(job) {
     const doc = await opened.open(fs.readFileSync(job.file));
     if (job.do === 'read') {
       const walked = doc.walk();
-      return { result: { text: readText(walked.lines, job.find, job.blocks, Refusal), refs: walked.refs } };
+      return { result: { text: readText(walked.lines, job.find, job.blocks, Refusal, job.limit ?? undefined), refs: walked.refs } };
     }
     if (job.do === 'locate') return { result: locate(doc.walk().paragraphs, job.quote, job.prefix, job.suffix) };
     const n0 = doc.export();
     if (job.do === 'baseline') {
-      fs.writeFileSync(job.n0, n0);
+      written([[job.n0, n0]]);
       return { result: { n0: job.n0 } };
     }
     const done = doc.edit(job.ops);
     const n1 = job.ops.length ? doc.export() : n0;
-    fs.writeFileSync(job.n0, n0);
-    fs.writeFileSync(job.n1, n1);
+    written([[job.n0, n0], [job.n1, n1]]);
     return { result: { applied: job.ops.length, rewrites: done.rewrites, blocks: done.blocks } };
   } catch (error) {
     if (error instanceof Refusal) return { refused: error.message };

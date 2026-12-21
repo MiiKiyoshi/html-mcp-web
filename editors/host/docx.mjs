@@ -7,9 +7,10 @@
 // alone in an execute call; each operation here is one call, and nothing is saved until every
 // one has gone through, so a batch is still all or nothing.
 import { createServerAutomationHost } from '@docx-editor.dev/core/automation';
-import { checkbox, field, inline, paragraphLine, tableLine } from './markup.mjs';
+import { XMLParser } from 'fast-xml-parser';
+import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
-import { attribute, readParts, unescape } from './zip.mjs';
+import { readParts } from './zip.mjs';
 
 const ATOM = '￼';
 const MODEL = 'model';
@@ -20,59 +21,113 @@ export async function open(bytes) {
   return new Word(bytes);
 }
 
-/** The text of the w:t elements in a stretch of WordprocessingML, joined. */
-function texts(xml) {
-  return [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((found) => unescape(found[1])).join('');
-}
+const tagOf = (node) => Object.keys(node ?? {}).find((key) => key !== ':@');
+const kidsOf = (node) => (node && node[tagOf(node)]) || [];
+const valueOf = (node, name) => node?.[':@']?.[name] ?? null;
+const childOf = (node, tag) => kidsOf(node).find((kid) => tagOf(kid) === tag);
+const on = (value) => !['0', 'false', 'off'].includes(String(value));
+const textOf = (node) => kidsOf(node).map((kid) => kid['#text'] ?? '').join('');
 
 /**
- * What the main document's XML says and eigenpal's model does not, by name or in order:
- * - legacy form fields, in order: [{name, kind: 'checkBox' | 'ddList' | 'textInput', checked,
- *   chosen, result, paragraph}] (eigenpal lists a check box or drop-down by its code alone and a
- *   text field not at all; a text field is found by its paragraph's text and its result's);
+ * What the main document's XML says and eigenpal's model does not, read with an XML parser from
+ * the body's live content (comments are no content; of an mc:AlternateContent only its
+ * mc:Choice counts, as Word reads it):
+ * - each paragraph eigenpal lists in the body, in the same order: its text (w:t and w:delText)
+ *   and its legacy form fields: check boxes and drop-downs, in order ({name, kind, checked,
+ *   chosen}; eigenpal lists them by their code alone), and text fields ({name, result}; eigenpal
+ *   does not list them);
  * - content controls by alias and by tag: {checked, items: [{display, value}]} (a box's glyph
  *   need not say whether it is ticked; a drop-down is set by an item's value, read by its text).
+ * A file it cannot read this way gives no paragraphs, and its forms read unnamed.
  */
 function wordForms(bytes) {
-  const document = readParts(bytes, (name) => name === 'word/document.xml').get('word/document.xml') ?? '';
-  const found = [];
-  for (const data of document.matchAll(/<w:ffData>([\s\S]*?)<\/w:ffData>/g)) {
-    const inner = data[1];
-    const name = /<w:name\b[^>]*>/.exec(inner);
-    const named = name ? attribute(name[0], 'w:val') ?? '' : '';
-    const value = (tag) => { const found2 = new RegExp(`<w:${tag}\\b[^>]*/?>`).exec(inner); return found2 ? (attribute(found2[0], 'w:val') ?? '') : null; };
-    const on = (text) => text !== null && !['0', 'false', 'off'].includes(text);
-    if (/<w:checkBox\b/.test(inner)) {
-      const checked = value('checked');
-      found.push({ name: named, kind: 'checkBox', checked: checked !== null ? on(checked || '1') : on(value('default')) });
-    } else if (/<w:ddList\b/.test(inner)) {
-      const entries = [...inner.matchAll(/<w:listEntry\b[^>]*>/g)].map((entry) => attribute(entry[0], 'w:val') ?? '');
-      const chosen = Number(value('result') ?? value('default') ?? 0);
-      found.push({ name: named, kind: 'ddList', chosen: entries[chosen] ?? '' });
-    } else if (/<w:textInput\b/.test(inner)) {
-      const start = Math.max(document.lastIndexOf('<w:p>', data.index), document.lastIndexOf('<w:p ', data.index));
-      const paragraph = document.slice(start, document.indexOf('</w:p>', data.index));
-      const here = data.index - start;
-      const separate = paragraph.indexOf('w:fldCharType="separate"', here);
-      const end = paragraph.indexOf('w:fldCharType="end"', here);
-      found.push({ name: named, kind: 'textInput', paragraph: texts(paragraph),
-        result: separate >= 0 && separate < end ? texts(paragraph.slice(separate, end)) : '' });
-    }
-  }
+  const xml = readParts(bytes, (name) => name === 'word/document.xml').get('word/document.xml') ?? '';
+  const paragraphs = [];
   const controls = new Map();
-  for (const data of document.matchAll(/<w:sdtPr>([\s\S]*?)<\/w:sdtPr>/g)) {
-    const inner = data[1];
-    const checked = /<w14:checked\b[^>]*>/.exec(inner);
-    const items = [...inner.matchAll(/<w:listItem\b[^>]*>/g)].map((item) => ({
-      display: attribute(item[0], 'w:displayText') ?? attribute(item[0], 'w:value') ?? '', value: attribute(item[0], 'w:value') ?? '' }));
-    const known = { checked: checked ? !['0', 'false', 'off'].includes(attribute(checked[0], 'w14:val') ?? '1') : null, items };
-    for (const tag of ['alias', 'tag']) {
-      const named = new RegExp(`<w:${tag}\\b[^>]*>`).exec(inner);
-      const name = named ? attribute(named[0], 'w:val') : null;
+  if (!xml || /<!DOCTYPE/i.test(xml)) return { paragraphs, controls };
+  let tree;
+  try {
+    tree = new XMLParser({ preserveOrder: true, ignoreAttributes: false, attributeNamePrefix: '', trimValues: false,
+      parseTagValue: false, parseAttributeValue: false }).parse(xml);
+  } catch {
+    return { paragraphs, controls };
+  }
+  const control = (props) => {
+    const box = childOf(childOf(props, 'w14:checkbox'), 'w14:checked');
+    const list = childOf(props, 'w:dropDownList') ?? childOf(props, 'w:comboBox');
+    const known = { checked: childOf(props, 'w14:checkbox') ? on(valueOf(box, 'w14:val') ?? (box ? '1' : '0')) : null,
+      items: kidsOf(list).filter((kid) => tagOf(kid) === 'w:listItem').map((item) => ({
+        display: valueOf(item, 'w:displayText') ?? valueOf(item, 'w:value') ?? '', value: valueOf(item, 'w:value') ?? '' })) };
+    for (const tag of ['w:alias', 'w:tag']) {
+      const name = valueOf(childOf(props, tag), 'w:val');
       if (name) controls.set(name, controls.has(name) ? null : known);
     }
-  }
-  return { legacy: found, controls };
+  };
+  const paragraph = (nodes) => {
+    const record = { text: '', forms: [], inputs: [] };
+    const open = [];
+    const close = (fieldData, result) => {
+      const name = valueOf(childOf(fieldData, 'w:name'), 'w:val') ?? '';
+      const box = childOf(fieldData, 'w:checkBox');
+      const list = childOf(fieldData, 'w:ddList');
+      if (box) {
+        const checked = childOf(box, 'w:checked');
+        record.forms.push({ name, kind: 'checkBox',
+          checked: checked ? on(valueOf(checked, 'w:val') ?? '1') : on(valueOf(childOf(box, 'w:default'), 'w:val') ?? '0') });
+      } else if (list) {
+        const entries = kidsOf(list).filter((kid) => tagOf(kid) === 'w:listEntry').map((kid) => valueOf(kid, 'w:val') ?? '');
+        const chosen = Number(valueOf(childOf(list, 'w:result'), 'w:val') ?? valueOf(childOf(list, 'w:default'), 'w:val') ?? 0);
+        record.forms.push({ name, kind: 'ddList', chosen: entries[chosen] ?? '' });
+      } else if (childOf(fieldData, 'w:textInput')) {
+        record.inputs.push({ name, result });
+      }
+    };
+    const inline = (kids) => {
+      for (const node of kids) {
+        const tag = tagOf(node);
+        if (tag === 'w:r') {
+          for (const part of kidsOf(node)) {
+            const kind = tagOf(part);
+            if (kind === 'w:t' || kind === 'w:delText') {
+              record.text += textOf(part);
+              if (kind === 'w:t' && open.at(-1)?.result !== undefined) open.at(-1).result += textOf(part);
+            } else if (kind === 'w:fldChar') {
+              const type = valueOf(part, 'w:fldCharType');
+              if (type === 'begin') open.push({ data: childOf(part, 'w:ffData') });
+              else if (type === 'separate' && open.length) open.at(-1).result = '';
+              else if (type === 'end' && open.length) {
+                const done = open.pop();
+                if (done.data) close(done.data, done.result ?? '');
+              }
+            }
+          }
+        } else if (tag === 'w:sdt') {
+          control(childOf(node, 'w:sdtPr'));
+          inline(kidsOf(childOf(node, 'w:sdtContent')));
+        } else if (tag === 'mc:AlternateContent') {
+          inline(kidsOf(childOf(node, 'mc:Choice')));
+        } else if (['w:hyperlink', 'w:ins', 'w:del', 'w:moveTo', 'w:moveFrom', 'w:smartTag', 'w:customXml', 'w:fldSimple',
+          'w:dir', 'w:bdo'].includes(tag)) {
+          inline(kidsOf(node));
+        }
+      }
+    };
+    inline(nodes);
+    return record;
+  };
+  const blocks = (kids) => {
+    for (const node of kids) {
+      const tag = tagOf(node);
+      if (tag === 'w:p') paragraphs.push(paragraph(kidsOf(node)));
+      else if (['w:tbl', 'w:tr', 'w:tc', 'w:customXml'].includes(tag)) blocks(kidsOf(node));
+      else if (tag === 'w:sdt') {
+        control(childOf(node, 'w:sdtPr'));
+        blocks(kidsOf(childOf(node, 'w:sdtContent')));
+      } else if (tag === 'mc:AlternateContent') blocks(kidsOf(childOf(node, 'mc:Choice')));
+    }
+  };
+  blocks(kidsOf(childOf(tree.find((node) => tagOf(node) === 'w:document'), 'w:body')));
+  return { paragraphs, controls };
 }
 
 class Word {
@@ -80,7 +135,9 @@ class Word {
     const opened = createServerAutomationHost(new Uint8Array(bytes));
     if (!opened.ok) throw new Refusal(`the Word editor cannot open the file: ${String(opened.error?.message ?? opened.reason ?? 'refused').slice(0, 200)}`);
     this.host = opened.host;
-    ({ legacy: this.legacy, controls: this.known } = wordForms(bytes));
+    ({ paragraphs: this.xml, controls: this.known } = wordForms(bytes));
+    this.xmlOf = new Map();
+    this.legacy = this.xml.flatMap((record) => [...record.forms, ...record.inputs.map((input) => ({ ...input, kind: 'textInput' }))]);
     this.document = this.ask({ op: 'getDocument' }).handle;
     this.body = this.ask({ op: 'getBody', document: this.document }).handle;
   }
@@ -145,37 +202,50 @@ class Word {
     return controls;
   }
 
-  /** What each atom of a paragraph is, as markup: {offset: shown}. */
+  /** What each atom of a paragraph is, as markup: {offset: shown}. A legacy check box or drop-down
+   * takes its name and state from the paragraph's XML (wordForms), the nth form field of the
+   * paragraph for the nth there; where the two do not count alike, it reads unnamed. */
   atomsIn(paragraph, text) {
     const places = [...text].reduce((found, ch, index) => (ch === ATOM ? [...found, index] : found), []);
     const shown = new Map();
     const answers = this.each(places.flatMap((at) => [
       { op: 'getInlinePictures', span: this.span(paragraph, at, at + 1) },
       { op: 'getFields', span: this.span(paragraph, at, at + 1) }]));
+    const fields = places.map((_, index) => answers[2 * index + 1]?.handles?.[0] ?? null);
+    const facts = this.each(fields.filter(Boolean).flatMap((handle) => [{ op: 'getField', field: handle },
+      { op: 'getFieldResult', field: handle }]));
+    let fact = 0;
+    const read = fields.map((handle) => {
+      if (!handle) return null;
+      const [code, result] = [facts[fact], facts[fact + 1]];
+      fact += 2;
+      return { code: (code?.field?.code ?? '').trim(), result: result?.text ?? '' };
+    });
+    const forms = read.filter((found) => found && /^(FORMCHECKBOX|FORMDROPDOWN)\b/.test(found.code));
+    const record = this.xmlOf.get(paragraph.ref);
+    const named = record && record.forms.length === forms.length ? record.forms : null;
     places.forEach((at, index) => {
-      const pictures = answers[2 * index]?.handles ?? [];
-      const fields = answers[2 * index + 1]?.handles ?? [];
-      if (pictures.length) shown.set(at, '{picture}');
-      else if (fields.length) shown.set(at, this.fieldShown(fields[0]));
-      else shown.set(at, '{drawing}');
+      const found = read[index];
+      if (answers[2 * index]?.handles?.length) shown.set(at, '{picture}');
+      else if (!found) shown.set(at, '{drawing}');
+      else if (named && forms.includes(found)) {
+        const legacy = named[forms.indexOf(found)];
+        shown.set(at, legacy.kind === 'checkBox' ? checkbox(legacy.name, legacy.checked) : field(legacy.name, legacy.chosen));
+      } else {
+        shown.set(at, field(found.code.split(/\s+/)[0] || 'field', found.result));
+      }
     });
     return shown;
   }
 
-  fieldShown(handle) {
-    const legacy = this.legacyOf.get(handle.ref);
-    if (legacy?.kind === 'checkBox') return checkbox(legacy.name, legacy.checked);
-    if (legacy?.kind === 'ddList') return field(legacy.name, legacy.chosen);
-    const [code, result] = this.each([{ op: 'getField', field: handle }, { op: 'getFieldResult', field: handle }]);
-    return field((code?.field?.code ?? '').trim().split(/\s+/)[0] || 'field', result?.text ?? '');
-  }
-
-  /** The legacy text fields of a paragraph whose model text is *text*: [{start, end, name, result}],
-   * each found by the paragraph's text and its result's, standing once in it. */
-  textFieldsIn(text) {
-    const plain = text.replaceAll(ATOM, '');
-    return this.legacy.filter((found) => found.kind === 'textInput' && found.result && found.paragraph === plain
-      && text.indexOf(found.result) === text.lastIndexOf(found.result) && text.includes(found.result))
+  /** The legacy text fields of *paragraph*, whose model text is *text*: [{start, end, name,
+   * result}], each where the paragraph's XML text is its text (atoms aside) and holds the field's
+   * result once. */
+  textFieldsIn(paragraph, text) {
+    const record = this.xmlOf.get(paragraph.ref);
+    if (!record || record.text !== text.replaceAll(ATOM, '')) return [];
+    return record.inputs.filter((found) => found.result && text.indexOf(found.result) === text.lastIndexOf(found.result)
+      && text.includes(found.result))
       .map((found) => ({ start: text.indexOf(found.result), end: text.indexOf(found.result) + found.result.length, ...found }));
   }
 
@@ -185,7 +255,7 @@ class Word {
     const controls = this.controlsIn(paragraph, text.length);
     const atoms = this.atomsIn(paragraph, text);
     const marks = [...controls.map(({ start, end, shown }) => ({ at: start, end, shown })),
-      ...this.textFieldsIn(text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result) })),
+      ...this.textFieldsIn(paragraph, text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result) })),
       ...[...atoms].map(([at, shown]) => ({ at, end: at + 1, shown }))];
     const hidden = (index) => marks.some((mark) => mark.at <= index && index < mark.end);
     const plain = [...Array(text.length).keys()].filter((index) => !hidden(index));
@@ -200,14 +270,17 @@ class Word {
 
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
-    const fields = this.ask({ op: 'getFields', span: { body: this.body } }).handles;
-    const codes = this.each(fields.map((handle) => ({ op: 'getField', field: handle })));
-    const forms = fields.filter((_, index) => /^\s*(FORMCHECKBOX|FORMDROPDOWN)\b/.test(codes[index]?.field?.code ?? ''));
-    const listed = this.legacy.filter((found) => found.kind !== 'textInput');
-    this.legacyOf = new Map();
-    if (forms.length === listed.length) forms.forEach((handle, index) => this.legacyOf.set(handle.ref, listed[index]));
-
-    const tables = this.ask({ op: 'getTables', scope: { body: this.body } }).handles;
+    const bodyParagraphs = this.paragraphsOf(this.body);
+    if (bodyParagraphs.length === this.xml.length) bodyParagraphs.forEach((paragraph, index) => this.xmlOf.set(paragraph.ref, this.xml[index]));
+    let tables;
+    try {
+      tables = this.ask({ op: 'getTables', scope: { body: this.body } }).handles;
+    } catch (error) {
+      if (/traversal limit/.test(String(error?.message))) {
+        throw new Refusal('the Word editor cannot walk a file this large (it stops at 100,000 table nodes)');
+      }
+      throw error;
+    }
     const tableOf = new Map();
     const shapes = tables.map((table, number) => {
       const size = this.ask({ op: 'getTable', table }).table;
@@ -226,7 +299,7 @@ class Word {
     const lines = [];
     const paragraphs = [];
     const placed = new Set();
-    for (const paragraph of this.paragraphsOf(this.body)) {
+    for (const paragraph of bodyParagraphs) {
       const number = tableOf.get(paragraph.ref);
       if (number === undefined) {
         const index = blocks.length;
@@ -310,12 +383,12 @@ class Word {
     for (const control of this.controlsIn(handle, text.length)) {
       const overlaps = start < control.end && end > control.start;
       if (overlaps && !(control.start <= start && end <= control.end)) {
-        throw new Refusal(`${at}: the text runs into the field ${control.name} in ${ref}; change it with set_field or set_checkbox`);
+        throw new Refusal(`${at}: the text runs into the field ${escape(control.name)} in ${ref}; change it with set_field or set_checkbox`);
       }
     }
-    for (const found of this.textFieldsIn(text)) {
+    for (const found of this.textFieldsIn(handle, text)) {
       if (start < found.end && end > found.start && !(found.start <= start && end <= found.end)) {
-        throw new Refusal(`${at}: the text runs into the field ${found.name} in ${ref}; change it with set_field`);
+        throw new Refusal(`${at}: the text runs into the field ${escape(found.name)} in ${ref}; change it with set_field`);
       }
     }
     if (text.slice(start, end).includes(ATOM)) {
@@ -430,6 +503,7 @@ class Word {
     const entry = this.table(blocks, op.table, at);
     const row = entry.rows.find(op.row, at, op.table);
     const index = this.ask({ op: 'getTableRows', table: entry.handle }).handles.findIndex((handle) => handle.ref === row.handle.ref);
+    if (index < 0) throw new Refusal(`${at}: row ${op.row} of ${op.table} cannot be found in the editor`);
     this.ask({ op: 'updateTable', table: entry.handle, mutation: { kind: 'deleteRows', index, count: 1 } });
     entry.rows.remove(row, number);
     blocks.changed.add(entry);
@@ -461,7 +535,7 @@ class Word {
     }
     if (!controls.length && legacy.length) {
       // A legacy text field: its result, where its paragraph holds that text once.
-      const places = this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.textFieldsIn(this.text(handle))
+      const places = this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.textFieldsIn(handle, this.text(handle))
         .filter((found) => found.name === op.name).map((found) => ({ ...found, handle, entry })));
       if (places.length !== 1) throw new Refusal(`${at}: the text of the field ${op.name} cannot be told apart; change it with replace_text`);
       this.ask({ op: 'replaceSpan', span: this.span(places[0].handle, places[0].start, places[0].end), text: op.value });
@@ -489,14 +563,9 @@ class Word {
     }
     if (!legacy.length) throw new Refusal(`${at}: there is no check box ${quote(op.name)}`);
     // A legacy box: html-mcp writes it in the file's own form after the splice.
-    const handle = [...this.legacyOf].find(([, found]) => found === legacy[0])?.[0];
-    const entry = handle === undefined ? undefined : blocks.live.find((block) => block.kind !== 't' && this.fieldsOf(block).has(handle));
+    const entry = this.bodyParagraphs(blocks).find(({ handle }) => this.xmlOf.get(handle.ref)?.forms.includes(legacy[0]))?.entry;
     rewrites.push({ kind: 'checkbox', name: op.name, checked: op.checked });
     if (entry) blocks.changed.add(entry);
-  }
-
-  fieldsOf(entry) {
-    return new Set(this.ask({ op: 'getFields', span: { paragraph: entry.handle } }).handles.map((handle) => handle.ref));
   }
 
   format(op, { at, blocks }) {

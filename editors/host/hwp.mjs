@@ -8,7 +8,7 @@
 // html-mcp's own writer after the splice (a Rewrite), as PR 3 sets one.
 import fs from 'node:fs';
 import init, { HwpDocument } from '@rhwp/core';
-import { checkbox, field, inline, paragraphLine, tableLine } from './markup.mjs';
+import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
 import { attribute, readParts, unescape } from './zip.mjs';
 
@@ -44,6 +44,39 @@ function answered(value, what) {
 const json = (value) => JSON.parse(value);
 const path = (control, cell, para = 0) => JSON.stringify([{ controlIndex: control, cellIndex: cell, cellParaIndex: para }]);
 const OBJECTS = { picture: '{picture}', chart: '{chart}', equation: '{equation}' };
+// What getControlCodes lists inside a cell or a header line (Hangul's names for its controls),
+// and how the markup shows each; a 누름틀 there is shown from the field list.
+const CODES = { 그림: '{picture}', '그림(묶음내)': '{picture}', 차트: '{chart}', 수식: '{equation}', 각주: '{footnote}',
+  미주: '{footnote}', '양식 개체': '{form}', 표: '{table}', OLE: '{drawing}', 그리기: '{drawing}', 직선: '{drawing}',
+  사각형: '{drawing}', 타원: '{drawing}', 호: '{drawing}', 다각형: '{drawing}', 곡선: '{drawing}', 묶음: '{drawing}' };
+const PLAIN = () => ({ bold: false, italic: false, underline: false });
+
+/** Where a control code or a field stands, as one key: a body paragraph, a cell's paragraph of a
+ * table in a body paragraph, or a header or footer line (null for anything deeper). */
+function codeKey(code) {
+  const [step, ...deeper] = code.path ?? [];
+  if (!step) return `b:${code.section}:${code.para}`;
+  if (deeper.length) return null;
+  if (step.area === 'cell') return `c:${code.section}:${code.para}:${step.controlIndex}:${step.cellIndex}:${step.cellParaIndex}`;
+  if (step.area === 'header' || step.area === 'footer') return `h:${code.section}:${step.area === 'header'}:${step.applyTo}:${step.cellParaIndex}`;
+  return null;
+}
+
+function fieldKey(found) {
+  const at = found.location ?? {};
+  const [step, ...deeper] = at.path ?? [];
+  if (!step) return `b:${at.sectionIndex}:${at.paraIndex}`;
+  if (deeper.length || step.type !== 'cell') return null;
+  return `c:${at.sectionIndex}:${at.paraIndex}:${step.controlIndex}:${step.cellIndex}:${step.paraIndex}`;
+}
+
+/** The key of a text operation's target (see paragraph()), as codeKey and fieldKey make it. */
+function targetKey(target) {
+  if (target.where === 'body') return `b:${target.sec}:${target.para}`;
+  if (target.where === 'line') return `h:${target.sec}:${target.header}:${target.applyTo}:${target.para}`;
+  const [step] = JSON.parse(target.path);
+  return `c:${target.sec}:${target.para}:${step.controlIndex}:${step.cellIndex}:${step.cellParaIndex}`;
+}
 
 /**
  * Each 누름틀's guide (its Direction) and whether it was filled, by field id, from the file's
@@ -91,6 +124,33 @@ class Hangul {
     return (index) => looks[index] ?? plain;
   }
 
+  /** The 누름틀 of the file as marks, by where each stands (fieldKey). A field not filled whose
+   * text is its guide reads as empty, as PR 3's importer reads it. */
+  fieldsByKey() {
+    const found = new Map();
+    for (const one of json(this.doc.getFieldList())) {
+      const key = fieldKey(one);
+      if (one.fieldType !== 'clickhere' || key === null) continue;
+      const guide = this.guides.get(String(one.fieldId));
+      const value = guide && !guide.filled && guide.guide !== null && String(one.value).trim() === guide.guide ? '' : one.value;
+      if (!found.has(key)) found.set(key, []);
+      found.get(key).push({ at: one.startCharIdx, end: one.endCharIdx, shown: field(one.name, value), name: one.name });
+    }
+    return found;
+  }
+
+  /** The controls inside cells and header lines, by where each stands (codeKey). */
+  codesByKey() {
+    const found = new Map();
+    for (const code of json(this.doc.getControlCodes(JSON.stringify(Object.keys(CODES))))) {
+      const key = codeKey(code);
+      if (key === null || key.startsWith('b:')) continue;
+      if (!found.has(key)) found.set(key, []);
+      found.get(key).push(code);
+    }
+    return found;
+  }
+
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
     const doc = this.doc;
@@ -102,7 +162,10 @@ class Hangul {
       controls.get(control.para).push(control);
     }
     const objects = new Map(json(doc.getObjects()).map((object) => [`${object.para}:${object.controlIndex}`, object.kind]));
-    const fields = json(doc.getFieldList()).filter((found) => !found.cellField && found.fieldType === 'clickhere');
+    const fields = this.fieldsByKey();
+    const codes = this.codesByKey();
+    const marksAt = (key) => [...(codes.get(key) ?? []).map((code) => ({ at: code.offset, end: code.offset, shown: CODES[code.kind] })),
+      ...(fields.get(key) ?? [])];
     const blocks = [];
     const lines = [];
     const paragraphs = [];
@@ -119,7 +182,8 @@ class Hangul {
         const ref = `${kind}${item.sectionIdx}.p${numbered}`;
         const text = json(doc.getHeaderFooterParaInfo(item.sectionIdx, item.isHeader, item.applyTo, para)).text ?? '';
         this.lines.set(ref, { sec: item.sectionIdx, header: item.isHeader, applyTo: item.applyTo, para });
-        (kind === 'h' ? top : bottom).push({ ref, line: paragraphLine(ref, null, text), text, top: null });
+        const markup = inline(text, PLAIN, marksAt(`h:${item.sectionIdx}:${item.isHeader}:${item.applyTo}:${para}`));
+        (kind === 'h' ? top : bottom).push({ ref, line: paragraphLine(ref, null, markup), text, top: null });
       }
     }
 
@@ -152,12 +216,7 @@ class Hangul {
           }
           if (shown !== null) marks.push({ at, end: at, shown });
         }
-        for (const found of fields) {
-          if (found.location?.sectionIndex !== sec || found.location?.paraIndex !== para) continue;
-          const guide = this.guides.get(String(found.fieldId));
-          const value = guide && !guide.filled && guide.guide !== null && String(found.value).trim() === guide.guide ? '' : found.value;
-          marks.push({ at: found.startCharIdx, end: found.endCharIdx, shown: field(found.name, value) });
-        }
+        marks.push(...(fields.get(`b:${sec}:${para}`) ?? []));
         const style = json(doc.getStyleAt(sec, para)).name ?? '';
         const looks = this.looks(json(doc.getCharShapeRuns(sec, para, 0, text.length)), (at) => doc.getCharPropertiesAt(sec, para, at));
         const markup = inline(text, looks, marks);
@@ -167,8 +226,8 @@ class Hangul {
           const ref = `t${index}`;
           entry.control = control;
           entry.rows = new Rows(size.rowCount);
-          const extra = markup.trim() ? `${style ? `[${style}] ` : ''}${markup}` : '';
-          lines.push({ ref, line: tableLine(ref, size.rowCount, size.colCount, extra), text: extra ? text : null, top: index });
+          lines.push({ ref, line: tableLine(ref, size.rowCount, size.colCount, style, markup), text: markup.trim() ? text : null,
+            top: index });
           if (text.trim()) paragraphs.push({ ref, sec, para, text });
           const cells = [];
           for (let cell = 0; cell < size.cellCount; cell += 1) {
@@ -184,7 +243,8 @@ class Hangul {
             const cellLooks = this.looks(json(doc.getCharShapeRunsInCellByPath(sec, para, at, 0, length)),
               (offset) => doc.getCellCharPropertiesAtByPath(sec, para, at, offset));
             const cellRef = `${ref}.r${row}.c${col}.p${inner}`;
-            lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, inline(words, cellLooks, [])), text: words, top: index });
+            const cellMarks = marksAt(`c:${sec}:${para}:${control}:${cell}:${inner}`);
+            lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, inline(words, cellLooks, cellMarks)), text: words, top: index });
             paragraphs.push({ ref: cellRef, sec, para, text: words });
           }
         } else {
@@ -264,18 +324,21 @@ class Hangul {
     return json(doc.getHeaderFooterParaInfo(target.sec, target.header, target.applyTo, target.para)).text ?? '';
   }
 
-  /** Refuses replacing [start, end) of a body paragraph when that would cut a field or remove
-   * an object (a picture, a box, a note): a field is changed only inside its own text. */
+  /** Refuses replacing [start, end) of a paragraph (in the body, a cell or a header line) when
+   * that would cut a field or remove an object (a picture, a box, a note): a field is changed
+   * only inside its own text. rhwp's text calls take an object out with the text around it (a
+   * header line's picture went with a replaced range); one at either end of the range stays. */
   guard(target, start, end, at, ref) {
-    if (target.where !== 'body') return;
-    for (const found of json(this.doc.getFieldList())) {
-      if (found.cellField || found.location?.sectionIndex !== target.sec || found.location?.paraIndex !== target.para) continue;
-      const overlaps = start < found.endCharIdx && end > found.startCharIdx;
-      if (overlaps && !(found.startCharIdx <= start && end <= found.endCharIdx)) {
-        throw new Refusal(`${at}: the text runs into the field ${found.name} in ${ref}; change the field with set_field`);
+    const key = targetKey(target);
+    for (const found of this.fieldsByKey().get(key) ?? []) {
+      const overlaps = start < found.end && end > found.at;
+      if (overlaps && !(found.at <= start && end <= found.end)) {
+        throw new Refusal(`${at}: the text runs into the field ${escape(found.name)} in ${ref}; change the field with set_field`);
       }
     }
-    if (json(this.doc.getControlTextPositions(target.sec, target.para)).some((place) => start < place && place < end)) {
+    const places = target.where === 'body' ? json(this.doc.getControlTextPositions(target.sec, target.para))
+      : (this.codesByKey().get(key) ?? []).map((code) => code.offset);
+    if (places.some((place) => start < place && place < end)) {
       throw new Refusal(`${at}: the text runs through an object in ${ref} (a picture, a box or a note)`);
     }
   }
@@ -375,7 +438,9 @@ class Hangul {
     const count = this.doc.getCellParagraphCountByPath(entry.sec, para, path(entry.control, cell));
     if (count !== 1) throw new Refusal(`${at}: the cell holds ${count} paragraphs; set each with set_text, as ${op.cell}.p0`);
     const target = { where: 'cell', entry, sec: entry.sec, para, path: path(entry.control, cell) };
-    this.replace(target, 0, this.textOf(target).length, op.text);
+    const length = this.textOf(target).length;
+    this.guard(target, 0, length, at, op.cell);
+    this.replace(target, 0, length, op.text);
     blocks.changed.add(entry);
   }
 

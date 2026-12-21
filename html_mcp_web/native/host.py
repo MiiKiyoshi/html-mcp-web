@@ -20,8 +20,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import subprocess
+import sys
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -29,12 +31,18 @@ from typing import Any
 
 from lxml import etree
 
-from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.package import ReceivedFileError, parse_xml
+
+logger = logging.getLogger(__name__)
 
 #: How long a job may run (spec: a batch runs at most 60 s), and how long a stopped host has to
 #: end before it is killed.
 SECONDS = 60.0
 KILL_SECONDS = 10.0
+#: How much of an answer is read from the host (a read answers at most 200 KB of text), and how
+#: much of what it prints for the log is kept.
+MOST_ANSWER = 4 * 2**20
+KEEP_LOG = 64 * 2**10
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -43,6 +51,40 @@ _SECTION = re.compile(r"Contents/section(\d+)\.xml")
 
 class HostFailed(RuntimeError):
     """The host gave no answer, or failed on its own."""
+
+
+class _TooMuch(Exception):
+    pass
+
+
+async def _answer(stream: asyncio.StreamReader) -> bytes:
+    """What the host writes on stdout, refused past MOST_ANSWER."""
+    out = bytearray()
+    while chunk := await stream.read(2**16):
+        out += chunk
+        if len(out) > MOST_ANSWER:
+            raise _TooMuch
+    return bytes(out)
+
+
+async def _log(stream: asyncio.StreamReader) -> bytes:
+    """The end of what the host writes on stderr: read to its end, KEEP_LOG bytes kept."""
+    kept = b""
+    while chunk := await stream.read(2**16):
+        kept = (kept + chunk)[-KEEP_LOG:]
+    return kept
+
+
+async def _talk(process: asyncio.subprocess.Process, job: bytes) -> tuple[bytes, bytes]:
+    async def send() -> None:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            process.stdin.write(job)
+            await process.stdin.drain()
+            process.stdin.close()
+
+    _, out, err = await asyncio.gather(send(), _answer(process.stdout), _log(process.stderr))
+    await process.wait()
+    return out, err
 
 
 class HostRefused(ReceivedFileError):
@@ -66,20 +108,24 @@ class HostRunner:
                 self.node, str(self.script), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
-                out, err = await asyncio.wait_for(
-                    process.communicate(json.dumps(job, ensure_ascii=False).encode("utf-8")), self.seconds)
+                out, err = await asyncio.wait_for(_talk(process, json.dumps(job, ensure_ascii=False).encode("utf-8")),
+                                                  self.seconds)
             except asyncio.TimeoutError:
                 await _end(process)
                 raise HostFailed(f"the editor's host took longer than {self.seconds:g} s and was stopped") from None
+            except _TooMuch:
+                await _end(process)
+                raise HostFailed(f"the editor's host answered more than {MOST_ANSWER // 2**20} MiB and was stopped") from None
             except BaseException:
                 await _end(process)
                 raise
         try:
             answer = json.loads(out.decode("utf-8"))
         except ValueError:
-            said = err.decode("utf-8", "replace").strip().splitlines()
-            raise HostFailed(f"the editor's host ended with {process.returncode}"
-                             + (f": {said[-1][:300]}" if said else "")) from None
+            # What it printed is for the log: an editor's error can quote the document.
+            logger.warning("the editor's host ended with %s: %s", process.returncode,
+                           err.decode("utf-8", "replace").strip()[-2000:])
+            raise HostFailed(f"the editor's host ended with {process.returncode}") from None
         if not isinstance(answer, dict):
             raise HostFailed("the editor's host answered something that is not a job's answer")
         return answer
@@ -92,9 +138,12 @@ class HostRunner:
             raise HostFailed(f"the editor's host failed: {answer.get('failed', 'no answer')}")
         return answer["result"]
 
-    async def read(self, path: Path, fmt: str, find: str | None, blocks: str | None) -> dict:
-        """The file as numbered blocks: {"text": the markup, "refs": how many top-level blocks}."""
-        return await self._result({"do": "read", "file": str(path), "format": fmt, "find": find, "blocks": blocks})
+    async def read(self, path: Path, fmt: str, find: str | None, blocks: str | None, *, limit: int | None = None) -> dict:
+        """The file as numbered blocks: {"text": the markup, "refs": how many top-level blocks}. The
+        text stops after *limit* bytes (the host's 200 KB when None), at a whole block, with a last
+        line naming the blocks to read next."""
+        return await self._result({"do": "read", "file": str(path), "format": fmt, "find": find, "blocks": blocks,
+                                   "limit": limit})
 
     async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path) -> dict:
         """*ops* applied to the file, all or nothing: the answer ({"applied", "rewrites",
@@ -119,8 +168,16 @@ class HostRunner:
 
 
 async def _end(process: asyncio.subprocess.Process) -> None:
-    """Stop *process*; kill it when it has not ended KILL_SECONDS later."""
+    """Stop *process*; kill it when it has not ended KILL_SECONDS later. On Windows the whole tree
+    goes: a Node named by a .cmd shim runs under cmd.exe, which terminate alone would end."""
     if process.returncode is None:
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                stopper = await asyncio.create_subprocess_exec(
+                    "taskkill", "/T", "/F", "/PID", str(process.pid), stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                await stopper.wait()
         with contextlib.suppress(ProcessLookupError):
             process.terminate()
         try:
@@ -142,12 +199,13 @@ def host_ref(data: bytes, fmt: str, part: str, ref: str) -> str | None:
                 return None
             before = 0
             for earlier in range(int(number.group(1))):
-                root = etree.fromstring(archive.read(f"Contents/section{earlier}.xml"))
+                name = f"Contents/section{earlier}.xml"
+                root = parse_xml(archive.read(name), name)
                 before += sum(1 for child in root if child.tag == f"{{{_HP}}}p")
             return f"{kind}{before + index}"
         if part != "word/document.xml":
             return None
-        body = etree.fromstring(archive.read(part)).find(f"{{{_W}}}body")
+        body = parse_xml(archive.read(part), part).find(f"{{{_W}}}body")
     counted = 0
     for child in [child for child in body if isinstance(child.tag, str)][:index]:
         counted += _host_blocks(child)
