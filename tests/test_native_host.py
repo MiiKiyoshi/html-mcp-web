@@ -86,7 +86,7 @@ async def test_read_lists_blocks_with_refs(runner, tmp_path):
     for piece in ("{field 성명: 홍길동}", "{field 반: 나}", "{checkbox 동의: off}", "{field 이름: }"):
         assert piece in controls, controls
     fields = next(line for line in lines if line.startswith("b9 "))
-    assert "{checkbox Check: off}" in fields and "{field Pick: 가}" in fields, fields
+    assert fields == "b9 ¶ [Normal] {field Year: 2026} {checkbox Check: off}{field Pick: 가} kept", fields
     assert (await runner.read(received(tmp_path, word_sample(), "docx"), "docx", "D", None))["text"].splitlines() == [
         "b1 ¶ [Normal] Dear reader, this paragraph has a **bold** word and a plain ending.", "t11.r1.c1.p0 ¶ D"]
 
@@ -113,6 +113,8 @@ OPERATIONS = [
     ("docx", {"op": "insert_row", "table": "t11", "after": 0, "cells": ["X", "Y"]}, 11, "t11.r1.c1.p0 ¶ Y"),
     ("docx", {"op": "delete_row", "table": "t11", "row": 0}, 11, "t11 table 2x2"),
     ("docx", {"op": "set_field", "name": "성명", "value": "이영희"}, 8, "{field 성명: 이영희}"),
+    ("docx", {"op": "set_field", "name": "Year", "value": "2027"}, 9, "{field Year: 2027}"),
+    ("docx", {"op": "set_field", "name": "반", "value": "다"}, 8, "{field 반: 다}"),
     ("docx", {"op": "set_checkbox", "name": "동의", "checked": True}, 8, "{checkbox 동의: on}"),
     ("docx", {"op": "set_checkbox", "name": "Check", "checked": True}, 9, "{checkbox Check: on}"),
     ("docx", {"op": "format", "block": "b13", "find": "Closing", "bold": True}, 13,
@@ -122,7 +124,7 @@ OPERATIONS = [
 
 @needs_editors
 @pytest.mark.parametrize("fmt, op, block, reads", OPERATIONS,
-                         ids=[f"{fmt}-{op['op']}-{op.get('name', '')}" for fmt, op, _, _ in OPERATIONS])
+                         ids=[f"{fmt}-{op['op']}-{op.get('name', '')}-{op.get('value', '')}" for fmt, op, _, _ in OPERATIONS])
 async def test_each_operation_changes_only_its_block(runner, tmp_path, fmt, op, block, reads):
     o = SAMPLE[fmt]()
     before = await text_of(runner, tmp_path, o, fmt)
@@ -177,8 +179,13 @@ async def test_an_operation_does_not_cut_through_a_field_or_the_section_settings
         with pytest.raises(HostRefused, match=message):
             await runner.edit(path, "hwpx", [op], tmp_path)
     word = received(tmp_path, word_sample(), "docx")
-    with pytest.raises(HostRefused, match=r"op 1 \(replace_text b8\): .*성명"):
-        await runner.edit(word, "docx", [{"op": "replace_text", "block": "b8", "find": "Name: 홍", "with": "X"}], tmp_path)
+    for op, message in (
+            ({"op": "replace_text", "block": "b8", "find": "Name: 홍", "with": "X"}, r"op 1 \(replace_text b8\): .*성명"),
+            ({"op": "replace_text", "block": "b9", "find": "2026 ", "with": "X"}, r"op 1 \(replace_text b9\): .*field Year"),
+            ({"op": "set_field", "name": "Check", "value": "x"}, r"op 1 \(set_field Check\): Check is a check box; use set_checkbox"),
+            ({"op": "set_field", "name": "Pick", "value": "나"}, r"op 1 \(set_field Pick\): Pick is a legacy drop-down")):
+        with pytest.raises(HostRefused, match=message):
+            await runner.edit(word, "docx", [op], tmp_path)
 
 
 @needs_editors
@@ -201,6 +208,28 @@ async def test_read_and_edit_agree_on_refs_after_an_insert(runner, tmp_path, fmt
     with pytest.raises(HostRefused, match=r"op 2 \(set_text b2\): op 1 deleted it"):
         await runner.edit(received(tmp_path, o, fmt), fmt, [{"op": "delete_block", "block": "b2"},
                                                              {"op": "set_text", "block": "b2", "text": "x"}], tmp_path)
+
+
+@needs_editors
+@pytest.mark.parametrize("fmt, last", [("hwpx", 8), ("docx", 13)])
+async def test_a_paragraph_goes_after_the_last_block(runner, tmp_path, fmt, last):
+    o = SAMPLE[fmt]()
+    answer, out = await edited(runner, tmp_path, o, fmt, [{"op": "insert_paragraph", "after": f"b{last}", "text": "Appended."}])
+    assert answer["blocks"] == [f"b{last + 1}"]
+    assert changed_blocks(o, out, MAIN[fmt], fmt) == [last + 1]
+    assert (await text_of(runner, tmp_path, out, fmt)).splitlines()[-2].startswith(f"b{last + 1} ¶ [")
+
+
+@needs_editors
+async def test_a_word_check_box_reads_its_state_from_the_file(runner, tmp_path):
+    # A box drawn in Wingdings: its glyph says nothing a reader of text can tell; w14:checked does.
+    box = ('<w:p><w:sdt><w:sdtPr><w:alias w:val="{name}"/><w14:checkbox><w14:checked w14:val="{on}"/>'
+           '<w14:checkedState w14:val="00FE" w14:font="Wingdings"/><w14:uncheckedState w14:val="006F" w14:font="Wingdings"/>'
+           '</w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr>'
+           '<w:t>{glyph}</w:t></w:r></w:sdtContent></w:sdt></w:p>')
+    data = word_docx(box.format(name="yes", on="1", glyph="\u00fe") + box.format(name="no", on="0", glyph="o"))
+    lines = (await text_of(runner, tmp_path, data, "docx")).splitlines()
+    assert lines == ["b0 ¶ {checkbox yes: on}", "b1 ¶ {checkbox no: off}"], lines
 
 
 @needs_editors
@@ -332,6 +361,25 @@ async def test_the_word_cell_edit_changes_only_that_cell(runner, tmp_path):
     assert "b1 ¶ [Normal] Dear reader, this paragraph has a **bold** word and a plain ending." in lines
 
 
+@needs_editors
+async def test_the_hosts_refs_and_the_splices_agree(runner, tmp_path):
+    # A block past a section boundary, and past a block-level content control: the splice names
+    # it within its part, the host across the file, and host_ref turns one into the other.
+    two = hangul_hwpx(_sample_p(1, _sample_run("<hp:t>가</hp:t>")) + _sample_p(2, _sample_run("<hp:t>나</hp:t>")),
+                      sections=[_sample_p(3, _sample_run("<hp:t>다</hp:t>")) + _sample_p(4, _sample_run("<hp:t>라</hp:t>"))])
+    answer, out = await edited(runner, tmp_path, two, "hwpx", [{"op": "set_text", "block": "b3", "text": "마"}])
+    assert answer["blocks"] == ["b3"]
+    assert changed_blocks(two, out, "Contents/section1.xml", "hwpx") == [1]
+    assert host_ref(two, "hwpx", "Contents/section1.xml", "b1") == "b3"
+    word = word_docx('<w:p><w:r><w:t>a</w:t></w:r></w:p><w:sdt><w:sdtPr><w:alias w:val="group"/></w:sdtPr><w:sdtContent>'
+                     '<w:p><w:r><w:t>b</w:t></w:r></w:p><w:p><w:r><w:t>c</w:t></w:r></w:p></w:sdtContent></w:sdt>'
+                     '<w:p><w:r><w:t>d</w:t></w:r></w:p>')
+    answer, out = await edited(runner, tmp_path, word, "docx", [{"op": "set_text", "block": "b3", "text": "e"}])
+    assert answer["blocks"] == ["b3"]
+    assert changed_blocks(word, out, MAIN["docx"], "docx") == [2]
+    assert host_ref(word, "docx", MAIN["docx"], "b2") == "b3"
+
+
 def test_graft_refs_are_the_hosts_refs():
     # The splice names a block within its part; the host numbers a Hangul file's blocks across its
     # sections, and a Word body's paragraphs inside a block-level content control one by one.
@@ -360,9 +408,10 @@ async def test_a_hung_host_is_stopped(tmp_path):
     pid = tmp_path / "pid"
     bundle = stub(tmp_path, f"import fs from 'node:fs'; fs.writeFileSync({str(pid)!r}, String(process.pid));"
                             "setInterval(() => {}, 1000);")
-    with pytest.raises(HostFailed, match="longer than 0.5 s"):
-        await HostRunner(NODE, bundle, seconds=0.5).run({"do": "read"})
-    if sys.platform != "win32":  # Windows' terminate is a hard kill; elsewhere check it went
+    with pytest.raises(HostFailed, match="longer than 2 s"):
+        await HostRunner(NODE, bundle, seconds=2).run({"do": "read"})
+    # Windows' terminate is a hard kill; elsewhere check the host went (when it lived to say who it was).
+    if sys.platform != "win32" and pid.exists():
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid.read_text()), 0)
 

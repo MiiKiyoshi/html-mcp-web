@@ -9,7 +9,7 @@
 import { createServerAutomationHost } from '@docx-editor.dev/core/automation';
 import { checkbox, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
-import { attribute, readParts } from './zip.mjs';
+import { attribute, readParts, unescape } from './zip.mjs';
 
 const ATOM = '￼';
 const MODEL = 'model';
@@ -20,11 +20,20 @@ export async function open(bytes) {
   return new Word(bytes);
 }
 
+/** The text of the w:t elements in a stretch of WordprocessingML, joined. */
+function texts(xml) {
+  return [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((found) => unescape(found[1])).join('');
+}
+
 /**
- * The legacy check boxes and drop-downs of the main document, in order, from its XML: eigenpal
- * lists them as fields by their code alone. [{name, kind: 'checkBox' | 'ddList', checked, chosen}].
+ * What the main document's XML says and eigenpal's model does not, by name or in order:
+ * - legacy form fields, in order: [{name, kind: 'checkBox' | 'ddList' | 'textInput', checked,
+ *   chosen, result, paragraph}] (eigenpal lists a check box or drop-down by its code alone and a
+ *   text field not at all; a text field is found by its paragraph's text and its result's);
+ * - content controls by alias and by tag: {checked, items: [{display, value}]} (a box's glyph
+ *   need not say whether it is ticked; a drop-down is set by an item's value, read by its text).
  */
-function legacyFields(bytes) {
+function wordForms(bytes) {
   const document = readParts(bytes, (name) => name === 'word/document.xml').get('word/document.xml') ?? '';
   const found = [];
   for (const data of document.matchAll(/<w:ffData>([\s\S]*?)<\/w:ffData>/g)) {
@@ -40,9 +49,30 @@ function legacyFields(bytes) {
       const entries = [...inner.matchAll(/<w:listEntry\b[^>]*>/g)].map((entry) => attribute(entry[0], 'w:val') ?? '');
       const chosen = Number(value('result') ?? value('default') ?? 0);
       found.push({ name: named, kind: 'ddList', chosen: entries[chosen] ?? '' });
+    } else if (/<w:textInput\b/.test(inner)) {
+      const start = Math.max(document.lastIndexOf('<w:p>', data.index), document.lastIndexOf('<w:p ', data.index));
+      const paragraph = document.slice(start, document.indexOf('</w:p>', data.index));
+      const here = data.index - start;
+      const separate = paragraph.indexOf('w:fldCharType="separate"', here);
+      const end = paragraph.indexOf('w:fldCharType="end"', here);
+      found.push({ name: named, kind: 'textInput', paragraph: texts(paragraph),
+        result: separate >= 0 && separate < end ? texts(paragraph.slice(separate, end)) : '' });
     }
   }
-  return found;
+  const controls = new Map();
+  for (const data of document.matchAll(/<w:sdtPr>([\s\S]*?)<\/w:sdtPr>/g)) {
+    const inner = data[1];
+    const checked = /<w14:checked\b[^>]*>/.exec(inner);
+    const items = [...inner.matchAll(/<w:listItem\b[^>]*>/g)].map((item) => ({
+      display: attribute(item[0], 'w:displayText') ?? attribute(item[0], 'w:value') ?? '', value: attribute(item[0], 'w:value') ?? '' }));
+    const known = { checked: checked ? !['0', 'false', 'off'].includes(attribute(checked[0], 'w14:val') ?? '1') : null, items };
+    for (const tag of ['alias', 'tag']) {
+      const named = new RegExp(`<w:${tag}\\b[^>]*>`).exec(inner);
+      const name = named ? attribute(named[0], 'w:val') : null;
+      if (name) controls.set(name, controls.has(name) ? null : known);
+    }
+  }
+  return { legacy: found, controls };
 }
 
 class Word {
@@ -50,7 +80,7 @@ class Word {
     const opened = createServerAutomationHost(new Uint8Array(bytes));
     if (!opened.ok) throw new Refusal(`the Word editor cannot open the file: ${String(opened.error?.message ?? opened.reason ?? 'refused').slice(0, 200)}`);
     this.host = opened.host;
-    this.legacy = legacyFields(bytes);
+    ({ legacy: this.legacy, controls: this.known } = wordForms(bytes));
     this.document = this.ask({ op: 'getDocument' }).handle;
     this.body = this.ask({ op: 'getBody', document: this.document }).handle;
   }
@@ -109,7 +139,8 @@ class Word {
       const kind = subtype?.text ?? '';
       const words = text?.text ?? '';
       controls.push({ start: span.start.offset, end: span.end.offset, name, subtype: kind, handle,
-        shown: kind === 'checkbox' ? checkbox(name, TICKED.test(words)) : field(name, empty?.value ? '' : words) });
+        shown: kind === 'checkbox' ? checkbox(name, this.known.get(name)?.checked ?? TICKED.test(words))
+          : field(name, empty?.value ? '' : words) });
     }
     return controls;
   }
@@ -139,12 +170,22 @@ class Word {
     return field((code?.field?.code ?? '').trim().split(/\s+/)[0] || 'field', result?.text ?? '');
   }
 
+  /** The legacy text fields of a paragraph whose model text is *text*: [{start, end, name, result}],
+   * each found by the paragraph's text and its result's, standing once in it. */
+  textFieldsIn(text) {
+    const plain = text.replaceAll(ATOM, '');
+    return this.legacy.filter((found) => found.kind === 'textInput' && found.result && found.paragraph === plain
+      && text.indexOf(found.result) === text.lastIndexOf(found.result) && text.includes(found.result))
+      .map((found) => ({ start: text.indexOf(found.result), end: text.indexOf(found.result) + found.result.length, ...found }));
+  }
+
   /** A paragraph as markup, and its model text. */
   markup(paragraph) {
     const text = this.text(paragraph);
     const controls = this.controlsIn(paragraph, text.length);
     const atoms = this.atomsIn(paragraph, text);
     const marks = [...controls.map(({ start, end, shown }) => ({ at: start, end, shown })),
+      ...this.textFieldsIn(text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result) })),
       ...[...atoms].map(([at, shown]) => ({ at, end: at + 1, shown }))];
     const hidden = (index) => marks.some((mark) => mark.at <= index && index < mark.end);
     const plain = [...Array(text.length).keys()].filter((index) => !hidden(index));
@@ -162,8 +203,9 @@ class Word {
     const fields = this.ask({ op: 'getFields', span: { body: this.body } }).handles;
     const codes = this.each(fields.map((handle) => ({ op: 'getField', field: handle })));
     const forms = fields.filter((_, index) => /^\s*(FORMCHECKBOX|FORMDROPDOWN)\b/.test(codes[index]?.field?.code ?? ''));
+    const listed = this.legacy.filter((found) => found.kind !== 'textInput');
     this.legacyOf = new Map();
-    if (forms.length === this.legacy.length) forms.forEach((handle, index) => this.legacyOf.set(handle.ref, this.legacy[index]));
+    if (forms.length === listed.length) forms.forEach((handle, index) => this.legacyOf.set(handle.ref, listed[index]));
 
     const tables = this.ask({ op: 'getTables', scope: { body: this.body } }).handles;
     const tableOf = new Map();
@@ -269,6 +311,11 @@ class Word {
       const overlaps = start < control.end && end > control.start;
       if (overlaps && !(control.start <= start && end <= control.end)) {
         throw new Refusal(`${at}: the text runs into the field ${control.name} in ${ref}; change it with set_field or set_checkbox`);
+      }
+    }
+    for (const found of this.textFieldsIn(text)) {
+      if (start < found.end && end > found.start && !(found.start <= start && end <= found.end)) {
+        throw new Refusal(`${at}: the text runs into the field ${found.name} in ${ref}; change it with set_field`);
       }
     }
     if (text.slice(start, end).includes(ATOM)) {
@@ -390,31 +437,41 @@ class Word {
 
   /** The content controls named *name* (by title or tag) anywhere in the body, with the block of each. */
   controlsNamed(blocks, name) {
-    const found = [];
-    for (const entry of blocks.live) {
-      const paragraphs = entry.kind === 't'
-        ? this.ask({ op: 'getTableRows', table: entry.handle }).handles.flatMap((row) => this.ask({ op: 'getTableCells', row }).handles
-          .flatMap((cell) => this.paragraphsOf(this.ask({ op: 'getTableCellBody', cell }).handle)))
-        : [entry.handle];
-      for (const paragraph of paragraphs) {
-        for (const control of this.controlsIn(paragraph, this.text(paragraph).length)) {
-          if (control.name === name) found.push({ ...control, entry });
-        }
-      }
-    }
-    return found;
+    return this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.controlsIn(handle, this.text(handle).length)
+      .filter((control) => control.name === name).map((control) => ({ ...control, entry })));
+  }
+
+  /** The paragraphs of the body now, each with its block: [{handle, entry}]. */
+  bodyParagraphs(blocks) {
+    return blocks.live.flatMap((entry) => (entry.kind === 't'
+      ? this.ask({ op: 'getTableRows', table: entry.handle }).handles.flatMap((row) => this.ask({ op: 'getTableCells', row }).handles
+        .flatMap((cell) => this.paragraphsOf(this.ask({ op: 'getTableCellBody', cell }).handle)))
+      : [entry.handle]).map((handle) => ({ handle, entry })));
   }
 
   set_field(op, { at, blocks }) {
-    const controls = this.controlsNamed(blocks, op.name).filter((control) => control.subtype !== 'checkbox');
-    if (!controls.length) {
-      if (this.legacy.some((legacy) => legacy.name === op.name)) {
-        throw new Refusal(`${at}: ${op.name} is a legacy form field, which the agent cannot fill; change its text with replace_text`);
-      }
-      throw new Refusal(`${at}: there is no field ${quote(op.name)}`);
+    const named = this.controlsNamed(blocks, op.name);
+    const controls = named.filter((control) => control.subtype !== 'checkbox');
+    const legacy = this.legacy.filter((found) => found.name === op.name);
+    if (!controls.length && (named.length || legacy.some((found) => found.kind === 'checkBox'))) {
+      throw new Refusal(`${at}: ${op.name} is a check box; use set_checkbox`);
     }
+    if (!controls.length && legacy.some((found) => found.kind === 'ddList')) {
+      throw new Refusal(`${at}: ${op.name} is a legacy drop-down, which the agent cannot set yet`);
+    }
+    if (!controls.length && legacy.length) {
+      // A legacy text field: its result, where its paragraph holds that text once.
+      const places = this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.textFieldsIn(this.text(handle))
+        .filter((found) => found.name === op.name).map((found) => ({ ...found, handle, entry })));
+      if (places.length !== 1) throw new Refusal(`${at}: the text of the field ${op.name} cannot be told apart; change it with replace_text`);
+      this.ask({ op: 'replaceSpan', span: this.span(places[0].handle, places[0].start, places[0].end), text: op.value });
+      blocks.changed.add(places[0].entry);
+      return;
+    }
+    if (!controls.length) throw new Refusal(`${at}: there is no field ${quote(op.name)}`);
     for (const control of controls) {
-      const value = control.subtype === 'dropDownList' ? { kind: 'listItem', value: op.value }
+      const item = this.known.get(control.name)?.items.find((found) => found.display === op.value);
+      const value = control.subtype === 'dropDownList' ? { kind: 'listItem', value: item?.value ?? op.value }
         : control.subtype === 'date' ? { kind: 'date', iso: op.value } : { kind: 'text', text: op.value };
       this.ask({ op: 'setContentControlValue', contentControl: control.handle, value });
       blocks.changed.add(control.entry);

@@ -52,9 +52,9 @@ export function inline(chars, looks, marks) {
 export const field = (name, value) => `{field ${name}: ${value}}`;
 export const checkbox = (name, on) => `{checkbox ${name}: ${on ? 'on' : 'off'}}`;
 
-/** A paragraph's line: its ref, ¶, its style for a body paragraph, its markup. */
+/** A paragraph's line: its ref, ¶, its style for a body paragraph that names one, its markup. */
 export function paragraphLine(ref, style, markup) {
-  return `${ref} ¶${style === null ? '' : ` [${style}]`} ${markup}`.trimEnd();
+  return `${ref} ¶${style ? ` [${style}]` : ''} ${markup}`.trimEnd();
 }
 
 export const tableLine = (ref, rows, cols, extra = '') => `${ref} table ${rows}x${cols}${extra ? ` ¶ ${extra}` : ''}`;

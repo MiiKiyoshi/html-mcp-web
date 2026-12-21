@@ -167,7 +167,7 @@ class Hangul {
           const ref = `t${index}`;
           entry.control = control;
           entry.rows = new Rows(size.rowCount);
-          const extra = markup.trim() ? `[${style}] ${markup}` : '';
+          const extra = markup.trim() ? `${style ? `[${style}] ` : ''}${markup}` : '';
           lines.push({ ref, line: tableLine(ref, size.rowCount, size.colCount, extra), text: extra ? text : null, top: index });
           if (text.trim()) paragraphs.push({ ref, sec, para, text });
           const cells = [];
