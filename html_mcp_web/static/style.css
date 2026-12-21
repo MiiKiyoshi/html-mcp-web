@@ -106,10 +106,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
 .topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; }
 #more-btn, #fullscreen-btn, #settings-btn, #sidebar-toggle-btn { display: inline-flex; align-items: center; line-height: 1; }
-/* The side panel is shown and hidden often: its button is wider than its neighbours, and its mark
-   as large as their icons. */
-#sidebar-toggle-btn { justify-content: center; min-width: 3rem; font-size: 15px; }
-#more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
+/* The side panel is shown and hidden often: its button is wider than its neighbours. */
+#sidebar-toggle-btn { justify-content: center; min-width: 3rem; }
+#more-btn svg, #fullscreen-btn svg, #settings-btn svg, #sidebar-toggle-btn svg { display: block; }
 /* The folder button starts the bar, drawn as the buttons at its end are. */
 #files-btn { display: inline-flex; align-items: center; padding: .1rem .55rem; border-radius: 3px; line-height: 1; }
 #files-btn svg { display: block; }

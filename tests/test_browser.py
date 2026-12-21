@@ -4743,13 +4743,17 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
         assert seen["finger"] and seen["current"] == seen["files"] and seen["fitColumn"] == seen["fit"], seen
         assert seen["bar"] < 34, seen
         # The button that shows and hides the side panel, with its pages, comments and problems,
-        # is the mark tex-mcp-web's has, as it was before it said Comments alone.
+        # has the title tex-mcp-web's has, as it did before it said Comments alone.
         assert script('const toggle = document.querySelector("#sidebar-toggle-btn");'
-                      ' return [toggle.textContent, toggle.title]') == ["⇥", "Toggle sidebar (\\)"]
-        # It is pressed often, so it is wider than the buttons beside it, and as tall.
+                      ' return [toggle.title, toggle.querySelector("svg") !== null]') == ["Toggle sidebar (\\)", True]
+        # It is pressed often, so it is wider than the buttons beside it, and as tall, its icon in
+        # the middle as theirs are: a text mark sat low in a phone's font.
         sizes = script('return ["#sidebar-toggle-btn", "#fullscreen-btn"].map((id) => {'
-                       ' const box = document.querySelector(id).getBoundingClientRect(); return [box.width, box.height]; })')
+                       ' const box = document.querySelector(id).getBoundingClientRect();'
+                       ' const icon = document.querySelector(id + " svg").getBoundingClientRect();'
+                       ' return [box.width, box.height, icon.top + icon.height / 2 - (box.top + box.height / 2)]; })')
         assert sizes[0][0] >= 1.4 * sizes[1][0] and sizes[0][1] == sizes[1][1], sizes
+        assert abs(sizes[0][2]) < 0.5 and abs(sizes[1][2]) < 0.5, sizes
         browser.find_element("css selector", "#artifact-current-btn").click()
         wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
         rows = script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
