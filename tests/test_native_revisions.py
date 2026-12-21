@@ -21,7 +21,8 @@ def test_revisions_append_list_and_prune(tmp_path: Path) -> None:
     first; a torn last line (a crash while it was written) that hides the revisions before it, or
     that the next line joins and is lost with."""
     revisions = Revisions(tmp_path, "a/b%c", "docx")
-    assert revisions.folder == tmp_path / ".html-mcp-web" / "revisions" / "a%2Fb%25c"
+    assert revisions.folder.parent == tmp_path / ".html-mcp-web" / "revisions"
+    assert revisions.folder.name.startswith("a%2Fb%25c-")
     with pytest.raises(ReceivedFileError):
         revisions.current()
     for number in range(1, 106):
@@ -64,6 +65,20 @@ def test_revisions_append_list_and_prune(tmp_path: Path) -> None:
     sized.path(13).write_bytes(b"other")
     with pytest.raises(ReceivedFileError, match="changed on disk"):
         sized.bytes(13)
+
+
+def test_aliases_a_file_system_takes_for_one_keep_their_own_revisions(tmp_path: Path) -> None:
+    """Review I2. Catches: two aliases that differ in case, or in Unicode normal form, sharing one
+    revisions folder on macOS or Windows, where an import's clear() wipes the other's history."""
+    import unicodedata
+
+    from html_mcp_web.native.revisions import alias_folder
+
+    for one, other in (("Letter", "letter"), (unicodedata.normalize("NFC", "한글"), unicodedata.normalize("NFD", "한글"))):
+        assert one != other
+        folders = [unicodedata.normalize("NFC", alias_folder(alias)).casefold() for alias in (one, other)]
+        assert folders[0] != folders[1]
+        assert Revisions(tmp_path, one, "docx").folder.name == alias_folder(one)
 
 
 def test_a_revision_file_left_without_its_line_is_written_over(tmp_path: Path) -> None:

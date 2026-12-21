@@ -22,7 +22,7 @@ pytest.importorskip("hwpx")
 
 from html_mcp_web.native import revisions as revisions_module  # noqa: E402
 from html_mcp_web.native.host import HostRefused  # noqa: E402
-from html_mcp_web.native.revisions import LOG_STEPS, WRITE_STEPS, Revisions  # noqa: E402
+from html_mcp_web.native.revisions import LOG_STEPS, PRUNE_STEP, WRITE_STEPS, Revisions  # noqa: E402
 from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale, compose  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
@@ -276,6 +276,19 @@ async def test_an_agent_batch_flushes_locks_and_unlocks(tmp_path: Path) -> None:
                                                          "native-unlock"]
 
 
+async def test_overlapping_batches_unlock_the_editor_once_both_are_done(tmp_path: Path) -> None:
+    """Review M8. Catches: the first batch's unlock freeing the editor while the second still runs."""
+    coordinator, events, _ = made(tmp_path)
+    await asyncio.gather(
+        coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}]),
+        coordinator.agent_edit(1, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}]))
+    kinds = [event["type"] for event in events]
+    assert kinds.count("native-unlock") == 1 and kinds[-1] == "native-unlock"
+    assert kinds.count("native-revision") == 2
+    text = main_part(current_bytes(coordinator))
+    assert "Alpha agent" in text and "Gamma agent" in text
+
+
 async def test_a_refused_batch_unlocks_and_writes_nothing(tmp_path: Path) -> None:
     """Catches: the editor left locked after a refusal; a refused batch that leaves a revision;
     a batch whose rebase meets the owner's flush at the same paragraph written anyway."""
@@ -421,15 +434,145 @@ async def test_a_working_file_left_behind_is_brought_forward_not_taken_as_a_copy
     assert again.document.read_bytes() == current_bytes(again)
 
 
+async def test_a_refused_copy_is_kept_before_any_write_replaces_it(tmp_path: Path) -> None:
+    """Review C1(a). Catches: a file copied over document.docx that the checks refuse, "left for
+    the owner", then replaced by the next batch, save, undo or restore and kept nowhere."""
+    coordinator, events, _ = made(tmp_path)
+    document = coordinator.document
+    broken = LETTER[:-40]
+    document.write_bytes(broken)
+    await coordinator.disk_changed()
+    refused = events[-1]
+    assert refused["type"] == "native-disk-refused" and refused["conflict"].startswith("Letter-")
+    kept = coordinator.conflict_file(refused["conflict"])
+    assert kept is not None and kept.read_bytes() == broken
+    await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
+    assert "Alpha agent" in main_part(document.read_bytes())
+    assert sorted(path.read_bytes() for path in coordinator.conflicts.iterdir()) == [broken]
+
+    # Not seen by the watcher yet: the next write keeps it first.
+    other = LETTER[:-80]
+    for write in (lambda: coordinator.restore(1),
+                  lambda: coordinator.save(edit(current_bytes(coordinator), "Gamma three", "Gamma owner"),
+                                           coordinator.revisions.current().number, saved_baseline)):
+        document.write_bytes(other)
+        saved_baseline = await coordinator.baseline(current_bytes(coordinator))
+        await write()
+        assert other in [path.read_bytes() for path in coordinator.conflicts.iterdir()]
+        assert document.read_bytes() == current_bytes(coordinator)
+        other = other[:-10]
+    # A copy that passes is taken as a revision by "disk" before the restore, not set aside.
+    in_word = edit(current_bytes(coordinator), "Beta two", "Beta in Word")
+    document.write_bytes(in_word)
+    await coordinator.restore(1)
+    assert [revision.by for revision in coordinator.revisions.list()][:2] == ["restore", "disk"]
+    assert in_word not in [path.read_bytes() for path in coordinator.conflicts.iterdir()]
+
+
+async def test_a_word_save_before_the_watcher_is_taken_before_the_next_write(tmp_path: Path) -> None:
+    """Review C1(b). Catches: the owner's save in Word, landing before the watcher's word reaches
+    the coordinator, written over by the next save or batch and kept in no revision."""
+    coordinator, _, jobs = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    coordinator.document.write_bytes(edit(o, "Gamma three", "Gamma in Word"))
+    answer = await coordinator.save(edit(o, "Beta two", "Beta saved"), 1, baseline)
+    assert [revision.by for revision in coordinator.revisions.list()] == ["owner", "disk", "import"]
+    text = main_part(current_bytes(coordinator))
+    assert answer["revision"] == 3 and "Gamma in Word" in text and "Beta saved" in text
+    assert coordinator.document.read_bytes() == current_bytes(coordinator)
+
+    now = current_bytes(coordinator)
+    coordinator.document.write_bytes(edit(now, "Alpha one", "Alpha in Word"))
+    await coordinator.agent_edit(3, [{"find": "Beta saved", "with": "Beta agent", "block": "b1"}])
+    text = main_part(current_bytes(coordinator))
+    assert "Alpha in Word" in text and "Beta agent" in text and "Gamma in Word" in text
+    assert [revision.by for revision in coordinator.revisions.list()][:2] == ["agent", "disk"]
+    assert not coordinator.conflicts.exists()
+
+
+async def test_a_file_written_while_a_splice_runs_is_kept(tmp_path: Path) -> None:
+    """Review C1(b), inside the lock. Catches: a Word save landing while the splice runs, replaced
+    by the revision the splice makes."""
+    coordinator, events, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    in_word = edit(o, "Gamma three", "Gamma in Word")
+    splice = coordinator.child
+
+    async def word_saves_meanwhile(job: dict) -> dict:
+        answer = await splice(job)
+        if job["do"] == "splice":
+            coordinator.document.write_bytes(in_word)
+        return answer
+
+    coordinator.child = word_saves_meanwhile
+    await coordinator.save(edit(o, "Beta two", "Beta saved"), 1, baseline)
+    assert coordinator.document.read_bytes() == current_bytes(coordinator)
+    assert [path.read_bytes() for path in coordinator.conflicts.iterdir()] == [in_word]
+    kept = [event for event in events if event["type"] == "native-disk-refused"]
+    assert kept and kept[-1]["conflict"] and "document.docx" in kept[-1]["message"]
+
+
+async def test_a_file_copied_over_while_stopped_is_a_disk_revision(tmp_path: Path) -> None:
+    """Review I3. Catches: the owner's copy of the received file over document.docx (to start over),
+    made while the server was stopped, silently written back to the current revision on start."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta saved"), 1, await coordinator.baseline(o))
+    coordinator.close()
+    coordinator.document.write_bytes(LETTER)
+    again, events, _ = made(tmp_path)
+    await again.start()
+    again.close()
+    assert again.revisions.current().by == "disk" and current_bytes(again) == LETTER
+    assert again.document.read_bytes() == LETTER and events[-1]["by"] == "disk"
+
+    # A project written before the marker: the revision before the current one is a crash's leftover.
+    again.revisions.append(edit(LETTER, "Beta two", "Beta logged"), "owner", None, [])
+    (again.revisions.folder / "written").unlink()
+    third, events, _ = made(tmp_path)
+    assert "Beta logged" in main_part(third.document.read_bytes()) and not events
+
+
+async def test_the_blocks_of_a_long_save_are_found_at_once(tmp_path: Path) -> None:
+    """Review I4. Catches: each written block's ref found by parsing the whole part again."""
+    coordinator, _, _ = made(tmp_path)
+    data = word_docx("".join(f"<w:p><w:r><w:t>Paragraph {n}</w:t></w:r></w:p>" for n in range(2000)))
+    placed = [{"part": MAIN, "kind": "changed", "path": [0, n, 0]} for n in range(2000)]
+    started = time.monotonic()
+    refs = coordinator._blocks(data, placed)
+    assert time.monotonic() - started < 1.0
+    assert refs == [f"b{n}" for n in range(2000)]
+
+
+def test_the_blocks_of_a_hangul_save_count_across_sections(tmp_path: Path) -> None:
+    from html_mcp_web.native.host import host_ref
+    from tests.received import hangul_hwpx
+
+    para = '<hp:p id="{n}" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>p{n}</hp:t></hp:run></hp:p>'
+    data = hangul_hwpx("".join(para.format(n=n) for n in range(3)),
+                       sections=["".join(para.format(n=n) for n in range(3, 7))])
+    coordinator, _, _ = made(tmp_path)
+    coordinator.fmt = "hwpx"
+    placed = [{"part": "Contents/section1.xml", "kind": "changed", "path": [n]} for n in (0, 2)]
+    placed += [{"part": "Contents/section0.xml", "kind": "added", "path": [1]}]
+    assert coordinator._blocks(data, placed) == [host_ref(data, "hwpx", "Contents/section1.xml", "b0"),
+                                                 host_ref(data, "hwpx", "Contents/section1.xml", "b2"),
+                                                 host_ref(data, "hwpx", "Contents/section0.xml", "b1")]
+
+
 CRASHING = """
 import asyncio, os, sys
 from pathlib import Path
 from html_mcp_web.native import revisions
 from html_mcp_web.native.revisions import Revisions
-from html_mcp_web.native.session import Coordinator
+from html_mcp_web.native.session import Conflict, Coordinator, convert
 from html_mcp_web.received import worker
+from html_mcp_web.received.record import read_record
 
 project, action, stop, n1 = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
+folder = project / "artifacts" / "Letter"
 seen = []
 
 def step(name):
@@ -445,13 +588,26 @@ async def child(job):
 async def main():
     async def broadcast(message):
         pass
-    coordinator = Coordinator("Letter", project / "artifacts" / "Letter", "docx", Revisions(project, "Letter", "docx"),
-                              None, child, broadcast)
+    if action == "convert":
+        out = project / "export.docx"
+        worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"), "out": str(out)})
+        convert(project, "Letter", folder, read_record(folder), out.read_bytes())
+        return
+    coordinator = Coordinator("Letter", folder, "docx", Revisions(project, "Letter", "docx"), None, child, broadcast)
     if action == "save":
+        # One revision is pruned as the save is made.
+        revisions.KEEP = 1
         o = coordinator.revisions.bytes(coordinator.revisions.current().number)
         await coordinator.save(n1.read_bytes(), coordinator.revisions.current().number, await coordinator.baseline(o))
-    else:
+    elif action == "restore":
         await coordinator.restore(1)
+    elif action == "conflict":
+        try:
+            await coordinator.save(n1.read_bytes(), 1, await coordinator.baseline(coordinator.revisions.bytes(1)))
+        except Conflict:
+            pass
+    else:
+        await coordinator.project_now()
     coordinator.close()
 
 asyncio.run(main())
@@ -470,36 +626,63 @@ def crash_at(template: Path, scratch: Path, action: str, stop: int, n1: Path) ->
     return done, project
 
 
-@pytest.mark.timeout(600)
-@pytest.mark.parametrize("action", ["save", "restore"])
+WRITE = [*WRITE_STEPS]
+COMMIT = [*WRITE_STEPS, *LOG_STEPS]
+#: The steps of each write the crash test cuts, in order.
+STEPS = {
+    # The baseline kept; the revision; one revision pruned; the working file and its sha; the save's
+    # output kept as the next baseline.
+    "save": [*WRITE, *COMMIT, PRUNE_STEP, *WRITE, *WRITE, *WRITE],
+    "restore": [*COMMIT, *WRITE, *WRITE],
+    # The baseline kept, then the clashing save kept as a conflict copy.
+    "conflict": [*WRITE, *WRITE],
+    # content.html, then the sha it was made from.
+    "project": [*WRITE, *WRITE],
+    # Revision 1, the working file, its sha, the record.
+    "convert": [*COMMIT, *WRITE, *WRITE, *WRITE],
+}
+
+
+async def template_for(action: str, root: Path) -> Path:
+    template = root / "template"
+    template.mkdir()
+    if action == "convert":
+        folder = template / import_file(template, template / ".html-mcp-web.yaml", LETTER, "Letter.docx",
+                                        native=False)["folder"]
+        content = folder / "content.html"
+        content.write_text(content.read_text("utf-8").replace(">Beta two<", ">Beta pending<"), "utf-8")
+        return template
+    imported(template)
+    coordinator, _, _ = made(template)
+    o = current_bytes(coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta before"), 1, await coordinator.baseline(o))
+    coordinator.close()
+    shutil.rmtree(template / ".html-mcp-web" / "native-cache", ignore_errors=True)
+    return template
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("action", list(STEPS))
 async def test_a_process_killed_at_any_step_of_a_write_keeps_the_received_file_and_the_last_revision(
         tmp_path: Path, action: str) -> None:
     """Catches: a write whose crash leaves a damaged revision, a log naming bytes that are not
-    there, a received file touched, or a working file that is neither revision; and a start that
-    does not bring the working file back to the last revision, or cannot write the next."""
-    template = tmp_path / "template"
-    template.mkdir()
-    imported(template)
-    if action == "restore":
-        coordinator, _, _ = made(template)
-        o = current_bytes(coordinator)
-        await coordinator.save(edit(o, "Beta two", "Beta before"), 1, await coordinator.baseline(o))
-        coordinator.close()
-    shutil.rmtree(template / ".html-mcp-web" / "native-cache", ignore_errors=True)
-    before = Revisions(template, "Letter", "docx")
-    last = before.current().number
+    there, a received file touched, a working file that is neither revision, a half conflict copy,
+    a half content file, or a half convert; and a start that does not bring the working file back
+    to the last revision, or cannot write the next."""
+    template = await template_for(action, tmp_path)
     n1 = tmp_path / "n1.docx"
-    n1.write_bytes(edit(before.bytes(last), "Alpha one", "Alpha written"))
+    if action != "convert":
+        before = Revisions(template, "Letter", "docx")
+        last = before.current().number
+        # A conflict's save, made on revision 1, changes the paragraph revision 2 changed.
+        n1.write_bytes(edit(before.bytes(1), "Beta two", "Beta clash") if action == "conflict"
+                       else edit(before.bytes(last), "Alpha one", "Alpha written"))
+    content_before = (template / "artifacts/Letter/content.html").read_bytes()
 
-    done, _ = crash_at(template, tmp_path, action, 0, n1)
+    done, finished = crash_at(template, tmp_path, action, 0, n1)
     assert done.returncode == 0, done.stderr
     steps = done.stdout.strip().split("|")
-    commit = [*WRITE_STEPS, *LOG_STEPS, *WRITE_STEPS]
-    if action == "save":
-        # The baseline kept, the revision committed, the save's output kept as the next baseline.
-        assert steps == [*WRITE_STEPS, *commit, *WRITE_STEPS]
-    else:
-        assert steps == commit
+    assert steps == STEPS[action]
 
     for stop in range(1, len(steps) + 1):
         done, project = crash_at(template, tmp_path, action, stop, n1)
@@ -507,17 +690,40 @@ async def test_a_process_killed_at_any_step_of_a_write_keeps_the_received_file_a
         folder = project / "artifacts/Letter"
         record = read_record(folder)
         assert sha((folder / "received.docx").read_bytes()) == record.sha256 == sha(LETTER)
+        if action == "convert":
+            if record.mode == "html":
+                from html_mcp_web.native.session import convert
+
+                out = project / "again.docx"
+                assert worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"),
+                                   "out": str(out)})["result"]
+                convert(project, "Letter", folder, record, out.read_bytes())
+            revisions = Revisions(project, "Letter", "docx")
+            assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
+            assert revisions.bytes(1) == (folder / "document.docx").read_bytes()
+            assert "Beta pending" in main_part(revisions.bytes(1)) and read_record(folder).mode == "native"
+            continue
         revisions = Revisions(project, "Letter", "docx")
         current = revisions.current()
-        assert current.number in (last, last + 1), stop
+        assert current.number in ((last, last + 1) if action in ("save", "restore") else (last,)), stop
         kept = revisions.bytes(current.number)
         assert (folder / "document.docx").read_bytes() in (before.bytes(last), kept), stop
+        if action == "conflict":
+            copies = [path for path in (project / ".html-mcp-web/conflicts").glob("*.docx")]
+            assert all(path.read_bytes() == n1.read_bytes() for path in copies), stop
+        if action == "project":
+            assert (folder / "content.html").read_bytes() in (
+                content_before, (finished / "artifacts/Letter/content.html").read_bytes()), stop
 
         coordinator, events, _ = made(project)
         await coordinator.start()
         assert (folder / "document.docx").read_bytes() == kept and not any(
             event["type"] == "native-disk-refused" for event in events), stop
         assert not list(folder.glob("*.tmp")) and not list(revisions.folder.glob("*.tmp"))
+        assert not list((project / ".html-mcp-web/conflicts").glob("*.tmp"))
+        await coordinator.project_now()
+        beta = "Beta before" if "Beta before" in main_part(kept) else "Beta two"
+        assert f">{beta}<" in (folder / "content.html").read_text("utf-8"), stop
         n2 = edit(kept, "Gamma three", f"Gamma after {stop}")
         answer = await coordinator.save(n2, current.number, await coordinator.baseline(kept))
         assert answer["revision"] == current.number + 1

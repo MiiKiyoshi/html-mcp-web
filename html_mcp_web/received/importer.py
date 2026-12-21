@@ -3,7 +3,7 @@
 The artifact's folder holds the received file (an .hwp's as the .hwpx it is converted to), its
 pictures under media/, the content file the import writes and the record of the import. A native
 import (the default) also writes the working file, document.<ext>, a copy of the received file
-that the editors and the agent edit, and its revision 1 under .html-mcp-web/revisions/<alias>/;
+that the editors and the agent edit, and its revision 1 under .html-mcp-web/revisions/ (revisions.alias_folder);
 its content file is then the projection of the working file (html_mcp_web/native/projection.py).
 The import reads the whole file before it writes anything, and a failure at any later step takes
 back every file and folder it wrote and the config entry, so the project is as it was.
@@ -209,6 +209,8 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             revisions.append(data, "import", None, [])
             # The content file written below is the projection of revision 1 (native/session.py).
             (revisions.folder / "projected").write_text(record.sha256, "utf-8")
+            # And document.<ext> holds what was last written to it (native/session.py).
+            (revisions.folder / "written").write_text(record.sha256, "utf-8")
         if imported.media:
             (target / "media").mkdir()
             for name, payload in imported.media.items():

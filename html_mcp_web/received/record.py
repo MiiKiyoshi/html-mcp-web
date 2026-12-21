@@ -41,12 +41,16 @@ class ImportRecord:
     mode: str = "html"
 
 
-def write_record(folder: Path, record: ImportRecord) -> None:
-    """Write the record atomically: a temporary file in the folder, synced, then renamed."""
+def write_record(folder: Path, record: ImportRecord, write=None) -> None:
+    """Write the record atomically: a temporary file in the folder, synced, then renamed; by
+    *write(path, bytes)* when given (the native writer, whose steps the crash tests stop at)."""
     from ..config import write_bytes_atomically
 
-    text = json.dumps(asdict(record), ensure_ascii=False, indent=1)
-    write_bytes_atomically(folder / RECORD, text.encode("utf-8"), mode_from=folder / record.received)
+    text = json.dumps(asdict(record), ensure_ascii=False, indent=1).encode("utf-8")
+    if write is not None:
+        write(folder / RECORD, text)
+    else:
+        write_bytes_atomically(folder / RECORD, text, mode_from=folder / record.received)
 
 
 def _size(path: Path) -> int | None:

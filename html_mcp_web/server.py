@@ -159,11 +159,14 @@ class ChildFailed(Exception):
 # The files an import writes in its artifact's folder, and the build beside them.
 IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "content.html", "document.html",
                  "document.docx", "document.hwpx")
-#: What /_editors/ answers each page of the editors with: nothing outside this server, the editors'
-#: WebAssembly compiled, and the pages framed only by the review page. Both app pages carry their
-#: own <style>, and the editors set styles from script.
-EDITORS_CSP = ("default-src 'self' data: blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
-               "frame-ancestors 'self'")
+#: What /_editors/ answers each page of the editors with: nothing outside this server, scripts only
+#: from it (the editors' WebAssembly compiled), pictures, fonts and fetches of its own or the
+#: page's data: and blob: URLs, no plug-ins, and the pages framed only by the review page. Each
+#: directive is named, so none falls back to another's sources. Both app pages carry their own
+#: <style>, and the editors set styles from script.
+EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+               "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
+               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -> None:
@@ -191,7 +194,9 @@ def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -
     with contextlib.suppress(OSError, ValueError):
         remove_artifact(config_path, alias, target)
     # A native import's revisions, which the import would have taken back itself.
-    shutil.rmtree(config_path.parent / ".html-mcp-web" / "revisions" / alias_file_name(alias), ignore_errors=True)
+    from .native.revisions import alias_folder
+
+    shutil.rmtree(config_path.parent / ".html-mcp-web" / "revisions" / alias_folder(alias), ignore_errors=True)
 
 
 def _page_words(message: str) -> str:
@@ -912,7 +917,7 @@ class HtmlReviewServer:
         relative = request.match_info["path"]
         parts = [part for part in relative.split("/") if part]
         if not parts or parts[0] not in ("apps", "licenses", "NOTICE.md") or any(
-                part in (".", "..") or "\\" in part or ":" in part for part in parts):
+                part in (".", "..") or "\\" in part or ":" in part or part.endswith((".", " ")) for part in parts):
             raise web.HTTPNotFound(text="no such editors file")
         path = bundle.joinpath(*parts)
         if path.is_dir():
@@ -1028,7 +1033,8 @@ class HtmlReviewServer:
         native = next((coordinator for coordinator in self.natives.values()
                        if changed == coordinator.document.resolve()), None)
         if native is not None:
-            await native.disk_changed()
+            # In a task of its own: the watcher's next change waits for nobody's lock.
+            native.disk_soon()
             return
         if changed in self.generated_paths:
             self.generated_paths.remove(changed)
@@ -1223,13 +1229,26 @@ class HtmlReviewServer:
     def default_pptx_path(self, runtime: ArtifactRuntime) -> Path:
         return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.pptx"
 
-    @staticmethod
-    def _refuse_own_files(runtime: ArtifactRuntime, out: Path) -> None:
+    def _refuse_own_files(self, runtime: ArtifactRuntime, out: Path) -> None:
         """An export never overwrites the artifact's own content or main file, whatever the case,
-        as a file system that ignores it would open them."""
+        as a file system that ignores it would open them; nor anything in the server's own folder,
+        nor any imported document's received file, record or working file."""
         if any(own is not None and str(own).casefold() == str(out).casefold()
                for own in (runtime.main_file, runtime.content_file)):
             raise web.HTTPBadRequest(text="out must not overwrite the artifact's own content or main file")
+        state = str(self.project_dir / ".html-mcp-web").casefold()
+        if str(out).casefold().startswith(state + os.sep.casefold()):
+            raise web.HTTPBadRequest(text="out must not be inside .html-mcp-web, the server's own folder")
+        for other in self.artifacts.values():
+            # The artifact's own are refused by its export, by name.
+            if other is runtime or other.config.received is None or other.content_file is None:
+                continue
+            folder = other.content_file.parent
+            kept = {Path(other.config.received).name, "received.json", "document.docx", "document.hwpx"}
+            if (str(out.parent).casefold() == str(folder).casefold()
+                    and out.name.casefold() in {name.casefold() for name in kept}):
+                raise web.HTTPBadRequest(text=f"out must not overwrite {other.alias}'s received, record or "
+                                              "working file")
 
     async def export_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)

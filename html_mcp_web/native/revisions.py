@@ -1,7 +1,7 @@
 """The numbered revisions of a received file edited in place.
 
 Every write to an artifact's working file (document.<ext>) is a revision: its bytes are kept as
-<number>.<ext> in .html-mcp-web/revisions/<alias>/, and a line in log.jsonl beside them says who
+<number>.<ext> in .html-mcp-web/revisions/<alias_folder(alias)>/, and a line in log.jsonl beside them says who
 made it (the owner, the agent, a file copied over it on disk, the import, a restore or an undo),
 the agent's batch, the blocks it changed, and the bytes' sha256 and size. The log line is the
 revision: the bytes are written and synced first, so a crash at any step leaves either the
@@ -26,16 +26,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+import logging
+
 from html_mcp_web.config import alias_file_name
 from html_mcp_web.received.package import ReceivedFileError
 
 KEEP = 100
 MAX_BYTES = 500 * 2**20
+logger = logging.getLogger(__name__)
 LOG = "log.jsonl"
 WHO = ("owner", "agent", "disk", "import", "restore", "undo")
 #: The steps of one atomic write and of one log line, in order: the crash tests stop at each.
 WRITE_STEPS = ("write", "fsync", "rename", "sync folder")
 LOG_STEPS = ("log write", "log fsync")
+#: The step before each pruned revision's file is removed.
+PRUNE_STEP = "prune"
 
 
 def _step(name: str) -> None:
@@ -68,6 +73,14 @@ def write_atomically(path: Path, data: bytes) -> None:
         raise
     _step("sync folder")
     _sync_folder(path.parent)
+
+
+def alias_folder(alias: str) -> str:
+    """The name of the folder an artifact's revisions (and its editors' cache) are kept in: the
+    alias as a file name, and 8 hex digits of its sha256, so two aliases a file system takes for
+    one (Letter and letter on macOS and Windows, or a Korean name in its two Unicode forms) keep
+    folders of their own."""
+    return f"{alias_file_name(alias)}-{hashlib.sha256(alias.encode('utf-8')).hexdigest()[:8]}"
 
 
 def _sync_folder(folder: Path) -> None:
@@ -114,7 +127,7 @@ class Revisions:
     """The revisions of the artifact *alias* in the project *project_dir*, files of format *fmt*."""
 
     def __init__(self, project_dir: Path, alias: str, fmt: str):
-        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / alias_file_name(alias)
+        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / alias_folder(alias)
         self.fmt = fmt
 
     def path(self, number: int) -> Path:
@@ -196,9 +209,12 @@ class Revisions:
         kept = [revision for revision in reversed(self._all()) if self.path(revision.number).is_file()]
         return kept[:limit]
 
-    def prune(self, keep: int = KEEP, max_bytes: int = MAX_BYTES) -> None:
-        """Remove the files of all but the newest *keep* revisions, then the oldest of those while
-        they pass *max_bytes* together; never revision 1's, nor the newest's."""
+    def prune(self, keep: int | None = None, max_bytes: int | None = None) -> None:
+        """Remove the files of all but the newest *keep* revisions (KEEP), then the oldest of those
+        while they pass *max_bytes* (MAX_BYTES) together; never revision 1's, nor the newest's. It
+        runs after a revision is made: a file that cannot be removed is left for the next prune."""
+        keep = KEEP if keep is None else keep
+        max_bytes = MAX_BYTES if max_bytes is None else max_bytes
         kept = [revision for revision in self._all() if self.path(revision.number).is_file()]
         if not kept:
             return
@@ -212,7 +228,11 @@ class Revisions:
             total -= staying[0].size
             going.append(staying.pop(0))
         for revision in going:
-            self.path(revision.number).unlink(missing_ok=True)
+            _step(PRUNE_STEP)
+            try:
+                self.path(revision.number).unlink(missing_ok=True)
+            except OSError as error:
+                logger.warning("revision %s could not be pruned: %s", revision.number, error)
 
     def clear(self) -> None:
         """Remove every revision, the log and the folder."""

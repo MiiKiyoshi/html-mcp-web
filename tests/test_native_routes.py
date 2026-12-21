@@ -18,7 +18,7 @@ from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.record import read_record  # noqa: E402
-from html_mcp_web.server import HtmlReviewServer  # noqa: E402
+from html_mcp_web.server import EDITORS_CSP, HtmlReviewServer  # noqa: E402
 from tests import chrome  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
 from tests.native import BUNDLE, needs_editors  # noqa: E402
@@ -176,7 +176,8 @@ async def test_a_native_artifact_whose_files_cannot_be_read_is_still_not_edited_
 
 async def test_a_file_copied_over_document_becomes_a_revision(served, tmp_path: Path) -> None:
     """Catches (F22): the working file not watched (no config names a .docx), or a damaged copy
-    served; the coordinator's own write taken for a copy."""
+    served; the coordinator's own write taken for a copy; the watcher waiting on the coordinator's
+    lock (it judges the file in a task of its own)."""
     client, server = served
     document = tmp_path / "artifacts/Letter/document.docx"
     assert "artifacts/Letter/document.docx" in server.watcher.watch_patterns
@@ -185,16 +186,19 @@ async def test_a_file_copied_over_document_becomes_a_revision(served, tmp_path: 
     saved = edit(o, "Beta two", "Beta saved")
     assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=saved)).status == 200
     await server.on_project_change(str(document))
+    await server.natives["Letter"]._disk_task
     assert server.natives["Letter"].revisions.current().number == 2
 
     copied = edit(saved, "Gamma three", "Gamma copied")
     document.write_bytes(copied)
     await server.on_project_change(str(document))
+    await server.natives["Letter"]._disk_task
     reply = await client.get(f"{BASE}/native/file")
     assert reply.headers["X-Revision"] == "3" and await reply.read() == copied
 
     document.write_bytes(copied[:-40])
     await server.on_project_change(str(document))
+    await server.natives["Letter"]._disk_task
     reply = await client.get(f"{BASE}/native/file")
     assert reply.headers["X-Revision"] == "3" and await reply.read() == copied
     state = await (await client.get(f"{BASE}/native/state")).json()
@@ -211,6 +215,15 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
         assert (await client.post(f"{BASE}/native/project")).status == 404
         content = folder / "content.html"
         content.write_text(content.read_text("utf-8").replace(">Beta two<", ">Beta edited<"), "utf-8")
+        from html_mcp_web.shared import accounts
+
+        owner = accounts.is_owner
+        accounts.is_owner = lambda request: False
+        try:
+            # One way, for good: a teammate on a shared page cannot make it.
+            assert (await client.post(f"{BASE}/native/convert")).status == 403
+        finally:
+            accounts.is_owner = owner
         reply = await client.post(f"{BASE}/native/convert")
         assert reply.status == 200, await reply.text()
         assert (await reply.json())["revision"] == 1
@@ -231,6 +244,30 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
         await client.close()
 
 
+def test_the_editors_policy_names_every_directive() -> None:
+    """Review I1. Catches: a directive left to fall back to a default-src that allows data: and
+    blob: scripts, objects or frames on the review page's origin; base-uri or form-action unset."""
+    policy = dict(part.strip().split(" ", 1) for part in EDITORS_CSP.split(";"))
+    assert policy == {
+        "default-src": "'self'", "script-src": "'self' 'wasm-unsafe-eval'", "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:", "font-src": "'self' data: blob:", "connect-src": "'self' data: blob:",
+        "object-src": "'none'", "frame-src": "'self'", "base-uri": "'none'", "form-action": "'self'",
+        "frame-ancestors": "'self'"}
+
+
+async def test_an_export_cannot_name_the_files_html_mcp_keeps(served, tmp_path: Path) -> None:
+    """Review M4. Catches: an export written over the server's own folder or over another native
+    artifact's working, received or record file."""
+    client, server = served
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", LETTER, "Other.docx")
+    await server.apply_config()
+    for out in (".html-mcp-web/revisions/x.docx", ".HTML-MCP-WEB/conflicts/x.docx",
+                "artifacts/Other/document.docx", "artifacts/Other/received.docx", "artifacts/Other/received.json"):
+        reply = await client.post(f"{BASE}/export/docx", json={"out": out})
+        assert reply.status == 400, (out, await reply.text())
+    assert (tmp_path / "artifacts/Other/document.docx").read_bytes() == LETTER
+
+
 @needs_editors
 async def test_editors_are_served_offline_with_their_types(served) -> None:
     """Catches (F16, Task 5): the editors' files served without their types, cached under a path
@@ -245,13 +282,14 @@ async def test_editors_are_served_offline_with_their_types(served) -> None:
     assert await reply.read() == wasm.read_bytes()
     assert reply.headers["Cache-Control"] == "max-age=31536000, immutable"
     policy = reply.headers["Content-Security-Policy"]
-    assert "default-src 'self' data: blob: 'wasm-unsafe-eval'" in policy and "frame-ancestors 'self'" in policy
+    assert policy == EDITORS_CSP
     page = await client.get(f"/_editors/{prefix}/apps/hwp/")
     assert page.status == 200 and await page.read() == (BUNDLE / "apps/hwp/index.html").read_bytes()
     other = "f" * 12 if prefix != "f" * 12 else "e" * 12
     for path in (f"/_editors/{other}/apps/hwp/index.html", f"/_editors/{prefix}/apps/%2E%2E/bundle.json",
                  f"/_editors/{prefix}/apps/hwp/..%2F..%2Fbundle.json", f"/_editors/{prefix}/host/host.mjs",
-                 f"/_editors/{prefix}/bundle.json", f"/_editors/{prefix}/apps/none.js"):
+                 f"/_editors/{prefix}/bundle.json", f"/_editors/{prefix}/apps/none.js",
+                 f"/_editors/{prefix}/apps/hwp./index.html", f"/_editors/{prefix}/apps/hwp%20/index.html"):
         assert (await client.get(path)).status == 404, path
     reply = await client.get(f"/_editors/{prefix}/apps/hwp/studio/?url=http://elsewhere/x.hwp&renderer=canvas",
                              allow_redirects=False)

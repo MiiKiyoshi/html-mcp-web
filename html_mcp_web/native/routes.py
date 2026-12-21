@@ -194,10 +194,14 @@ class NativeRoutes:
         """An artifact imported as HTML (PR 3) made a received file edited in place, once: its
         content's pending edits written into the file by PR 3's export, which becomes revision 1 of
         document.<ext>. There is no way back."""
-        from html_mcp_web.native.revisions import Revisions, write_atomically
-        from html_mcp_web.received.record import read_record, write_record
+        from html_mcp_web.native.session import convert
+        from html_mcp_web.received.record import read_record
+        from html_mcp_web.shared import accounts
 
         runtime = self.server.runtime(request)
+        if not accounts.is_owner(request):
+            # One way, for good: on a shared page only its owner makes it.
+            raise web.HTTPForbidden(text="Only the page's owner can make a file edited in place")
         if runtime.config.received is None or runtime.content_file is None:
             raise web.HTTPBadRequest(text=f"{runtime.alias} is not an imported document")
         async with self.converting:
@@ -217,17 +221,8 @@ class NativeRoutes:
                 data = out.read_bytes()
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
-            revisions = Revisions(self.server.project_dir, runtime.alias, record.format)
-
-            def written() -> None:
-                # The record last: until it says native, a convert cut short is made again whole.
-                revisions.clear()
-                revisions.append(data, "import", None, [])
-                write_atomically(folder / f"document.{record.format}", data)
-                record.mode = "native"
-                write_record(folder, record)
-
-            await asyncio.get_running_loop().run_in_executor(None, written)
+            await asyncio.get_running_loop().run_in_executor(
+                None, convert, self.server.project_dir, runtime.alias, folder, record, data)
             coordinator = self.server.add_native(runtime.alias)
             self.server.watch_natives()
         if coordinator is None:
