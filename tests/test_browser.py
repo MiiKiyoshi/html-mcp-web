@@ -4746,6 +4746,10 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
         # is the mark tex-mcp-web's has, as it was before it said Comments alone.
         assert script('const toggle = document.querySelector("#sidebar-toggle-btn");'
                       ' return [toggle.textContent, toggle.title]') == ["⇥", "Toggle sidebar (\\)"]
+        # It is pressed often, so it is wider than the buttons beside it, and as tall.
+        sizes = script('return ["#sidebar-toggle-btn", "#fullscreen-btn"].map((id) => {'
+                       ' const box = document.querySelector(id).getBoundingClientRect(); return [box.width, box.height]; })')
+        assert sizes[0][0] >= 1.4 * sizes[1][0] and sizes[0][1] == sizes[1][1], sizes
         browser.find_element("css selector", "#artifact-current-btn").click()
         wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
         rows = script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
