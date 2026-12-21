@@ -34,6 +34,66 @@ KIND_DESCRIPTIONS = {
 LAYOUT_OF_KIND = {"document": "document", "slides": "slides", "paper": "report", "report": "report"}
 
 
+class DuplicateNameError(ValueError):
+    """Two names or paths differ only in Unicode normalisation and cannot be told apart."""
+
+
+def nfc(text: str) -> str:
+    """*text* in Unicode NFC, the form names are compared in so NFD names from macOS match NFC."""
+    return unicodedata.normalize("NFC", text)
+
+
+def resolve_on_disk(base: Path, path: str | Path) -> Path:
+    """Locate *path* (relative to *base*, or absolute) on disk, matching each segment in Unicode
+    NFC while returning the real on-disk spelling without renaming anything. Refuses a folder
+    holding two entries that differ only in Unicode normalisation."""
+    target = Path(path)
+    base_resolved = base.resolve()
+    if target.is_absolute():
+        prefix = base_resolved.parts
+        if len(target.parts) >= len(prefix) and all(nfc(a) == nfc(b) for a, b in zip(target.parts, prefix)):
+            current = base_resolved
+            parts = target.parts[len(prefix):]
+            scoped = True
+        else:
+            current = Path(target.anchor)
+            parts = target.parts[1:]
+            scoped = False
+    else:
+        current = base
+        parts = target.parts
+        scoped = True
+
+    for part in parts:
+        if not part or part == ".":
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        can_scan = current.is_dir() and (not scoped or current.resolve().is_relative_to(base_resolved))
+        if can_scan:
+            wanted = nfc(part)
+            try:
+                with os.scandir(current) as entries:
+                    matches = [
+                        entry.name
+                        for entry in entries
+                        if entry.name == wanted or (not entry.name.isascii() and nfc(entry.name) == wanted)
+                    ]
+            except OSError:
+                matches = []
+            if len(matches) > 1:
+                listed = ", ".join(repr(name) for name in sorted(matches))
+                raise DuplicateNameError(
+                    f"duplicate names in {current} differing only in Unicode normalisation: {listed}"
+                )
+            if len(matches) == 1:
+                current = current / matches[0]
+                continue
+        current = current / part
+    return current
+
+
 # An artifact goes by one name, its alias: the review page's tab shows it, the tools take it,
 # and the server's addresses and the files kept for the artifact are named after it.
 @dataclass(frozen=True)
@@ -72,14 +132,14 @@ class ArtifactConfig:
         if content is not None:
             if not content.endswith((".html", ".htm")):
                 raise ValueError(f"artifact {alias!r} content must name an HTML file")
-            if content == main:
+            if PurePosixPath(nfc(content)) == PurePosixPath(nfc(main)):
                 raise ValueError(f"artifact {alias!r} content and main must differ")
         if received is not None:
             if layout != "document" or template is None:
                 raise ValueError(f"artifact {alias!r} received applies to document artifacts with a template")
             if not received.endswith((".docx", ".hwpx")):
                 raise ValueError(f"artifact {alias!r} received must name a .docx or .hwpx file")
-            if PurePosixPath(received).parent != PurePosixPath(content).parent:
+            if PurePosixPath(nfc(received)).parent != PurePosixPath(nfc(content)).parent:
                 raise ValueError(f"artifact {alias!r} received must sit in the content's folder")
         return cls(layout=layout, main=main, template=template, content=content, received=received)
 
@@ -133,7 +193,15 @@ class Config:
         }
         if len(artifacts) != len(data["artifacts"]):
             raise ValueError("each artifact must be a mapping")
-        main_files = [artifact.main for artifact in artifacts.values()]
+        seen_aliases: dict[str, str] = {}
+        for alias in artifacts:
+            key = nfc(alias)
+            other = seen_aliases.setdefault(key, alias)
+            if other != alias:
+                raise DuplicateNameError(
+                    f"duplicate artifact aliases differing only in Unicode normalisation: {other!r} and {alias!r}"
+                )
+        main_files = [PurePosixPath(nfc(artifact.main)).as_posix() for artifact in artifacts.values()]
         if len(set(main_files)) != len(main_files):
             raise ValueError("artifact main files must be unique")
         # Each artifact keeps its content and main files in a folder of its own: decks whose
@@ -144,7 +212,7 @@ class Config:
             for name in (artifact.main, artifact.content, artifact.received):
                 if name is None:
                     continue
-                folder = PurePosixPath(name).parent.as_posix()
+                folder = PurePosixPath(nfc(name)).parent.as_posix()
                 other = folders.setdefault(folder, alias)
                 if other != alias:
                     raise ValueError(
@@ -155,7 +223,7 @@ class Config:
             root = config_path.parent.resolve()
             for alias, artifact in artifacts.items():
                 for name in (artifact.main, artifact.content, artifact.received):
-                    if name is not None and not (root / name).resolve().is_relative_to(root):
+                    if name is not None and not resolve_on_disk(root, name).resolve().is_relative_to(root):
                         raise ValueError(
                             f"artifact {alias!r} names {name!r} outside {root}. An artifact's files sit in "
                             f"the config's folder or a subfolder, and a config is found from every folder below "
@@ -417,7 +485,7 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
         artifacts = data.get("artifacts")
         if not isinstance(artifacts, dict):
             raise ValueError("artifacts must be a non-empty mapping")
-        if alias in artifacts:
+        if any(nfc(str(existing)) == nfc(alias) for existing in artifacts):
             raise ValueError(f"artifact {alias!r} already exists")
         data = {**data, "artifacts": {**artifacts, alias: artifact}}
     else:
@@ -426,10 +494,10 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
     root = config_path.resolve().parent
 
     def folders(entry: ArtifactConfig) -> set[str]:
-        return {str((root / name).resolve().parent).casefold()
+        return {nfc(str(resolve_on_disk(root, name).resolve().parent)).casefold()
                 for name in (entry.main, entry.content, entry.received) if name is not None}
 
-    forbidden = {str(root).casefold(), str(root / "artifacts").casefold()}
+    forbidden = {nfc(str(root)).casefold(), nfc(str(root / "artifacts")).casefold()}
     mine = folders(config.artifacts[alias])
     if mine & forbidden:
         raise ValueError(f"artifact {alias!r} needs a folder of its own inside {root}, not the project "
@@ -493,15 +561,16 @@ def remove_artifact(config_path: Path, alias: str, folder: Path) -> bool:
     text = config_path.read_bytes().decode("utf-8")
     data = yaml.safe_load(text)
     artifacts = data.get("artifacts") if isinstance(data, dict) else None
-    entry = artifacts.get(alias) if isinstance(artifacts, dict) else None
+    actual = next((key for key in artifacts if nfc(str(key)) == nfc(alias)), None) if isinstance(artifacts, dict) else None
+    entry = artifacts.get(actual) if actual is not None else None
     if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
         return False
     root = config_path.resolve().parent
-    if (root / entry["content"]).resolve().parent != Path(folder).resolve():
+    if nfc(str(resolve_on_disk(root, entry["content"]).resolve().parent)) != nfc(str(Path(folder).resolve())):
         return False
-    rest = {key: value for key, value in artifacts.items() if key != alias}
+    rest = {key: value for key, value in artifacts.items() if key != actual}
     expected = {**data, "artifacts": rest}
-    out = _without_entry(text, alias)
+    out = _without_entry(text, actual)
     if out is None or yaml.safe_load(out) != expected:
         out = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
     write_bytes_atomically(config_path, out.encode("utf-8"))
@@ -514,13 +583,25 @@ def get_project_dir(config: Config) -> Path:
     return config.config_path.parent
 
 
+def _resolve_alias_key(config: Config, alias: str) -> str:
+    if alias in config.artifacts:
+        return alias
+    wanted = nfc(alias)
+    for key in config.artifacts:
+        if nfc(key) == wanted:
+            return key
+    raise KeyError(alias)
+
+
 def get_main_file(config: Config, alias: str) -> Path:
-    return get_project_dir(config) / config.artifacts[alias].main
+    key = _resolve_alias_key(config, alias)
+    return resolve_on_disk(get_project_dir(config), config.artifacts[key].main)
 
 
 def get_content_file(config: Config, alias: str) -> Path | None:
-    content = config.artifacts[alias].content
-    return None if content is None else get_project_dir(config) / content
+    key = _resolve_alias_key(config, alias)
+    content = config.artifacts[key].content
+    return None if content is None else resolve_on_disk(get_project_dir(config), content)
 
 
 def alias_file_name(alias: str) -> str:
@@ -534,10 +615,15 @@ def find_alias(config: Config, name: str) -> str:
     artifact's main or content file, relative to the project folder or absolute."""
     if name in config.artifacts:
         return name
-    path = (get_project_dir(config) / name).resolve()
+    wanted = nfc(name)
+    for alias in config.artifacts:
+        if nfc(alias) == wanted:
+            return alias
+    path = resolve_on_disk(get_project_dir(config), name).resolve()
+    norm_path = nfc(str(path))
     for alias in config.artifacts:
         files = (get_main_file(config, alias), get_content_file(config, alias))
-        if path in {file.resolve() for file in files if file is not None}:
+        if any(norm_path == nfc(str(file.resolve())) for file in files if file is not None):
             return alias
     raise ValueError(f"unknown artifact: {name}. The artifacts are {', '.join(map(repr, config.artifacts))}")
 
@@ -639,7 +725,7 @@ def guideline_files_for(config: Config, layout: str) -> list[Path]:
 
 
 def get_template_dir(config: Config, alias: str) -> Path | None:
-    template = config.artifacts[alias].template
+    template = config.artifacts[_resolve_alias_key(config, alias)].template
     if template is None:
         return None
     roots = _roots("templates")
@@ -664,7 +750,7 @@ def layout_mismatch(config: Config, alias: str, changed: str = "layout") -> str 
     """Why the artifact's template cannot build its layout, naming the fix, or None when it can
     or the template's layout cannot be told. *changed*, layout or template, is the one just set,
     which the fix keeps."""
-    artifact = config.artifacts[alias]
+    artifact = config.artifacts[_resolve_alias_key(config, alias)]
     directory = get_template_dir(config, alias)
     built = None if directory is None else template_layout(directory)
     if built is None or built == artifact.layout:

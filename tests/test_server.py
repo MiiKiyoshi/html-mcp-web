@@ -1911,3 +1911,122 @@ async def test_the_page_is_told_what_is_newer_and_updates_the_install(client, mo
     monkeypatch.setattr(update, "run", failed)
     done = await test_client.post("/update")
     assert done.status == 500 and (await done.json())["error"] == "fatal: Not possible to fast-forward, aborting."
+
+
+async def test_server_serves_nfd_korean_files_from_nfc_config_and_routes(tmp_path: Path) -> None:
+    """An NFD folder and file from macOS match an NFC config and both NFC and NFD route URLs,
+    opening and editing the real NFD file on disk without renaming it."""
+    import unicodedata
+    from urllib.parse import quote
+
+    from html_mcp_web.config import load_config
+
+    nfc_alias = unicodedata.normalize("NFC", "발표")
+    nfd_alias = unicodedata.normalize("NFD", "발표")
+    nfc_page = unicodedata.normalize("NFC", "슬라이드.html")
+    nfd_page = unicodedata.normalize("NFD", "슬라이드.html")
+    nfc_img = unicodedata.normalize("NFC", "그림.png")
+    nfd_img = unicodedata.normalize("NFD", "그림.png")
+
+    real_dir = tmp_path / "artifacts" / nfd_alias
+    real_dir.mkdir(parents=True)
+    real_page = real_dir / nfd_page
+    real_page.write_text("<!doctype html><html><body><p>Hello</p></body></html>", encoding="utf-8")
+    (real_dir / nfd_img).write_bytes(b"\x89PNG\r\n\x1a\npng")
+
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {
+            nfc_alias: {"layout": "slides", "main": f"artifacts/{nfc_alias}/{nfc_page}"},
+        },
+    }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    review = HtmlReviewServer(load_config(config_path))
+    app = review.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    tc = TestClient(TestServer(app))
+    await tc.start_server()
+    try:
+        state = await (await tc.get("/state")).json()
+        art = state["artifacts"][nfc_alias]
+        assert art["artifact_digest"] is not None and "error" not in art
+
+        for alias in (nfc_alias, nfd_alias):
+            reply = await tc.get(f"{artifact_address(alias)}/artifact")
+            assert reply.status == 200 and "<p>Hello</p>" in await reply.text()
+
+        resolved = await (await tc.get(f"{artifact_address(nfd_alias)}/alias")).json()
+        assert resolved == {"alias": nfc_alias}
+
+        # /project/ serves an NFD asset when asked by its NFC path or NFD path.
+        for path in (f"artifacts/{nfc_alias}/{nfc_img}", f"artifacts/{nfd_alias}/{nfd_img}"):
+            asset = await tc.get(f"/project/{quote(path)}")
+            assert asset.status == 200 and await asset.read() == b"\x89PNG\r\n\x1a\npng"
+
+        # Editing source through the NFD alias writes the real NFD file on disk.
+        src = await (await tc.get(f"{artifact_address(nfd_alias)}/source")).json()
+        saved = await tc.put(f"{artifact_address(nfd_alias)}/source", json={
+            "text": "<!doctype html><html><body><p>Updated</p></body></html>",
+            "revision": src["revision"],
+        })
+        assert saved.status == 200
+        assert "<p>Updated</p>" in real_page.read_text(encoding="utf-8")
+
+        # Comments created via NFD alias are read via NFC alias.
+        added = await tc.post(f"{artifact_address(nfd_alias)}/comments",
+                              json={"anchor": {"kind": "artifact"}, "text": "check"})
+        assert added.status == 201
+        listed = await (await tc.get(f"{artifact_address(nfc_alias)}/comments")).json()
+        assert len(listed["comments"]) == 1 and listed["comments"][0]["thread"][0]["text"] == "check"
+
+        # On-disk names stay NFD; no NFC copies or renames.
+        assert os.listdir(tmp_path / "artifacts") == [nfd_alias]
+        assert sorted(os.listdir(real_dir)) == sorted([nfd_page, nfd_img])
+    finally:
+        await tc.close()
+
+
+async def test_server_refuses_duplicate_normalized_names_on_disk(tmp_path: Path) -> None:
+    """When two files on disk differ only in Unicode normalisation, routes refuse them as
+    duplicates (409) instead of serving either one."""
+    import unicodedata
+    from urllib.parse import quote
+
+    from html_mcp_web.config import load_config
+
+    nfc_alias = unicodedata.normalize("NFC", "발표")
+    nfd_alias = unicodedata.normalize("NFD", "발표")
+    nfc_page = unicodedata.normalize("NFC", "슬라이드.html")
+    nfd_page = unicodedata.normalize("NFD", "슬라이드.html")
+    nfc_img = unicodedata.normalize("NFC", "그림.png")
+    nfd_img = unicodedata.normalize("NFD", "그림.png")
+
+    real_dir = tmp_path / "artifacts" / nfd_alias
+    real_dir.mkdir(parents=True)
+    (real_dir / nfd_page).write_text("<!doctype html><html><body><p>NFD</p></body></html>", encoding="utf-8")
+
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {
+            nfc_alias: {"layout": "slides", "main": f"artifacts/{nfc_alias}/{nfc_page}"},
+        },
+    }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    review = HtmlReviewServer(load_config(config_path))
+    app = review.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    tc = TestClient(TestServer(app))
+    await tc.start_server()
+    try:
+        (real_dir / nfc_page).write_text("<!doctype html><html><body><p>NFC</p></body></html>", encoding="utf-8")
+        (real_dir / nfd_img).write_bytes(b"nfd")
+        (real_dir / nfc_img).write_bytes(b"nfc")
+        if len(os.listdir(real_dir)) < 4:
+            pytest.skip("filesystem normalises NFC and NFD into one entry")
+
+        assert (await tc.get(f"{artifact_address(nfc_alias)}/artifact")).status == 409
+        assert (await tc.get(f"/project/{quote(f'artifacts/{nfc_alias}/{nfc_img}')}")).status == 409
+    finally:
+        await tc.close()

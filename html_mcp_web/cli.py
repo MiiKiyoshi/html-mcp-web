@@ -24,6 +24,8 @@ from .config import (
     get_template_dir,
     layout_mismatch,
     load_config,
+    nfc,
+    resolve_on_disk,
     template_layout,
 )
 
@@ -62,7 +64,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 raise ValueError(f"the template {args.template!r} makes a {KIND_NAMES[built]} (layout {built}), not "
                                  f"a {KIND_NAMES[layout]}: give --template {NEUTRAL[layout]} for a "
                                  f"{KIND_NAMES[layout]}, or --layout {KIND_NAMES[built]} for this template")
-            if Path(args.main).exists() and not Path(args.content).exists():
+            if get_main_file(proposed, args.name).exists() and not get_content_file(proposed, args.name).exists():
                 raise ValueError("existing main file requires an existing template content file")
         created = create_config(name=args.name, layout=layout, main=args.main, port=args.port, output_path=target,
                                 template=args.template, content=args.content, guideline=args.guideline)
@@ -129,8 +131,8 @@ def cmd_import(args: argparse.Namespace) -> int:
         _build_main(get_template_dir(config, alias) / "build.py", get_content_file(config, alias),
                     get_main_file(config, alias), project=config_path.resolve().parent)
 
-    received = Path(args.file)
     try:
+        received = resolve_on_disk(Path.cwd(), args.file)
         result = import_file(config_path.parent, config_path, received.read_bytes(), received.name, alias=args.name,
                              folder=args.folder, accept_loss=args.accept_loss, port=args.port, then=build)
     except KeyboardInterrupt:
@@ -173,18 +175,28 @@ def cmd_config(args: argparse.Namespace) -> int:
     data.setdefault("frame_hosts", [])
     # Several keys are set together, as an artifact's layout and template, which are checked as a pair.
     pairs = [(args.key, args.value), *zip(args.more[::2], args.more[1::2])]
+    resolved_pairs: list[tuple[list[str], str | None]] = []
     for key, value in pairs:
         parts = key.split(".")
         target = data
-        for part in parts[:-1]:
-            if part not in target or not isinstance(target[part], dict):
+        resolved_parts: list[str] = []
+        for index, part in enumerate(parts[:-1]):
+            lookup = part
+            if index == 1 and resolved_parts == ["artifacts"] and lookup not in target:
+                lookup = next((existing for existing in target if nfc(existing) == nfc(part)), part)
+            if lookup not in target or not isinstance(target[lookup], dict):
                 print(f"unknown configuration key: {key}", file=sys.stderr)
                 return 1
-            target = target[part]
+            resolved_parts.append(lookup)
+            target = target[lookup]
         leaf = parts[-1]
+        if len(parts) == 2 and resolved_parts == ["artifacts"] and leaf not in target:
+            leaf = next((existing for existing in target if nfc(existing) == nfc(leaf)), leaf)
         if leaf not in target and not (key == "guideline" and value is not None):
             print(f"unknown configuration key: {key}", file=sys.stderr)
             return 1
+        resolved_parts.append(leaf)
+        resolved_pairs.append((resolved_parts, value))
         if value is None:
             value = target[leaf]
             print(json.dumps(value, ensure_ascii=False) if isinstance(value, list) else value)
@@ -198,7 +210,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                 print("page_token is true or false", file=sys.stderr)
                 return 1
             target[leaf] = value == "true"
-        elif len(parts) == 3 and parts[0] == "artifacts" and leaf == "layout":
+        elif len(resolved_parts) == 3 and resolved_parts[0] == "artifacts" and leaf == "layout":
             # A person may name the two-column layout by what it is, a paper.
             target[leaf] = LAYOUT_OF_KIND.get(value, value)
         else:
@@ -210,11 +222,10 @@ def cmd_config(args: argparse.Namespace) -> int:
         return 1
     # An artifact's layout and the template that builds it are one choice: a template of another
     # layout fails at the next save, while the page keeps showing the last build.
-    for key, _ in pairs:
-        parts = key.split(".")
-        if len(parts) == 3 and parts[0] == "artifacts" and parts[2] in ("layout", "template") \
-                and parts[1] in validated.artifacts:
-            wrong = layout_mismatch(validated, parts[1], changed=parts[2])
+    for resolved_parts, _ in resolved_pairs:
+        if len(resolved_parts) == 3 and resolved_parts[0] == "artifacts" and resolved_parts[2] in ("layout", "template") \
+                and resolved_parts[1] in validated.artifacts:
+            wrong = layout_mismatch(validated, resolved_parts[1], changed=resolved_parts[2])
             if wrong is not None:
                 print(wrong, file=sys.stderr)
                 return 1
@@ -278,7 +289,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         print("--dpi must be in 36..300", file=sys.stderr)
         return 1
     try:
-        given = Path(args.project).expanduser().resolve() if args.project is not None else None
+        given = (resolve_on_disk(Path.cwd(), Path(args.project).expanduser()).resolve()
+                 if args.project is not None else None)
         config = load_config(given / DEFAULT_CONFIG_NAME if given is not None and given.is_dir() else given)
         return export(config, args.artifact, Path(args.out).expanduser().resolve(), args.dpi, args.gray)
     except (FileNotFoundError, ValueError) as error:

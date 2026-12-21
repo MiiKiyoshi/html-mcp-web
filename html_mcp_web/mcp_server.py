@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
-from .config import alias_file_name, artifact_address, load_config
+from .config import alias_file_name, artifact_address, load_config, nfc, resolve_on_disk
 from .shared import listening, relay, shared_file
 from .tool import TOOL
 from .mcp_contract import (
@@ -175,7 +175,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         docs = Path(__file__).resolve().parent.parent / "templates"
         if entry.get("native") is not None:
             # A received file edited in place: no file to edit, two tools to edit it with.
-            folder = (Path(state["project_dir"]) / entry["edit_file"]).resolve().parent
+            folder = resolve_on_disk(Path(state["project_dir"]), entry["edit_file"]).resolve().parent
             return {"edit_file": None, "folder": str(folder), "tools": ["read_document", "edit_document"],
                     "read": [str(docs / "README.md"), str(docs / "NATIVE.md")], "consult": [str(docs / "REVIEWER.md")]}
         read = [str(docs / "README.md"), str(docs / "PRODUCTION.md")]
@@ -185,7 +185,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 read.append(str(notes))
         # The guideline of this artifact's layout, base first.
         read.extend(entry["guideline"])
-        return {"edit_file": str((Path(state["project_dir"]) / entry["edit_file"]).resolve()),
+        return {"edit_file": str(resolve_on_disk(Path(state["project_dir"]), entry["edit_file"]).resolve()),
                 "read": read, "consult": [str(docs / "KITS.md"), str(docs / "REVIEWER.md")]}
 
     @mcp.tool(structured_output=False)
@@ -621,18 +621,29 @@ def _cursor_path(project_dir: Path) -> Path:
     return project_dir / ".html-mcp-web" / "agent-cursor.json"
 
 
+def _nfc_key(mapping: dict[str, Any], artifact: str) -> str | None:
+    if artifact in mapping:
+        return artifact
+    wanted = nfc(artifact)
+    return next((key for key in mapping if nfc(key) == wanted), None)
+
+
 def read_cursor(project_dir: Path, artifact: str) -> str | None:
     """The exact stamp of the newest entry read_comments(new=True) handed over, or None."""
     path = _cursor_path(project_dir)
     if not path.exists():
         return None
     cursors = json.loads(shared_file.read_text(path))
-    return cursors[artifact] if artifact in cursors else None
+    key = _nfc_key(cursors, artifact)
+    return cursors[key] if key is not None else None
 
 
 def write_cursor(project_dir: Path, artifact: str, at: str) -> None:
     path = _cursor_path(project_dir)
     cursors = json.loads(shared_file.read_text(path)) if path.exists() else {}
+    old = _nfc_key(cursors, artifact)
+    if old is not None and old != artifact:
+        del cursors[old]
     cursors[artifact] = at
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(path.name + ".new")
@@ -651,7 +662,8 @@ def read_marks(project_dir: Path, artifact: str) -> dict[str, str]:
     if not path.exists():
         return {}
     marks = json.loads(shared_file.read_text(path))
-    return marks[artifact] if artifact in marks else {}
+    key = _nfc_key(marks, artifact)
+    return marks[key] if key is not None else {}
 
 
 def mark_read(project_dir: Path, artifact: str, stamps: dict[str, str]) -> None:
@@ -659,7 +671,9 @@ def mark_read(project_dir: Path, artifact: str, stamps: dict[str, str]) -> None:
         return
     path = _marks_path(project_dir)
     marks = json.loads(shared_file.read_text(path)) if path.exists() else {}
-    marks[artifact] = {**(marks[artifact] if artifact in marks else {}), **stamps}
+    old = _nfc_key(marks, artifact)
+    existing = marks.pop(old) if old is not None and old != artifact else (marks[artifact] if artifact in marks else {})
+    marks[artifact] = {**existing, **stamps}
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(path.name + ".new")
     staging.write_text(json.dumps(marks), encoding="utf-8")

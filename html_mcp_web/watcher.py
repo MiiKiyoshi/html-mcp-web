@@ -11,6 +11,8 @@ from typing import Any, Callable, Coroutine
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from .config import nfc
+
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +52,10 @@ class HtmlFileHandler(FileSystemEventHandler):
         return value.resolve().relative_to(self.watch_dir).as_posix() if value.is_absolute() else value.as_posix()
 
     def _matches(self, path: str, patterns: list[str]) -> bool:
-        relative = self._relative(path)
+        relative = nfc(self._relative(path))
         name = Path(relative).name
-        return any(fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(relative, pattern) for pattern in patterns)
+        return any(fnmatch.fnmatch(name, nfc(pattern)) or fnmatch.fnmatch(relative, nfc(pattern))
+                   for pattern in patterns)
 
     def _should_process(self, path: str) -> bool:
         try:

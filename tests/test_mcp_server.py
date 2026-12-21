@@ -1924,3 +1924,53 @@ def test_html_mcp_relays_by_itself_and_keeps_its_process_name(tmp_path: Path) ->
     finally:
         process.stdin.close()
         assert process.wait(timeout=30) == 0
+
+
+def test_mcp_tools_resolve_nfd_and_nfc_korean_names_and_open_disk_path(tmp_path: Path) -> None:
+    """MCP tools accept both NFC and NFD aliases or paths for a Korean artifact whose folder
+    and file are in NFD on disk, and guide() returns the real on-disk NFD path."""
+    import unicodedata
+
+    nfc_alias = unicodedata.normalize("NFC", "보고서")
+    nfd_alias = unicodedata.normalize("NFD", "보고서")
+    nfc_page = unicodedata.normalize("NFC", "슬라이드.html")
+    nfd_page = unicodedata.normalize("NFD", "슬라이드.html")
+
+    real_dir = tmp_path / "artifacts" / nfd_alias
+    real_dir.mkdir(parents=True)
+    real_page = real_dir / nfd_page
+    real_page.write_text(
+        '<!doctype html><html><body><main class="pages"><section class="page"><p>안녕</p></section></main></body></html>',
+        encoding="utf-8",
+    )
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {nfc_alias: {"layout": "slides", "main": f"artifacts/{nfc_alias}/{nfc_page}"}},
+        "port": available_port(),
+    }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    binding = ProjectBinding(tmp_path)
+    mcp = create_server(binding)
+    try:
+        for query in (
+            nfd_alias,
+            nfc_alias,
+            f"artifacts/{nfd_alias}/{nfd_page}",
+            f"artifacts/{nfc_alias}/{nfc_page}",
+        ):
+            result = guided(mcp, query)
+            assert result["edit_file"] == str(real_page.resolve()), query
+            assert Path(result["edit_file"]).is_file()
+
+        added = answer(mcp.call_tool("write_comments", {
+            "artifact": nfd_alias,
+            "action": "add",
+            "anchor": {"kind": "artifact"},
+            "text": "검토",
+        }))
+        listed = answer(mcp.call_tool("read_comments", {"artifact": nfc_alias}))
+        assert [c["id"] for c in listed["comments"]] == [added["id"]]
+        assert os.listdir(tmp_path / "artifacts") == [nfd_alias]
+        assert os.listdir(real_dir) == [nfd_page]
+    finally:
+        binding.stop()
