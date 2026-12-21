@@ -370,7 +370,8 @@ def _own_calls():
 def test_no_process_the_package_starts_is_given_the_servers_own_input() -> None:
     """Under an agent the server's input is the pipe the agent talks to it through. A child
     that inherits it holds it, and on Windows a child then may never start: every process the
-    package starts is given stdin=DEVNULL."""
+    package starts is given stdin=DEVNULL, or a pipe of its own (PIPE) that it is sent its job
+    through, as the editors' host is."""
     import ast
 
     missing = []
@@ -380,7 +381,7 @@ def test_no_process_the_package_starts_is_given_the_servers_own_input() -> None:
         if node.func.attr in ("create_subprocess_exec", "Popen") or (
                 node.func.attr == "run" and getattr(node.func.value, "id", "") == "subprocess"):
             stdin = {keyword.arg: keyword.value for keyword in node.keywords}.get("stdin")
-            if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
+            if not (isinstance(stdin, ast.Attribute) and stdin.attr in ("DEVNULL", "PIPE")):
                 missing.append(f"{name}:{node.lineno}")
     assert missing == []
 

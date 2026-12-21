@@ -12,5 +12,6 @@
   "example.com": "The placeholder shown in eigenpal's link dialog, never requested.",
   "bundled.invalid": "eigenpal's stand-in base address for resolving relative names; .invalid never resolves.",
   "edwardkim.github.io": "@rhwp/editor's default studioUrl; apps/hwp/main.js passes ./studio/ instead.",
-  "ip": "The words 'http://IP 주소' in a studio help text, not an address."
+  "ip": "The words 'http://IP 주소' in a studio help text, not an address.",
+  "...": "A comment in is-unsafe (which fast-xml-parser, in the Word host, uses to check its input) reading 'curl http://...', not an address."
 }
