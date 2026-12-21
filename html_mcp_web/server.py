@@ -910,6 +910,8 @@ class HtmlReviewServer:
         self.native_records: set[str] = set()
         self._native_host: Any = None
         self._editors: dict[str, Any] | None = None
+        self._editors_bundle: Path | None = None
+        self._editors_node: str | None = None
         self.native_editor_sockets: dict[web.WebSocketResponse, set[str]] = {}
         self._sync_natives()
         self.watcher = self._create_watcher(config)
@@ -1018,7 +1020,7 @@ class HtmlReviewServer:
                 folder = self.artifacts[alias].content_file.parent
                 fmt = read_record(folder).format
             coordinator = Coordinator(
-                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host(), self.native_child,
+                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host, self.native_child,
                 self.broadcast,
                 editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
         except (ReceivedFileError, OSError, ValueError) as error:
@@ -1038,14 +1040,17 @@ class HtmlReviewServer:
         if self._editors is None:
             from .native import editors
 
-            if editors.installed() is None:
-                self._editors = {"editors": None,
-                                 "reason": "the editors are not installed; run html-mcp-web editors fetch"}
-            elif editors.node(self.config.node) is None:
-                self._editors = {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
-                                                            "it as node: in the config"}
-            else:
-                self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
+            if self._editors_bundle is None:
+                self._editors_bundle = editors.installed()
+            if self._editors_bundle is None:
+                return {"editors": None,
+                        "reason": "the editors are not installed; run html-mcp-web editors fetch"}
+            node = editors.node(self.config.node)
+            if node is None:
+                return {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
+                                                   "it as node: in the config"}
+            self._editors_node = node
+            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
         return self._editors
 
     def native_host(self) -> Any:
@@ -1054,7 +1059,10 @@ class HtmlReviewServer:
             from .native import editors
             from .native.host import HostRunner
 
-            self._native_host = HostRunner(editors.node(self.config.node), editors.installed())
+            node = self._editors_node or editors.node(self.config.node)
+            bundle = self._editors_bundle or editors.installed()
+            if node is not None and bundle is not None:
+                self._native_host = HostRunner(node, bundle)
         return self._native_host
 
     async def native_child(self, job: dict[str, Any]) -> dict[str, Any]:
@@ -1072,7 +1080,7 @@ class HtmlReviewServer:
             query = {key: value for key, value in request.query.items() if key not in ("url", "filename")}
             raise web.HTTPSeeOther(request.rel_url.raw_path + (f"?{urlencode(query)}" if query else ""))
         prefix = self.native_editors()["editors"]
-        bundle = editors.installed()
+        bundle = self._editors_bundle or editors.installed()
         if prefix is None or bundle is None or request.match_info["prefix"] != prefix:
             raise web.HTTPNotFound(text="no such editors file")
         relative = request.match_info["path"]
