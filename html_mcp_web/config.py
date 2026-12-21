@@ -22,6 +22,16 @@ DEFAULT_WATCH = ["*.html", "*.css", "*.js", "*.svg", "*.png", "*.jpg", "*.jpeg",
 USER_CONFIG_DIR = Path.home() / ".config" / "html-mcp-web"
 LayoutMode = Literal["slides", "report", "document"]
 LAYOUT_MODES = {"slides", "report", "document"}
+# What a person is told of each layout, by what they get. The layout `report` is a two-column
+# paper: the key stays for the configs that name it, and a person reads "paper".
+KIND_NAMES = {"document": "document", "slides": "slides", "report": "paper"}
+KIND_DESCRIPTIONS = {
+    "document": "Document (A4, one column, exports Word, Hangul and PDF)",
+    "slides": "Slides (16:9, exports PowerPoint)",
+    "report": "Paper (A4, two columns like a journal, exports PDF)",
+}
+# The layout key of each kind a person may name: "paper" is written `report` in the config.
+LAYOUT_OF_KIND = {"document": "document", "slides": "slides", "paper": "report", "report": "report"}
 
 
 # An artifact goes by one name, its alias: the review page's tab shows it, the tools take it,
@@ -45,13 +55,14 @@ class ArtifactConfig:
             raise ValueError(f"artifact {alias!r} requires layout")
         if "main" not in data:
             raise ValueError(f"artifact {alias!r} requires main")
-        layout = str(data["layout"])
+        # A paper may be written by its kind, and is kept under its layout's key.
+        layout = LAYOUT_OF_KIND.get(str(data["layout"]), str(data["layout"]))
         main = str(data["main"])
         template = str(data["template"]) if "template" in data and data["template"] else None
         content = str(data["content"]) if "content" in data and data["content"] else None
         received = str(data["received"]) if "received" in data and data["received"] else None
         if layout not in LAYOUT_MODES:
-            raise ValueError(f"artifact {alias!r} layout must be slides, report or document")
+            raise ValueError(f"artifact {alias!r} layout must be document, slides or paper (written report)")
         if not main.endswith((".html", ".htm")):
             raise ValueError(f"artifact {alias!r} main must name an HTML file")
         if (template is None) != (content is None):
@@ -99,12 +110,18 @@ class Config:
     # The accounts of this machine the page is shared with (shared/accounts.py): once set, even
     # empty, the page answers only its owner and them, and the page token is not used.
     share: list[str] | None = None
+    # The origins of pages other than loopback ones (localhost, *.localhost, 127.0.0.1, [::1]) that
+    # may frame the review page and be told which artifact it shows, as a tunnel's https address
+    # for labdeck seen from another machine. None by default.
+    frame_hosts: list[str] = field(default_factory=list)
+    # The Node the editors' hosts run with, when not the one on PATH (native/editors.py).
+    node: str | None = None
     config_path: Path | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
         unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
-                                "page_token", "share"}
+                                "page_token", "share", "frame_hosts", "node"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -159,9 +176,14 @@ class Config:
         page_token = data.get("page_token", False)
         if not isinstance(page_token, bool):
             raise ValueError("page_token must be true or false")
+        node = data.get("node")
+        if node is not None and (not isinstance(node, str) or not node
+                                 or ("/" in node or "\\" in node) and not Path(node).expanduser().is_absolute()):
+            raise ValueError("node must be the absolute path of a Node program, or a name found on PATH")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
-                   page_token=page_token, share=_share(data), config_path=config_path)
+                   page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),
+                   node=node, config_path=config_path)
 
     def shared_uids(self) -> frozenset[int] | None:
         """The uids of the accounts in share, or None while the page is not shared."""
@@ -184,7 +206,33 @@ class Config:
             data["page_token"] = True
         if self.share is not None:
             data["share"] = list(self.share)
+        if self.frame_hosts:
+            data["frame_hosts"] = list(self.frame_hosts)
+        if self.node is not None:
+            data["node"] = self.node
         return data
+
+
+def _frame_hosts(data: dict[str, Any]) -> list[str]:
+    """The origins frame_hosts names, each a scheme, a host and an optional port, as
+    https://tool.example.org or http://box.lan:8765."""
+    raw = data.get("frame_hosts") or []
+    if not isinstance(raw, list) or not all(isinstance(origin, str) for origin in raw):
+        raise ValueError("frame_hosts must be a list of origins, as https://tool.example.org")
+    for origin in raw:
+        if not re.fullmatch(r"https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?", origin):
+            raise ValueError(f"frame_hosts: {origin!r} is not an origin: a scheme, a host and an optional port, "
+                             "as https://tool.example.org, with no path")
+        # A browser writes an origin without its scheme's own port and without a trailing dot,
+        # so an entry written with either would never match.
+        if origin.lower().startswith("https://") and origin.endswith(":443") or \
+                origin.lower().startswith("http://") and origin.endswith(":80"):
+            raise ValueError(f"frame_hosts: write {origin!r} without its scheme's own port, as "
+                             f"{origin.rsplit(':', 1)[0]!r}: a browser leaves it out of an origin")
+        if re.search(r"\.(:\d+)?$", origin):
+            raise ValueError(f"frame_hosts: write {origin!r} without the dot after its host: "
+                             "a browser leaves it out of an origin")
+    return [origin.lower() for origin in raw]
 
 
 def _share(data: dict[str, Any]) -> list[str] | None:
@@ -598,3 +646,34 @@ def get_template_dir(config: Config, alias: str) -> Path | None:
     if (roots["user"] / template).is_dir():
         return roots["user"] / template
     return roots["built_in"] / template
+
+
+def template_layout(directory: Path) -> str | None:
+    """The layout a template builds, read from the engine its build.py imports (a template's
+    build.py calls html_mcp_web.slides, .report or .document, templates/SKINS.md), or None when
+    it names none or more than one."""
+    try:
+        text = (directory / "build.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = set(re.findall(r"^\s*(?:from|import)\s+html_mcp_web\.(slides|report|document)\b", text, re.M))
+    return found.pop() if len(found) == 1 else None
+
+
+def layout_mismatch(config: Config, alias: str, changed: str = "layout") -> str | None:
+    """Why the artifact's template cannot build its layout, naming the fix, or None when it can
+    or the template's layout cannot be told. *changed*, layout or template, is the one just set,
+    which the fix keeps."""
+    artifact = config.artifacts[alias]
+    directory = get_template_dir(config, alias)
+    built = None if directory is None else template_layout(directory)
+    if built is None or built == artifact.layout:
+        return None
+    fix = (f"artifacts.{alias}.layout {artifact.layout} artifacts.{alias}.template {NEUTRAL[artifact.layout]}"
+           if changed == "layout" else
+           f"artifacts.{alias}.layout {built} artifacts.{alias}.template {artifact.template}")
+    return (f"artifact {alias!r} would be a {KIND_NAMES[artifact.layout]} (layout {artifact.layout}) built by the "
+            f"template {artifact.template!r}, which makes a {KIND_NAMES[built]} (layout {built}). Set the layout "
+            f"and a template of that layout together: html-mcp-web config {fix}. A {KIND_NAMES[artifact.layout]} "
+            f"and a {KIND_NAMES[built]} write their content differently, so the content must be rewritten too, "
+            f"as \"Change an artifact's kind\" in html_mcp_web/agent/init.md says")

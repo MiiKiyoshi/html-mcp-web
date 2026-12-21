@@ -1,14 +1,23 @@
-"""One export of an imported document, or one import of a received file, in a process of its own.
+"""One export of an imported document, one import of a received file, one splice of an editor's
+save into a received file, or one projection of a working file, in a process of its own.
 
 The review server runs each in a child it starts for the one job: an export at the size a received
 file may reach takes gigabytes (about 1.7 GiB for Word, 3.5 GiB for Hangul), and Python keeps what
 it freed for itself, so in the long-lived server that memory stayed taken after the export.
 
-The job is the one argument, as JSON; an import's received file is read from the path its "data"
-names, and the process is given no input, as every process the package starts. The answer is one
-JSON object on stdout: {"result": ...}, {"needs_confirmation": true, "lines": [...]},
-{"refused": message} for a ReceivedFileError, or {"failed": message} for any other error. A
-SIGTERM is taken as an interrupt, so an import being stopped takes itself back.
+The job is the one argument, as JSON; files travel by the paths it names, never on the command
+line: an import's received file is read from "data" (made native unless "native" is false); a
+projection reads the working file from "file" and writes the content file of "folder", titled
+"title", its pictures named under "media_dir" (html_mcp_web/native/projection.py); a check reads
+"file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
+"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
+given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
+line; or null), and writes the file to "out". The process is given no input, as every process the
+package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
+true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
+place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
+other error. A splice that does not succeed writes nothing. A SIGTERM is taken as an interrupt, so
+an import being stopped takes itself back.
 """
 from __future__ import annotations
 
@@ -24,6 +33,44 @@ def _interrupted(signum: int, frame: Any) -> None:
     raise KeyboardInterrupt
 
 
+def splice(job: dict[str, Any]) -> dict[str, Any]:
+    """Splice the job's editor outputs into its file and write the result to "out"."""
+    from dataclasses import asdict
+
+    from html_mcp_web.config import write_bytes_atomically
+    from html_mcp_web.received.save import Rewrite, splice_package
+
+    def read(name: str) -> bytes | None:
+        return Path(job[name]).read_bytes() if job.get(name) else None
+
+    def loaded(name: str) -> Any:
+        """The job's value *name*, or the JSON in the file a string names."""
+        value = job.get(name)
+        return json.loads(Path(value).read_text("utf-8")) if isinstance(value, str) else value
+
+    out = Path(job["out"])
+    spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
+                             rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
+                             known=loaded("known"))
+    write_bytes_atomically(out, spliced.data)
+    return {"parts": spliced.parts, "added": spliced.added, "notes": spliced.notes, "maps": spliced.maps,
+            "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
+                       for placed in placed_list]}
+
+
+def check(job: dict[str, Any]) -> dict[str, Any]:
+    """Check the file "file" of format "format" as the received file "received" was checked: its
+    archive and XML parts under the received file's budgets, then the open check a written file
+    passes (save.check_written)."""
+    from html_mcp_web.received.package import Package
+    from html_mcp_web.received.save import _parts, check_written
+
+    data = Path(job["file"]).read_bytes()
+    _parts(Package.open(data), "the file", job["format"])
+    check_written(data, Path(job["received"]).read_bytes(), job["format"])
+    return {}
+
+
 def run(job: dict[str, Any]) -> dict[str, Any]:
     from html_mcp_web.received.package import ReceivedFileError
 
@@ -32,12 +79,29 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
             from html_mcp_web.received.export import export_received
 
             return {"result": export_received(Path(job["folder"]), Path(job["content"]), Path(job["out"]))}
+        if job["do"] == "splice":
+            from html_mcp_web.received.graft import SpliceConflict
+
+            try:
+                return {"result": splice(job)}
+            except SpliceConflict as conflict:
+                return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
+        if job["do"] == "check":
+            return {"result": check(job)}
+        if job["do"] == "project":
+            from html_mcp_web.native.projection import write_projection
+
+            write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
+                             media_dir=job.get("media_dir") or "media")
+            return {"result": {}}
+        if job["do"] != "import":
+            return {"failed": f"no job {job['do']!r}"}
         from html_mcp_web.received.importer import NeedsConfirmation, import_file
 
         try:
             result = import_file(Path(job["project"]), Path(job["config"]), Path(job["data"]).read_bytes(),
                                  job["file_name"], alias=job["alias"], accept_loss=job["accept_loss"],
-                                 port=job["port"])
+                                 port=job["port"], native=job.get("native", True))
         except NeedsConfirmation as asked:
             return {"needs_confirmation": True, "lines": asked.lines}
         return {"result": {**result, "config": str(result["config"])}}

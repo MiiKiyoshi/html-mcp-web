@@ -61,7 +61,7 @@ def first(*runs: str, **keywords) -> str:
 def received_folder(tmp_path: Path, data: bytes, name: str = "letter.hwpx", **keywords) -> Path:
     project = tmp_path / "project"
     project.mkdir(parents=True, exist_ok=True)
-    result = import_file(project, project / ".html-mcp-web.yaml", data, name, **keywords)
+    result = import_file(project, project / ".html-mcp-web.yaml", data, name, native=False, **keywords)
     return project / result["folder"]
 
 
@@ -921,7 +921,7 @@ tags = body.count("<")
 del body
 with tempfile.TemporaryDirectory(dir={cache_dir!r}) as project:
     project = Path(project)
-    folder = project / import_file(project, project / "c.yaml", data, "big.hwpx")["folder"]
+    folder = project / import_file(project, project / "c.yaml", data, "big.hwpx", native=False)["folder"]
     content = (folder / "content.html").read_text("utf-8")
     target = '<span data-run="/{{0}}/1">some words</span>'.format(paragraphs // 2)
     assert content.count(target) == 1

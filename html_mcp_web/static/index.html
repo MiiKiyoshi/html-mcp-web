@@ -20,21 +20,36 @@
   <link rel="stylesheet" href="/static/shared/share.css">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/shared/look-early.js" data-prefix="htmlMcp"></script>
+  <!-- Inside a host's frame, as labdeck's, the page draws its artifacts as the host's second row
+       of tabs (page/embedded.js). Set before the page is drawn. -->
+  <script src="/static/page/embedded-early.js"></script>
 </head>
 <body>
   <div id="app">
     <header class="topbar">
       <button id="files-btn" type="button" title="Files" aria-label="Files" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+      <!-- The project's artifacts, each a tab with a mark of its kind (page/artifact-tabs.js):
+           "N more" lists them all when the row cannot hold them, and on a phone one button
+           naming the artifact shown opens that list instead of the row. -->
+      <div id="artifact-switch" class="artifact-switch">
+        <button id="artifact-current-btn" class="artifact-current" type="button"
+                aria-expanded="false" aria-controls="artifact-list"><span id="artifact-current-name" dir="auto"></span></button>
+        <nav id="artifact-tabs" class="artifact-tabs" aria-label="Artifacts"></nav>
+        <button id="artifact-more-btn" class="artifact-more" type="button" aria-expanded="false"
+                aria-controls="artifact-list" hidden></button>
+        <div id="artifact-list" class="artifact-list" role="group" aria-label="Every artifact" hidden>
+          <input id="artifact-search" type="search" placeholder="Find an artifact" aria-label="Find an artifact" hidden>
+          <div id="artifact-list-items"></div>
+        </div>
+      </div>
       <div class="artifact-meta" aria-label="Current artifact">
-        <span id="main-file" class="main-file">loading</span>
-        <span id="artifact-status" class="artifact-status">connecting</span>
+        <span id="artifact-status" class="artifact-status" data-state="connecting">connecting</span>
       </div>
       <nav class="view-tabs" aria-label="Workspace view">
         <button class="view-tab active" type="button" data-view="preview">Preview</button>
         <button class="view-tab" type="button" data-view="source">Source</button>
         <button class="view-tab" type="button" data-view="split">Split</button>
       </nav>
-      <nav id="artifact-tabs" class="artifact-tabs" aria-label="Artifacts"></nav>
       <div class="topbar-actions">
         <button id="fullscreen-btn" type="button" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
         <!-- Settings: the page's look and the key that sends a comment. On a phone the ⋯ menu
@@ -61,7 +76,7 @@
             <input id="import-file" type="file" accept=".docx,.hwpx,.hwp" hidden>
           </div>
         </span>
-        <button id="sidebar-toggle-btn" type="button" title="Toggle comments (\)">⇥</button>
+        <button id="sidebar-toggle-btn" type="button" title="Show or hide the comments (\)" aria-label="Show or hide the comments"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="toggle-label">Comments</span></button>
       </div>
     </header>
     <!-- The update band goes here, from shared/update.js. -->
@@ -103,7 +118,9 @@
           </button>
           <button id="zoom-reset-btn" class="zoom-reset hidden" type="button"
                   title="Back to the size the pane fits">Fit</button>
-          <button id="scripts-btn" type="button" title="Show or hide speaker scripts" aria-label="Show or hide speaker scripts">
+          <button id="fit-column-btn" class="fit-column hidden" type="button"
+                  title="Zoom to one column of text; press again for the next column">Fit column</button>
+          <button id="scripts-btn" type="button" title="Show or hide speaker scripts" aria-label="Show or hide speaker scripts" hidden>
             <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
               <path d="M2.5 1.5h8l3 3v10h-11z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
               <path d="M10.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
@@ -123,6 +140,12 @@
             <iframe id="thumbs-frame" title="Slide previews" tabindex="-1"></iframe>
           </aside>
           <iframe id="artifact-frame" class="artifact-frame active" title="Agent-generated HTML artifact" tabindex="-1"></iframe>
+          <!-- A save that did not build: the page keeps showing the last build, and says so over it. -->
+          <div id="build-band" class="build-band" role="alert" hidden>
+            <p><b>The last save did not build.</b> The page shows the last version that built. Ask the agent to fix
+              the content; Problems has the builder's whole message.</p>
+            <code id="build-band-error"></code>
+          </div>
           <div id="search-bar" class="search-bar hidden" role="search">
             <input id="search-input" type="text" placeholder="Find in artifact" aria-label="Find in artifact"
                    autocomplete="off" spellcheck="false">

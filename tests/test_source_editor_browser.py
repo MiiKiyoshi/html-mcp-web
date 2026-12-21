@@ -89,9 +89,10 @@ def test_source_selection_wraps_exactly_and_split_divider_resizes(tmp_path: Path
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#artifact-status")?.textContent === "ready"'),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+        # The artifact's tab names its file from the home folder, as ~.
         assert browser.execute_script(
-            'return [document.querySelector("#main-file").textContent, document.querySelector("#main-file").title]'
-        ) == ["slides.html", f"~{os.sep}slides.html"]
+            'return [document.title, document.querySelector(".artifact-tab.active").title.split("\\n").at(-1)]'
+        ) == ["slides", f"~{os.sep}slides.html"]
         assert get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["slides"]["main_file"] == str(source)
         placement = browser.execute_script('''
           const tabs = document.querySelector(".view-tabs");
@@ -105,14 +106,14 @@ def test_source_selection_wraps_exactly_and_split_divider_resizes(tmp_path: Path
           const searchBox = document.querySelector("#search-btn").getBoundingClientRect();
           const areaBox = document.querySelector("#area-btn").getBoundingClientRect();
           const thumbsBox = document.querySelector("#thumbs-btn").getBoundingClientRect();
-          const artifactTabs = document.querySelector("#artifact-tabs").getBoundingClientRect();
+          const actions = document.querySelector(".topbar-actions").getBoundingClientRect();
           return {
             inTopbar: topbar.contains(tabs),
             inWorkspace: document.querySelector("#workspace").contains(tabs),
             toolbarAboveArtifact: toolbarBox.bottom <=
               document.querySelector("#artifact-pane").getBoundingClientRect().top + 1,
             fitInToolbar: toolbar.contains(fit),
-            tabsLeftOfArtifactTabs: tabsBox.right <= artifactTabs.left,
+            tabsLeftOfActions: tabsBox.right <= actions.left,
             boxFitSearchAtRight: thumbsBox.right < areaBox.left && areaBox.right < fitBox.left
               && fitBox.right < searchBox.left,
             searchAtRight: Math.abs(
@@ -124,13 +125,13 @@ def test_source_selection_wraps_exactly_and_split_divider_resizes(tmp_path: Path
         ''')
         assert {key: placement[key] for key in (
             "inTopbar", "inWorkspace", "toolbarAboveArtifact", "fitInToolbar",
-            "tabsLeftOfArtifactTabs", "boxFitSearchAtRight", "searchAtRight",
+            "tabsLeftOfActions", "boxFitSearchAtRight", "searchAtRight",
         )} == {
             "inTopbar": True,
             "inWorkspace": False,
             "toolbarAboveArtifact": True,
             "fitInToolbar": True,
-            "tabsLeftOfArtifactTabs": True,
+            "tabsLeftOfActions": True,
             "boxFitSearchAtRight": True,
             "searchAtRight": True,
         }

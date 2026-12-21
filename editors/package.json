@@ -1,0 +1,26 @@
+{
+  "name": "html-mcp-web-editors",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The editors html-mcp-web opens received Word and Hangul files in, pinned to exact versions.",
+  "license": "MIT",
+  "engines": {
+    "node": "^20.16.0 || >=22.3.0"
+  },
+  "dependencies": {
+    "@docx-editor.dev/core": "2.46.0",
+    "@docx-editor.dev/fonts": "2.46.0",
+    "@docx-editor.dev/fonts-cjk": "2.46.0",
+    "@docx-editor.dev/react": "2.46.0",
+    "@rhwp/core": "0.9.2",
+    "@rhwp/editor": "0.9.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.3.1",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "vite": "8.4.4"
+  }
+}

@@ -157,7 +157,16 @@ class ChildFailed(Exception):
 
 
 # The files an import writes in its artifact's folder, and the build beside them.
-IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "content.html", "document.html")
+IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "content.html", "document.html",
+                 "document.docx", "document.hwpx")
+#: What /_editors/ answers each page of the editors with: nothing outside this server, scripts only
+#: from it (the editors' WebAssembly compiled), pictures, fonts and fetches of its own or the
+#: page's data: and blob: URLs, no plug-ins, and the pages framed only by the review page. Each
+#: directive is named, so none falls back to another's sources. Both app pages carry their own
+#: <style>, and the editors set styles from script.
+EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+               "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
+               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -> None:
@@ -184,6 +193,165 @@ def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -
                     path.unlink(missing_ok=True)
     with contextlib.suppress(OSError, ValueError):
         remove_artifact(config_path, alias, target)
+    # A native import's revisions, which the import would have taken back itself.
+    from .native.revisions import alias_folder
+
+    shutil.rmtree(config_path.parent / ".html-mcp-web" / "revisions" / alias_folder(alias), ignore_errors=True)
+
+
+#: The steps of drawing one page of a received file in its editor's page (the app at /_editors/),
+#: in a headless browser. A page of the same origin holds the app in a frame, as the review page
+#: does, and speaks its protocol (editors/apps/protocol.js): it waits for "ready", posts the file
+#: with "load" and waits for "loaded", so a page is never taken from what the editor showed before
+#: the file. Then the page is found in the frame; each answers null while the editor is drawing.
+_NATIVE_HOST = """
+const [src] = arguments;
+window.said = [];
+addEventListener('message', (event) => {
+  if (event.origin === location.origin && event.data && typeof event.data.type === 'string') {
+    window.said.push(event.data.type === 'failed' ? `failed: ${event.data.message}` : event.data.type);
+  }
+});
+const frame = document.createElement('iframe');
+frame.src = src;
+frame.style.cssText = 'position: fixed; left: 0; top: 0; border: 0; width: 1280px; height: 1800px; background: #fff';
+document.body.replaceChildren(frame);
+return true;
+"""
+_NATIVE_LOAD = """
+const [address, name, signal] = arguments;
+const bytes = new Uint8Array(await (await fetch(address, {signal})).arrayBuffer());
+document.querySelector('iframe').contentWindow.postMessage({type: 'load', bytes, revision: 1, name}, location.origin);
+return bytes.length;
+"""
+_NATIVE_FIND = {
+    # eigenpal lays every page out at once, and fills a page's content once it is in sight.
+    "docx": """
+const [n] = arguments;
+const frame = document.querySelector('iframe');
+const doc = frame.contentDocument;
+const pages = doc.querySelectorAll('.docx-page');
+if (!pages.length) return null;
+if (n > pages.length) return {count: pages.length};
+const page = pages[n - 1];
+page.scrollIntoView({block: 'start'});
+await new Promise((done) => setTimeout(done, 400));
+if (!page.querySelector('.docx-page-content')) return null;
+const outer = frame.getBoundingClientRect();
+const box = page.getBoundingClientRect();
+// Still being laid out: asked again.
+if (!box.width || !box.height) return null;
+return {count: pages.length, box: [outer.x + box.x, outer.y + box.y, box.width, box.height]};
+""",
+    # rhwp-studio draws only the pages in sight, each a canvas placed at its top in the scrolled
+    # content: the tops seen while the view moves down give the pages in order.
+    "hwp": """
+const [n] = arguments;
+const frame = document.querySelector('iframe');
+const inner = frame.contentDocument && frame.contentDocument.querySelector('iframe');
+const studio = inner && inner.contentDocument;
+const view = studio && studio.getElementById('scroll-container');
+if (!view || !studio.querySelector('canvas.document-page-canvas')) return null;
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const tops = new Set();
+let top = null;
+for (let y = 0; ; y += view.clientHeight / 2) {
+  view.scrollTop = y;
+  await wait(150);
+  for (const canvas of studio.querySelectorAll('canvas.document-page-canvas')) tops.add(parseFloat(canvas.style.top));
+  const sorted = [...tops].sort((a, b) => a - b);
+  if (sorted.length >= n) { top = sorted[n - 1]; break; }
+  if (y + view.clientHeight >= view.scrollHeight) return {count: sorted.length};
+}
+view.scrollTop = Math.max(0, top - 10);
+await wait(800);
+const canvas = [...studio.querySelectorAll('canvas.document-page-canvas')].find((c) => parseFloat(c.style.top) === top);
+if (!canvas || !canvas.hasAttribute('data-rhwp-rendered-zoom')) return null;
+const outer = frame.getBoundingClientRect();
+const middle = inner.getBoundingClientRect();
+const box = canvas.getBoundingClientRect();
+if (!box.width || !box.height) return null;
+return {count: tops.size, box: [outer.x + middle.x + box.x, outer.y + middle.y + box.y, box.width, box.height]};
+""",
+}
+#: How long the editor may take to open the file and draw the page, all told: well inside the 120 s
+#: the agent's client waits for an answer. Past it the browser is stopped.
+NATIVE_PAGE_SECONDS = 60.0
+
+
+def _native_png(url: str, address: str, name: str, app: str, page: int, dpi: int, gray: bool,
+                stop: dict[str, Callable[[], None]]) -> bytes | int:
+    """The PNG of page *page* of the file at *address*, drawn by the editor's page at *url*; or the
+    number of pages, when the file has fewer (said twice, a second apart, as a long file is still
+    being laid out). Everything happens within NATIVE_PAGE_SECONDS: each script is given up at the
+    deadline, its fetch aborted, and *stop*["kill"] stops the browser for a caller that stops
+    waiting first."""
+    deadline = time.monotonic() + NATIVE_PAGE_SECONDS
+    late = TimeoutError(f"the editor did not draw page {page} within {NATIVE_PAGE_SECONDS:g} s")
+
+    def run(script: str, *args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise late
+        # A script that never settles is given up at the deadline, in the page itself.
+        try:
+            return tab.execute_script(
+                "const quit = new AbortController();"
+                f"const timer = setTimeout(() => quit.abort(), {int(left * 1000)});"
+                "return Promise.race([(async (...arguments_) => {" + script.replace("arguments", "arguments_")
+                + "})(...arguments, quit.signal), new Promise((_, no) => quit.signal.addEventListener('abort', "
+                "() => no(new Error('late'))))]).finally(() => clearTimeout(timer));", args)
+        except RuntimeError:
+            if time.monotonic() >= deadline - 0.05:
+                raise late from None
+            raise
+
+    folder = chrome.profile("html_mcp_chrome_")
+    process = chrome.start(folder, "--window-size=1280,1800", "about:blank")
+    stop["kill"] = lambda: chrome.stop(process, folder)
+    try:
+        tab = chrome.Page(chrome.listening(process, folder))
+        try:
+            tab.call("Emulation.setDeviceMetricsOverride", width=1280, height=1800, deviceScaleFactor=dpi / 96,
+                     mobile=False)
+            # A plain page of this server holds the frame: the same origin, no script of its own (the
+            # answer that there is no such editors file).
+            tab.navigate(url.split("/apps/")[0] + "/holder")
+            run(_NATIVE_HOST, url)
+
+            def said(word: str) -> None:
+                while True:
+                    heard = run("return window.said;")
+                    failed = next((line for line in heard if line.startswith("failed: ")), None)
+                    if failed is not None:
+                        raise RuntimeError(f"the editor {failed}")
+                    if word in heard:
+                        return
+                    time.sleep(0.25)
+
+            said("ready")
+            run(_NATIVE_LOAD, address, name)
+            said("loaded")
+            counted = None
+            while True:
+                found = run(_NATIVE_FIND[app], page)
+                if found is None:
+                    time.sleep(0.5)
+                    continue
+                if "box" in found:
+                    break
+                if counted == found["count"]:
+                    return counted
+                counted = found["count"]
+                time.sleep(1)
+            if gray:
+                tab.execute_script("document.documentElement.style.filter = 'grayscale(1)';")
+            return tab.screenshot(found["box"])
+        finally:
+            tab.close()
+    finally:
+        chrome.stop(process, folder)
+        chrome.remove(folder)
 
 
 def _page_words(message: str) -> str:
@@ -726,6 +894,18 @@ class HtmlReviewServer:
         # in a headless browser, which on a slow machine took longer than the server is given
         # to start.
         self.artifacts = self._create_artifacts(config, build=False)
+        # The received files edited in place, by alias (html_mcp_web/native/session.py), with one
+        # host for the agent's batches for the whole server, made once the editors are asked for;
+        # the editors' URL prefix and why they cannot run, found once; and the pages with an editor
+        # open, by artifact.
+        self.natives: dict[str, Any] = {}
+        # The artifacts whose record says native, with a coordinator or not: one whose files cannot
+        # be read is still never exported from, or edited through, its content file.
+        self.native_records: set[str] = set()
+        self._native_host: Any = None
+        self._editors: dict[str, Any] | None = None
+        self.native_editor_sockets: dict[web.WebSocketResponse, set[str]] = {}
+        self._sync_natives()
         self.watcher = self._create_watcher(config)
 
     def _runtime_of(self, config: Config, alias: str) -> ArtifactRuntime:
@@ -773,8 +953,141 @@ class HtmlReviewServer:
         return runtimes
 
     def _create_watcher(self, config: Config) -> Watcher:
-        return Watcher(self.project_dir, config.watch, config.ignore, self.on_project_change,
-                       self._artifact_roots())
+        return Watcher(self.project_dir, [*config.watch, *self._native_patterns()], config.ignore,
+                       self.on_project_change, self._artifact_roots())
+
+    # Received files edited in place
+
+    def _native_patterns(self) -> list[str]:
+        """The working file of each native artifact, as a watch pattern of its own: no config's
+        patterns name a .docx or .hwpx."""
+        patterns = []
+        for coordinator in self.natives.values():
+            with contextlib.suppress(ValueError):
+                relative = coordinator.document.resolve().relative_to(self.project_dir).as_posix()
+                patterns.append(re.sub(r"([*?\[])", r"[\1]", relative))
+        return patterns
+
+    def watch_natives(self) -> None:
+        """Watch the config's patterns and every native artifact's working file."""
+        self.watcher.update_patterns([*self.config.watch, *self._native_patterns()], self.config.ignore)
+
+    def _sync_natives(self) -> None:
+        """A coordinator for each artifact whose record says it is edited in place, kept while its
+        artifact stays the same; one whose artifact is gone or changed is closed."""
+        wanted: dict[str, tuple[Path, str]] = {}
+        for alias, runtime in self.artifacts.items():
+            if runtime.config.received is None or runtime.content_file is None:
+                continue
+            from .received.package import ReceivedFileError
+            from .received.record import read_record
+
+            folder = runtime.content_file.parent
+            try:
+                record = read_record(folder)
+            except ReceivedFileError:
+                continue
+            if record.mode == "native":
+                wanted[alias] = (folder, record.format)
+        self.native_records = set(wanted)
+        for alias in list(self.natives):
+            coordinator = self.natives[alias]
+            if wanted.get(alias) != (coordinator.folder, coordinator.fmt):
+                coordinator.close()
+                del self.natives[alias]
+        for alias, (folder, fmt) in wanted.items():
+            if alias not in self.natives:
+                self.add_native(alias, folder, fmt)
+
+    def add_native(self, alias: str, folder: Path | None = None, fmt: str | None = None) -> Any:
+        """The coordinator of the native artifact *alias*, made now; None when its files cannot be
+        read (the artifact then reports nothing native)."""
+        from .native.revisions import Revisions
+        from .native.session import Coordinator
+        from .received.package import ReceivedFileError
+        from .received.record import read_record
+
+        try:
+            if folder is None or fmt is None:
+                folder = self.artifacts[alias].content_file.parent
+                fmt = read_record(folder).format
+            coordinator = Coordinator(
+                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host(), self.native_child,
+                self.broadcast,
+                editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
+        except (ReceivedFileError, OSError, ValueError) as error:
+            # A record or revisions that cannot be read, or a folder outside the project.
+            logger.warning("%s cannot be edited in place: %s", alias, error)
+            return None
+        self.natives[alias] = coordinator
+        self.native_records.add(alias)
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop()
+            asyncio.ensure_future(coordinator.start())
+        return coordinator
+
+    def native_editors(self) -> dict[str, Any]:
+        """The editors' URL prefix under /_editors/ ({"editors": the first 12 hex digits of the
+        bundle's sha256}), or None and the reason they cannot run here."""
+        if self._editors is None:
+            from .native import editors
+
+            if editors.installed() is None:
+                self._editors = {"editors": None,
+                                 "reason": "the editors are not installed; run html-mcp-web editors fetch"}
+            elif editors.node(self.config.node) is None:
+                self._editors = {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
+                                                            "it as node: in the config"}
+            else:
+                self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
+        return self._editors
+
+    def native_host(self) -> Any:
+        """The one host the agent's batches run on, or None without the editors or Node."""
+        if self._native_host is None and self.native_editors()["editors"] is not None:
+            from .native import editors
+            from .native.host import HostRunner
+
+            self._native_host = HostRunner(editors.node(self.config.node), editors.installed())
+        return self._native_host
+
+    async def native_child(self, job: dict[str, Any]) -> dict[str, Any]:
+        """A worker job of a native artifact, in its turn with every other received file's job."""
+        async with self.received_lock:
+            return await self._received_child(job)
+
+    async def editors_file(self, request: web.Request) -> web.StreamResponse:
+        """GET /_editors/<prefix>/<path>: a file of the editors' pages from the installed bundle,
+        kept by the browser for good, as the prefix changes with the bundle. A folder answers its
+        index.html. The studio fetches any file a url= names: that parameter is dropped."""
+        from .native import editors
+
+        if "url" in request.query or "filename" in request.query:
+            query = {key: value for key, value in request.query.items() if key not in ("url", "filename")}
+            raise web.HTTPSeeOther(request.rel_url.raw_path + (f"?{urlencode(query)}" if query else ""))
+        prefix = self.native_editors()["editors"]
+        bundle = editors.installed()
+        if prefix is None or bundle is None or request.match_info["prefix"] != prefix:
+            raise web.HTTPNotFound(text="no such editors file")
+        relative = request.match_info["path"]
+        parts = [part for part in relative.split("/") if part]
+        if not parts or parts[0] not in ("apps", "licenses", "NOTICE.md") or any(
+                part in (".", "..") or "\\" in part or ":" in part or part.endswith((".", " ")) for part in parts):
+            raise web.HTTPNotFound(text="no such editors file")
+        path = bundle.joinpath(*parts)
+        if path.is_dir():
+            path = path / "index.html"
+        try:
+            path.resolve().relative_to(bundle.resolve())
+        except ValueError:
+            raise web.HTTPNotFound(text="no such editors file") from None
+        if not path.is_file():
+            raise web.HTTPNotFound(text="no such editors file")
+        headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": EDITORS_CSP,
+                   "X-Content-Type-Options": "nosniff"}
+        if path.suffix == ".wasm":
+            headers["Content-Type"] = "application/wasm"
+        return web.FileResponse(path, headers=headers)
 
     def _artifact_roots(self) -> list[Path]:
         # Only the directories that hold artifact files are watched recursively; the
@@ -787,10 +1100,26 @@ class HtmlReviewServer:
     def artifact_guideline(self, alias: str) -> list[Path]:
         return guideline_files_for(self.config, self.config.artifacts[alias].layout)
 
+    @staticmethod
+    def _native_revision(coordinator: Any) -> int | None:
+        """The current revision of a native artifact, or None while its revisions cannot be read:
+        the state of every artifact is built from it."""
+        from .received.package import ReceivedFileError
+
+        try:
+            return coordinator.revisions.current().number
+        except ReceivedFileError:
+            return None
+
     def artifact_state(self, runtime: ArtifactRuntime) -> dict[str, Any]:
         guidelines = self.artifact_guideline(runtime.alias)
+        native = self.natives.get(runtime.alias)
         return {
             **runtime.state(),
+            # A received file edited in place: its revision, and the editors' URL prefix or why
+            # they cannot run here.
+            **({"native": {"revision": self._native_revision(native), **self.native_editors()}}
+               if native is not None else {}),
             # The guideline this artifact follows and the ones it extends, base first.
             "guideline": [str(path) for path in guidelines],
             # The checks that carry a neutral guideline's own rules run only where it applies.
@@ -812,6 +1141,9 @@ class HtmlReviewServer:
             "artifacts": artifacts,
             # Whether the layout can be checked at all: only the server checks it, in Chrome.
             "layout_checker": chrome.binary() is not None,
+            # The origins besides loopback ones that a framing page may be told the artifact
+            # shown from (page/embedded.js).
+            "frame_hosts": list(self.config.frame_hosts),
         }
 
     def runtime(self, request: web.Request) -> ArtifactRuntime:
@@ -852,6 +1184,12 @@ class HtmlReviewServer:
                 await self.apply_config()
             except (FileNotFoundError, TypeError, ValueError, yaml.YAMLError) as error:
                 await self.broadcast({"type": "config_error", "error": str(error), **self.project_state()})
+            return
+        native = next((coordinator for coordinator in self.natives.values()
+                       if changed == coordinator.document.resolve()), None)
+        if native is not None:
+            # In a task of its own: the watcher's next change waits for nobody's lock.
+            native.disk_soon()
             return
         if changed in self.generated_paths:
             self.generated_paths.remove(changed)
@@ -1046,13 +1384,26 @@ class HtmlReviewServer:
     def default_pptx_path(self, runtime: ArtifactRuntime) -> Path:
         return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.pptx"
 
-    @staticmethod
-    def _refuse_own_files(runtime: ArtifactRuntime, out: Path) -> None:
+    def _refuse_own_files(self, runtime: ArtifactRuntime, out: Path) -> None:
         """An export never overwrites the artifact's own content or main file, whatever the case,
-        as a file system that ignores it would open them."""
+        as a file system that ignores it would open them; nor anything in the server's own folder,
+        nor any imported document's received file, record or working file."""
         if any(own is not None and str(own).casefold() == str(out).casefold()
                for own in (runtime.main_file, runtime.content_file)):
             raise web.HTTPBadRequest(text="out must not overwrite the artifact's own content or main file")
+        state = str(self.project_dir / ".html-mcp-web").casefold()
+        if str(out).casefold().startswith(state + os.sep.casefold()):
+            raise web.HTTPBadRequest(text="out must not be inside .html-mcp-web, the server's own folder")
+        for other in self.artifacts.values():
+            # The artifact's own are refused by its export, by name.
+            if other is runtime or other.config.received is None or other.content_file is None:
+                continue
+            folder = other.content_file.parent
+            kept = {Path(other.config.received).name, "received.json", "document.docx", "document.hwpx"}
+            if (str(out.parent).casefold() == str(folder).casefold()
+                    and out.name.casefold() in {name.casefold() for name in kept}):
+                raise web.HTTPBadRequest(text=f"out must not overwrite {other.alias}'s received, record or "
+                                              "working file")
 
     async def export_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
@@ -1156,12 +1507,34 @@ class HtmlReviewServer:
             raise web.HTTPBadRequest(text=answer["refused"])
         raise web.HTTPServiceUnavailable(text=f"{kind} export failed: {answer.get('failed')}")
 
+    async def _export_native(self, runtime: ArtifactRuntime, kind: str, out: Path) -> dict[str, Any]:
+        """A received file edited in place written at *out* as it is: its current revision."""
+        coordinator = self.natives.get(runtime.alias)
+        if coordinator is None:
+            raise web.HTTPServiceUnavailable(text=f"{runtime.alias}'s working file and revisions cannot be read")
+        if kind != coordinator.fmt:
+            raise web.HTTPBadRequest(
+                text=f"an imported document exports only to its received format, {coordinator.fmt}")
+        own = {name.casefold() for name in (coordinator.document.name, coordinator.received.name)}
+        if str(out.parent).casefold() == str(coordinator.folder).casefold() and out.name.casefold() in own:
+            raise web.HTTPBadRequest(text="out must not overwrite the received file or the working file")
+        from .native.revisions import write_atomically
+
+        current = coordinator.revisions.current()
+        data = coordinator.revisions.bytes(current.number)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.get_running_loop().run_in_executor(None, write_atomically, out, data)
+        return {"path": str(out), "format": kind, "revision": current.number,
+                "notes": [f"the working file as it is, at revision {current.number}"]}
+
     async def _export_document(self, runtime: ArtifactRuntime, kind: str, write, out: Path) -> dict[str, Any]:
         """A document artifact written as *kind* by *write* at *out*, under pdf_lock, from the
         screen URL; a failure is a 503 naming the format. An imported document is written by
         _export_received instead."""
         if runtime.config.layout != "document":
             raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
+        if runtime.alias in self.native_records:
+            return await self._export_native(runtime, kind, out)
         if runtime.config.received is not None:
             return await self._export_received(runtime, kind, out)
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
@@ -1365,6 +1738,8 @@ class HtmlReviewServer:
         """Every page, or the pages named, as pngs in one folder from one print: a reviewer
         handed a deck's pages took one call per page, each answer spent in the transcript."""
         runtime = self.runtime(request)
+        if runtime.alias in self.native_records:
+            raise web.HTTPBadRequest(text="a received file's pages are drawn by its editor: render one page at a time")
         dpi, gray = self._render_options(request)
         if "save" not in request.query:
             raise web.HTTPBadRequest(text="save names the folder the pages go into")
@@ -1388,6 +1763,13 @@ class HtmlReviewServer:
         # A box in page pixels, as an area comment holds one, crops the same way.
         target_ref = request.query.get("target")
         drawn = request.query.get("bbox")
+        if runtime.alias in self.native_records:
+            if target_ref is not None or drawn is not None:
+                raise web.HTTPBadRequest(text="a received file's page is drawn whole: give page alone")
+            png = await self._native_page(runtime, page, dpi, gray)
+            if "save" not in request.query:
+                return web.Response(body=png, content_type="image/png")
+            return web.json_response({"path": str(self._save_render(request.query["save"], png))})
         if target_ref is not None and drawn is not None:
             raise web.HTTPBadRequest(text="target and bbox each name a part of the page, so give one")
         target_box = None
@@ -1440,6 +1822,36 @@ class HtmlReviewServer:
         if "save" not in request.query:
             return web.Response(body=png, content_type="image/png")
         return web.json_response({"path": str(self._save_render(request.query["save"], png))})
+
+    async def _native_page(self, runtime: ArtifactRuntime, page: int, dpi: int, gray: bool) -> bytes:
+        """Page *page* of a received file edited in place as its editor draws it: the editor's
+        page opened in a headless browser on this server, the file loaded into it, the page found
+        and shot."""
+        coordinator = self.natives.get(runtime.alias)
+        editors = self.native_editors()
+        if coordinator is None or editors["editors"] is None:
+            raise web.HTTPServiceUnavailable(text=editors["reason"] or f"{runtime.alias}'s file cannot be read")
+        app = "hwp" if coordinator.fmt == "hwpx" else "docx"
+        url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
+        address = f"{artifact_address(runtime.alias)}/native/file"
+        stop: dict[str, Callable[[], None]] = {}
+        try:
+            async with self.pdf_lock:
+                drawing = asyncio.get_running_loop().run_in_executor(
+                    None, _native_png, url, address, f"document.{coordinator.fmt}", app, page, dpi, gray, stop)
+                try:
+                    # The drawing keeps its own bound; this one holds if the browser stops answering.
+                    answer = await asyncio.wait_for(drawing, NATIVE_PAGE_SECONDS + 5)
+                except asyncio.TimeoutError:
+                    if "kill" in stop:
+                        await asyncio.get_running_loop().run_in_executor(None, stop["kill"])
+                    raise TimeoutError(f"the editor did not draw page {page} within {NATIVE_PAGE_SECONDS:g} s") \
+                        from None
+        except Exception as error:  # noqa: BLE001 - the browser or the editor failed; nothing was drawn
+            raise web.HTTPServiceUnavailable(text=f"the page could not be drawn: {error}") from error
+        if isinstance(answer, int):
+            raise web.HTTPBadRequest(text=f"page must be in 1..{answer}")
+        return answer
 
     async def render_figure(self, request: web.Request) -> web.Response:
         """One figure of a report or a document as a vector PDF of the drawing's own size,
@@ -1550,8 +1962,17 @@ class HtmlReviewServer:
             raise web.HTTPNotFound(text="the selection holds markup alone, which the page does not show")
         return web.json_response(asdict(shown))
 
+    def _refuse_native_source(self, runtime: ArtifactRuntime) -> None:
+        """A native artifact's content file is made from its working file, never edited."""
+        if runtime.alias in self.native_records:
+            raise web.HTTPBadRequest(
+                text=f"{runtime.alias} is a received file edited in place: its content.html is made from its "
+                     f"working file, document.{Path(runtime.config.received).suffix[1:]}; edit the file with "
+                     "edit_document")
+
     async def save_source(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
+        self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
         data = await request.json()
         if not isinstance(data.get("text"), str) or not isinstance(data.get("revision"), str):
@@ -1655,7 +2076,8 @@ class HtmlReviewServer:
         self.config = config
         self.shared = config.shared_uids()
         self.artifacts = replacements
-        self.watcher.update_patterns(config.watch, config.ignore)
+        self._sync_natives()
+        self.watch_natives()
         self.watcher.set_roots(self._artifact_roots())
         await self._close_unshared()
         state = self.project_state()
@@ -1774,6 +2196,8 @@ class HtmlReviewServer:
         receives a count that means "not yet" and has to ask again.
         """
         runtime = self.runtime(request)
+        if runtime.alias in self.native_records:
+            raise web.HTTPBadRequest(text="a received file keeps its own layout; check it with image()")
         if runtime.digest() is None:
             # Nothing to check: say what is missing now rather than wait on a browser.
             return web.json_response({"revision": runtime.revision, "errors": None,
@@ -2190,6 +2614,7 @@ class HtmlReviewServer:
     async def suggest_comment(self, request: web.Request) -> web.Response:
         """The agent proposes a change to the editable source on one thread."""
         runtime = self.runtime(request)
+        self._refuse_native_source(runtime)
         data = await request.json()
         path, relative = self.source_file(runtime)
         try:
@@ -2228,6 +2653,7 @@ class HtmlReviewServer:
     async def apply_suggestion(self, request: web.Request) -> web.Response:
         """The reviewer writes a thread's proposal into the source, as the Source view saves."""
         runtime = self.runtime(request)
+        self._refuse_native_source(runtime)
         data = await request.json()
         path, relative = self.source_file(runtime)
 
@@ -2413,6 +2839,11 @@ class HtmlReviewServer:
                         continue
                     if not isinstance(event, dict):
                         continue
+                    if event.get("type") == "native-editor" and isinstance(event.get("artifact"), str):
+                        # A page that opened or closed an editor, which an agent batch asks to flush.
+                        shown = self.native_editor_sockets.setdefault(socket, set())
+                        (shown.add if event.get("open") else shown.discard)(event["artifact"])
+                        continue
                     alias = event.get("artifact") if event.get("type") == "active_artifact" else None
                     if alias in self.artifacts:
                         self.websocket_artifacts[socket] = alias
@@ -2422,10 +2853,19 @@ class HtmlReviewServer:
             self.websocket_accounts.pop(socket, None)
             self.websocket_artifacts.pop(socket, None)
             self.websocket_hosts.pop(socket, None)
+            self.native_editor_sockets.pop(socket, None)
         return socket
 
     async def start_watcher(self, app: web.Application) -> None:
         self.watcher.start(asyncio.get_running_loop())
+
+    async def start_natives(self, app: web.Application) -> None:
+        for coordinator in list(self.natives.values()):
+            asyncio.ensure_future(coordinator.start())
+
+    async def stop_natives(self, app: web.Application) -> None:
+        for coordinator in self.natives.values():
+            coordinator.close()
 
     async def stop_watcher(self, app: web.Application) -> None:
         self.watcher.stop()
@@ -2537,11 +2977,17 @@ class HtmlReviewServer:
         app.router.add_get("/share/accounts", self.share_accounts)
         app.router.add_post("/share", self.share)
         app.router.add_post("/import", self.import_received)
+        from .native.routes import NativeRoutes
+
+        NativeRoutes(self).add_routes(app)
+        app.router.add_get("/_editors/{prefix}/{path:.*}", self.editors_file)
         app.on_startup.append(self.start_watcher)
+        app.on_startup.append(self.start_natives)
         app.on_startup.append(self.sweep_check_profiles)
         app.on_shutdown.append(self.release_waiters)
         app.on_shutdown.append(self.close_pages)
         app.on_shutdown.append(self.stop_checks)
+        app.on_shutdown.append(self.stop_natives)
         app.on_shutdown.append(self.stop_received)
         app.on_cleanup.append(self.stop_watcher)
         return app

@@ -47,7 +47,7 @@ def imported_project(tmp_path: Path, data: bytes = LETTER, name: str = "letter.d
     the server builds nothing."""
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
-    result = import_file(tmp_path, config_path, data, name, port=port)
+    result = import_file(tmp_path, config_path, data, name, port=port, native=False)
     if not built:
         (tmp_path / result["folder"] / "document.html").write_text("<!doctype html><body></body>", "utf-8")
     from html_mcp_web.config import load_config
@@ -532,7 +532,7 @@ def test_an_exports_memory_does_not_stay_in_the_server(tmp_path: Path) -> None:
     # Paragraphs as test_docx_patch's cost test writes them: a bold run, then a plain one.
     body = "".join(f'<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">'
                    f'Paragraph {n} has </w:t></w:r><w:r><w:t>some words</w:t></w:r></w:p>' for n in range(PARAGRAPHS))
-    folder = tmp_path / import_file(tmp_path, config_path, word_docx(body), "big.docx")["folder"]
+    folder = tmp_path / import_file(tmp_path, config_path, word_docx(body), "big.docx", native=False)["folder"]
     del body
     target = f'<span data-run="/0/{PARAGRAPHS // 2}/2">some words</span>'
     edit(folder, target, target.replace("some", "other"))
