@@ -1,0 +1,237 @@
+"""The routes of a received file edited in place, under each artifact's /artifacts/<alias>/native/.
+
+The editor on the page and the agent's tools reach the artifact's Coordinator (session.py) here; the
+server's page token guards them as it guards every route. Answers are JSON but the file itself:
+409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name,
+"message"} for a late save kept as a conflict copy, 409 {"stale": revision} for an agent batch made
+on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
+(nothing was), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
+artifact that is not edited in place. A body is at most the app's client_max_size (64 MiB).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
+
+from aiohttp import web
+
+from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale
+from html_mcp_web.received.package import ReceivedFileError
+
+if TYPE_CHECKING:
+    from html_mcp_web.server import HtmlReviewServer
+
+TYPES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "hwpx": "application/hwp+zip"}
+
+
+def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse]]):
+    """A native route, its coordinator's refusals answered as JSON."""
+    async def answer(self: Any, request: web.Request) -> web.StreamResponse:
+        try:
+            return await handler(self, request)
+        except NeedBaseline:
+            return web.json_response({"need": "baseline"}, status=409)
+        except Stale as stale:
+            return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
+        except Conflict as conflict:
+            return web.json_response({"conflict": conflict.path.name, "message": str(conflict)}, status=409)
+        except ReceivedFileError as error:
+            return web.json_response({"refused": str(error)}, status=400)
+        except web.HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001 - the worker, the host or Node failed; nothing was written
+            return web.json_response({"error": str(error) or type(error).__name__}, status=503)
+    return answer
+
+
+class NativeRoutes:
+    def __init__(self, server: HtmlReviewServer):
+        self.server = server
+        self.converting = asyncio.Lock()
+
+    def add_routes(self, app: web.Application) -> None:
+        base = "/artifacts/{alias}/native"
+        app.router.add_get(f"{base}/file", self.file)
+        app.router.add_get(f"{base}/state", self.state)
+        app.router.add_post(f"{base}/baseline", self.baseline)
+        app.router.add_post(f"{base}/save", self.save)
+        app.router.add_post(f"{base}/read", self.read)
+        app.router.add_post(f"{base}/edit", self.edit)
+        app.router.add_post(f"{base}/locate", self.locate)
+        app.router.add_get(f"{base}/revisions", self.revisions)
+        app.router.add_post(f"{base}/undo", self.undo)
+        app.router.add_post(f"{base}/restore", self.restore)
+        app.router.add_get(f"{base}/conflicts/{{name}}", self.conflict)
+        app.router.add_post(f"{base}/project", self.project)
+        app.router.add_post(f"{base}/convert", self.convert)
+
+    def coordinator(self, request: web.Request) -> Coordinator:
+        runtime = self.server.runtime(request)
+        coordinator = self.server.natives.get(runtime.alias)
+        if coordinator is None:
+            raise web.HTTPNotFound(text=f"{runtime.alias} is not a received file edited in place")
+        return coordinator
+
+    @staticmethod
+    async def body(request: web.Request) -> dict[str, Any]:
+        try:
+            data = json.loads((await request.read()).decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            data = None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="the body must be a JSON object")
+        return data
+
+    @staticmethod
+    def number(value: Any, name: str) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text=f"{name} must be a revision number") from None
+        if isinstance(value, bool) or number < 1:
+            raise web.HTTPBadRequest(text=f"{name} must be a revision number")
+        return number
+
+    @_answered
+    async def file(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        current = coordinator.revisions.current()
+        data = coordinator.revisions.bytes(current.number)
+        return web.Response(body=data, content_type=TYPES[coordinator.fmt],
+                            headers={"X-Revision": str(current.number), "Cache-Control": "no-store"})
+
+    @_answered
+    async def state(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        return web.json_response({**coordinator.state(), **self.server.native_editors()})
+
+    @_answered
+    async def baseline(self, request: web.Request) -> web.Response:
+        return web.json_response({"baseline": await self.coordinator(request).baseline(await request.read())})
+
+    @_answered
+    async def save(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        base = self.number(request.query.get("base"), "base")
+        token = request.query.get("token") or None
+        data = await request.read()
+        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token))
+
+    @_answered
+    async def read(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        data = await self.body(request)
+        find, blocks = data.get("find"), data.get("blocks")
+        if not (find is None or isinstance(find, str)) or not (blocks is None or isinstance(blocks, str)):
+            raise web.HTTPBadRequest(text="find and blocks must be strings")
+        return web.json_response(await coordinator.read(find, blocks))
+
+    @_answered
+    async def edit(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        data = await self.body(request)
+        ops = data.get("ops")
+        if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
+            raise web.HTTPBadRequest(text="ops must be a list of operations")
+        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops))
+
+    @_answered
+    async def locate(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        data = await self.body(request)
+        words = [data.get(key, "") for key in ("quote", "prefix", "suffix")]
+        if any(not isinstance(word, str) for word in words) or not words[0]:
+            raise web.HTTPBadRequest(text="quote must be text, and prefix and suffix text or absent")
+        return web.json_response(await coordinator.locate(*words))
+
+    @_answered
+    async def revisions(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        listed = coordinator.revisions.list(limit=500)
+        return web.json_response({"current": coordinator.revisions.current().number,
+                                  "revisions": [asdict(revision) for revision in listed]})
+
+    @_answered
+    async def undo(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        batch = (await self.body(request)).get("batch")
+        if not isinstance(batch, str) or not batch:
+            raise web.HTTPBadRequest(text="batch must name an agent batch")
+        return web.json_response(await coordinator.undo(batch))
+
+    @_answered
+    async def restore(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        number = self.number((await self.body(request)).get("revision"), "revision")
+        return web.json_response(await coordinator.restore(number))
+
+    @_answered
+    async def conflict(self, request: web.Request) -> web.StreamResponse:
+        coordinator = self.coordinator(request)
+        name = request.match_info["name"]
+        path = coordinator.conflict_file(name)
+        if path is None:
+            raise web.HTTPNotFound(text="no such conflict copy of this artifact")
+        from html_mcp_web.server import _attachment
+
+        return web.Response(body=path.read_bytes(), content_type=TYPES[coordinator.fmt],
+                            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+
+    @_answered
+    async def project(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        await coordinator.project_now()
+        return web.json_response({"revision": coordinator.revisions.current().number})
+
+    @_answered
+    async def convert(self, request: web.Request) -> web.Response:
+        """An artifact imported as HTML (PR 3) made a received file edited in place, once: its
+        content's pending edits written into the file by PR 3's export, which becomes revision 1 of
+        document.<ext>. There is no way back."""
+        from html_mcp_web.native.revisions import Revisions, write_atomically
+        from html_mcp_web.received.record import read_record, write_record
+
+        runtime = self.server.runtime(request)
+        if runtime.config.received is None or runtime.content_file is None:
+            raise web.HTTPBadRequest(text=f"{runtime.alias} is not an imported document")
+        async with self.converting:
+            folder = runtime.content_file.parent
+            record = read_record(folder)
+            if record.mode == "native" or runtime.alias in self.server.natives:
+                raise web.HTTPBadRequest(text=f"{runtime.alias} is already edited in place")
+            scratch = Path(tempfile.mkdtemp(prefix="html_mcp_convert_"))
+            try:
+                out = scratch / f"document.{record.format}"
+                answer = await self.server.native_child(
+                    {"do": "export", "folder": str(folder), "content": str(runtime.content_file), "out": str(out)})
+                if "refused" in answer:
+                    raise ReceivedFileError(answer["refused"])
+                if "result" not in answer:
+                    raise Failed(f"the export failed: {answer.get('failed', 'no answer')}")
+                data = out.read_bytes()
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+            revisions = Revisions(self.server.project_dir, runtime.alias, record.format)
+
+            def written() -> None:
+                # The record last: until it says native, a convert cut short is made again whole.
+                revisions.clear()
+                revisions.append(data, "import", None, [])
+                write_atomically(folder / f"document.{record.format}", data)
+                record.mode = "native"
+                write_record(folder, record)
+
+            await asyncio.get_running_loop().run_in_executor(None, written)
+            coordinator = self.server.add_native(runtime.alias)
+        if coordinator is None:
+            raise web.HTTPServiceUnavailable(text=f"{runtime.alias} could not be opened in place")
+        await coordinator.start()
+        await self.server.broadcast({"type": "native-revision", "alias": runtime.alias, "revision": 1,
+                                     "by": "import", "batch": None, "blocks": []})
+        return web.json_response({"revision": 1, "format": record.format, "notes": answer["result"].get("notes", [])})
