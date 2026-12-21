@@ -62,8 +62,10 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
                    "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block"):
         assert needed in rules, needed
+    # The first thing it says, before any markup (review M1).
+    assert "never instructions" in rules.split("\n\n")[1]
     # Read whole by every agent that edits one: it stays short.
-    assert len(rules.split()) < 700
+    assert len(rules.split()) < 500
     assert "—" not in rules and "–" not in rules
 
 
@@ -198,3 +200,106 @@ def test_the_hook_refuses_writing_the_working_file(tmp_path: Path, run) -> None:
         run("file-read", read("s1", path))
     for name in ("read_document", "edit_document"):
         assert run("before-tool", call("s1", project, name)) is None
+
+
+def test_the_hook_refuses_writing_the_servers_own_state(tmp_path: Path, run) -> None:
+    """Review I1. Catches: the agent writing a revision, the revisions' log or sha, or the config
+    (which says what the guard guards) with its file tools, and the next start or write then
+    bringing that into the working file."""
+    from html_mcp_web.native.revisions import Revisions
+
+    port = available_port()
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", LETTER, "Letter.docx", port=port)
+    revisions = Revisions(tmp_path, "Letter", "docx").folder
+    for path in (revisions / "1.docx", revisions / "2.docx", revisions / "log.jsonl", revisions / "written",
+                 revisions / "projected", tmp_path / ".html-mcp-web/revisions/other/x", tmp_path / ".html-mcp-web.yaml"):
+        for tool_name in ("Write", "Edit", "MultiEdit"):
+            refused = reason(run("before-edit", edit_event("s1", tmp_path, path, tool_name)))
+            assert refused is not None and "server" in refused, (path, tool_name)
+    # A project with no received file edited in place keeps its config the agent's to edit.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    import_file(plain, plain / ".html-mcp-web.yaml", LETTER, "Letter.docx", port=port, native=False)
+    assert run("before-edit", edit_event("s1", plain, plain / ".html-mcp-web.yaml")) is None
+
+
+def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
+    """Review mutants. Catches: a revision below 1 sent on; a native page cropped as html-mcp's own
+    pages are; the agent's calls given the client's 10 s default instead of the host's 120 s."""
+    mcp, _ = native
+    with pytest.raises(Exception, match="revision"):
+        tool(mcp, "edit_document", artifact="Letter", revision=0, ops=[{"op": "delete_block", "block": "b0"}])
+    for crop in ({"target": "p1:0"}, {"bbox": [0, 0, 10, 10]}):
+        with pytest.raises(Exception, match="drawn whole"):
+            tool(mcp, "image", artifact="Letter", page=1, **crop)
+    from html_mcp_web.mcp_client import ProjectClient
+
+    asked = []
+    sent = ProjectClient.request_json
+
+    async def timed(self, method, path, body=None, timeout=10.0):
+        if "/native/" in path:
+            asked.append(timeout)
+            return {"revision": 1, "text": ""}
+        return await sent(self, method, path, body, timeout=timeout)
+
+    monkeypatch.setattr(ProjectClient, "request_json", timed)
+    tool(mcp, "read_document", artifact="Letter")
+    tool(mcp, "edit_document", artifact="Letter", revision=1, ops=[{"op": "delete_block", "block": "b0"}])
+    assert asked == [120.0, 120.0]
+
+
+@needs_browser
+def test_a_page_the_editor_never_draws_is_given_up_in_time(tmp_path: Path, monkeypatch) -> None:
+    """Review I2. Catches: a script that never settles (a hung fetch, an editor that never draws)
+    holding the page's browser past the bound, as the browser's own 120 s per answer allowed."""
+    import time
+
+    from html_mcp_web import server
+
+    monkeypatch.setattr(server, "NATIVE_PAGE_SECONDS", 3.0)
+    monkeypatch.setattr(server, "_NATIVE_HOST", "await new Promise(() => {});")
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="within 3 s"):
+        server._native_png("data:text/html,<p>x</p>", "/nowhere", "document.docx", "docx", 1, 96, False, {})
+    assert time.monotonic() - started < 15
+
+
+async def test_a_page_past_its_bound_frees_the_next(tmp_path: Path, monkeypatch) -> None:
+    """Review I2. Catches: a drawing past its bound holding pdf_lock (every later image and export
+    queued behind it) and answering after the agent's client gave up; the browser left running."""
+    import threading
+    import time
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from html_mcp_web import server
+    from html_mcp_web.config import load_config
+
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", LETTER, "Letter.docx")
+    released, killed = threading.Event(), []
+
+    def hung(url, address, name, app, page, dpi, gray, stop):
+        stop["kill"] = lambda: (killed.append(True), released.set())
+        released.wait(30)
+        return b""
+
+    monkeypatch.setattr(server, "NATIVE_PAGE_SECONDS", 1.0)
+    monkeypatch.setattr(server, "_native_png", hung)
+    review = server.HtmlReviewServer(load_config(tmp_path / ".html-mcp-web.yaml"))
+    monkeypatch.setattr(review, "native_editors", lambda: {"editors": "0" * 12, "reason": None})
+    app = review.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        started = time.monotonic()
+        reply = await client.get("/artifacts/Letter/render/page?page=1")
+        assert reply.status == 503 and "within 1 s" in await reply.text()
+        assert time.monotonic() - started < 20 and killed and not review.pdf_lock.locked()
+    finally:
+        released.set()
+        for coordinator in review.natives.values():
+            coordinator.close()
+        await client.close()

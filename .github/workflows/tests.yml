@@ -37,7 +37,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/editors
-          key: editors-${{ hashFiles('html_mcp_web/native/editors.json') }}
+          key: editors-${{ runner.os }}-${{ hashFiles('html_mcp_web/native/editors.json') }}
       - name: Editors
         run: python -m html_mcp_web.cli editors fetch
       # The fonts the browser tests were written with, which every Chrome a test starts sets
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/editors
-          key: editors-${{ hashFiles('html_mcp_web/native/editors.json') }}
+          key: editors-${{ runner.os }}-${{ hashFiles('html_mcp_web/native/editors.json') }}
       - name: Editors
         run: python -m html_mcp_web.cli editors fetch
       # The same fonts as on Linux, installed for the runner's user (tests/fonts.py).
@@ -158,7 +158,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/editors
-          key: editors-${{ hashFiles('html_mcp_web/native/editors.json') }}
+          key: editors-${{ runner.os }}-${{ hashFiles('html_mcp_web/native/editors.json') }}
       - name: Editors
         run: python -m html_mcp_web.cli editors fetch
       - name: Fonts

@@ -26,6 +26,8 @@ from html_mcp_web.received.package import ReceivedFileError
 if TYPE_CHECKING:
     from html_mcp_web.server import HtmlReviewServer
 
+#: How many operations one agent batch holds (spec "The agent"; the host's own cap).
+MOST_OPS = 200
 TYPES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          "hwpx": "application/hwp+zip"}
 
@@ -142,6 +144,8 @@ class NativeRoutes:
         ops = data.get("ops")
         if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
             raise web.HTTPBadRequest(text="ops must be a list of operations")
+        if len(ops) > MOST_OPS:
+            raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
         return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops))
 
     @_answered

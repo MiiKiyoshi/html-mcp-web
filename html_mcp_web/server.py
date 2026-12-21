@@ -200,34 +200,56 @@ def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -
 
 
 #: The steps of drawing one page of a received file in its editor's page (the app at /_editors/),
-#: loaded at the top of a headless browser, where the app takes the page's own messages: the file
-#: posted to it, then the page found. Each answers null while the editor is still drawing.
+#: in a headless browser. A page of the same origin holds the app in a frame, as the review page
+#: does, and speaks its protocol (editors/apps/protocol.js): it waits for "ready", posts the file
+#: with "load" and waits for "loaded", so a page is never taken from what the editor showed before
+#: the file. Then the page is found in the frame; each answers null while the editor is drawing.
+_NATIVE_HOST = """
+const [src] = arguments;
+window.said = [];
+addEventListener('message', (event) => {
+  if (event.origin === location.origin && event.data && typeof event.data.type === 'string') {
+    window.said.push(event.data.type === 'failed' ? `failed: ${event.data.message}` : event.data.type);
+  }
+});
+const frame = document.createElement('iframe');
+frame.src = src;
+frame.style.cssText = 'position: fixed; left: 0; top: 0; border: 0; width: 1280px; height: 1800px; background: #fff';
+document.body.replaceChildren(frame);
+return true;
+"""
 _NATIVE_LOAD = """
-const [address, name] = arguments;
-const bytes = new Uint8Array(await (await fetch(address)).arrayBuffer());
-window.postMessage({type: 'load', bytes, revision: 0, name}, location.origin);
+const [address, name, signal] = arguments;
+const bytes = new Uint8Array(await (await fetch(address, {signal})).arrayBuffer());
+document.querySelector('iframe').contentWindow.postMessage({type: 'load', bytes, revision: 1, name}, location.origin);
 return bytes.length;
 """
 _NATIVE_FIND = {
     # eigenpal lays every page out at once, and fills a page's content once it is in sight.
     "docx": """
 const [n] = arguments;
-const pages = document.querySelectorAll('.docx-page');
+const frame = document.querySelector('iframe');
+const doc = frame.contentDocument;
+const pages = doc.querySelectorAll('.docx-page');
 if (!pages.length) return null;
 if (n > pages.length) return {count: pages.length};
 const page = pages[n - 1];
 page.scrollIntoView({block: 'start'});
 await new Promise((done) => setTimeout(done, 400));
 if (!page.querySelector('.docx-page-content')) return null;
+const outer = frame.getBoundingClientRect();
 const box = page.getBoundingClientRect();
-return {count: pages.length, box: [box.x + scrollX, box.y + scrollY, box.width, box.height]};
+// Still being laid out: asked again.
+if (!box.width || !box.height) return null;
+return {count: pages.length, box: [outer.x + box.x, outer.y + box.y, box.width, box.height]};
 """,
     # rhwp-studio draws only the pages in sight, each a canvas placed at its top in the scrolled
     # content: the tops seen while the view moves down give the pages in order.
     "hwp": """
 const [n] = arguments;
 const frame = document.querySelector('iframe');
-const studio = frame && frame.contentDocument;
+const inner = frame.contentDocument && frame.contentDocument.querySelector('iframe');
+const studio = inner && inner.contentDocument;
 const view = studio && studio.getElementById('scroll-container');
 if (!view || !studio.querySelector('canvas.document-page-canvas')) return null;
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -244,50 +266,92 @@ for (let y = 0; ; y += view.clientHeight / 2) {
 view.scrollTop = Math.max(0, top - 10);
 await wait(800);
 const canvas = [...studio.querySelectorAll('canvas.document-page-canvas')].find((c) => parseFloat(c.style.top) === top);
-if (!canvas) return null;
+if (!canvas || !canvas.hasAttribute('data-rhwp-rendered-zoom')) return null;
 const outer = frame.getBoundingClientRect();
+const middle = inner.getBoundingClientRect();
 const box = canvas.getBoundingClientRect();
-return {count: tops.size, box: [outer.x + box.x + scrollX, outer.y + box.y + scrollY, box.width, box.height]};
+if (!box.width || !box.height) return null;
+return {count: tops.size, box: [outer.x + middle.x + box.x, outer.y + middle.y + box.y, box.width, box.height]};
 """,
 }
-#: How long the editor may take to open the file and draw the page.
-NATIVE_PAGE_SECONDS = 90.0
+#: How long the editor may take to open the file and draw the page, all told: well inside the 120 s
+#: the agent's client waits for an answer. Past it the browser is stopped.
+NATIVE_PAGE_SECONDS = 60.0
 
 
-def _native_png(url: str, address: str, name: str, app: str, page: int, dpi: int, gray: bool) -> bytes | int:
+def _native_png(url: str, address: str, name: str, app: str, page: int, dpi: int, gray: bool,
+                stop: dict[str, Callable[[], None]]) -> bytes | int:
     """The PNG of page *page* of the file at *address*, drawn by the editor's page at *url*; or the
     number of pages, when the file has fewer (said twice, a second apart, as a long file is still
-    being laid out)."""
-    def run(script: str, *args):
-        return tab.execute_script(f"return (async () => {{{script}}})();", args)
+    being laid out). Everything happens within NATIVE_PAGE_SECONDS: each script is given up at the
+    deadline, its fetch aborted, and *stop*["kill"] stops the browser for a caller that stops
+    waiting first."""
+    deadline = time.monotonic() + NATIVE_PAGE_SECONDS
+    late = TimeoutError(f"the editor did not draw page {page} within {NATIVE_PAGE_SECONDS:g} s")
 
-    with chrome.chrome("--window-size=1280,1800") as tab:
-        tab.call("Emulation.setDeviceMetricsOverride", width=1280, height=1800, deviceScaleFactor=dpi / 96,
-                 mobile=False)
-        tab.navigate(url)
-        deadline = time.monotonic() + NATIVE_PAGE_SECONDS
-        posted, counted = 0.0, None
-        while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"the editor did not draw page {page} in {NATIVE_PAGE_SECONDS:g} s")
-            # The editor listens once it is up, which cannot be told from outside: the file is
-            # posted again until a page shows.
-            if counted is None and time.monotonic() - posted > 8:
-                run(_NATIVE_LOAD, address, name)
-                posted = time.monotonic()
-            time.sleep(0.5)
-            found = run(_NATIVE_FIND[app], page)
-            if found is None:
-                continue
-            if "box" in found:
-                break
-            if counted == found["count"]:
-                return counted
-            counted = found["count"]
-            time.sleep(1)
-        if gray:
-            tab.execute_script("document.documentElement.style.filter = 'grayscale(1)';")
-        return tab.screenshot(found["box"])
+    def run(script: str, *args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise late
+        # A script that never settles is given up at the deadline, in the page itself.
+        try:
+            return tab.execute_script(
+                "const quit = new AbortController();"
+                f"const timer = setTimeout(() => quit.abort(), {int(left * 1000)});"
+                "return Promise.race([(async (...arguments_) => {" + script.replace("arguments", "arguments_")
+                + "})(...arguments, quit.signal), new Promise((_, no) => quit.signal.addEventListener('abort', "
+                "() => no(new Error('late'))))]).finally(() => clearTimeout(timer));", args)
+        except RuntimeError:
+            if time.monotonic() >= deadline - 0.05:
+                raise late from None
+            raise
+
+    folder = chrome.profile("html_mcp_chrome_")
+    process = chrome.start(folder, "--window-size=1280,1800", "about:blank")
+    stop["kill"] = lambda: chrome.stop(process, folder)
+    try:
+        tab = chrome.Page(chrome.listening(process, folder))
+        try:
+            tab.call("Emulation.setDeviceMetricsOverride", width=1280, height=1800, deviceScaleFactor=dpi / 96,
+                     mobile=False)
+            # A plain page of this server holds the frame: the same origin, no script of its own (the
+            # answer that there is no such editors file).
+            tab.navigate(url.split("/apps/")[0] + "/holder")
+            run(_NATIVE_HOST, url)
+
+            def said(word: str) -> None:
+                while True:
+                    heard = run("return window.said;")
+                    failed = next((line for line in heard if line.startswith("failed: ")), None)
+                    if failed is not None:
+                        raise RuntimeError(f"the editor {failed}")
+                    if word in heard:
+                        return
+                    time.sleep(0.25)
+
+            said("ready")
+            run(_NATIVE_LOAD, address, name)
+            said("loaded")
+            counted = None
+            while True:
+                found = run(_NATIVE_FIND[app], page)
+                if found is None:
+                    time.sleep(0.5)
+                    continue
+                if "box" in found:
+                    break
+                if counted == found["count"]:
+                    return counted
+                counted = found["count"]
+                time.sleep(1)
+            if gray:
+                tab.execute_script("document.documentElement.style.filter = 'grayscale(1)';")
+            return tab.screenshot(found["box"])
+        finally:
+            tab.close()
+    finally:
+        chrome.stop(process, folder)
+        chrome.remove(folder)
 
 
 def _page_words(message: str) -> str:
@@ -1770,10 +1834,19 @@ class HtmlReviewServer:
         app = "hwp" if coordinator.fmt == "hwpx" else "docx"
         url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
         address = f"{artifact_address(runtime.alias)}/native/file"
+        stop: dict[str, Callable[[], None]] = {}
         try:
             async with self.pdf_lock:
-                answer = await asyncio.get_running_loop().run_in_executor(
-                    None, _native_png, url, address, f"document.{coordinator.fmt}", app, page, dpi, gray)
+                drawing = asyncio.get_running_loop().run_in_executor(
+                    None, _native_png, url, address, f"document.{coordinator.fmt}", app, page, dpi, gray, stop)
+                try:
+                    # The drawing keeps its own bound; this one holds if the browser stops answering.
+                    answer = await asyncio.wait_for(drawing, NATIVE_PAGE_SECONDS + 5)
+                except asyncio.TimeoutError:
+                    if "kill" in stop:
+                        await asyncio.get_running_loop().run_in_executor(None, stop["kill"])
+                    raise TimeoutError(f"the editor did not draw page {page} within {NATIVE_PAGE_SECONDS:g} s") \
+                        from None
         except Exception as error:  # noqa: BLE001 - the browser or the editor failed; nothing was drawn
             raise web.HTTPServiceUnavailable(text=f"the page could not be drawn: {error}") from error
         if isinstance(answer, int):

@@ -137,7 +137,7 @@ def pin(monkeypatch, tmp_path, url: str, data: bytes, sha256: str | None = None,
 async def test_a_download_must_match_its_checksum(cache, served, monkeypatch, tmp_path):
     files, base = served
     data = files["bundle.tar.gz"] = bundle()
-    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data, sha256="0" * 64)
+    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data, sha256="1" * 64)
     with pytest.raises(EditorsError, match="^the editors download did not match its checksum; nothing was installed$"):
         await asyncio.to_thread(editors.fetch)
     assert not cache.exists() or list(cache.iterdir()) == []
@@ -170,6 +170,14 @@ async def test_a_failed_download_says_so_and_installs_nothing(cache, served, mon
     with pytest.raises(EditorsError, match="could not download the editors"):
         await asyncio.to_thread(editors.fetch)
     assert not cache.exists() or list(cache.iterdir()) == []
+
+
+def test_a_placeholder_manifest_says_so(cache, monkeypatch):
+    """Review M6. Catches: editors.json before its release failing as a download or a checksum."""
+    monkeypatch.setattr(editors, "manifest", lambda: {**json.loads(editors.MANIFEST.read_text("utf-8")),
+                                                      "sha256": "0" * 64})
+    with pytest.raises(EditorsError, match="names no released editors yet"):
+        editors.fetch()
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/bundle.tar.gz",

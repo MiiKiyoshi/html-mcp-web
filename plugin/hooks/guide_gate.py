@@ -23,9 +23,10 @@ says when a Read counts, and starts again with the context.
   before-edit    PreToolUse on Edit, Write, MultiEdit and NotebookEdit: refuse a change to an
                  artifact's main or content file while guide() has not answered for that
                  artifact in this context or a file it listed has not been read in full; and
-                 always one to an imported document's received file or record, and to a
-                 received file edited in place's working file or content file, which the server
-                 alone writes.
+                 always one to an imported document's received file or record, to a received
+                 file edited in place's working file or content file, to the server's revisions,
+                 and, in a project holding a received file edited in place, to its config: the
+                 server alone writes them.
 
 guide() for a received file edited in place names no edit file but the artifact's folder, which
 finds the project; its tools are read_document and edit_document.
@@ -66,6 +67,16 @@ NO_GUIDE_EDIT = ("guide() has not answered for the artifact {alias!r} in this co
 NATIVE_EDIT = ("{name} belongs to the received file {alias!r}, edited in place: the server writes it. "
                "Change the file with read_document and edit_document.")
 RECEIVED_EDIT = ("{name} is {alias!r}'s received file or its record, kept as it came; it is never edited.")
+STATE_EDIT = ("{name} is the review server's own record of a received file edited in place; the server "
+              "alone writes it. Change the file with read_document and edit_document.")
+
+
+def _same(path: str) -> str:
+    """*path* as the file system tells it apart: without case on macOS and Windows, whose volumes
+    ignore it, and without the trailing dots and spaces Windows drops from a name."""
+    if sys.platform == "win32":
+        path = "\\".join(part.rstrip(". ") or part for part in path.split("\\"))
+    return os.path.normcase(path).casefold() if sys.platform in ("darwin", "win32") else path
 
 
 def _key_and_rest(text: str) -> tuple[str, str]:
@@ -211,10 +222,17 @@ def before_edit(event: dict) -> None:
         return
     cwd = Path(event["cwd"])
     path = os.path.realpath(cwd / target)
-    name = Path(path).name.casefold()
+    name = Path(_same(path)).name.casefold()
     for project in dict.fromkeys(p for p in (GATE.project_of(Path(path).parent), GATE.project_of(cwd)) if p):
-        for alias, (folder, native) in received_files(project).items():
-            if os.path.normcase(str(Path(path).parent)) != os.path.normcase(folder):
+        imported = received_files(project)
+        state = _same(os.path.realpath(project / ".html-mcp-web" / "revisions")) + os.sep
+        if _same(path).startswith(state) or (
+                _same(path) == _same(os.path.realpath(project / CONFIG))
+                and any(native for _, native in imported.values())):
+            GATE.deny(STATE_EDIT.format(name=Path(path).name))
+            return
+        for alias, (folder, native) in imported.items():
+            if _same(str(Path(path).parent)) != _same(folder):
                 continue
             if name.startswith("received."):
                 GATE.deny((NATIVE_EDIT if native else RECEIVED_EDIT).format(name=Path(path).name, alias=alias))

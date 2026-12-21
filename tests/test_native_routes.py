@@ -113,6 +113,9 @@ async def test_a_late_clash_is_kept_and_offered(served, tmp_path: Path) -> None:
     reply = await client.post(f"{BASE}/native/edit", json={"revision": 1, "ops": []})
     assert reply.status == 409 and (await reply.json())["stale"] == 2
     assert (await client.post(f"{BASE}/native/edit", json={"revision": 2, "ops": "x"})).status == 400
+    # Review M2: at most 200 operations, by any route.
+    reply = await client.post(f"{BASE}/native/edit", json={"revision": 2, "ops": [{"op": "delete_block"}] * 201})
+    assert reply.status == 400 and "200" in await reply.text()
     assert (await client.post(f"{BASE}/native/restore", json={"revision": 1})).status == 200
     assert (await client.get(f"{BASE}/native/file")).headers["X-Revision"] == "3"
     reply = await client.post(f"{BASE}/native/undo", json={"batch": "none"})

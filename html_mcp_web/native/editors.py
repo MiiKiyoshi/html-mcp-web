@@ -107,6 +107,9 @@ def fetch(progress: Callable[[int, int], None] | None = None) -> Path:
     then remove the versions before it. *progress* is called with the bytes read so far and the
     whole size (0 when the server does not say)."""
     pinned = manifest()
+    if set(pinned["sha256"]) == {"0"}:
+        raise EditorsError("editors.json names no released editors yet (its sha256 is a placeholder); a release "
+                           "of html-mcp-web that names them brings them")
     url = pinned["url"]
     parts = urlsplit(url)
     if not (parts.hostname and (parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK))):
