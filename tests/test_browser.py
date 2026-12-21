@@ -4692,6 +4692,118 @@ def test_two_fingers_move_a_zoomed_deck_both_ways_at_once(tmp_path: Path) -> Non
 
 @needs_browser
 @not_in_safari("its pointer cannot be made a finger")
+def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(tmp_path: Path) -> None:
+    """Two fingers on the artifact zoom the artifact while the browser shows the page at its own
+    size, and give the page back to its own size while the browser shows it zoomed in: alone, and
+    in a frame of another site's page, which tells the review page its zoom. Pinched in over the
+    bar until the artifact filled the screen, the page stayed so, since every pinch over the
+    artifact went to the artifact or to nothing."""
+    import http.server
+    import threading
+
+    slides = tmp_path / "slides.html"
+    slides.write_text(slides_html(), encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    # A page of another site with a bar above the frame, telling the frame its zoom.
+    holder = (f'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
+              f'<body style="margin:0"><div style="height:60px"></div>'
+              f'<iframe id="framed" src="http://127.0.0.1:{port}/"'
+              f' style="display:block;width:100%;height:calc(100vh - 60px);border:0"></iframe><script>'
+              f'const framed = document.querySelector("#framed");'
+              f'const tell = () => framed.contentWindow.postMessage({{pageZoom: visualViewport.scale}}, "*");'
+              f'visualViewport.addEventListener("resize", tell); framed.addEventListener("load", tell);'
+              f'</script>').encode()
+
+    class Holder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(holder)
+
+        def log_message(self, format: str, *args) -> None:
+            pass
+
+    outer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Holder)
+    threading.Thread(target=outer.serve_forever, daemon=True).start()
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch(touch=True)
+        browser.set_window_rect(width=500, height=900)
+        driver = browser.driver
+
+        def pinch(x: float, y: float, start: float, end: float) -> None:
+            """Two fingers either side of (x, y) in the window as shown, from *start* apart from
+            the middle to *end*."""
+            def touch(kind: str, half: float | None) -> None:
+                points = [] if half is None else [{"x": x - half, "y": y, "id": 0}, {"x": x + half, "y": y, "id": 1}]
+                driver.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+            driver.execute_cdp_cmd("Input.dispatchTouchEvent", {
+                "type": "touchStart", "touchPoints": [{"x": x - start, "y": y, "id": 0}]})
+            touch("touchStart", start)
+            for step in range(1, 21):
+                touch("touchMove", start + (end - start) * step / 20)
+                time.sleep(0.02)
+            touch("touchEnd", None)
+
+        page_zoom = 'return visualViewport.scale'
+        for place, url, above in (("alone", f"http://127.0.0.1:{port}/", 0),
+                                  ("framed", f"http://localhost:{outer.server_address[1]}/", 60)):
+            browser.navigate(url)
+            if above:
+                wait_until(lambda: driver.find_elements("css selector", "#framed"))
+                driver.switch_to.frame(driver.find_element("css selector", "#framed"))
+            wait_until(lambda: browser.execute_script(
+                'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+                timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+            bar = browser.execute_script(
+                'const box = document.querySelector(".topbar").getBoundingClientRect();'
+                'return {x: box.left + box.width / 2, y: box.top + box.height / 2};')
+            artifact = browser.execute_script(
+                'const box = document.querySelector("#artifact-frame").getBoundingClientRect();'
+                'return {x: box.left + box.width / 2, y: box.top + box.height / 2};')
+            reset_shown = 'return !document.querySelector("#zoom-reset-btn").classList.contains("hidden")'
+            assert not browser.execute_script(reset_shown), place
+            driver.switch_to.default_content()
+
+            # At the page's own size, two fingers on the artifact zoom the artifact alone.
+            pinch(artifact["x"], above + artifact["y"], 40, 120)
+            if above:
+                driver.switch_to.frame(driver.find_element("css selector", "#framed"))
+            wait_until(lambda: browser.execute_script(reset_shown), seen=lambda: place)
+            driver.switch_to.default_content()
+            assert driver.execute_script(page_zoom) == 1, place
+
+            # Over the bar the browser zooms the whole page, and the artifact then fills the
+            # bottom of the window.
+            pinch(bar["x"], above + bar["y"], 20, 120)
+            assert wait_until(lambda: driver.execute_script(page_zoom) > 2, seen=lambda: (place, driver.execute_script(page_zoom)))
+            under = driver.execute_script(
+                "return document.elementFromPoint(visualViewport.offsetLeft + 250 / visualViewport.scale,"
+                " visualViewport.offsetTop + 800 / visualViewport.scale).id")
+            assert under == ("framed" if above else "artifact-frame"), (place, under)
+
+            # Two fingers closing there give the page back its own size.
+            pinch(250, 800, 150, 20)
+            assert wait_until(lambda: driver.execute_script(page_zoom) < 1.01,
+                              seen=lambda: (place, driver.execute_script(page_zoom)))
+    finally:
+        if browser is not None:
+            browser.quit()
+        outer.shutdown()
+        shared.stop()
+
+
+@needs_browser
+@not_in_safari("its pointer cannot be made a finger")
 def test_pinching_the_artifact_leaves_the_comments_alone(tmp_path: Path) -> None:
     """Two fingers on the artifact zoom the artifact alone, and what they zoom is the size
     the pages are laid out at, not a transform laid over them: a transform creates no

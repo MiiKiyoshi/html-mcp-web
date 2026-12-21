@@ -259,16 +259,16 @@ export function createZoom({ showing }) {
     const [first, second] = touches;
     const span = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
     const middle = { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 };
+    // A second finger is never a reader holding a word, so this one is taken from the browser
+    // at once: told only at the first move, it has already begun a zoom of its own, and two
+    // zooms ran on the same fingers. Fingers that zoom nothing here are taken as well, or the
+    // browser zoomed the whole page under them.
+    event.preventDefault();
     if (pinch === null || event.type === "touchstart") {
       if (pinch !== null) settlePinch();
       pinch = beginPinch(span, middle, "touch");
-      // A second finger is never a reader holding a word, so this one is taken from the browser
-      // at once: told only at the first move, it has already begun a zoom of its own, and two
-      // zooms ran on the same fingers.
-      if (pinch !== null) event.preventDefault();
       return;
     }
-    event.preventDefault();
     carryPinch(pinch, pinch.startZoom * (span / pinch.startSpan), middle);
   }
 

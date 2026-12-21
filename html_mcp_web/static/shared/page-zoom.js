@@ -1,13 +1,25 @@
 // The page kept at its own size where the browser would zoom all of it: as an iPhone takes a
 // field for the cursor, and as a trackpad pinches over a part of the page that does not zoom
-// itself. Whether the browser shows the page zoomed is pageIsZoomed.
+// itself. Whether the browser shows the page zoomed is pageIsZoomed, which a page that frames
+// this one tells by a message.
 //
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
-// Whether the browser shows the page itself zoomed in, by a pinch or by a field it zoomed into.
+// The zoom of the window around this page when it is shown in a frame. A framed page reads its
+// own viewport at scale 1 however far the browser has zoomed the window, so the page that frames
+// it may tell it: a message {pageZoom: <the scale>} from the parent window, sent whenever the
+// window's zoom changes and once the frame has loaded.
+let windowZoom = 1;
+window.addEventListener("message", (event) => {
+  if (window.parent !== window && event.source === window.parent
+      && Number.isFinite(event.data?.pageZoom)) windowZoom = event.data.pageZoom;
+});
+
+// Whether the browser shows the page itself zoomed in, by a pinch or by a field it zoomed into,
+// or the window it is framed in.
 export function pageIsZoomed() {
-  return (window.visualViewport?.scale ?? 1) > 1.01;
+  return Math.max(window.visualViewport?.scale ?? 1, windowZoom) > 1.01;
 }
 
 // An iPhone zooms the page into a field whose text is under 16px the moment it takes the

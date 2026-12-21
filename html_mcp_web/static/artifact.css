@@ -38,10 +38,11 @@ html[data-html-mcp-layout] { overscroll-behavior-x: none !important; }
 html[data-html-mcp-layout] {
   -webkit-text-size-adjust: none !important;
   text-size-adjust: none !important;
-  /* One finger still scrolls; two are the reviewer's, and the page hands them over rather
-     than zooming itself. The browser's own pinch takes the whole window with it, controls
-     and comments included, where what was wanted was a closer look at the artifact. */
-  touch-action: pan-x pan-y !important;
+  /* One finger scrolls, and two may zoom: the review page takes two fingers for the artifact's
+     own zoom while the browser shows the page at its own size (zoom.js), and leaves them to the
+     browser while it shows the page zoomed in, which only the browser can bring back. A page
+     that may not pinch here kept a page zoomed in until the fingers found something else. */
+  touch-action: pan-x pan-y pinch-zoom !important;
 }
 
 html[data-html-mcp-layout] body {
