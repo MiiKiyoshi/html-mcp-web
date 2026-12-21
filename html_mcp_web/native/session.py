@@ -25,7 +25,10 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
 
 A write is committed as revisions.py says: the revision's bytes, then its log line, then the working
 file, each atomically, so a crash leaves the received file, the last revision and either the old or
-the new working file; the next coordinator finishes an interrupted write from the revision.
+the new working file. The log line is the commit point: a working file that could not be written
+after it (Windows refuses to replace a file another program holds open) is written at the next
+write, and a working file that is a kept revision's bytes is brought to the current one when the
+next coordinator starts, never taken as a file copied over it.
 
 The projection (content.html, which the page builds from) is made PROJECT_SECONDS after the last
 revision, a new revision restarting the wait, or at once when the page asks; never on the save path.
@@ -152,15 +155,17 @@ class Coordinator:
         self._waiting: asyncio.Task | None = None
         self._projecting = asyncio.Lock()
         self._disk_pending = False
+        # Whether document.<ext> is behind the current revision: its write failed after the log line.
+        self._behind = False
         self._recover()
 
     # Start and stop
 
     def _recover(self) -> None:
         """Clear the session's baselines, and finish a write a crash cut short: a working file that
-        is the revision before the current one (the crash came between the log line and the working
-        file) or missing is written from the current revision; any other is a file copied over it,
-        which start() judges."""
+        is a kept revision's bytes (the crash came between the log line and the working file, or its
+        write failed) or missing is written from the current revision; any other is a file copied
+        over it, which start() judges."""
         import shutil
 
         shutil.rmtree(self.cache, ignore_errors=True)
@@ -179,11 +184,14 @@ class Coordinator:
             data = None
         if data is not None and _sha(data) == current.sha256:
             return
-        previous = self.revisions.find(current.number - 1)
-        if data is None or (previous is not None and _sha(data) == previous.sha256):
+        if data is None or self._kept(_sha(data)):
             write_atomically(self.document, self.revisions.bytes(current.number))
         else:
             self._disk_pending = True
+
+    def _kept(self, sha: str) -> bool:
+        """Whether *sha* is the bytes of a revision still kept."""
+        return any(revision.sha256 == sha for revision in self.revisions.list(limit=10**9))
 
     async def start(self) -> None:
         """Judge a file copied over document.<ext> while the server was stopped, and make the
@@ -284,8 +292,20 @@ class Coordinator:
 
     def _commit(self, data: bytes, by: str, batch: str | None, blocks: list[str]) -> Revision:
         revision = self.revisions.append(data, by, batch, blocks)
-        write_atomically(self.document, data)
+        self._write_document(data)
         return revision
+
+    def _write_document(self, data: bytes) -> None:
+        """document.<ext> written as the current revision. The revision is made already: a write that
+        fails leaves the working file behind, which the next write or start brings forward."""
+        try:
+            write_atomically(self.document, data)
+        except OSError as error:
+            self._behind = True
+            logger.warning("%s could not be written (%s); it is written again at the next revision",
+                           self.document, error)
+        else:
+            self._behind = False
 
     async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str]) -> Revision:
         revision = await asyncio.get_running_loop().run_in_executor(None, self._commit, data, by, batch, blocks)
@@ -516,14 +536,22 @@ class Coordinator:
             current = self.revisions.current()
             if data is not None and _sha(data) == current.sha256:
                 return
+            if self._behind and data is not None and self._kept(_sha(data)):
+                # Not a copy: the working file this coordinator could not bring forward.
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self._write_document, self.revisions.bytes(current.number))
+                return
             if data is None:
                 message = f"{self.document.name} was removed; the last revision is still served"
             else:
                 with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
                     file = Path(folder) / f"disk.{self.fmt}"
                     file.write_bytes(data)
-                    answer = await self.child({"do": "check", "file": str(file), "received": str(self.received),
-                                               "format": self.fmt})
+                    try:
+                        answer = await self.child({"do": "check", "file": str(file), "received": str(self.received),
+                                                   "format": self.fmt})
+                    except Exception as error:  # noqa: BLE001 - a check that did not finish takes nothing
+                        answer = {"failed": str(error) or type(error).__name__}
                 if "result" in answer:
                     revision = await asyncio.get_running_loop().run_in_executor(
                         None, self.revisions.append, data, "disk", None, [])

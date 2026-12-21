@@ -115,7 +115,7 @@ async def test_a_save_writes_a_revision_and_tells_the_page(tmp_path: Path) -> No
     """Catches: a save that does not reach the working file, or rewrites the received one; no
     revision or no message for the page; the projection written on the save path (it builds the
     page); a projection per save instead of one after the last."""
-    coordinator, events, jobs = made(tmp_path, project_seconds=2.0)
+    coordinator, events, jobs = made(tmp_path, project_seconds=600)
     folder = coordinator.folder
     o = current_bytes(coordinator)
     baseline = await coordinator.baseline(o)
@@ -130,15 +130,21 @@ async def test_a_save_writes_a_revision_and_tells_the_page(tmp_path: Path) -> No
                           "blocks": ["b1"]}
     assert "Beta 2" not in (folder / "content.html").read_text("utf-8") and "project" not in jobs
 
-    # Two more saves within the wait: each restarts it, and the projection runs once, after the last.
-    await asyncio.sleep(1.2)
+    # Two more saves within the wait: each restarts it (the waiting projection is cancelled and
+    # another takes its place), and the projection runs once, after the last.
+    waiting = coordinator._waiting
     n2 = edit(n1, "Gamma three", "Gamma 3")
     assert (await coordinator.save(n2, 2, sha(n1)))["revision"] == 3
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(0)
+    assert waiting.cancelled() and coordinator._waiting is not waiting
+    waiting = coordinator._waiting
     n3 = edit(n2, "Alpha one", "Alpha 1")
     assert (await coordinator.save(n3, 3, sha(n2)))["revision"] == 4
-    assert "project" not in jobs
-    for _ in range(200):
+    await asyncio.sleep(0)
+    assert waiting.cancelled() and not coordinator._waiting.done() and "project" not in jobs
+    coordinator.project_seconds = 0.05
+    coordinator.schedule_projection()
+    for _ in range(400):
         if coordinator._projected() == coordinator.revisions.current().sha256:
             break
         await asyncio.sleep(0.05)
@@ -262,10 +268,10 @@ async def test_an_agent_batch_flushes_locks_and_unlocks(tmp_path: Path) -> None:
     assert stale.value.current == 3
 
     # No editor open: no wait.
-    quiet, quiet_events, _ = made(tmp_path / "quiet")
+    quiet, quiet_events, _ = made(tmp_path / "quiet", flush_seconds=60)
     started = time.monotonic()
     await quiet.agent_edit(1, [{"find": "Beta two", "with": "Beta agent", "block": "b1"}])
-    assert time.monotonic() - started < 2.5
+    assert time.monotonic() - started < 30
     assert [event["type"] for event in quiet_events] == ["native-flush", "native-lock", "native-revision",
                                                          "native-unlock"]
 
@@ -376,6 +382,45 @@ async def test_a_crash_between_the_log_and_the_working_file_is_finished_on_start
     assert again.revisions.current().number == 2 and not events
 
 
+async def test_a_working_file_left_behind_is_brought_forward_not_taken_as_a_copy(tmp_path: Path,
+                                                                               monkeypatch) -> None:
+    """Catches: a working file two revisions behind (its writes failed after the log line, as
+    Windows refuses to replace a file Word holds open) taken on start as a file copied over it,
+    which would write the old file back as the newest revision; a save answered as failed though
+    its revision was made; a working file left behind after the next write."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    for text in ("Beta one behind", "Beta two behind"):
+        coordinator.revisions.append(edit(o, "Beta two", text), "owner", None, [])
+    again, events, jobs = made(tmp_path)
+    await again.start()
+    again.close()
+    assert "Beta two behind" in main_part((again.folder / "document.docx").read_bytes())
+    assert again.revisions.current().number == 3 and "check" not in jobs and not events
+
+    from html_mcp_web.native import session
+
+    written = session.write_atomically
+    refused = []
+
+    def held_open(path, data):
+        if path == again.document and not refused:
+            refused.append(path)
+            raise PermissionError(13, "the file is open in another program")
+        written(path, data)
+
+    monkeypatch.setattr(session, "write_atomically", held_open)
+    now = current_bytes(again)
+    baseline = await again.baseline(now)
+    answer = await again.save(edit(now, "Gamma three", "Gamma saved"), 3, baseline)
+    assert answer["revision"] == 4 and refused and events[-1]["revision"] == 4
+    assert "Gamma saved" not in main_part(again.document.read_bytes())
+    # The watcher's word, or a later look, finds the file behind: it is brought forward, not taken.
+    await again.disk_changed()
+    assert again.revisions.current().number == 4 and "check" not in jobs
+    assert again.document.read_bytes() == current_bytes(again)
+
+
 CRASHING = """
 import asyncio, os, sys
 from pathlib import Path
@@ -425,6 +470,7 @@ def crash_at(template: Path, scratch: Path, action: str, stop: int, n1: Path) ->
     return done, project
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.parametrize("action", ["save", "restore"])
 async def test_a_process_killed_at_any_step_of_a_write_keeps_the_received_file_and_the_last_revision(
         tmp_path: Path, action: str) -> None:

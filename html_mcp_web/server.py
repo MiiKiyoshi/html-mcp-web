@@ -739,6 +739,9 @@ class HtmlReviewServer:
         # the editors' URL prefix and why they cannot run, found once; and the pages with an editor
         # open, by artifact.
         self.natives: dict[str, Any] = {}
+        # The artifacts whose record says native, with a coordinator or not: one whose files cannot
+        # be read is still never exported from, or edited through, its content file.
+        self.native_records: set[str] = set()
         self._native_host: Any = None
         self._editors: dict[str, Any] | None = None
         self.native_editor_sockets: dict[web.WebSocketResponse, set[str]] = {}
@@ -805,6 +808,10 @@ class HtmlReviewServer:
                 patterns.append(re.sub(r"([*?\[])", r"[\1]", relative))
         return patterns
 
+    def watch_natives(self) -> None:
+        """Watch the config's patterns and every native artifact's working file."""
+        self.watcher.update_patterns([*self.config.watch, *self._native_patterns()], self.config.ignore)
+
     def _sync_natives(self) -> None:
         """A coordinator for each artifact whose record says it is edited in place, kept while its
         artifact stays the same; one whose artifact is gone or changed is closed."""
@@ -822,6 +829,7 @@ class HtmlReviewServer:
                 continue
             if record.mode == "native":
                 wanted[alias] = (folder, record.format)
+        self.native_records = set(wanted)
         for alias in list(self.natives):
             coordinator = self.natives[alias]
             if wanted.get(alias) != (coordinator.folder, coordinator.fmt):
@@ -852,6 +860,7 @@ class HtmlReviewServer:
             logger.warning("%s cannot be edited in place: %s", alias, error)
             return None
         self.natives[alias] = coordinator
+        self.native_records.add(alias)
         with contextlib.suppress(RuntimeError):
             asyncio.get_running_loop()
             asyncio.ensure_future(coordinator.start())
@@ -1326,7 +1335,9 @@ class HtmlReviewServer:
 
     async def _export_native(self, runtime: ArtifactRuntime, kind: str, out: Path) -> dict[str, Any]:
         """A received file edited in place written at *out* as it is: its current revision."""
-        coordinator = self.natives[runtime.alias]
+        coordinator = self.natives.get(runtime.alias)
+        if coordinator is None:
+            raise web.HTTPServiceUnavailable(text=f"{runtime.alias}'s working file and revisions cannot be read")
         if kind != coordinator.fmt:
             raise web.HTTPBadRequest(
                 text=f"an imported document exports only to its received format, {coordinator.fmt}")
@@ -1348,7 +1359,7 @@ class HtmlReviewServer:
         _export_received instead."""
         if runtime.config.layout != "document":
             raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
-        if runtime.alias in self.natives:
+        if runtime.alias in self.native_records:
             return await self._export_native(runtime, kind, out)
         if runtime.config.received is not None:
             return await self._export_received(runtime, kind, out)
@@ -1740,10 +1751,11 @@ class HtmlReviewServer:
 
     def _refuse_native_source(self, runtime: ArtifactRuntime) -> None:
         """A native artifact's content file is made from its working file, never edited."""
-        if runtime.alias in self.natives:
+        if runtime.alias in self.native_records:
             raise web.HTTPBadRequest(
-                text=f"{runtime.alias} is a received file edited in place: its content.html is made from "
-                     f"{self.natives[runtime.alias].document.name}; edit the file with edit_document")
+                text=f"{runtime.alias} is a received file edited in place: its content.html is made from its "
+                     f"working file, document.{Path(runtime.config.received).suffix[1:]}; edit the file with "
+                     "edit_document")
 
     async def save_source(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
@@ -1852,7 +1864,7 @@ class HtmlReviewServer:
         self.shared = config.shared_uids()
         self.artifacts = replacements
         self._sync_natives()
-        self.watcher.update_patterns([*config.watch, *self._native_patterns()], config.ignore)
+        self.watch_natives()
         self.watcher.set_roots(self._artifact_roots())
         await self._close_unshared()
         state = self.project_state()

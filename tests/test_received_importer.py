@@ -321,6 +321,8 @@ def test_an_import_is_native_by_default(tmp_path: Path) -> None:
     first = revisions.current()
     assert (first.number, first.by, first.batch, first.blocks) == (1, "import", None, [])
     assert first.sha256 == record.sha256 and revisions.bytes(1) == data
+    # The content file is the projection of revision 1, which is not made again.
+    assert (revisions.folder / "projected").read_text("utf-8") == record.sha256
 
     html = import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Plain.docx", native=False)
     plain = tmp_path / html["folder"]

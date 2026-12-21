@@ -207,6 +207,8 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             (target / f"document.{kind}").write_bytes(data)
             revisions.clear()
             revisions.append(data, "import", None, [])
+            # The content file written below is the projection of revision 1 (native/session.py).
+            (revisions.folder / "projected").write_text(record.sha256, "utf-8")
         if imported.media:
             (target / "media").mkdir()
             for name, payload in imported.media.items():
@@ -221,10 +223,24 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             raise ReceivedFileError(str(error)) from error
     except BaseException:
         if revisions is not None:
-            shutil.rmtree(revisions_made or revisions.folder, ignore_errors=True)
+            _undo_revisions(revisions.folder, revisions_made)
         _undo(target, made, config_path, config_before, alias)
         raise
     return result
+
+
+def _undo_revisions(folder: Path, made: Path | None) -> None:
+    """Take back an import's revisions *folder*, then the folders it made for it (from *made*
+    down) that are left empty: a running server writes beside them in .html-mcp-web/."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if made is not None:
+        for parent in folder.parents:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            if parent == made:
+                break
 
 
 def _first_made(target: Path) -> Path | None:

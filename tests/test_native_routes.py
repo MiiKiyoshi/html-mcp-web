@@ -149,6 +149,31 @@ async def test_a_native_artifact_exports_its_working_file_and_refuses_html_write
     assert (await client.get("/artifacts/nothing/native/file")).status == 404
 
 
+async def test_a_native_artifact_whose_files_cannot_be_read_is_still_not_edited_as_html(tmp_path: Path) -> None:
+    """Catches: a native record whose revisions cannot be read falling back to PR 3's export of its
+    projection, or to an editable content file."""
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    import_file(tmp_path, config_path, LETTER, "Letter.docx")
+    # The working file gone and the revision that would bring it back changed on disk.
+    Revisions(tmp_path, "Letter", "docx").path(1).write_bytes(b"changed")
+    (tmp_path / "artifacts/Letter/document.docx").unlink()
+    server = HtmlReviewServer(load_config(config_path))
+    app = server.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        assert "Letter" not in server.natives and "Letter" in server.native_records
+        assert (await client.get(f"{BASE}/download/docx")).status == 503
+        source = await (await client.get(f"{BASE}/source")).json()
+        reply = await client.put(f"{BASE}/source", json={"text": "<p>x</p>", "revision": source["revision"]})
+        assert reply.status == 400 and "edit_document" in await reply.text()
+        assert (await client.get(f"{BASE}/native/file")).status == 404
+    finally:
+        await client.close()
+
+
 async def test_a_file_copied_over_document_becomes_a_revision(served, tmp_path: Path) -> None:
     """Catches (F22): the working file not watched (no config names a .docx), or a damaged copy
     served; the coordinator's own write taken for a copy."""
@@ -195,6 +220,7 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
         assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
         assert revisions.bytes(1) == (folder / "document.docx").read_bytes()
         assert "Letter" in server.natives
+        assert "artifacts/Letter/document.docx" in server.watcher.watch_patterns
         reply = await client.post(f"{BASE}/native/convert")
         assert reply.status == 400 and "already" in await reply.text()
         reply = await client.get(f"{BASE}/download/docx")

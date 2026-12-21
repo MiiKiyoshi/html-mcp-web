@@ -229,6 +229,7 @@ class NativeRoutes:
 
             await asyncio.get_running_loop().run_in_executor(None, written)
             coordinator = self.server.add_native(runtime.alias)
+            self.server.watch_natives()
         if coordinator is None:
             raise web.HTTPServiceUnavailable(text=f"{runtime.alias} could not be opened in place")
         await coordinator.start()
