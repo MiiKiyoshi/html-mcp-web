@@ -438,9 +438,11 @@ async def test_the_cli_fetches_once_and_names_the_folder(cache, served, monkeypa
 def test_the_config_names_node(tmp_path):
     entry = {"artifacts": {"a": {"layout": "report", "main": "a/a.html"}}}
     assert Config.from_dict(entry).node is None
-    config = Config.from_dict({**entry, "node": "/opt/node/bin/node"})
-    assert config.node == "/opt/node/bin/node"
-    assert config.to_dict()["node"] == "/opt/node/bin/node" and "node" not in Config.from_dict(entry).to_dict()
+    # An absolute path as the system spells one: /opt/node/bin/node has no drive on Windows.
+    named = str(tmp_path / "bin" / "node")
+    config = Config.from_dict({**entry, "node": named})
+    assert config.node == named
+    assert config.to_dict()["node"] == named and "node" not in Config.from_dict(entry).to_dict()
     with pytest.raises(ValueError, match="node must be"):
         Config.from_dict({**entry, "node": 20})
     # A relative path would be read from wherever the server or the CLI was started.
