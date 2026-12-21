@@ -17,6 +17,9 @@ from .package import ReceivedFileError
 
 RECORD = "received.json"
 _FORMATS = ("docx", "hwpx")
+#: How the artifact is edited: "html", its content file (PR 3's import, and a record written before
+#: there was a mode); "native", its working file document.<ext> in the editors.
+MODES = ("html", "native")
 #: How many bytes beyond the received file's size a record may hold: its content file is the
 #: import's own HTML, a few times the received text, never a multiple of the whole file.
 RECORD_ALLOWANCE = 64 * 1024 * 1024
@@ -35,6 +38,7 @@ class ImportRecord:
     content: str
     # The addresses of its paragraphs that are headings; a record written before had none.
     headings: list[str] = field(default_factory=list)
+    mode: str = "html"
 
 
 def write_record(folder: Path, record: ImportRecord) -> None:
@@ -68,7 +72,9 @@ def read_record(folder: Path) -> ImportRecord:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         raise damaged from None
-    if not isinstance(data, dict) or set(data) | {"headings"} != set(ImportRecord.__dataclass_fields__):
+    if not isinstance(data, dict) or set(data) | {"headings", "mode"} != set(ImportRecord.__dataclass_fields__):
+        raise damaged
+    if data.get("mode", "html") not in MODES:
         raise damaged
     if not isinstance(data.get("headings", []), list) or any(not isinstance(src, str) for src in data.get("headings", [])):
         raise damaged

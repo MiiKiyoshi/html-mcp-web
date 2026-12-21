@@ -1,8 +1,11 @@
 """Import a received .docx, .hwpx or .hwp into the project as a document artifact.
 
 The artifact's folder holds the received file (an .hwp's as the .hwpx it is converted to), its
-pictures under media/, the content file the import writes and the record of the import. The
-import reads the whole file before it writes anything, and a failure at any later step takes
+pictures under media/, the content file the import writes and the record of the import. A native
+import (the default) also writes the working file, document.<ext>, a copy of the received file
+that the editors and the agent edit, and its revision 1 under .html-mcp-web/revisions/<alias>/;
+its content file is then the projection of the working file (html_mcp_web/native/projection.py).
+The import reads the whole file before it writes anything, and a failure at any later step takes
 back every file and folder it wrote and the config entry, so the project is as it was.
 """
 from __future__ import annotations
@@ -94,12 +97,20 @@ def _content(title: str, imported_html: str, page: str, look: str) -> str:
             f'{imported_html}\n</body>\n</html>\n')
 
 
+def media_dir_for(folder: str) -> str:
+    """The URL of the media/ folder of the artifact folder *folder* (relative to the project), as
+    a picture's src names it: the page reads it under /project/, so a # or % in the folder's name
+    is escaped."""
+    return folder.replace("%", "%25").replace("#", "%23") + "/media"
+
+
 def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: str, alias: str | None = None,
                 folder: str | None = None, accept_loss: bool = False, port: int = DEFAULT_PORT,
-                then: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+                then: Callable[[dict[str, Any]], None] | None = None, native: bool = True) -> dict[str, Any]:
     """Import *data*, received as *file_name*, as the document artifact *alias* (the file's stem
     by default) in *folder* (artifacts/<alias> by default), adding it to the config at
-    *config_path*, which is created when there is none, with *port*.
+    *config_path*, which is created when there is none, with *port*. *native* makes it a native
+    artifact, edited in its working file; otherwise it is edited as HTML, as PR 3 imported.
 
     An .hwp raises NeedsConfirmation unless *accept_loss*. *then*, given the result, runs once
     the artifact's files are written and before its config entry is, so a review server
@@ -152,8 +163,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             raise NeedsConfirmation(lines)
         kind = "hwpx"
     package = Package.open(data)
-    # The page reads a picture's src as a URL under /project/: a # or % in the folder's name is escaped.
-    media_dir = folder.replace("%", "%25").replace("#", "%23") + "/media"
+    media_dir = media_dir_for(folder)
     imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=media_dir)
     try:
         read_page(imported.page)
@@ -166,7 +176,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         format=kind, received=received, source_name=file_name, sha256=hashlib.sha256(data).hexdigest(),
         converted_from_hwp=conversion is not None, conversion_report=conversion,
         imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), content=content,
-        headings=imported.headings)
+        headings=imported.headings, mode="native" if native else "html")
     entry = {"layout": "document", "main": f"{folder}/document.html", "template": "neutral-document",
              "content": f"{folder}/content.html", "received": f"{folder}/{received}"}
     result = {"alias": alias, "folder": folder, "config": config_path, "entry": entry,
@@ -174,10 +184,15 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
 
     # The first folder this import makes, which the undo removes whole; None when the folder
     # was there, empty, and the undo empties it again.
-    made = None
-    missing = target
-    while not missing.exists():
-        made, missing = missing, missing.parent
+    made = _first_made(target)
+    revisions = None
+    if native:
+        from html_mcp_web.native.revisions import Revisions
+
+        revisions = Revisions(project, alias, kind)
+    # Likewise for the revisions' folder. Revisions left by an artifact of this alias that is gone
+    # are not this file's history: they are removed before revision 1 is written.
+    revisions_made = _first_made(revisions.folder) if revisions is not None else None
     config_before = config_path.read_bytes() if config_path.exists() else None
     try:
         try:
@@ -188,6 +203,10 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             raise ReceivedFileError(f"{given!r} cannot be a folder here ({error.strerror}); give another --folder") \
                 from None
         (target / received).write_bytes(data)
+        if revisions is not None:
+            (target / f"document.{kind}").write_bytes(data)
+            revisions.clear()
+            revisions.append(data, "import", None, [])
         if imported.media:
             (target / "media").mkdir()
             for name, payload in imported.media.items():
@@ -201,9 +220,21 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         except ValueError as error:
             raise ReceivedFileError(str(error)) from error
     except BaseException:
+        if revisions is not None:
+            shutil.rmtree(revisions_made or revisions.folder, ignore_errors=True)
         _undo(target, made, config_path, config_before, alias)
         raise
     return result
+
+
+def _first_made(target: Path) -> Path | None:
+    """The first folder that making *target* makes, which an undo removes whole; None when
+    *target* is there."""
+    made = None
+    missing = target
+    while not missing.exists():
+        made, missing = missing, missing.parent
+    return made
 
 
 def _undo(target: Path, made: Path | None, config_path: Path, config_before: bytes | None, alias: str) -> None:

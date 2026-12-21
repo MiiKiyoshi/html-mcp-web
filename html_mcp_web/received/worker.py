@@ -1,15 +1,17 @@
-"""One export of an imported document, one import of a received file, or one splice of an editor's
-save into a received file, in a process of its own.
+"""One export of an imported document, one import of a received file, one splice of an editor's
+save into a received file, or one projection of a working file, in a process of its own.
 
 The review server runs each in a child it starts for the one job: an export at the size a received
 file may reach takes gigabytes (about 1.7 GiB for Word, 3.5 GiB for Hangul), and Python keeps what
 it freed for itself, so in the long-lived server that memory stayed taken after the export.
 
 The job is the one argument, as JSON; files travel by the paths it names, never on the command
-line: an import's received file is read from "data", and a splice reads "o", "n0", "n1" and
-"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
-given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
-line; or null), and writes the file to "out". The process is given no input, as every process
+line: an import's received file is read from "data" (made native unless "native" is false); a
+projection reads the working file from "file" and writes the content file of "folder", titled
+"title", its pictures named under "media_dir" (html_mcp_web/native/projection.py); and a splice
+reads "o", "n0", "n1" and "pristine" (or null), takes its rewrites and the editor's known ids as
+"rewrites" and "known" (each given as is, or as the path of a JSON file holding it, so a long batch
+need not be on the command line; or null), and writes the file to "out". The process is given no input, as every process
 the package starts. The answer is one JSON object on stdout: {"result": ...},
 {"needs_confirmation": true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a
 splice that meets a place changed since, {"refused": message} for a ReceivedFileError, or
@@ -70,6 +72,12 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 return {"result": splice(job)}
             except SpliceConflict as conflict:
                 return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
+        if job["do"] == "project":
+            from html_mcp_web.native.projection import write_projection
+
+            write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
+                             media_dir=job.get("media_dir") or "media")
+            return {"result": {}}
         if job["do"] != "import":
             return {"failed": f"no job {job['do']!r}"}
         from html_mcp_web.received.importer import NeedsConfirmation, import_file
@@ -77,7 +85,7 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
         try:
             result = import_file(Path(job["project"]), Path(job["config"]), Path(job["data"]).read_bytes(),
                                  job["file_name"], alias=job["alias"], accept_loss=job["accept_loss"],
-                                 port=job["port"])
+                                 port=job["port"], native=job.get("native", True))
         except NeedsConfirmation as asked:
             return {"needs_confirmation": True, "lines": asked.lines}
         return {"result": {**result, "config": str(result["config"])}}
