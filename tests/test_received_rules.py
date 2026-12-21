@@ -466,6 +466,23 @@ def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made(
         hwpx(box, lambda root: first(root, "checkBtn", HP).attrib.pop("value"))
 
 
+def test_a_row_put_where_a_row_of_another_layout_went_is_a_delete_and_an_insert():
+    # The agent inserts a row below the first and deletes the merged row after it in one batch:
+    # the row count stays 3 and the two rows meet in one unequal range. They are a delete and an
+    # insert, not one row whose cells were merged or split.
+    rows = [["이름", "김철수", "나이"], [("가로로 합친 칸", 2), "41"], ["주소", "서울", "끝"]]
+    o = holding(rows)
+    n0 = as_rhwp_writes(o)
+    swapped = as_rhwp_writes(holding([rows[0], ["새", "줄", "칸"], rows[2]]))
+    out = graft(o, n0, swapped, SECTION, "hwpx", "editor", rules=HwpxRules()).data
+    assert [[cell[0] for cell in line] for line in table_of(out)[2]] == [["이름", "김철수", "나이"], ["새", "줄", "칸"],
+                                                                         ["주소", "서울", "끝"]]
+    # A row whose cells are merged or split in place keeps its text: still refused.
+    for changed in ([rows[0], [("가로로 합친 칸41", 3)], rows[2]], [rows[0], ["가로로 합친 칸", "", "41"], rows[2]]):
+        with pytest.raises(ReceivedFileError, match="the table's layout"):
+            graft(o, n0, as_rhwp_writes(holding(changed)), SECTION, "hwpx", "editor", rules=HwpxRules())
+
+
 def test_a_row_added_inside_a_vertical_merge_widens_it():
     def merged(rows: list[list]):
         """*rows* with the first column one cell spanning every row."""

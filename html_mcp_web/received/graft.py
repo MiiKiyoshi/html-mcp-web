@@ -151,6 +151,30 @@ def _row_key(row: etree._Element) -> bytes:
     return canonical(bare, "hwpx")
 
 
+def _row_shape(row: etree._Element) -> tuple:
+    """A Hangul table row's cell layout, each cell's column and spans, and its text."""
+    layout = tuple((cell.find(f"{{{HP}}}cellAddr").get("colAddr") if cell.find(f"{{{HP}}}cellAddr") is not None else None,
+                    *((span.get("colSpan"), span.get("rowSpan")) if (span := cell.find(f"{{{HP}}}cellSpan")) is not None
+                      else (None, None)))
+                   for cell in row.iterfind(_HP_TC))
+    return layout, "".join(t.text or "" for t in row.iter(f"{{{HP}}}t"))
+
+
+def _unpair_rows(pairs: Pairs, kids_0: list, kids_1: list) -> Pairs:
+    """*pairs* with each pair of Hangul rows whose cell layout and text both differ taken apart, as a
+    delete and an insert: a row the agent inserted beside a row of another layout it deleted, which
+    pairing by tag would take for one row whose cells were merged or split. A row merged or split
+    in place keeps its text, stays paired, and the rules judge its cells."""
+    out: Pairs = []
+    for i, j in pairs:
+        if (i is not None and j is not None and kids_0[i].tag == _HP_TR and kids_1[j].tag == _HP_TR
+                and all(a != b for a, b in zip(_row_shape(kids_0[i]), _row_shape(kids_1[j])))):
+            out += [(i, None), (None, j)]
+        else:
+            out.append((i, j))
+    return out
+
+
 def _own_text(element: etree._Element) -> tuple:
     return (element.text, *(child.tail for child in element))
 
@@ -445,6 +469,8 @@ class _Graft:
                 if keys_o[k] == keys_0[i]:
                     exact.add(i)
         pairs = _align(keys_0, keys_1, tags_0, tags_1, (lambda i: self.look(kids_0[i]), lambda j: self.look(kids_1[j])))
+        if o.tag == _HP_TBL:
+            pairs = _unpair_rows(pairs, kids_0, kids_1)
         for i, j in pairs:
             if i is not None and i not in o_of and (j is None or keys_0[i] != keys_1[j]):
                 if self.mode == "file":
