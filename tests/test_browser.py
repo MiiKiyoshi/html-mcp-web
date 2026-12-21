@@ -4742,6 +4742,10 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
         seen = script(heights)
         assert seen["finger"] and seen["current"] == seen["files"] and seen["fitColumn"] == seen["fit"], seen
         assert seen["bar"] < 34, seen
+        # The button that shows and hides the side panel, with its pages, comments and problems,
+        # is the mark tex-mcp-web's has, as it was before it said Comments alone.
+        assert script('const toggle = document.querySelector("#sidebar-toggle-btn");'
+                      ' return [toggle.textContent, toggle.title]') == ["⇥", "Toggle sidebar (\\)"]
         browser.find_element("css selector", "#artifact-current-btn").click()
         wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
         rows = script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'

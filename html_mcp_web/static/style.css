@@ -100,16 +100,13 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .topbar.tight { gap: .4rem; }
 .topbar.tight .artifact-switch { padding-right: .4rem; }
 .topbar.tight .topbar-actions { padding-left: .4rem; }
-.topbar.tight .toggle-label { display: none; }
 .topbar.tight .topbar-actions { gap: .3rem; }
 .topbar.tight .topbar-actions > button, .topbar.tight .more > button { padding: .1rem .35rem; }
 .topbar.tight .view-tab { min-width: 0; padding: .1rem .4rem; }
 .topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
 .topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; }
 #more-btn, #fullscreen-btn, #settings-btn, #sidebar-toggle-btn { display: inline-flex; align-items: center; line-height: 1; }
-#more-btn svg, #fullscreen-btn svg, #settings-btn svg, #sidebar-toggle-btn svg { display: block; }
-/* The comments' button says what it shows and hides, its word going when the bar is tight. */
-.toggle-label { margin-left: .35em; }
+#more-btn svg, #fullscreen-btn svg, #settings-btn svg { display: block; }
 /* The folder button starts the bar, drawn as the buttons at its end are. */
 #files-btn { display: inline-flex; align-items: center; padding: .1rem .55rem; border-radius: 3px; line-height: 1; }
 #files-btn svg { display: block; }
@@ -663,8 +660,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
    (page/embedded-early.js), the host's tabs are the projects and these are the artifacts in one:
    a second row of small, quiet pills under the host's tabs, still shown, and a bar that leaves
    out what the host's bar shows: the status keeps its dot and loses its word unless something
-   failed, Settings goes into
-   the ⋯ menu and the comments' button keeps its icon. Narrower, the host shows no tabs of its own
+   failed, and Settings goes into the ⋯ menu. Narrower, the host shows no tabs of its own
    and the bar keeps its usual look. */
 .embedded-wide .topbar { gap: .6rem; padding: .1rem .6rem; background: var(--bg); }
 .embedded-wide .artifact-switch { align-items: center; padding-right: .6rem; }
@@ -673,7 +669,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .embedded-wide .artifact-tab.active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
 .embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"]) { font-size: 0; }
 .embedded-wide .artifact-status:is([data-state="ready"], [data-state="checking layout"], [data-state="not checked"], [data-state="connecting"])::before { margin-right: 0; }
-.embedded-wide #settings-btn, .embedded-wide .toggle-label { display: none; }
+.embedded-wide #settings-btn { display: none; }
 .embedded-wide .more-menu #settings-menu-btn { display: block; }
 
 /* ----- Dark and warm themes -----
