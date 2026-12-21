@@ -4752,8 +4752,13 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
                        ' const box = document.querySelector(id).getBoundingClientRect();'
                        ' const icon = document.querySelector(id + " svg").getBoundingClientRect();'
                        ' return [box.width, box.height, icon.top + icon.height / 2 - (box.top + box.height / 2)]; })')
-        assert sizes[0][0] >= 1.4 * sizes[1][0] and sizes[0][1] == sizes[1][1], sizes
+        assert sizes[0][0] >= 2 * sizes[1][0] and sizes[0][1] == sizes[1][1], sizes
         assert abs(sizes[0][2]) < 0.5 and abs(sizes[1][2]) < 0.5, sizes
+        # A finger on the bar just above or below it presses it too.
+        assert script('const toggle = document.querySelector("#sidebar-toggle-btn").getBoundingClientRect();'
+                      ' const bar = document.querySelector(".topbar").getBoundingClientRect();'
+                      ' return [bar.top + 1, bar.bottom - 1].map((y) =>'
+                      ' document.elementFromPoint(toggle.left + toggle.width / 2, y)?.id)') == ["sidebar-toggle-btn"] * 2
         browser.find_element("css selector", "#artifact-current-btn").click()
         wait_until(lambda: script('return !document.querySelector("#artifact-list").hidden'))
         rows = script('return [...document.querySelectorAll("#artifact-list .artifact-item")]'
