@@ -548,7 +548,8 @@ def test_a_change_to_a_part_html_mcp_does_not_write_is_refused_by_name():
 def test_an_outsize_part_is_refused_before_it_is_parsed(tmp_path):
     """A 57 MiB part that zips to tens of KiB (package.py's XML budgets) is refused at once, in a
     process of its own, without the gigabytes parsing it would take. "At once" is measured against
-    the same splice without that part, in the same process: a loaded runner slows both."""
+    the same splice without that part, run just before on the same machine: a loaded runner slows
+    both."""
     word = word_sample()
     n0 = as_editor_writes(word)
     n1 = edited(n0, DOCUMENT, "plain ending", "changed ending")
@@ -561,20 +562,22 @@ def test_an_outsize_part_is_refused_before_it_is_parsed(tmp_path):
     job = {"do": "splice", "mode": "editor", "o": str(tmp_path / "o"), "n0": str(tmp_path / "n0"),
            "n1": str(tmp_path / "n1"), "out": str(tmp_path / "out")}
     plain = {**job, "n1": str(tmp_path / "plain"), "out": str(tmp_path / "plain-out")}
+    # Each in a process of its own, so the refusal's peak is its own.
     script = ("import json, sys, time\n"
               "from html_mcp_web.received import worker\n"
               "from tests.received import peak_mib\n"
-              "plain, job = json.loads(sys.argv[1]), json.loads(sys.argv[2])\n"
               "start = time.perf_counter()\n"
-              "assert 'result' in worker.run(plain)\n"
-              "baseline = time.perf_counter() - start\n"
-              "start = time.perf_counter()\n"
-              "answer = worker.run(job)\n"
-              "print(json.dumps({'answer': answer, 'seconds': time.perf_counter() - start, 'baseline': baseline,\n"
-              "                  'peak': peak_mib()}))\n")
-    finished = subprocess.run([sys.executable, "-X", "utf8", "-c", script, json.dumps(plain), json.dumps(job)],
-                              cwd=REPO, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    report = json.loads(finished.stdout)
+              "answer = worker.run(json.loads(sys.argv[1]))\n"
+              "print(json.dumps({'answer': answer, 'seconds': time.perf_counter() - start, 'peak': peak_mib()}))\n")
+
+    def timed(spliced: dict) -> dict:
+        finished = subprocess.run([sys.executable, "-X", "utf8", "-c", script, json.dumps(spliced)], cwd=REPO,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        return json.loads(finished.stdout)
+
+    baseline = timed(plain)
+    assert "result" in baseline["answer"], baseline
+    report = {**timed(job), "baseline": baseline["seconds"]}
     assert "refused" in report["answer"] and "docProps/app.xml" in report["answer"]["refused"], report
     assert not (tmp_path / "out").exists()
     # About 0.3 s here, the plain splice about as long; parsing the part first takes many times that.
