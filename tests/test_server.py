@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -161,6 +162,46 @@ async def test_review_page_loads_large_embedded_data_by_address(client) -> None:
     assert await response.read() == base64.b64decode(image)
     assert "immutable" in response.headers["Cache-Control"]
     assert (await test_client.get("/artifacts/slides/asset/" + "0" * 40)).status == 404
+
+
+async def test_what_the_browser_has_is_not_sent_again_and_text_is_sent_compressed(client) -> None:
+    """A review page on a phone's line fetched every figure and module again at each reload."""
+    test_client, review = client
+    (review.project_dir / "figure.png").write_bytes(b"\x89PNG" + bytes(5000))
+    (review.project_dir / "artifact.html").write_text(
+        "<!doctype html><html><head></head><body>" + "<p>Bread rises.</p>" * 500 + "</body></html>", encoding="utf-8")
+    deck = "/artifacts/slides/artifact?v=1&shared=1"
+    for address in ("/project/figure.png", deck):
+        first = await test_client.get(address)
+        assert first.status == 200 and first.headers["Cache-Control"] == "no-cache"
+        kept = {"If-None-Match": first.headers["ETag"]}
+        assert (await test_client.get(address, headers=kept)).status == 304
+        # A change is sent.
+        path = review.project_dir / ("figure.png" if address.endswith("png") else "artifact.html")
+        path.write_bytes(path.read_bytes() + b"<!-- more -->")
+        assert (await test_client.get(address, headers=kept)).status == 200
+
+    text = await test_client.get(deck, headers={"Accept-Encoding": "gzip"})
+    assert text.headers["Content-Encoding"] == "gzip" and "Bread rises." in await text.text()
+    module = await test_client.get("/static/viewer.js", headers={"Accept-Encoding": "gzip"})
+    assert module.headers["Content-Encoding"] == "gzip" and "createDeck" in await module.text()
+    unchanged = await test_client.get("/static/viewer.js", headers={"Accept-Encoding": "gzip", "If-None-Match": module.headers["ETag"]})
+    assert unchanged.status == 304 and await unchanged.read() == b""
+    picture = await test_client.get("/project/figure.png", headers={"Accept-Encoding": "gzip"})
+    assert "Content-Encoding" not in picture.headers
+
+    # A module named under the tag it was changed at is kept; under any other tag, or in a folder
+    # the tag does not count, it is asked about.
+    tag = review.static_tag()
+    async def kept_for(name: str) -> str:
+        reply = await test_client.get(f"/static/{name}")
+        assert reply.status == 200
+        return reply.headers["Cache-Control"]
+    newest = int(tag[1:])
+    if time.time() - newest > 6:
+        assert "immutable" in await kept_for(f"{tag}/viewer.js") and "immutable" in await kept_for(f"{tag}/page/zoom.js")
+    assert await kept_for("v1/viewer.js") == await kept_for("viewer.js") == "no-cache"
+    assert await kept_for(f"{tag}/katex/katex.min.js") == "no-cache"
 
 
 async def test_viewer_shell_includes_pages_and_comments_tabs(client) -> None:

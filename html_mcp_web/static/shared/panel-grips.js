@@ -138,7 +138,10 @@ export function attachPanelGrips({
       resized("height");
     });
   };
-  heightGrip.addEventListener("pointerdown", (down) => dragHeight(heightGrip, down, 0));
+  // A finger may take the bar from a little over the panel (panel-grips.css): the edge then keeps
+  // its distance and does not jump to the finger.
+  heightGrip.addEventListener("pointerdown", (down) =>
+    dragHeight(heightGrip, down, Math.min(0, down.clientY - sidebar.getBoundingClientRect().top)));
   // The tab row, while the bar over it shows. The press is a tap until it has moved up or down.
   tabs.addEventListener("pointerdown", (down) => {
     if (!down.isPrimary || down.button !== 0 || heightGrip.offsetHeight === 0) return;

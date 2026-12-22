@@ -22,7 +22,8 @@ const KEPT = "htmlMcpReadingPlace";
 export function createReloadPlace({ alias, heldPage, pendingView }) {
   function remember() {
     try {
-      if (alias() === null || frameDocument() === null) return;
+      // A deck not set up yet stands at its top: the place kept already is the reader's.
+      if (alias() === null || frameDocument()?.documentElement?.dataset.htmlMcpRevision === undefined) return;
       const held = heldPage();
       const pending = pendingView(alias());
       if (held === null && pending !== undefined) {

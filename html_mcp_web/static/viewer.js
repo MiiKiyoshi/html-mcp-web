@@ -43,7 +43,7 @@ import { attachExport } from "./page/export.js";
 import { attachImport } from "./page/import.js";
 import { attachMenu } from "./page/menu.js";
 import { attachTopBar } from "./page/top-bar.js";
-import { attachFrameTheme, markFrameThemes } from "./page/frame-theme.js";
+import { attachFrameTheme, markFrameTheme, markFrameThemes } from "./page/frame-theme.js";
 import { shownArtifact as tellShown } from "./page/embedded.js";
 import { showKind } from "./page/kind-words.js";
 
@@ -312,6 +312,15 @@ workspace.resized(() => deckSetup.refit());
 // menu goes as the frame goes to another revision.
 deck.following(() => thumbs.follow());
 deck.revising(() => selection.hide());
+// A document still arriving is drawn at its size, on the theme's ground, and takes two fingers.
+deck.arriving((doc, frame) => {
+  markFrameTheme(frame);
+  zoom.fit();
+  zoom.install(doc);
+  scripts.apply();
+});
+// Pictures that came after the document was set up may have moved what is drawn over the pages.
+deck.completed(() => deckSetup.refit());
 // A document loaded in the frame on screen is set up and put at the place a reload kept; for a
 // frame set up before and shown again, the page alone is set up.
 deck.loaded((doc, win) => {

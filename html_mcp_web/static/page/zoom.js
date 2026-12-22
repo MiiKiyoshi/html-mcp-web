@@ -46,6 +46,9 @@ export function createZoom({ showing, layout = () => null }) {
   // back with the frame.
   const zooms = {};
   let pinch = null;
+  // The documents the gestures are installed in: one still arriving has them before the rest of it
+  // is set up, and a pinch may be under way in it then.
+  const installed = new WeakSet();
   // Two fingers that began while the page itself was zoomed belong to the browser until they
   // lift: see pageIsZoomed.
   let pageGesture = false;
@@ -90,6 +93,8 @@ export function createZoom({ showing, layout = () => null }) {
   // through and turn a pinch into a scroll, which is what made an earlier reading of it cut out.
   // A finger that stays put still belongs to the browser, because that is a reader holding a word.
   function install(doc) {
+    if (installed.has(doc)) return;
+    installed.add(doc);
     // A gesture on the document this one replaces is over, whatever its fingers do next.
     pinch = null;
     for (const kind of ["touchstart", "touchmove", "touchend", "touchcancel"]) {

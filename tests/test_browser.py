@@ -15,6 +15,7 @@ from selenium.webdriver.common.keys import Keys
 from html_mcp_web.config import load_config
 from html_mcp_web.kits import CENTER
 from html_mcp_web.project_server import SharedProjectServer
+from html_mcp_web.server import HtmlReviewServer
 from tests import chrome
 from tests.chrome import MOD, MOD_ALT, not_in_safari
 from tests.html_chrome import (CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY_SEEN, launch, needs_browser,
@@ -4774,6 +4775,77 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
 
 
 @needs_browser
+def test_a_deck_is_set_up_while_its_pictures_are_still_on_their_way(tmp_path: Path, monkeypatch) -> None:
+    """A deck is drawn at its size, on the theme's ground, with its scripts' button and two fingers
+    for its own zoom, as its pages arrive. Set up at the frame's load event, it waited for every
+    picture: on a phone's line that took 20 seconds, and two fingers zoomed the whole window."""
+    import asyncio
+
+    png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360"
+                        "00000000050001a5f645400000000049454e44ae426082")
+    (tmp_path / "late.png").write_bytes(png)
+    (tmp_path / "slides.html").write_text(slides_html().replace(
+        "<p>Second page.</p>", '<p>Second page.</p><img id="late" src="late.png" width="40" height="40">'), encoding="utf-8")
+    held = {"pictures": True}
+    served = HtmlReviewServer.project_file
+
+    async def late(self, request):
+        while held["pictures"] and request.path.endswith("late.png"):
+            await asyncio.sleep(0.05)
+        return await served(self, request)
+
+    monkeypatch.setattr(HtmlReviewServer, "project_file", late)
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=600, height=844)
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        state = '''
+          const frame = document.querySelector("#artifact-frame"), doc = frame?.contentDocument;
+          const page = doc?.querySelector("section.page");
+          if (!page) return null;
+          const pinch = new frame.contentWindow.Event("gesturestart", {bubbles: true, cancelable: true});
+          page.dispatchEvent(pinch);
+          page.dispatchEvent(new frame.contentWindow.Event("gestureend", {bubbles: true, cancelable: true}));
+          return {loading: doc.readyState !== "complete", fits: page.getBoundingClientRect().width <= innerWidth,
+                  themed: doc.documentElement.dataset.htmlMcpTheme === document.documentElement.dataset.theme,
+                  pinch: pinch.defaultPrevented, scripts: !document.querySelector("#scripts-btn").hidden,
+                  commented: doc.documentElement.dataset.htmlMcpRevision !== undefined};'''
+        ready = {"fits": True, "themed": True, "pinch": True, "scripts": True, "commented": True}
+        wait_until(lambda: browser.execute_script(state) == {"loading": True, **ready},
+                   seen=lambda: browser.execute_script(state))
+        # Left again before it is set up, the page keeps the place it was to go back to, and not
+        # the top the deck still stands at.
+        assert browser.execute_script('''
+          const root = document.querySelector("#artifact-frame").contentDocument.documentElement;
+          const revision = root.dataset.htmlMcpRevision, place = '{"artifact":"slides","page":1,"y":30}';
+          delete root.dataset.htmlMcpRevision;
+          sessionStorage.setItem("htmlMcpReadingPlace", place);
+          window.dispatchEvent(new Event("pagehide"));
+          const kept = sessionStorage.getItem("htmlMcpReadingPlace") === place;
+          root.dataset.htmlMcpRevision = revision;
+          sessionStorage.removeItem("htmlMcpReadingPlace");
+          return kept;''')
+        held["pictures"] = False
+        wait_until(lambda: browser.execute_script(state) == {"loading": False, **ready},
+                   seen=lambda: browser.execute_script(state))
+    finally:
+        held["pictures"] = False
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 @not_in_safari("its pointer cannot be made a finger")
 def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp_path: Path) -> None:
     """On a phone the bar over the panel's tabs is 11 px high and a finger lands on the tabs
@@ -4784,7 +4856,7 @@ def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp
     config_path = tmp_path / ".html-mcp-web.yaml"
     config_path.write_text(yaml.safe_dump({
         "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
-        "watch": ["*.html"],
+        "watch": ["slides.html"],
         "port": port,
     }, sort_keys=False), encoding="utf-8")
     shared = SharedProjectServer(load_config(config_path))
@@ -4805,8 +4877,8 @@ def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp
                   tab: document.querySelector(".tab-btn.active").dataset.tab,
                   x: tab.left + tab.width / 2, y: tab.top + tab.height / 2};'''
 
-        def swipe(by: float) -> None:
-            at = script(panel)
+        def swipe(by: float, start: dict | None = None) -> None:
+            at = start or script(panel)
             def touch(kind: str, points: list[dict]) -> None:
                 browser.driver.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
             touch("touchStart", [{"x": at["x"], "y": at["y"]}])
@@ -4827,6 +4899,37 @@ def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp
         swipe(-3)
         wait_until(lambda: script(panel)["tab"] == "problems", seen=lambda: script(panel))
         assert script(panel)["height"] == settled
+
+        # A finger a little over the bar, on the artifact's last pixels, takes the bar, and its
+        # edge moves by as much as the finger.
+        bar = script('const bar = document.querySelector("#sidebar-grip").getBoundingClientRect();'
+                     ' return {x: bar.left + bar.width / 2, y: bar.top - 8};')
+        swipe(60, bar)
+        wait_until(lambda: abs(script(panel)["height"] - (settled - 60)) <= 1, seen=lambda: (settled, script(panel)))
+
+        # In another page's frame, a finger pulled down where nothing scrolls stays in the frame:
+        # passed on, it is the browser's pull to refresh, which reloaded the page.
+        holder = tmp_path / "holder.html"
+        holder.write_text('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
+                          '<body style="margin:0;height:3000px"><iframe style="display:block;width:100%;height:844px;'
+                          f'border:0" src="http://127.0.0.1:{port}/"></iframe>', encoding="utf-8")
+        browser.navigate(holder.as_uri())
+        driver = browser.driver
+        driver.switch_to.frame(driver.find_element("css selector", "iframe"))
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        if script('return document.querySelector("#sidebar").getBoundingClientRect().height') == 0:
+            script('document.querySelector("#sidebar-toggle-btn").click()')
+        artifact = script('const box = document.querySelector("#artifact-frame").getBoundingClientRect();'
+                          ' return {x: 100, y: box.top + 30};')
+        problems = script('const box = document.querySelector("#sidebar").getBoundingClientRect();'
+                          ' return {x: 100, y: box.bottom - 120};')
+        driver.switch_to.default_content()
+        script("scrollTo(0, 40)")
+        for start in (artifact, problems):
+            swipe(80, {"x": start["x"], "y": start["y"] - 40})
+            time.sleep(0.3)
+            assert script("return scrollY") == 40, start
     finally:
         if browser is not None:
             browser.quit()

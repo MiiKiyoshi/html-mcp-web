@@ -28,8 +28,9 @@ html[data-html-mcp-layout][data-html-mcp-theme="dark"] { scrollbar-color: #8a867
 html[data-html-mcp-layout][data-html-mcp-theme="warm"],
 html[data-html-mcp-layout][data-html-mcp-theme="warm"] body { background: #d9d2c5 !important; }
 html[data-html-mcp-layout][data-html-mcp-theme="warm"] { scrollbar-color: #b3a896 #d9d2c5; }
-/* A sideways wheel with nothing to scroll is not a step back through history. */
-html[data-html-mcp-layout] { overscroll-behavior-x: none !important; }
+/* A sideways wheel with nothing to scroll is not a step back through history, and a finger pulling
+   the deck down from its top does not refresh the page. */
+html[data-html-mcp-layout] { overscroll-behavior: none !important; }
 
 /* The page is laid out at one fixed size and only then drawn smaller, so a reader that
    enlarges text by itself has nothing to gain here. On a phone it left the drawings at

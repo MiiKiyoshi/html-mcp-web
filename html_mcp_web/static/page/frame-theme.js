@@ -1,8 +1,8 @@
 // The theme the review page shows, told to each frame's document, the artifact's and the slide
-// previews', which draw their ground by it: as each document loads (attachFrameTheme), and to all
-// of them when the theme changes (markFrameThemes). A frame from elsewhere keeps its own look.
+// previews', which draw their ground by it: as each document loads (attachFrameTheme), to one still
+// arriving (markFrameTheme), and to all of them when the theme changes (markFrameThemes). A frame from elsewhere keeps its own look.
 
-function markFrameTheme(frame) {
+export function markFrameTheme(frame) {
   try {
     const root = frame.contentDocument?.documentElement;
     if (root) root.dataset.htmlMcpTheme = document.documentElement.dataset.theme;

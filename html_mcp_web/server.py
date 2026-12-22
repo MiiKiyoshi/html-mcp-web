@@ -11,6 +11,7 @@ import hashlib
 import html
 import json
 import logging
+import mimetypes
 import math
 import os
 import posixpath
@@ -88,7 +89,9 @@ logger = logging.getLogger(__name__)
 
 
 PRINT_PAGE_SIZES = {"slides": "13.333in 7.5in", "report": "A4 portrait", "document": "A4 portrait"}
+# Kept by the browser and asked about at each use: unchanged, it is not sent again.
 NO_CACHE = {"Cache-Control": "no-cache"}
+KEPT_FOR_GOOD = {"Cache-Control": "public, max-age=31536000, immutable"}
 # What the file panel lists beside the files the watch patterns name: the pictures and PDFs a
 # reader opens there, whatever the page reloads for.
 PANEL_ALSO = ("*.pdf", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg", "*.webp")
@@ -639,13 +642,29 @@ def artifact_html(main_file: Path, layout: str, static_dir: Path, for_print: boo
     return f"{head_content}{source}"
 
 
-def static_file(static_dir: Path, name: str) -> web.FileResponse:
+# The folders of static whose files' newest change is the tag the page names them under.
+TAGGED = ("", "shared", "page")
+
+
+def kept_file(target: Path, headers: dict[str, str]) -> web.FileResponse:
+    """The file at *target*, which compress() may send compressed."""
+    response = web.FileResponse(target, headers=headers)
+    response["file"] = target
+    return response
+
+
+def static_file(static_dir: Path, name: str, tag: str | None = None) -> web.FileResponse:
     # The tag names a moment rather than a directory: the file beneath it is the one
     # in the static directory, whatever tag was asked for.
     target = (static_dir / re.sub(r"^v\d+/", "", name)).resolve()
     if not target.is_relative_to(static_dir.resolve()) or not target.is_file():
         raise web.HTTPNotFound()
-    return web.FileResponse(target, headers=NO_CACHE)
+    # A file the tag counts is another address once it changes, so the browser keeps it: asked for
+    # again one by one, the page's modules took seconds on a phone's line at every reload. Not
+    # while the tag is seconds old, when a second change may still leave it as it is.
+    settled = tag is not None and name.startswith(f"{tag}/") and time.time() - int(tag[1:]) > 5
+    counted = target.parent in [(static_dir / folder).resolve() for folder in TAGGED]
+    return kept_file(target, KEPT_FOR_GOOD if settled and counted else NO_CACHE)
 
 
 @functools.lru_cache(maxsize=8)
@@ -665,7 +684,39 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
     # .HTML-MCP-WEB for the same folder, and Windows a backslash for a slash.
     if target.relative_to(project_dir).parts[0].casefold() in (DEFAULT_CONFIG_NAME, ".html-mcp-web"):
         raise web.HTTPNotFound()
-    return web.FileResponse(target, headers={"Cache-Control": "no-store"})
+    return kept_file(target, NO_CACHE)
+
+
+# What is worth compressing on its way: a picture, a font or a PDF is compressed already.
+COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+
+
+@web.middleware
+async def compress(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+    """Compress what is text and more than a packet long, for a browser that takes it: a deck of
+    760 KB is 150 KB on the line."""
+    response = await handler(request)
+    if response.prepared or request.method != "GET" or "gzip" not in request.headers.get("Accept-Encoding", ""):
+        return response
+    if isinstance(response, web.FileResponse):
+        kind = mimetypes.guess_type(request.path)[0] or ""
+        if "file" not in response or "Range" in request.headers or not kind.startswith(COMPRESSED_TYPES):
+            return response
+        # Answered here and not by aiohttp's FileResponse, which with compression on ends a 304
+        # with the end of a compressed body, and the browser's next reply on that connection broke.
+        path: Path = response["file"]
+        at = path.stat()
+        mark = f"{at.st_mtime_ns:x}-{at.st_size:x}"
+        headers = {"Cache-Control": response.headers["Cache-Control"], "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
+        if any(tag.value == mark for tag in request.if_none_match or ()):
+            return web.Response(status=304, headers=headers)
+        response = web.Response(body=await asyncio.to_thread(path.read_bytes), headers={**headers, "Content-Type": kind})
+    elif not (isinstance(response, web.Response) and isinstance(response.body, bytes) and len(response.body) > 1400
+              and response.content_type.startswith(COMPRESSED_TYPES)):
+        return response
+    response.headers["Vary"] = "Accept-Encoding"
+    response.enable_compression(web.ContentCoding.gzip)
+    return response
 
 
 @dataclass
@@ -1251,9 +1302,8 @@ class HtmlReviewServer:
         often the page was reloaded. The files the review pages share, and the page's own
         modules, sit in folders of their own and count as well.
         """
-        newest = max((path.stat().st_mtime for folder in (self.static_dir, self.static_dir / "shared",
-                                                          self.static_dir / "page")
-                      for path in folder.iterdir() if path.is_file()), default=0)
+        newest = max((path.stat().st_mtime for folder in TAGGED
+                      for path in (self.static_dir / folder).iterdir() if path.is_file()), default=0)
         return f"v{int(newest)}"
 
     async def index(self, request: web.Request) -> web.Response:
@@ -1272,7 +1322,7 @@ class HtmlReviewServer:
                             headers={"Cache-Control": "no-store"})
 
     async def static(self, request: web.Request) -> web.FileResponse:
-        return static_file(self.static_dir, request.match_info["name"])
+        return static_file(self.static_dir, request.match_info["name"], self.static_tag())
 
     def _artifact_html(self, runtime: ArtifactRuntime, for_print: bool = False) -> str:
         return artifact_html(runtime.main_file, runtime.config.layout, self.static_dir, for_print)
@@ -1288,6 +1338,12 @@ class HtmlReviewServer:
             # document it photographs, so it and the printer get the document as written.
             if request.query.get("shared") == "1":
                 body = self._shared_artifact(runtime, request.query.get("served"))
+                # Named by its digest, so a deck that has not changed is not sent again.
+                reply = web.Response(text=body, content_type="text/html", charset="utf-8", headers=NO_CACHE)
+                reply.etag = hashlib.sha1(body.encode("utf-8")).hexdigest()
+                if any(tag.value == reply.etag.value for tag in request.if_none_match or ()):
+                    return web.Response(status=304, headers={**NO_CACHE, "ETag": reply.headers["ETag"]})
+                return reply
             else:
                 body = self._artifact_html(runtime, for_print)
         except FileNotFoundError as error:
@@ -1350,8 +1406,7 @@ class HtmlReviewServer:
             raise web.HTTPNotFound(text="no such data in the documents last served to review pages")
         content_type, data = asset
         # Named by its content, so a cached copy never goes stale.
-        return web.Response(body=data, content_type=content_type,
-                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+        return web.Response(body=data, content_type=content_type, headers=KEPT_FOR_GOOD)
 
     async def _pdf(self, runtime: ArtifactRuntime) -> bytes:
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact?print=1"
@@ -2926,7 +2981,7 @@ class HtmlReviewServer:
             only_its_own_pages("html-mcp-web"), accounts.only_shared(accounts.owner(), lambda: self.shared),
             # A shared page knows each account by its connection, and asks for no token.
             page_token.only_with_its_token(lambda: self.config.page_token and self.shared is None),
-            self._owners_own])
+            self._owners_own, compress])
         app["review_server"] = self
         app.router.add_get("/", self.index)
         app.router.add_get("/static/{name:.*}", self.static)

@@ -14,9 +14,11 @@
 // the frame on screen counted as showing nothing; pendingView(alias), the place an artifact's
 // next document opens at, as { page, y }, or undefined; and what happens to the frame on screen,
 // each of which hands in a function called when it does: following(listener), as it is brought
-// to the artifact shown; revising(listener), as it goes to another revision; loaded(listener),
-// with the document and the window it has loaded, before the place an edit left the reader at
-// is put back in it; shown(listener), as a frame set up already is shown again or changed in
+// to the artifact shown; revising(listener), as it goes to another revision; arriving(listener),
+// with its document and the frame, as the first page of it is in and the rest still comes;
+// loaded(listener), with the document and the window once all its pages are in, before the place
+// an edit left the reader at is put back in it; completed(listener), as the pictures of that
+// document have arrived too; shown(listener), as a frame set up already is shown again or changed in
 // place; and changed(listener), with the document and the images of the pages put in, as its
 // pages change in place, before the reader's place on them is put back.
 
@@ -28,7 +30,9 @@ import { createListeners } from "../shared/listeners.js";
 export function createDeck({ project, showing, pagesChanged }) {
   const following = createListeners();
   const revising = createListeners();
+  const arriving = createListeners();
   const loaded = createListeners();
+  const completed = createListeners();
   const shown = createListeners();
   const changed = createListeners();
   // One frame per artifact, by alias, and the frame each artifact's next revision is loading in,
@@ -38,6 +42,8 @@ export function createDeck({ project, showing, pagesChanged }) {
   // The place each artifact's next document opens at, by alias, kept until it is put back: the
   // page at the top of the window, by its index, and how far into it.
   const pendingViews = {};
+  // The documents set up already.
+  const ready = new WeakSet();
   // The revision the frame on screen shows, or null.
   let loadedRevision = null;
 
@@ -85,18 +91,45 @@ export function createDeck({ project, showing, pagesChanged }) {
   // moved to another tab is not the one the page is set up for: it forgets what it shows, so
   // coming back loads it again and sets the page up then.
   function setUp(frame) {
+    if (ready.has(frame.contentDocument)) {
+      if (frame.id === "artifact-frame") completed.tell();
+      return;
+    }
     if (frame.id !== "artifact-frame") {
       delete frame.dataset.revision;
       return;
     }
     const doc = frame.contentDocument;
     const win = frameWindow();
+    ready.add(doc);
     // The document says which revision it is, so a check knows whether it is looking at the one
     // it would report: a check scheduled on the document before an edit ran after the new
     // revision was announced and reported that document's result under it.
     doc.documentElement.dataset.htmlMcpRevision = frame.dataset.revision;
     loaded.tell(doc, win);
     putBack(doc, win);
+  }
+
+  // A document is set up as soon as its pages are in, and its first page is shown at its size
+  // before that. The frame's load event waits for every picture as well: on a phone's line a deck
+  // stood 20 seconds at its full size on its own ground, its scripts' button missing, and two
+  // fingers on it zoomed the whole window. A page out of sight draws no frames and waits for the
+  // load event, as a frame the reader has left does.
+  function setUpEarly(frame) {
+    let drawn = null;
+    const look = () => {
+      const doc = frame.contentDocument;
+      if (frame.id !== "artifact-frame" || doc === null || ready.has(doc)) return;
+      const styled = doc.documentElement?.dataset.htmlMcpLayout !== undefined && doc.querySelector(PAGE) !== null
+        && Array.from(doc.querySelectorAll('link[rel~="stylesheet"]')).every((link) => link.sheet !== null);
+      if (styled && drawn !== doc) {
+        drawn = doc;
+        arriving.tell(doc, frame);
+      }
+      if (styled && doc.readyState !== "loading") setUp(frame);
+      else requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
   }
 
   // The place an edit left the reader at, put back as a page and a point on it, not as a scroll
@@ -135,6 +168,7 @@ export function createDeck({ project, showing, pagesChanged }) {
     iframe.dataset.revision = String(project.revision());
     delete iframe.dataset.settled;
     showInFrame(iframe, project.url());
+    setUpEarly(iframe);
   }
 
   // A view not yet put back is kept. A hidden tab runs no animation frames, and a second edit
@@ -281,7 +315,9 @@ export function createDeck({ project, showing, pagesChanged }) {
     pendingView: (alias) => pendingViews[alias],
     following: following.add,
     revising: revising.add,
+    arriving: arriving.add,
     loaded: loaded.add,
+    completed: completed.add,
     shown: shown.add,
     changed: changed.add,
   };
