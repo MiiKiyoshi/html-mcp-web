@@ -15,7 +15,16 @@ from pathlib import Path
 from aiohttp import web
 
 from . import page_token
-from .config import Config, alias_file_name, artifact_address, find_alias, get_content_file, get_main_file, get_project_dir
+from .config import (
+    Config,
+    DuplicateNameError,
+    alias_file_name,
+    artifact_address,
+    find_alias,
+    get_content_file,
+    get_main_file,
+    get_project_dir,
+)
 from .pdf_export import print_artifact_pdf
 from .server import artifact_html, page_pngs, project_file, static_file
 
@@ -33,9 +42,12 @@ def print_app(config: Config) -> web.Application:
     async def artifact(request: web.Request) -> web.Response:
         try:
             alias = find_alias(config, request.match_info["alias"])
+            main_file = get_main_file(config, alias).resolve()
+        except DuplicateNameError as error:
+            raise web.HTTPConflict(text=str(error)) from error
         except ValueError as error:
             raise web.HTTPNotFound(text=str(error)) from error
-        body = artifact_html(get_main_file(config, alias).resolve(), config.artifacts[alias].layout, STATIC_DIR,
+        body = artifact_html(main_file, config.artifacts[alias].layout, STATIC_DIR,
                              for_print=True)
         return web.Response(text=body, content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})

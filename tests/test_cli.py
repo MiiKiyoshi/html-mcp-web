@@ -641,3 +641,75 @@ def test_init_guide_asks_one_question_and_maps_a_report_to_a_document():
     assert re.findall(r'"([^"]+)"', to_paper) == ["paper", "논문", "two columns"] and "Only" in to_paper
     assert "## 6. Change an artifact's kind" in guide
     assert "Seven choices" not in guide and "report (A4, two columns)" not in guide
+
+
+def test_cli_handles_korean_nfd_and_nfc_names(tmp_path: Path, monkeypatch, capsys) -> None:
+    """CLI commands (init, config, import, render/print_app) match Korean names in NFC while
+    opening existing NFD files on disk without renaming them, and refuse normalisation duplicates."""
+    import unicodedata
+    import yaml
+
+    from html_mcp_web import cli as cli_module
+    from html_mcp_web.config import load_config
+    from html_mcp_web.png_export import export as export_pngs
+
+    nfc_alias = unicodedata.normalize("NFC", "발표")
+    nfd_alias = unicodedata.normalize("NFD", "발표")
+    nfc_page = unicodedata.normalize("NFC", "슬라이드.html")
+    nfd_page = unicodedata.normalize("NFD", "슬라이드.html")
+
+    # 1. init preserves an existing NFD file when --main is given in NFC, without renaming or duplicating.
+    proj_init = tmp_path / "init-proj"
+    nfd_dir = proj_init / "artifacts" / nfd_alias
+    nfd_dir.mkdir(parents=True)
+    nfd_file = nfd_dir / nfd_page
+    nfd_file.write_text("<!doctype html><html><body><p>existing NFD</p></body></html>", encoding="utf-8")
+    monkeypatch.chdir(proj_init)
+    assert main(["init", "--name", nfc_alias, "--layout", "slides",
+                 "--main", f"artifacts/{nfc_alias}/{nfc_page}"]) == 0
+    assert nfd_file.read_text(encoding="utf-8") == "<!doctype html><html><body><p>existing NFD</p></body></html>"
+    assert os.listdir(proj_init / "artifacts") == [nfd_alias]
+    assert os.listdir(nfd_dir) == [nfd_page]
+
+    # 2. config looks up and updates an artifact alias across NFD/NFC without adding a duplicate key.
+    capsys.readouterr()
+    assert main(["config", f"artifacts.{nfd_alias}.layout"]) == 0
+    assert capsys.readouterr().out.strip() == "slides"
+    assert main(["config", f"artifacts.{nfd_alias}.layout", "paper"]) == 0
+    data = yaml.safe_load((proj_init / ".html-mcp-web.yaml").read_text(encoding="utf-8"))
+    assert list(data["artifacts"]) == [nfc_alias]
+    assert data["artifacts"][nfc_alias]["layout"] == "report"
+
+    # 3. render resolves NFD alias against NFC config and checks the real NFD file on disk.
+    from html_mcp_web import png_export
+
+    seen_folders = {}
+
+    async def fake_print(config, folders, dpi, gray):
+        seen_folders.update(folders)
+        return {alias: [1] for alias in folders}
+
+    monkeypatch.setattr(png_export, "print_pages", fake_print)
+    assert export_pngs(load_config(proj_init / ".html-mcp-web.yaml"), [nfd_alias], tmp_path / "out", 96, False) == 0
+    assert list(seen_folders) == [nfc_alias]
+
+    # 4. import opens an NFD .docx when asked by NFC name, and refuses a duplicate alias in NFD.
+    pytest.importorskip("hwpx")
+    from tests.received import word_docx
+
+    incoming = tmp_path / "in"
+    incoming.mkdir()
+    nfc_doc = unicodedata.normalize("NFC", "공문.docx")
+    nfd_doc = unicodedata.normalize("NFD", "공문.docx")
+    (incoming / nfd_doc).write_bytes(word_docx("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>"))
+
+    proj_imp = tmp_path / "imp-proj"
+    proj_imp.mkdir()
+    monkeypatch.chdir(proj_imp)
+    monkeypatch.setattr(cli_module, "_build_main",
+                        lambda builder, content, main_file, project=None: Path(main_file).write_text("<p>ok</p>", "utf-8"))
+    assert main(["import", str(incoming / nfc_doc), "--name", unicodedata.normalize("NFC", "공문")]) == 0
+    assert os.listdir(incoming) == [nfd_doc]
+    capsys.readouterr()
+    assert main(["import", str(incoming / nfc_doc), "--name", unicodedata.normalize("NFD", "공문")]) == 1
+    assert "already exists" in capsys.readouterr().err

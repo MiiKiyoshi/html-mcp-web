@@ -351,3 +351,98 @@ def test_the_editors_pages_run_under_their_policy(tmp_path: Path) -> None:
     finally:
         browser.quit()
         shared.stop()
+
+
+async def test_editors_installed_after_server_start_are_picked_up_and_cached(tmp_path: Path, monkeypatch) -> None:
+    """A server started before `html-mcp-web editors fetch` re-checks while the bundle is missing,
+    serves the editors and activates the coordinator's host once installed, and caches the found
+    bundle without re-checking disk."""
+    import json
+
+    cache = tmp_path / "editors"
+    monkeypatch.setenv("HTML_MCP_EDITORS_DIR", str(cache))
+    monkeypatch.setattr(editors, "node", lambda config_node=None: "/fake/node")
+
+    client, server = await serve(tmp_path)
+    try:
+        pinned = editors.manifest()
+        prefix = pinned["sha256"][:12]
+
+        # While missing: state reports missing, routes answer 503 / 404.
+        before = await (await client.get(f"{BASE}/native/state")).json()
+        assert before["editors"] is None and "editors fetch" in before["reason"]
+        assert (await client.post(f"{BASE}/native/read", json={})).status == 503
+        assert (await client.get(f"/_editors/{prefix}/apps/hwp/index.html")).status == 404
+        assert (await client.get(f"{BASE}/render/page?page=1")).status == 503
+
+        # Install the bundle while the server is already running.
+        bundle_dir = cache / pinned["sha256"][:16]
+        (bundle_dir / "apps" / "hwp").mkdir(parents=True)
+        (bundle_dir / "bundle.json").write_text(
+            json.dumps({"lock_sha256": pinned["lock_sha256"], "rhwp_commit": pinned["rhwp_commit"]}),
+            encoding="utf-8",
+        )
+        (bundle_dir / "apps" / "hwp" / "index.html").write_bytes(b"<!doctype html><title>hwp</title>")
+
+        calls = 0
+        real_installed = editors.installed
+
+        def counting_installed():
+            nonlocal calls
+            calls += 1
+            return real_installed()
+
+        monkeypatch.setattr(editors, "installed", counting_installed)
+
+        # Picked up immediately without restarting the server.
+        after = await (await client.get(f"{BASE}/native/state")).json()
+        assert after == {**after, "editors": prefix, "reason": None}
+        assert calls == 1
+
+        # Found bundle stays cached across subsequent state, asset, and host lookups.
+        assert server.project_state()["artifacts"]["Letter"]["native"]["editors"] == prefix
+        page = await client.get(f"/_editors/{prefix}/apps/hwp/index.html")
+        assert page.status == 200 and await page.read() == b"<!doctype html><title>hwp</title>"
+
+        host = server.natives["Letter"].host
+        assert host is not None and host.script == bundle_dir / "host" / "host.mjs"
+        assert calls == 1
+
+        # Fake a host read to confirm /native/read no longer answers 503.
+        async def fake_read(file, fmt, find, blocks):
+            return {"text": "b0: Alpha one"}
+
+        monkeypatch.setattr(host, "read", fake_read)
+        reply = await client.post(f"{BASE}/native/read", json={})
+        assert reply.status == 200 and (await reply.json())["text"] == "b0: Alpha one"
+        assert calls == 1
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()
+
+
+@needs_editors
+async def test_real_editors_fetched_after_start_answer_read_without_restart(tmp_path: Path, monkeypatch) -> None:
+    """End-to-end with the real bundle: a server started with no bundle answers 503, then answers
+    200 on /native/read and /_editors/ once the bundle is present, without restarting."""
+    empty = tmp_path / "empty-editors"
+    monkeypatch.setenv("HTML_MCP_EDITORS_DIR", str(empty))
+
+    client, server = await serve(tmp_path)
+    try:
+        assert (await client.post(f"{BASE}/native/read", json={})).status == 503
+
+        monkeypatch.setenv("HTML_MCP_EDITORS_DIR", str(BUNDLE.parent))
+        reply = await client.post(f"{BASE}/native/read", json={"find": "Beta"})
+        assert reply.status == 200
+        body = await reply.json()
+        assert body["revision"] == 1 and "Beta two" in body["text"]
+
+        prefix = server.native_editors()["editors"]
+        page = await client.get(f"/_editors/{prefix}/apps/hwp/")
+        assert page.status == 200
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()

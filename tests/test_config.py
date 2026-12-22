@@ -552,3 +552,122 @@ def test_a_paper_may_be_written_by_its_kind() -> None:
     assert config.artifacts["a"].layout == "report"
     with pytest.raises(ValueError, match="document, slides or paper"):
         Config.from_dict({"artifacts": {"a": {"layout": "poster", "main": "a/main.html"}}})
+
+
+def test_korean_nfd_on_disk_matches_nfc_config_without_renaming(tmp_path: Path) -> None:
+    """A Korean folder or file copied from macOS sits on disk in NFD while .html-mcp-web.yaml
+    spells it in NFC: lookups match in NFC and still open the real NFD path without renaming."""
+    import os
+    import unicodedata
+    import yaml
+
+    from html_mcp_web.config import get_content_file
+
+    nfc_alias = unicodedata.normalize("NFC", "보고서")
+    nfd_alias = unicodedata.normalize("NFD", "보고서")
+    nfc_main = unicodedata.normalize("NFC", "본문.html")
+    nfd_main = unicodedata.normalize("NFD", "본문.html")
+    nfc_content = unicodedata.normalize("NFC", "초안.html")
+    nfd_content = unicodedata.normalize("NFD", "초안.html")
+
+    real_dir = tmp_path / "artifacts" / nfd_alias
+    real_dir.mkdir(parents=True)
+    real_main = real_dir / nfd_main
+    real_content = real_dir / nfd_content
+    real_main.write_text("<p>built</p>", encoding="utf-8")
+    real_content.write_text("<section>draft</section>", encoding="utf-8")
+
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {
+            nfc_alias: {
+                "layout": "slides",
+                "main": f"artifacts/{nfc_alias}/{nfc_main}",
+                "template": "neutral-slides",
+                "content": f"artifacts/{nfc_alias}/{nfc_content}",
+            },
+        },
+    }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    config = load_config(config_path)
+    assert get_main_file(config, nfc_alias) == real_main
+    assert get_main_file(config, nfd_alias) == real_main
+    assert get_content_file(config, nfc_alias) == real_content
+    assert get_content_file(config, nfd_alias) == real_content
+    for name in (
+        nfc_alias,
+        nfd_alias,
+        f"artifacts/{nfc_alias}/{nfc_main}",
+        f"artifacts/{nfd_alias}/{nfd_main}",
+        f"artifacts/{nfc_alias}/{nfc_content}",
+        f"artifacts/{nfd_alias}/{nfd_content}",
+        str(tmp_path / "artifacts" / nfc_alias / nfc_main),
+        str(real_main),
+    ):
+        assert find_alias(config, name) == nfc_alias, name
+    # The user's NFD folder and file names on disk are untouched.
+    assert os.listdir(tmp_path / "artifacts") == [nfd_alias]
+    assert sorted(os.listdir(real_dir)) == sorted([nfd_main, nfd_content])
+
+
+def test_normalization_duplicates_are_refused_in_config_and_on_disk(tmp_path: Path) -> None:
+    """Two aliases, folders, or on-disk entries that differ only in Unicode normalisation are
+    refused as duplicates rather than mixed up."""
+    import os
+    import unicodedata
+
+    nfc = unicodedata.normalize("NFC", "보고서")
+    nfd = unicodedata.normalize("NFD", "보고서")
+    nfc_file = unicodedata.normalize("NFC", "본문.html")
+    nfd_file = unicodedata.normalize("NFD", "본문.html")
+
+    with pytest.raises(ValueError, match="normalis|duplicate"):
+        Config.from_dict({"artifacts": {
+            nfc: artifact(main="a/slides.html"),
+            nfd: artifact(main="b/slides.html"),
+        }})
+    with pytest.raises(ValueError, match="unique"):
+        Config.from_dict({"artifacts": {
+            "first": artifact(main=f"{nfc}/{nfc_file}"),
+            "second": artifact(main=f"{nfd}/{nfd_file}"),
+        }})
+    with pytest.raises(ValueError, match="one folder"):
+        Config.from_dict({"artifacts": {
+            "first": artifact(main=f"artifacts/{nfc}/first.html"),
+            "second": artifact(main=f"artifacts/{nfd}/second.html"),
+        }})
+    with pytest.raises(ValueError, match="differ"):
+        Config.from_dict({"artifacts": {
+            "only": artifact(main=f"artifacts/{nfc}/{nfc_file}",
+                             template="neutral-slides",
+                             content=f"artifacts/{nfd}/{nfd_file}"),
+        }})
+
+    config_path = tmp_path / "add" / ".html-mcp-web.yaml"
+    add_artifact(config_path, nfc, artifact(main=f"artifacts/{nfc}/slides.html"))
+    with pytest.raises(ValueError, match="already exists"):
+        add_artifact(config_path, nfd, artifact(main="artifacts/other/slides.html"))
+    with pytest.raises(ValueError, match="one folder"):
+        add_artifact(config_path, "other", artifact(main=f"artifacts/{nfd}/other.html"))
+
+    # Two folders on disk differing only in normalisation.
+    dup_folders = tmp_path / "dup-folders"
+    (dup_folders / "artifacts" / nfc).mkdir(parents=True)
+    (dup_folders / "artifacts" / nfd).mkdir(parents=True, exist_ok=True)
+    if len(os.listdir(dup_folders / "artifacts")) == 2:
+        (dup_folders / "artifacts" / nfc / "slides.html").write_text("<p>nfc</p>", encoding="utf-8")
+        (dup_folders / "artifacts" / nfd / "slides.html").write_text("<p>nfd</p>", encoding="utf-8")
+        with pytest.raises(ValueError, match="normalis|duplicate"):
+            Config.from_dict({"artifacts": {nfc: artifact(main=f"artifacts/{nfc}/slides.html")}},
+                             config_path=dup_folders / ".html-mcp-web.yaml")
+
+    # Two files in one folder differing only in normalisation.
+    dup_files = tmp_path / "dup-files"
+    folder = dup_files / "artifacts" / nfd
+    folder.mkdir(parents=True)
+    (folder / nfc_file).write_text("<p>nfc</p>", encoding="utf-8")
+    (folder / nfd_file).write_text("<p>nfd</p>", encoding="utf-8")
+    if len(os.listdir(folder)) == 2:
+        with pytest.raises(ValueError, match="normalis|duplicate"):
+            Config.from_dict({"artifacts": {nfc: artifact(main=f"artifacts/{nfc}/{nfc_file}")}},
+                             config_path=dup_files / ".html-mcp-web.yaml")

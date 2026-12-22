@@ -49,6 +49,7 @@ from .config import (
     DEFAULT_CONFIG_NAME,
     ArtifactConfig,
     Config,
+    DuplicateNameError,
     alias_file_name,
     artifact_address,
     cannot_name_an_artifact,
@@ -60,7 +61,9 @@ from .config import (
     get_project_dir,
     get_template_dir,
     load_config,
+    nfc,
     remove_artifact,
+    resolve_on_disk,
 )
 from . import chrome
 from . import page_token
@@ -677,7 +680,10 @@ def name_matcher(patterns: tuple[str, ...]) -> Callable[[str], bool]:
 
 
 def project_file(project_dir: Path, path: str) -> web.FileResponse:
-    target = (project_dir / path).resolve()
+    try:
+        target = resolve_on_disk(project_dir, path).resolve()
+    except DuplicateNameError as error:
+        raise web.HTTPConflict(text=str(error)) from error
     if not target.is_relative_to(project_dir) or not target.is_file():
         raise web.HTTPNotFound()
     # Judged by where the path leads, in any case of its letters: macOS and Windows take
@@ -955,6 +961,8 @@ class HtmlReviewServer:
         self.native_records: set[str] = set()
         self._native_host: Any = None
         self._editors: dict[str, Any] | None = None
+        self._editors_bundle: Path | None = None
+        self._editors_node: str | None = None
         self.native_editor_sockets: dict[web.WebSocketResponse, set[str]] = {}
         self._sync_natives()
         self.watcher = self._create_watcher(config)
@@ -1063,7 +1071,7 @@ class HtmlReviewServer:
                 folder = self.artifacts[alias].content_file.parent
                 fmt = read_record(folder).format
             coordinator = Coordinator(
-                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host(), self.native_child,
+                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host, self.native_child,
                 self.broadcast,
                 editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
         except (ReceivedFileError, OSError, ValueError) as error:
@@ -1083,14 +1091,17 @@ class HtmlReviewServer:
         if self._editors is None:
             from .native import editors
 
-            if editors.installed() is None:
-                self._editors = {"editors": None,
-                                 "reason": "the editors are not installed; run html-mcp-web editors fetch"}
-            elif editors.node(self.config.node) is None:
-                self._editors = {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
-                                                            "it as node: in the config"}
-            else:
-                self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
+            if self._editors_bundle is None:
+                self._editors_bundle = editors.installed()
+            if self._editors_bundle is None:
+                return {"editors": None,
+                        "reason": "the editors are not installed; run html-mcp-web editors fetch"}
+            node = editors.node(self.config.node)
+            if node is None:
+                return {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
+                                                   "it as node: in the config"}
+            self._editors_node = node
+            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
         return self._editors
 
     def native_host(self) -> Any:
@@ -1099,7 +1110,10 @@ class HtmlReviewServer:
             from .native import editors
             from .native.host import HostRunner
 
-            self._native_host = HostRunner(editors.node(self.config.node), editors.installed())
+            node = self._editors_node or editors.node(self.config.node)
+            bundle = self._editors_bundle or editors.installed()
+            if node is not None and bundle is not None:
+                self._native_host = HostRunner(node, bundle)
         return self._native_host
 
     async def native_child(self, job: dict[str, Any]) -> dict[str, Any]:
@@ -1117,7 +1131,7 @@ class HtmlReviewServer:
             query = {key: value for key, value in request.query.items() if key not in ("url", "filename")}
             raise web.HTTPSeeOther(request.rel_url.raw_path + (f"?{urlencode(query)}" if query else ""))
         prefix = self.native_editors()["editors"]
-        bundle = editors.installed()
+        bundle = self._editors_bundle or editors.installed()
         if prefix is None or bundle is None or request.match_info["prefix"] != prefix:
             raise web.HTTPNotFound(text="no such editors file")
         relative = request.match_info["path"]
@@ -1197,9 +1211,22 @@ class HtmlReviewServer:
             "frame_hosts": list(self.config.frame_hosts),
         }
 
+    def _refresh_runtime_paths(self, runtime: ArtifactRuntime) -> None:
+        main = get_main_file(self.config, runtime.alias).resolve()
+        content = get_content_file(self.config, runtime.alias)
+        content = content.resolve() if content is not None else None
+        if main != runtime.main_file:
+            runtime.main_file = main
+        if content != runtime.content_file:
+            runtime.content_file = content
+
     def runtime(self, request: web.Request) -> ArtifactRuntime:
         try:
-            return self.artifacts[find_alias(self.config, request.match_info["alias"])]
+            runtime = self.artifacts[find_alias(self.config, request.match_info["alias"])]
+            self._refresh_runtime_paths(runtime)
+            return runtime
+        except DuplicateNameError as error:
+            raise web.HTTPConflict(text=str(error)) from error
         except ValueError as error:
             raise web.HTTPNotFound(text=str(error)) from error
 
@@ -1255,6 +1282,8 @@ class HtmlReviewServer:
                     return
         affected: list[ArtifactRuntime] = []
         for runtime in self.artifacts.values():
+            with contextlib.suppress(DuplicateNameError):
+                self._refresh_runtime_paths(runtime)
             source = runtime.content_file or runtime.main_file
             if changed == source and source.is_file():
                 with contextlib.suppress(ValueError):
@@ -1443,11 +1472,11 @@ class HtmlReviewServer:
         """An export never overwrites the artifact's own content or main file, whatever the case,
         as a file system that ignores it would open them; nor anything in the server's own folder,
         nor any imported document's received file, record or working file."""
-        if any(own is not None and str(own).casefold() == str(out).casefold()
+        if any(own is not None and nfc(str(own)).casefold() == nfc(str(out)).casefold()
                for own in (runtime.main_file, runtime.content_file)):
             raise web.HTTPBadRequest(text="out must not overwrite the artifact's own content or main file")
-        state = str(self.project_dir / ".html-mcp-web").casefold()
-        if str(out).casefold().startswith(state + os.sep.casefold()):
+        state = nfc(str(self.project_dir / ".html-mcp-web")).casefold()
+        if nfc(str(out)).casefold().startswith(state + os.sep.casefold()):
             raise web.HTTPBadRequest(text="out must not be inside .html-mcp-web, the server's own folder")
         for other in self.artifacts.values():
             # The artifact's own are refused by its export, by name.
@@ -1455,15 +1484,19 @@ class HtmlReviewServer:
                 continue
             folder = other.content_file.parent
             kept = {Path(other.config.received).name, "received.json", "document.docx", "document.hwpx"}
-            if (str(out.parent).casefold() == str(folder).casefold()
-                    and out.name.casefold() in {name.casefold() for name in kept}):
+            if (nfc(str(out.parent)).casefold() == nfc(str(folder)).casefold()
+                    and nfc(out.name).casefold() in {nfc(name).casefold() for name in kept}):
                 raise web.HTTPBadRequest(text=f"out must not overwrite {other.alias}'s received, record or "
                                               "working file")
 
     async def export_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
         data = await request.json()
-        out = (self.project_dir / data["out"]).resolve() if "out" in data else self.default_pptx_path(runtime)
+        try:
+            out = (resolve_on_disk(self.project_dir, data["out"]).resolve()
+                   if "out" in data else self.default_pptx_path(runtime))
+        except DuplicateNameError as error:
+            raise web.HTTPConflict(text=str(error)) from error
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
         self._refuse_own_files(runtime, out)
@@ -1531,8 +1564,8 @@ class HtmlReviewServer:
             raise web.HTTPBadRequest(text=f"an imported document exports only to its received format, {received}")
         folder = runtime.content_file.parent
         # Whatever the case, as a file system that ignores it would open the received file.
-        if (str(out.parent).casefold() == str(folder).casefold()
-                and fnmatch.fnmatchcase(out.name.casefold(), "received.*")):
+        if (nfc(str(out.parent)).casefold() == nfc(str(folder)).casefold()
+                and fnmatch.fnmatchcase(nfc(out.name).casefold(), "received.*")):
             raise web.HTTPBadRequest(text="out must not overwrite the received file")
         # The folders are made once the export's turn has come, so one queued behind another
         # leaves nothing in the project meanwhile.
@@ -1570,8 +1603,8 @@ class HtmlReviewServer:
         if kind != coordinator.fmt:
             raise web.HTTPBadRequest(
                 text=f"an imported document exports only to its received format, {coordinator.fmt}")
-        own = {name.casefold() for name in (coordinator.document.name, coordinator.received.name)}
-        if str(out.parent).casefold() == str(coordinator.folder).casefold() and out.name.casefold() in own:
+        own = {nfc(name).casefold() for name in (coordinator.document.name, coordinator.received.name)}
+        if nfc(str(out.parent)).casefold() == nfc(str(coordinator.folder)).casefold() and nfc(out.name).casefold() in own:
             raise web.HTTPBadRequest(text="out must not overwrite the received file or the working file")
         from .native.revisions import write_atomically
 
@@ -1615,7 +1648,10 @@ class HtmlReviewServer:
         # No file name holds a NUL, and the file system calls refuse one.
         if not isinstance(out, str) or "\x00" in out:
             raise web.HTTPBadRequest(text="out must be a path, as a string")
-        out = (self.project_dir / out).resolve()
+        try:
+            out = resolve_on_disk(self.project_dir, out).resolve()
+        except DuplicateNameError as error:
+            raise web.HTTPConflict(text=str(error)) from error
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="out must stay inside the project directory")
         if out.is_dir():
@@ -1689,9 +1725,13 @@ class HtmlReviewServer:
                 # The folders an import that ends without an answer made, deepest first. An alias
                 # the config already has, or a folder already holding anything, is not the import's
                 # own: the import refuses either, so a take-back there would take another's files.
-                target = self.project_dir / "artifacts" / alias_file_name(alias)
-                ours = not cannot_name_an_artifact(alias) and alias not in self._config_aliases(config_path) and not (
-                    target.exists() and (not target.is_dir() or any(target.iterdir())))
+                try:
+                    target = resolve_on_disk(self.project_dir, f"artifacts/{alias_file_name(alias)}")
+                except DuplicateNameError:
+                    target = self.project_dir / "artifacts" / alias_file_name(alias)
+                ours = (not cannot_name_an_artifact(alias)
+                        and nfc(alias) not in {nfc(existing) for existing in self._config_aliases(config_path)}
+                        and not (target.exists() and (not target.is_dir() or any(target.iterdir()))))
                 made = [path for path in (target, *target.parents) if not path.exists()] if ours else []
                 self.importing = True
                 try:
@@ -1767,9 +1807,12 @@ class HtmlReviewServer:
         # A relative path is the project's and stays inside it. An absolute one, or one
         # from ~, is a place the caller chose outside the project, such as a scratch folder.
         path = Path(written).expanduser()
-        if path.is_absolute():
-            return path.resolve()
-        out = (self.project_dir / path).resolve()
+        try:
+            if path.is_absolute():
+                return resolve_on_disk(self.project_dir, path).resolve()
+            out = resolve_on_disk(self.project_dir, path).resolve()
+        except DuplicateNameError as error:
+            raise web.HTTPConflict(text=str(error)) from error
         if not out.is_relative_to(self.project_dir):
             raise web.HTTPBadRequest(text="a relative save must stay inside the project directory")
         return out
@@ -1947,9 +1990,17 @@ class HtmlReviewServer:
         keeps them in, with what it is to its artifact."""
         named: dict[str, str] = {}
         for alias, artifact in self.config.artifacts.items():
-            named[posixpath.normpath(artifact.main)] = f"the file the artifact {alias} shows"
+            runtime = self.artifacts.get(alias)
+            main_rel = (runtime.main_file.relative_to(self.project_dir).as_posix()
+                        if runtime is not None and runtime.main_file.is_relative_to(self.project_dir)
+                        else posixpath.normpath(artifact.main))
+            named[main_rel] = f"the file the artifact {alias} shows"
             if artifact.content is not None:
-                named[posixpath.normpath(artifact.content)] = f"the content the artifact {alias} is built from"
+                content_rel = (runtime.content_file.relative_to(self.project_dir).as_posix()
+                               if runtime is not None and runtime.content_file is not None
+                               and runtime.content_file.is_relative_to(self.project_dir)
+                               else posixpath.normpath(artifact.content))
+                named[content_rel] = f"the content the artifact {alias} is built from"
         return named
 
     def named_stay(self, moves: dict[str, str]) -> Callable[[], Awaitable[None]]:
@@ -2074,6 +2125,9 @@ class HtmlReviewServer:
         costs two stats an artifact and makes a stopped watcher slow rather than silent.
         """
         async with self.catching_up:
+            for runtime in self.artifacts.values():
+                with contextlib.suppress(DuplicateNameError):
+                    self._refresh_runtime_paths(runtime)
             behind = [runtime for runtime in self.artifacts.values() if runtime.moved_on()]
             if not behind:
                 return
@@ -2278,9 +2332,16 @@ class HtmlReviewServer:
         # The planning record beside the edit file, `<alias>.FLOORPLAN.md`, is prose too,
         # under the neutral guidelines, which ask for one.
         guidelines = self.artifact_guideline(runtime.alias)
-        floorplan = None if not (guidelines and guidelines[0].parent.name in NEUTRAL.values()) \
-            else floorplan_semicolons(
-                (runtime.content_file or runtime.main_file).parent / f"{alias_file_name(runtime.alias)}.FLOORPLAN.md")
+        floorplan = None
+        if guidelines and guidelines[0].parent.name in NEUTRAL.values():
+            try:
+                floorplan_path = resolve_on_disk(
+                    (runtime.content_file or runtime.main_file).parent,
+                    f"{alias_file_name(runtime.alias)}.FLOORPLAN.md",
+                )
+            except DuplicateNameError as error:
+                raise web.HTTPConflict(text=str(error)) from error
+            floorplan = floorplan_semicolons(floorplan_path)
         if floorplan is not None:
             data["floorplan"] = floorplan
         return web.json_response(data)
@@ -2412,7 +2473,7 @@ class HtmlReviewServer:
                     raise web.HTTPConflict(
                         text="source changed after this text was selected; reload and select again"
                     )
-                if raw_anchor.get("file") != relative:
+                if nfc(str(raw_anchor.get("file") or "")) != nfc(relative):
                     raise ValueError("source anchor must use this artifact's edit_file")
                 anchor = capture_source_anchor(
                     path,
@@ -2713,7 +2774,7 @@ class HtmlReviewServer:
         path, relative = self.source_file(runtime)
 
         def write(suggestion: SuggestedEdit) -> list[str]:
-            if suggestion.file != relative:
+            if nfc(suggestion.file) != nfc(relative):
                 raise ValueError(f"the proposal is for {suggestion.file}, and this artifact now edits {relative}")
             text, _ = self.read_source(path)
             # Looked for again: a source that moved under the proposal refuses it instead
@@ -2896,10 +2957,18 @@ class HtmlReviewServer:
                         continue
                     if event.get("type") == "native-editor" and isinstance(event.get("artifact"), str):
                         # A page that opened or closed an editor, which an agent batch asks to flush.
+                        try:
+                            target_alias = find_alias(self.config, event["artifact"])
+                        except ValueError:
+                            target_alias = event["artifact"]
                         shown = self.native_editor_sockets.setdefault(socket, set())
-                        (shown.add if event.get("open") else shown.discard)(event["artifact"])
+                        (shown.add if event.get("open") else shown.discard)(target_alias)
                         continue
-                    alias = event.get("artifact") if event.get("type") == "active_artifact" else None
+                    raw_alias = event.get("artifact") if event.get("type") == "active_artifact" else None
+                    alias = None
+                    if isinstance(raw_alias, str):
+                        with contextlib.suppress(ValueError):
+                            alias = find_alias(self.config, raw_alias)
                     if alias in self.artifacts:
                         self.websocket_artifacts[socket] = alias
                         asyncio.ensure_future(self._ensure_layout_checked(self.artifacts[alias], request.host))

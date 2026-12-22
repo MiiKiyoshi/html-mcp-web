@@ -1464,7 +1464,9 @@ def _svg_file_text(src: str, project_dir: Path) -> str:
         header, payload = src.split(",", 1)
         raw = base64.b64decode(payload) if ";base64" in header else urllib.parse.unquote_to_bytes(payload)
         return raw.decode("utf-8")
-    source = (project_dir / src.split("?", 1)[0].split("#", 1)[0]).resolve()
+    from .config import resolve_on_disk
+
+    source = resolve_on_disk(project_dir, src.split("?", 1)[0].split("#", 1)[0]).resolve()
     if not source.is_relative_to(project_dir.resolve()) or not source.is_file():
         raise FileNotFoundError(f"image {src!r} is not a file inside the project")
     return source.read_text(encoding="utf-8")
@@ -1557,7 +1559,9 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
                     if src.startswith("data:"):
                         data = base64.b64decode(src.split(",", 1)[1])
                     else:
-                        source = (project_dir / src.split("?", 1)[0]).resolve()
+                        from .config import resolve_on_disk
+
+                        source = resolve_on_disk(project_dir, src.split("?", 1)[0].split("#", 1)[0]).resolve()
                         if not source.is_relative_to(project_dir.resolve()) or not source.is_file():
                             raise FileNotFoundError(f"image {src!r} is not a file inside the project")
                         data = source.read_bytes()

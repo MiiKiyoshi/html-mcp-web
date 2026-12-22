@@ -22,7 +22,16 @@ from typing import Any, Callable
 
 import yaml
 
-from ..config import DEFAULT_PORT, add_artifact, alias_file_name, cannot_name_an_artifact, remove_artifact
+from ..config import (
+    DEFAULT_PORT,
+    DuplicateNameError,
+    add_artifact,
+    alias_file_name,
+    cannot_name_an_artifact,
+    nfc,
+    remove_artifact,
+    resolve_on_disk,
+)
 from ..template_content import read_look, read_page
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
@@ -64,7 +73,7 @@ def _folder_clash(project: Path, target: Path, artifacts: dict) -> tuple[str, st
     """The alias and folder of an artifact whose folder is *target*, or holds it or lies in it,
     whatever the case of the names; an artifact whose files sit in the project folder or in
     artifacts/ itself holds none, as every import's folder lies in one of them."""
-    mine = str(target).casefold()
+    mine = nfc(str(target)).casefold()
     containers = {project, project / "artifacts"}
     for other, entry in artifacts.items():
         if not isinstance(entry, dict):
@@ -72,8 +81,8 @@ def _folder_clash(project: Path, target: Path, artifacts: dict) -> tuple[str, st
         for name in (entry.get(key) for key in ("main", "content", "received")):
             if not isinstance(name, str):
                 continue
-            folder = (project / name).resolve().parent
-            theirs = str(folder).casefold()
+            folder = resolve_on_disk(project, name).resolve().parent
+            theirs = nfc(str(folder)).casefold()
             if folder not in containers and (mine == theirs or mine.startswith(theirs + os.sep)
                                       or theirs.startswith(mine + os.sep)):
                 shown = folder.relative_to(project).as_posix() if project in folder.parents else str(folder)
@@ -126,21 +135,25 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         raise ReceivedFileError(f"{alias!r} cannot name an artifact; give --name")
     config_path = Path(config_path)
     artifacts = _artifacts(config_path)
-    if alias in artifacts:
+    if any(nfc(str(existing)) == nfc(alias) for existing in artifacts):
         raise ReceivedFileError(f"artifact {alias!r} already exists; give another --name")
     project = Path(project_dir).resolve()
     given = f"artifacts/{alias_file_name(alias)}" if folder is None else folder
     try:
-        target = (project / given).resolve()
-        if project not in target.parents or str(target).casefold() == str(project / "artifacts").casefold():
+        target = resolve_on_disk(project, given).resolve()
+        if project not in target.parents or nfc(str(target)).casefold() == nfc(str(project / "artifacts")).casefold():
             raise ReceivedFileError(
                 f"{given!r} is not a folder of its own inside the project; give another --folder")
         folder = target.relative_to(project).as_posix()
+    except DuplicateNameError as error:
+        raise ReceivedFileError(str(error)) from None
     except OSError as error:
         raise ReceivedFileError(f"{given!r} cannot be a folder here ({error.strerror}); give another --folder") \
             from None
     try:
         clash = _folder_clash(project, target, artifacts)
+    except DuplicateNameError as error:
+        raise ReceivedFileError(str(error)) from None
     except OSError as error:
         raise ReceivedFileError(f"the folders of the artifacts in {config_path} cannot be read ({error.strerror})") \
             from None

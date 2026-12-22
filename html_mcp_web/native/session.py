@@ -159,7 +159,9 @@ class Coordinator:
         from html_mcp_web.received.record import read_record
 
         self.alias, self.folder, self.fmt = alias, Path(folder), fmt
-        self.revisions, self.host, self.child, self.broadcast = revisions, host, child, broadcast
+        self.revisions, self.child, self.broadcast = revisions, child, broadcast
+        self._resolve_host: Callable[[], Any] | None = host if callable(host) else None
+        self._host: Any = None if self._resolve_host is not None else host
         self.editor_open = editor_open
         self.project_seconds, self.flush_seconds = project_seconds, flush_seconds
         self.lock = asyncio.Lock()
@@ -186,6 +188,17 @@ class Coordinator:
         # How many agent batches hold the editor locked.
         self._locks = 0
         self._recover()
+
+    @property
+    def host(self) -> Any:
+        if self._host is None and self._resolve_host is not None:
+            self._host = self._resolve_host()
+        return self._host
+
+    @host.setter
+    def host(self, value: Any) -> None:
+        self._host = value
+        self._resolve_host = None
 
     # Start and stop
 

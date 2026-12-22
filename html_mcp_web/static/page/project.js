@@ -51,7 +51,7 @@ export function createProject() {
   const leaving = createListeners();
   // The artifact whose file of *kind*, edit_file or main_file, is *path*.
   const named = (kind, path) => Object.keys(described?.artifacts ?? {})
-    .find((alias) => plain(described.artifacts[alias][kind]) === path);
+    .find((alias) => plain(described.artifacts[alias][kind]).normalize("NFC") === path.normalize("NFC"));
   let described = null;
   let shownAlias = null;
   let shownArtifact = null;
@@ -89,7 +89,10 @@ export function createProject() {
     // headless browser is pointed at the artifact whose layout it has to check.
     const asked = new URLSearchParams(location.search).get("artifact");
     const remembered = asked !== null ? asked : localStorage.getItem(CHOSEN);
-    show(remembered !== null && ids.includes(remembered) ? remembered : ids[0]);
+    const matched = remembered !== null
+      ? ids.find((id) => id === remembered || id.normalize("NFC") === remembered.normalize("NFC"))
+      : undefined;
+    show(matched !== undefined ? matched : ids[0]);
     return true;
   }
 
