@@ -64,7 +64,9 @@ button:where(:not(#tab-comments *, #compose-dialog *)):disabled { cursor: defaul
 .artifact-more::after, .artifact-current::after { content: "▾"; margin-left: .35em; }
 .artifact-more[hidden] { display: none; }
 /* On a phone one button names the artifact shown and opens the list instead of the row. */
-.artifact-current { display: none; align-items: center; align-self: center; min-width: 0; padding: .1rem .5rem; border-radius: 3px; font-size: var(--text-fine); font-weight: 600; }
+/* Its height is its neighbours', a 15px icon's, whatever the font: by its words it stood 2px
+   lower than them on a Mac and 1px higher on Windows. */
+.artifact-current { display: none; align-items: center; align-self: center; box-sizing: content-box; height: 15px; min-width: 0; padding: .1rem .5rem; border-radius: 3px; font-size: var(--text-fine); font-weight: 600; line-height: 15px; }
 #artifact-current-name { overflow: hidden; text-overflow: ellipsis; }
 .artifact-list { position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; display: flex; flex-direction: column; gap: 2px; min-width: 15rem; max-width: min(24rem, calc(100vw - 1rem)); max-height: min(60vh, 28rem); overflow-y: auto; padding: .25rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); white-space: normal; }
 .artifact-list[hidden] { display: none; }

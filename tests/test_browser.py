@@ -4740,7 +4740,10 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
                   fitColumn: tall("#fit-column-btn"), fit: tall("#zoom-reset-btn")};'''
         script('for (const id of ["#fit-column-btn", "#zoom-reset-btn"]) document.querySelector(id).classList.remove("hidden")')
         seen = script(heights)
-        assert seen["finger"] and seen["current"] == seen["files"] and seen["fitColumn"] == seen["fit"], seen
+        script('document.querySelector("#artifact-current-btn").style.fontFamily = "serif"')
+        assert script(heights)["current"] == seen["current"], (seen, script(heights))
+        script('document.querySelector("#artifact-current-btn").style.fontFamily = ""')
+        assert seen["finger"] and abs(seen["current"] - seen["files"]) < .1 and seen["fitColumn"] == seen["fit"], seen
         assert seen["bar"] < 34, seen
         # The button that shows and hides the side panel, with its pages, comments and problems,
         # has the title tex-mcp-web's has, as it did before it said Comments alone.
@@ -4915,10 +4918,25 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
             driver.switch_to.default_content()
 
             # At the page's own size, two fingers on the artifact zoom the artifact alone.
-            pinch(artifact["x"], above + artifact["y"], 40, 120)
+            # Pinched again when nothing came of it: on GitHub's Windows runners the first pinch
+            # in the frame of another site, just loaded, zoomed nothing. Why is not known, and a
+            # failure says whether the artifact was touched at all.
+            def zoomed_alone() -> bool:
+                driver.switch_to.default_content()
+                pinch(artifact["x"], above + artifact["y"], 40, 120)
+                if above:
+                    driver.switch_to.frame(driver.find_element("css selector", "#framed"))
+                time.sleep(0.5)
+                return browser.execute_script(reset_shown)
+
             if above:
                 driver.switch_to.frame(driver.find_element("css selector", "#framed"))
-            wait_until(lambda: browser.execute_script(reset_shown), seen=lambda: place)
+            browser.execute_script(
+                'window.touches = 0; document.querySelector("#artifact-frame").contentDocument'
+                '.addEventListener("touchstart", () => { window.touches += 1; }, true);')
+            wait_until(zoomed_alone, seen=lambda: (place, browser.execute_script(
+                'return {touches: window.touches, scale: visualViewport.scale, inner: [innerWidth, innerHeight]};'),
+                artifact))
             driver.switch_to.default_content()
             assert driver.execute_script(page_zoom) == 1, place
 
