@@ -1,7 +1,8 @@
 // The grips that size a review page's panel, #sidebar, within .layout: its left edge,
 // #sidebar-width-grip, where the panel sits beside what is reviewed, and the bar along its
-// top, #sidebar-grip, where it sits under it. A drag sets the size, and so do the keys on a
-// focused grip: the arrows by a step, Home to the largest and End to the smallest. A double
+// top, #sidebar-grip, where it sits under it. There the row of tabs under the bar, .sidebar-tabs,
+// is dragged as the bar is, and a tap on a tab still chooses it: the bar is thinner than a
+// finger, which landed on the tabs. A drag sets the size, and so do the keys on a focused grip: the arrows by a step, Home to the largest and End to the smallest. A double
 // click on a grip gives back the size the page's CSS sets, and forgets the kept one. The browser
 // keeps each size under the page's prefix, as <prefix>SidebarWidth and <prefix>PanelHeight,
 // and the size is set on .layout as the CSS variable the page names, which the page's CSS lays
@@ -25,6 +26,9 @@ const DRAG_QUIET = 400;
 // How far a key moves a grip, in pixels.
 const STEP = 40;
 
+// How far a press on the tab row moves up or down before it is a drag and not a tap, in pixels.
+const TAP_SLOP = 6;
+
 // The panel's grips, wired. The page gives `prefix`, what the browser keeps the sizes under,
 // and `width` and `height`, the CSS variables the panel's width beside what is reviewed and
 // its height under it are set as, and may give `narrowest`, the least width in pixels, 240 by
@@ -45,6 +49,7 @@ export function attachPanelGrips({
   const sidebar = $("#sidebar");
   const widthGrip = $("#sidebar-width-grip");
   const heightGrip = $("#sidebar-grip");
+  const tabs = $(".sidebar-tabs");
   let draggedAt = -Infinity;
 
   const set = (name, pixels) => {
@@ -113,14 +118,16 @@ export function attachPanelGrips({
     resized("width");
   });
 
-  heightGrip.addEventListener("pointerdown", (down) => {
+  // A drag of the panel's top edge from the press or move `down` on `handle`, the edge kept
+  // `above` pixels over the pointer.
+  const dragHeight = (handle, down, above) => {
     // The panel grows up from its foot, which stays where it is: the foot of the page's layout,
     // or of the window, where a phone's page scrolls under a panel standing at the window's foot.
     const bottom = sidebar.getBoundingClientRect().bottom;
     const held = holdSplit();
     let pixels = null;
-    follow(heightGrip, down, (pointer) => {
-      pixels = setHeight(bottom - pointer.y);
+    follow(handle, down, (pointer) => {
+      pixels = setHeight(bottom - pointer.y + above);
       held?.hold();
       resizing("height");
     }, (ended, moved) => {
@@ -130,6 +137,27 @@ export function attachPanelGrips({
       held?.keep();
       resized("height");
     });
+  };
+  heightGrip.addEventListener("pointerdown", (down) => dragHeight(heightGrip, down, 0));
+  // The tab row, while the bar over it shows. The press is a tap until it has moved up or down.
+  tabs.addEventListener("pointerdown", (down) => {
+    if (!down.isPrimary || down.button !== 0 || heightGrip.offsetHeight === 0) return;
+    const above = down.clientY - sidebar.getBoundingClientRect().top;
+    const stop = () => {
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", stop, true);
+      document.removeEventListener("pointercancel", stop, true);
+    };
+    const move = (moved) => {
+      if (moved.pointerId !== down.pointerId) return;
+      const up = Math.abs(moved.clientY - down.clientY);
+      if (up < TAP_SLOP || up < Math.abs(moved.clientX - down.clientX)) return;
+      stop();
+      dragHeight(tabs, moved, above);
+    };
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", stop, true);
+    document.addEventListener("pointercancel", stop, true);
   });
   heightGrip.addEventListener("keydown", (event) => {
     const wanted = stepped(event, "ArrowUp", "ArrowDown", sidebar.getBoundingClientRect().height);

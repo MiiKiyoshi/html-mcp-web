@@ -24,6 +24,10 @@
 .sidebar-grip::before { content: ""; width: 32px; height: 3px; border-radius: 2px; background: var(--border); }
 .sidebar-grip:hover::before, .sidebar-grip:focus-visible::before { background: var(--accent); }
 
+/* The row of tabs under the bar is dragged as the bar is, so a finger moving up or down on it is
+   the page's. Two fingers stay the browser's, which zoom the page back out. */
+.sidebar-tabs { touch-action: pan-x pinch-zoom; }
+
 /* Where the panel sits beside what is reviewed, its left edge is dragged to widen or narrow
    it: a 7px strip over the border line, drawn in the accent while hovered. */
 .sidebar-width-grip {

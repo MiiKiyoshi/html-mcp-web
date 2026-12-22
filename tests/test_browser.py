@@ -4772,6 +4772,66 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
 
 @needs_browser
 @not_in_safari("its pointer cannot be made a finger")
+def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp_path: Path) -> None:
+    """On a phone the bar over the panel's tabs is 11 px high and a finger lands on the tabs
+    instead, where swiping up moved nothing. The tabs drag the panel as the bar does, and a tap
+    on one still chooses it."""
+    (tmp_path / "slides.html").write_text(slides_html(), encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch(touch=True)
+        browser.set_window_rect(width=390, height=844)
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+                   timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
+        if script('return document.querySelector("#sidebar").getBoundingClientRect().height') == 0:
+            browser.find_element("css selector", "#sidebar-toggle-btn").click()
+        panel = '''
+          const tab = document.querySelector('.tab-btn[data-tab="problems"]').getBoundingClientRect();
+          return {height: document.querySelector("#sidebar").getBoundingClientRect().height,
+                  tab: document.querySelector(".tab-btn.active").dataset.tab,
+                  x: tab.left + tab.width / 2, y: tab.top + tab.height / 2};'''
+
+        def swipe(by: float) -> None:
+            at = script(panel)
+            def touch(kind: str, points: list[dict]) -> None:
+                browser.driver.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+            touch("touchStart", [{"x": at["x"], "y": at["y"]}])
+            for step in range(1, 11):
+                touch("touchMove", [{"x": at["x"] + 2, "y": at["y"] + by * step / 10}])
+                time.sleep(0.02)
+            touch("touchEnd", [])
+
+        before = wait_until(lambda: (lambda now: now if now["height"] > 0 else None)(script(panel)))
+        assert before["tab"] == "comments", before
+        for by in (-150, 100):
+            start = script(panel)["height"]
+            swipe(by)
+            wait_until(lambda: abs(script(panel)["height"] - (start - by)) <= 1, seen=lambda: (start, by, script(panel)))
+            assert script(panel)["tab"] == "comments"
+        time.sleep(0.5)     # the quiet after a drag, in which the panel takes no click
+        settled = script(panel)["height"]
+        swipe(-3)
+        wait_until(lambda: script(panel)["tab"] == "problems", seen=lambda: script(panel))
+        assert script(panel)["height"] == settled
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+@not_in_safari("its pointer cannot be made a finger")
 def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(tmp_path: Path) -> None:
     """Two fingers on the artifact zoom the artifact while the browser shows the page at its own
     size, and give the page back to its own size while the browser shows it zoomed in: alone, and
