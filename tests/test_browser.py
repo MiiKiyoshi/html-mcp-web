@@ -2856,13 +2856,15 @@ def test_slide_previews_open_from_the_first_button_and_lead_to_a_page(tmp_path: 
         assert opened["open"] and opened["shown"] and abs(opened["frameLeft"] - 200) <= 1, opened
         assert opened["scrolls"], opened
         # WebKit on a Mac scrolls neither frame under the wheel with none or contain up and down.
+        # Safari tells the two directions right only one by one.
         overscroll = browser.execute_script('''
           return ["#artifact-frame", "#thumbs-frame"].map((id) => {
             const doc = document.querySelector(id).contentDocument;
-            return getComputedStyle(doc.documentElement).overscrollBehavior;
+            const style = getComputedStyle(doc.documentElement);
+            return [style.overscrollBehaviorX, style.overscrollBehaviorY];
           });
         ''')
-        assert overscroll == ["none auto", "none auto"], overscroll
+        assert overscroll == [["none", "auto"], ["none", "auto"]], overscroll
 
         browser.execute_script('''
           const thumbs = document.querySelector("#thumbs-frame").contentDocument;
