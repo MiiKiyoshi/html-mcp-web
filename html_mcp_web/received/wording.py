@@ -151,6 +151,7 @@ PHRASES: dict[str, str] = {
     "a two-version drawing": "a drawing PowerPoint keeps in two versions",
     "why: no copy": "which is no copy of a file the deck holds",
     "why: new kind": "a part of a kind the deck does not have, which a new slide cannot bring yet",
+    "the deck": "the order, the sections or the custom shows of the slides",
     "the copy of": "the copy of slide {number}",
     # PowerPoint: what a save did besides the edit, or left out.
     "kept height": "{where}: its height stays as the file has it, because PowerPoint fits the height of this box to "
@@ -160,6 +161,7 @@ PHRASES: dict[str, str] = {
                       "did not change",
     "deleted with": "{where}: deleted, and with it {what}",
     "stays inside": "{where}: {what} deleted there can no longer be seen, but its data stays inside the file",
+    "came back without": "{where}: came back without {what}, which the file held there before",
     "its animation": "its animation",
     "animations": "its animations",
     "its notes": "its notes",

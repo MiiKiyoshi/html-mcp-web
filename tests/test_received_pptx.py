@@ -357,7 +357,8 @@ def with_object() -> bytes:
     parts[slide(6)] = parts[slide(6)].replace(b"</p:spTree>", (
         '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="개체 7"/><p:cNvGraphicFramePr/><p:nvPr/>'
         '</p:nvGraphicFramePr><p:xfrm><a:off x="1" y="1"/><a:ext cx="9" cy="9"/></p:xfrm><a:graphic>'
-        '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj progId="Excel.Sheet.12"/>'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+        '<p:oleObj spid="_x0000_s8" progId="Excel.Sheet.12"/>'
         '</a:graphicData></a:graphic></p:graphicFrame></p:spTree>').encode())
     return zipped(parts)
 
@@ -476,7 +477,8 @@ def test_a_part_taken_or_a_slides_layout_changed_is_refused():
         chart = next(name for name in parts_of(korean_pptx()) if name.startswith("ppt/charts/chart"))
     assert f"the editor took {chart}" in refusal(korean_pptx(), take=[chart])
     layout = next(entry.get("Id") for entry in etree.fromstring(parts_of(korean_pptx())[rels(3)]))
-    assert rels(3) in refusal(korean_pptx(), (rels(3), linked(layout, "slideLayout", "../slideLayouts/slideLayout7.xml")))
+    other = linked(layout, "slideLayout", "../slideLayouts/slideLayout7.xml")
+    assert rels(3) in refusal(korean_pptx(), (rels(3), other))
 
 
 # Nothing is lost
@@ -751,6 +753,165 @@ def test_undo_in_the_file_keeps_later_edits_or_names_the_conflict():
     assert (conflict.value.ref, conflict.value.text) == ("s3", "반자동 맞춤")
 
 
+def looked(number: int, look: str):
+    """A fill or a line given to a shape, where the schema wants it."""
+    def change(root):
+        look_of = shape(root, number).find(tag("p:spPr"))
+        for old in look_of.findall(element(look).tag):
+            look_of.remove(old)
+        line = look_of.find(tag("a:ln"))
+        if look.startswith("<a:ln") or line is None:
+            look_of.append(element(look))
+        else:
+            line.addprevious(element(look))
+    return change
+
+
+RED, BLUE = (f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>' for color in ("FF0000", "0000FF"))
+LINE, THICK = f'<a:ln w="12700">{RED}</a:ln>', f'<a:ln w="38100">{BLUE}</a:ln>'
+
+
+@pytest.mark.parametrize(("agent", "owner"), [(RED, BLUE), (LINE, THICK), (RED, LINE), (LINE, RED)],
+                         ids=["two fills", "two lines", "a fill, then a line", "a line, then a fill"])
+def test_two_looks_given_to_one_shape_are_a_conflict(agent, owner):
+    """A shape takes one fill, then one line: a second one beside the first is a file PowerPoint repairs."""
+    deck, number = korean_pptx(), 4
+    now, own = (edit(deck, (slide(5), looked(number, look))) for look in (agent, owner))
+    with pytest.raises(SpliceConflict) as conflict:
+        splice_pptx(now, deck, own, mode="file", pristine=deck)
+    assert conflict.value.ref == "s5"
+    assert splice_pptx(now, now, deck, mode="file").data == deck
+
+
+# What comes back, and what takes a number again
+
+
+@pytest.mark.parametrize("number, of", [(6, 3), (8, 40), (9, 3), (10, 3), (12, 30)],
+                         ids=["a chart", "SmartArt", "an animated text", "a video", "an equation box"])
+def test_a_shape_deleted_and_brought_back_in_the_editor_is_the_received_one(number, of):
+    """Ctrl+Z after the autosave."""
+    deck = korean_pptx()
+    parts = as_editor_writes(deck)
+
+    def away(root):
+        found = shape(root, of)
+        while found.getparent().tag != tag("p:spTree"):
+            found = found.getparent()
+        found.getparent().remove(found)
+    edits = [(slide(number), away)]
+    if number == 9:
+        edits.append((slide(9), lambda root: root.remove(root.find(tag("p:timing")))))
+    n1 = saved(parts, *edits)
+    out = splice_pptx(deck, zipped(parts), n1, mode="editor", pristine=deck).data
+    assert out != deck and splice_pptx(out, n1, zipped(parts), mode="editor", pristine=deck).data == deck
+    # Without a version that held it, it is new.
+    if number != 10:
+        with pytest.raises(ReceivedFileError, match="the editor changed"):
+            splice_pptx(out, n1, zipped(parts), mode="editor")
+
+
+def test_an_embedded_object_deleted_and_brought_back_is_the_received_one():
+    """Its spid names a drawing of old, no target of an animation."""
+    deck = with_object()
+    n0 = zipped(as_editor_writes(deck))
+    n1 = saved(parts_of(n0), (slide(6), gone(8)))
+    out = splice_pptx(deck, n0, n1, mode="editor", pristine=deck).data
+    assert splice_pptx(out, n1, n0, mode="editor", pristine=deck).data == deck
+
+
+def test_a_chart_brought_back_changed_is_refused():
+    deck = korean_pptx()
+    parts = as_editor_writes(deck)
+    n1 = saved(parts, (slide(6), gone(3)))
+    out = splice_pptx(deck, zipped(parts), n1, mode="editor", pristine=deck).data
+
+    def other(root):
+        shape(root, 3).find(f".//{tag('a:graphicData')}")[0].set("extra", "1")
+    with pytest.raises(ReceivedFileError, match="the editor changed a chart"):
+        splice_pptx(out, n1, saved(parts, (slide(6), other)), mode="editor", pristine=deck)
+    # Moved in the same save, it is still the one.
+    back = splice_pptx(out, n1, saved(parts, (slide(6), placed(3, x=5))), mode="editor", pristine=deck).data
+    assert changed(deck, back) == {slide(6): 2}
+
+
+def drawn(number: int):
+    """The box the editor draws after the shape *number* is deleted, which gets its number."""
+    def change(root):
+        gone(number)(root)
+        new_box(root)
+        named = shape(root, 5).find(f".//{tag('p:cNvPr')}")
+        named.set("id", str(number))
+        named.set("name", f"TextBox {number - 1}")
+    return change
+
+
+@pytest.mark.parametrize("number, of, said", [
+    (2, 3, []), (9, 3, ["slide 9 ('Content Placeholder 2'): deleted, and with it its animation"]),
+    (10, 3, ["slide 10 ('Picture 2'): deleted, and with it a video or sound",
+             "slide 10: a picture deleted there can no longer be seen, but its data stays inside the file"])])
+def test_a_shape_deleted_and_another_drawn_with_its_number(number, of, said):
+    def change(root):
+        drawn(of)(root)
+        if number == 9:
+            root.remove(root.find(tag("p:timing")))
+    deck = korean_pptx()
+    parts = as_editor_writes(deck)
+    n1 = saved(parts, (slide(number), change))
+    out = splice_pptx(deck, zipped(parts), n1, mode="editor", pristine=deck)
+    assert out.notes[1:] == said
+    written, meant = (shape(etree.fromstring(parts_of(data)[slide(number)]), of) for data in (out.data, n1))
+    assert etree.tostring(written, method="c14n", exclusive=True) == etree.tostring(meant, method="c14n",
+                                                                                    exclusive=True)
+
+
+def test_a_shape_changed_where_a_save_does_not_copy_is_still_refused():
+    """The same shape at the same place with the same words is no new one."""
+    def unlocked(root):
+        shape(root, 3).find(f".//{tag('p:ph')}").set("idx", "7")
+        typed("지역혁신 ", "지역 ")(root)
+    assert "a shape's settings" in refusal(korean_pptx(), (slide(2), unlocked))
+
+
+def test_what_the_editor_does_not_show_does_not_pass_to_a_new_shape():
+    deck = saved(parts_of(korean_pptx()), (slide(2), lambda root: shape(root, 3).find(tag("p:spPr")).append(
+        element('<a:extLst><a:ext uri="{HIDDEN}"/></a:extLst>'))))
+    parts = as_editor_writes(deck)
+    n0 = saved(parts, (slide(2), lambda root: [found.getparent().remove(found) for found in
+                                              shape(root, 3).find(tag("p:spPr")).findall(tag("a:extLst"))]))
+    n1 = saved(parts_of(n0), (slide(2), drawn(3)))
+    with pytest.raises(ReceivedFileError, match="slide 2"):
+        splice_pptx(deck, n0, n1, mode="editor")
+
+
+def test_a_picture_that_another_slide_shows_is_not_said_to_be_unseen():
+    deck = korean_pptx()
+    parts = as_editor_writes(deck)
+    link = target(deck, 7, "rId2")
+    shown = saved(parts, (slide(3), new_picture("rId2")), (rels(3), linked("rId2", "image", f"/{link}")))
+    twice = splice_pptx(deck, zipped(parts), shown, mode="editor").data
+    without = saved(parts_of(shown), (slide(3), gone(50)))
+    assert not any("no longer be seen" in note for note in
+                   splice_pptx(twice, shown, without, mode="editor").notes)
+
+
+def test_an_animation_kept_in_two_versions_goes_with_its_shape():
+    def in_two(root):
+        timing = root.find(tag("p:timing"))
+        both = element('<mc:AlternateContent><mc:Choice Requires="p14"/><mc:Fallback/></mc:AlternateContent>')
+        timing.addprevious(both)
+        both[0].append(copy.deepcopy(timing))
+        both[1].append(timing)
+    deck = saved(parts_of(korean_pptx()), (slide(9), in_two))
+
+    def deleted(root):
+        gone(3)(root)
+        root.remove(next(kid for kid in root if next(kid.iter(tag("p:timing")), None) is not None))
+    parts = as_editor_writes(deck)
+    out = splice_pptx(deck, zipped(parts), saved(parts, (slide(9), deleted)), mode="editor")
+    assert out.notes[1:] == ["slide 9 ('Content Placeholder 2'): deleted, and with it its animation"]
+    assert b"p:timing" not in parts_of(out.data)[slide(9)] and b"p:transition" in parts_of(out.data)[slide(9)]
+
+
 def test_the_last_save_is_taken_back_whole():
     link = (slide(9), linked_text("rId9")), (rels(9), linked("rId9", "hyperlink", "https://example.com/x", True))
     out = edit(korean_pptx(), *link)
@@ -779,6 +940,17 @@ def test_a_deck_is_known_by_its_content(tmp_path):
     # The importer does not take a deck yet.
     with pytest.raises(ReceivedFileError, match=NOT_RECEIVABLE):
         import_file(tmp_path, tmp_path / "config.yaml", korean_pptx(), "deck.pptx")
+
+
+def test_a_strict_deck_is_refused_by_what_it_is():
+    strict = "http://purl.oclc.org/ooxml/"
+    parts = {name: data.replace(b"http://schemas.openxmlformats.org/presentationml/2006/main",
+                                f"{strict}presentationml/main".encode())
+             .replace(b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                      f"{strict}officeDocument/relationships".encode())
+             if name.endswith((".xml", ".rels")) else data for name, data in parts_of(korean_pptx()).items()}
+    with pytest.raises(ReceivedFileError, match="saved as a strict Open XML presentation"):
+        Package.open(zipped(parts))
 
 
 def test_a_deck_that_lost_a_slide_or_does_not_open_is_not_written():

@@ -29,6 +29,7 @@ and every relationship id of a written part must name what the editor meant by i
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import posixpath
 import re
@@ -42,13 +43,18 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.graft import SpliceConflict, graft, too_large
 from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, ReceivedFileError, parse_xml, shown
-from html_mcp_web.received.pptx_rules import A, P, PptxRules, copy_loses, held_by, listed, unseen
+from html_mcp_web.received.pptx_history import Before, Since
+from html_mcp_web.received.pptx_rules import (A, P, Earlier, PptxRules, _shapes, _timings, copy_loses, held_by,
+                                              lacks, listed, reordered, touched, unseen)
 from html_mcp_web.received.registry import _check_relationship, new_parts, sniffed
 from html_mcp_web.received.save import _NOTHING, Spliced, _appended, _editor_output, _listed, _parts
 from html_mcp_web.received.splice import PartEdit
 from html_mcp_web.received.wording import say
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from html_mcp_web.received.pptx_history import Source
     from html_mcp_web.received.registry import Maps
 
 _OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -73,21 +79,24 @@ Meaning = tuple[str, bool, "str | bytes"]
 
 
 def splice_pptx(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "file"],
-                pristine: bytes | None = None, known: Maps | None = None) -> Spliced:
+                pristine: bytes | None = None, known: Maps | None = None,
+                since: list[tuple[str, Source]] | None = None, earlier: list[Source] | None = None) -> Spliced:
     """*o* with the change from *n0* to *n1* written in, as save.splice_package does for the other
     formats. A ReceivedFileError (a graft.SpliceConflict in file mode) names what could not be
     written, and nothing is. The maps returned are *known*: relationships are matched by what
-    they name, so there is nothing to add to them."""
+    they name, so there is nothing to add to them. *since*, in file mode, is who made each revision
+    after n0 and what it is, *o* the last (pptx_history.Since); *earlier*, in editor mode, are the
+    revisions before *o*, newest first, whose contents may come back (pptx_history.Before)."""
     if mode not in ("editor", "file"):
         raise ValueError(f"no splice mode {mode!r}")
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
     if n0 == n1:
         return Spliced(o, [], [], {}, [_NOTHING], maps)
-    if mode == "file" and o == n0:  # the last save taken back: n1 is the file it was written into
+    if mode == "file" and o == n0 and not since:  # the last save taken back: n1 is the file it was written into
         before, after = (_parts(Package.open(data), "the file", "pptx") for data in (o, n1))
         return Spliced(n1, sorted(name for name in after if before.get(name, after[name]) != after[name]),
                        [name for name in after if name not in before], {}, ["the last save is taken back whole"], maps)
-    return _PptxSave(o, n0, n1, mode, pristine).run(maps)
+    return _PptxSave(o, n0, n1, mode, pristine, since, earlier).run(maps)
 
 
 def reachable(parts: dict[str, bytes], start: set[str]) -> set[str]:
@@ -111,7 +120,13 @@ def _rels_of(part: str) -> str:
     return posixpath.join(folder, "_rels", f"{base}.rels")
 
 
-def _links(parts: dict[str, bytes], part: str) -> dict[str, etree._Element]:
+def _part_of(rels: str) -> str:
+    """The part whose relationships the part *rels* holds."""
+    folder, base = posixpath.split(rels)
+    return posixpath.join(posixpath.dirname(folder), base.removesuffix(".rels"))
+
+
+def _links(parts: Mapping[str, bytes], part: str) -> dict[str, etree._Element]:
     """The relationships of *part* by id."""
     rels = _rels_of(part)
     if rels not in parts:
@@ -132,11 +147,35 @@ def _meaning(parts: dict[str, bytes], part: str, entry: etree._Element) -> Meani
     return kind, False, parts[target] if target.startswith(_MEDIA) and target in parts else target.lower()
 
 
+def _told(parts: Mapping[str, bytes], name: str) -> etree._Element:
+    """The part *name* with each relationship id given as what it names, which two versions of a
+    file may number differently."""
+    root, links = parse_xml(parts[name], name), _links(parts, name)
+    for node, key in _references(root):
+        if node.get(key) in links:
+            kind, _, what = _meaning(parts, name, links[node.get(key)])
+            what = hashlib.sha256(what).hexdigest()[:16] if isinstance(what, bytes) else what
+            node.set(key, f"{kind.rpartition('/')[2]} {what}")
+    return root
+
+
 def _references(root: etree._Element) -> list[tuple[etree._Element, str]]:
     """Each relationship id an element of *root* names, as (element, attribute); an empty one (a
     link that is an action) names none."""
     return [(node, name) for node in root.iter(etree.Element) for name, value in node.attrib.items()
             if value and name.startswith(f"{{{_OFFICE}}}")]
+
+
+def _names(sections) -> list[tuple[str, str]] | None:
+    return None if sections is None else [(number, name) for number, name, _ in sections]
+
+
+def _homes(sections) -> dict[str, str]:
+    return {slide: number for number, _, slides in sections or () for slide in slides}
+
+
+def _flat(sections) -> list[str]:
+    return [slide for _, _, slides in sections for slide in slides]
 
 
 class _Deck:
@@ -161,6 +200,10 @@ class _Deck:
         return [(section.get("id", ""), section.get("name", ""),
                  [numbers[item.get("id")] for item in section.iter(f"{{{_P14}}}sldId") if item.get("id") in numbers])
                 for section in self.section_list.iterfind(f"{{{_P14}}}section")]
+
+    def homes(self) -> dict[str, str]:
+        """The id of the section each slide is in."""
+        return _homes(self.sections())
 
     def shown(self) -> list[tuple[etree._Element, str]]:
         """Each place of a custom show, with the slide it names."""
@@ -193,7 +236,8 @@ class _Deck:
 
 
 class _PptxSave:
-    def __init__(self, o: bytes, n0: bytes, n1: bytes, mode: str, pristine: bytes | None):
+    def __init__(self, o: bytes, n0: bytes, n1: bytes, mode: str, pristine: bytes | None,
+                 since: list[tuple[str, Source]] | None = None, earlier: list[Source] | None = None):
         self.o, self.mode, self.pristine = o, mode, pristine
         file = Package.open(o)
         if file.format != "pptx":
@@ -207,7 +251,9 @@ class _PptxSave:
         self.new = [slide for slide in self.n1_slides if slide not in self.n0_slides and slide not in self.slides]
         self.gone = [slide for slide in self.n0_slides if slide not in self.n1_slides and slide in self.slides]
         self.pristine_parts = _parts(Package.open(pristine), "the received file") if pristine is not None else {}
-        self.places = self.named(file)
+        self.places, self.n0_places = self.named(file), self.named(before)
+        self.before = Before([*(earlier or ()), *([pristine] if pristine is not None else ())])
+        self.since = Since(self.n0_parts, self.o_parts, since) if mode == "file" else None
         self.written: dict[str, bytes] = {}
         self.added: dict[str, bytes] = {}
         self.removed: set[str] = set()
@@ -215,27 +261,32 @@ class _PptxSave:
         self.order = self.slides
         self.placed: dict = {}
         self.notes: list[str] = []
+        self.unshown: list[tuple[str, str, str]] = []  # what a page no longer shows: where, its kind, its part
 
-    def named(self, file: Package) -> dict[str, tuple[str, str]]:
-        """Each slide and notes part of the file, with what a refusal calls it and its ref."""
+    @staticmethod
+    def named(file: Package) -> dict[str, tuple[str, str, str]]:
+        """Each slide and notes part of *file*, with what a refusal calls it, its ref and its slide."""
         kinds = {(item.get("PartName") or "").lstrip("/").lower(): item.get("ContentType", "")
                  for item in file.xml(CONTENT_TYPES) if item.tag == f"{_TYPES}Override"}
         out = {}
-        for number, slide in enumerate(self.slides, 1):
-            out[slide] = say("slide", number=str(number)), f"s{number}"
+        for number, slide in enumerate(file.sections, 1):
+            out[slide] = say("slide", number=str(number)), f"s{number}", slide
             for kind, target, external in file.relationships(slide).values():
-                if kind == f"{_OFFICE}/notesSlide" and not external and target in self.o_parts:
-                    out[target] = say("notes of", number=str(number)), f"s{number}.n"
+                if kind == f"{_OFFICE}/notesSlide" and not external and target in file.names:
+                    out[target] = say("notes of", number=str(number)), f"s{number}.n", slide
         return {name: place for name, place in out.items()
                 if kinds.get(name.lower()) in (f"{_CONTENT}slide+xml", f"{_CONTENT}notesSlide+xml")}
 
     def run(self, maps: Maps) -> Spliced:
         for slide in self.n1_slides:
-            # The editor gives a deleted slide's name again: a slide that comes back may find
-            # another in its place.
-            if slide not in self.n0_slides and slide in self.slides and self.mode == "file" and any(
-                    self.o_parts.get(name) != self.n1_parts.get(name) for name in (slide, _rels_of(slide))):
+            # The editor gives a deleted slide's name again, and two editors name their new slides
+            # alike: the file's is another, also when it says the same.
+            if slide not in self.n0_slides and slide in self.slides:
                 raise self.conflict(slide)
+        if self.since is not None:
+            for slide in [*self.gone, *self.moved()]:
+                if slide in self.slides and not self.since.same_slide(slide):
+                    raise self.conflict(slide)
         for slide in self.new:
             self.bring(slide)
         self.sort_parts()
@@ -249,6 +300,7 @@ class _PptxSave:
                 self.page(name)
         self.unused_pictures()
         self.lead_nowhere()
+        self.stay_inside()
         self.content_types()
         self.written = {name: data for name, data in self.written.items()
                         if name not in self.removed and data != self.o_parts[name]}
@@ -272,7 +324,7 @@ class _PptxSave:
                  _rels_of(PPTX_MAIN), _AUTHORS}
         for name in self.n1_parts:
             if name not in self.n0_parts and not name.startswith(_MEDIA) and name not in self.added:
-                if self.mode == "file" and self.o_parts.get(name) == self.n1_parts[name]:
+                if name in self.o_parts and self.same(name, self.o_parts[name], self.n1_parts[name]):
                     continue  # a part the file kept
                 raise ReceivedFileError(say("part added", part=shown(name), why=say("why: powerpoint part")))
         with_slides = reachable(self.n0_parts, set(self.gone))
@@ -284,6 +336,9 @@ class _PptxSave:
                 continue
             if before == after or name in pages:
                 continue
+            page = name if name in self.n0_places else _part_of(name)
+            if self.mode == "file" and page in self.n0_places and page not in self.places:
+                raise self.conflict(page)  # its slide was deleted since
             if name.startswith(_MEDIA):
                 # Another picture under the name of one the editor dropped: a slide's relationship
                 # to it is matched by its bytes. Any other part's would show the new one.
@@ -296,14 +351,14 @@ class _PptxSave:
 
     @staticmethod
     def same(name: str, a: bytes, b: bytes) -> bool:
-        return canonical(parse_xml(a, name), "opc") == canonical(parse_xml(b, name), "opc")
+        return a == b or name.lower().endswith(_XML) and (
+            canonical(parse_xml(a, name), "opc") == canonical(parse_xml(b, name), "opc"))
 
     def named_elsewhere(self, picture: str) -> bool:
         """Whether a part that is no slide and no notes page names *picture*."""
         for rels in self.n1_parts:
-            folder, base = posixpath.split(rels)
-            part = posixpath.join(posixpath.dirname(folder), base[:-len(".rels")])
-            if base.endswith(".rels") and part not in self.places and part not in self.added and any(
+            part = _part_of(rels)
+            if rels.endswith(".rels") and part not in self.places and part not in self.added and any(
                     entry.get("TargetMode") != "External" and _target(part, entry) == picture
                     for entry in _links(self.n1_parts, part).values()):
                 return True
@@ -311,18 +366,38 @@ class _PptxSave:
 
     # Slides that come, go or move
 
-    def title(self, slide: str) -> str:
-        """The first text of the file's slide."""
-        texts = ("".join(p.itertext(f"{{{A}}}t")) for p in parse_xml(self.o_parts[slide], slide).iter(f"{{{A}}}p"))
+    @staticmethod
+    def title(parts: dict[str, bytes], page: str) -> str:
+        """The first text of a slide or a notes page."""
+        texts = ("".join(p.itertext(f"{{{A}}}t")) for p in parse_xml(parts[page], page).iter(f"{{{A}}}p"))
         return next((text for text in texts if text.strip()), "")
 
-    def conflict(self, slide: str) -> SpliceConflict:
-        return SpliceConflict(f"s{self.slides.index(slide) + 1}", self.title(slide))
+    def conflict(self, page: str) -> SpliceConflict:
+        """The conflict at the file's slide or notes *page*; at n0's when the file has it no more."""
+        places, parts = (self.places, self.o_parts) if page in self.places else (self.n0_places, self.n0_parts)
+        return SpliceConflict(places[page][1], self.title(parts, page))
+
+    def deck_changed(self) -> ReceivedFileError:
+        """What the slide list of the file and the edit do not agree on, in file mode a conflict."""
+        if self.mode == "file":
+            return SpliceConflict("", "", say("the deck"))
+        return ReceivedFileError(say("part changed", part=PPTX_MAIN))
+
+    def moved(self) -> list[str]:
+        """The slides that n1 has before or after another one than n0 does, or in another section."""
+        if self.n0_parts[PPTX_MAIN] == self.n1_parts[PPTX_MAIN]:
+            return []
+        homes = [_Deck(parts, slides).homes() for parts, slides in ((self.n0_parts, self.n0_slides),
+                                                                   (self.n1_parts, self.n1_slides))]
+        moved = reordered(self.n0_slides, self.n1_slides)
+        return [slide for slide in self.n0_slides if slide in moved or slide in self.n1_slides
+                and homes[0].get(slide) != homes[1].get(slide)]
 
     def bring(self, slide: str) -> None:
         """Add a new slide of n1 with the parts only it leads to. A part both n0 and the file have is
         led to; a picture is matched by its bytes. An editor's new part must be of a kind the file
-        has, and one that is not XML (a chart's workbook) a copy of one in the file."""
+        has, and one that is not XML (a chart's workbook) a copy of one in the file, or come back as
+        an earlier version of the file had it; that version's bytes are written then."""
         kinds, had = _types(self.n1_parts), set(_types(self.o_parts).values()) - {"application/xml"}
         outside = {(entry.get("Type"), entry.get("Target")) for name in self.o_parts if name.endswith(".rels")
                    for entry in parse_xml(self.o_parts[name], name) if entry.get("TargetMode") == "External"}
@@ -331,13 +406,15 @@ class _PptxSave:
             name = pending.pop()
             if name in self.added:
                 continue
-            data, kind = self.n1_parts[name], kinds.get(name, "")
+            back = self.before.same(name, self.n1_parts) if self.mode == "editor" else None
+            parts = self.n1_parts if back is None else back
+            data, kind = parts[name], kinds.get(name, "")
             why = None
             if name.lower() in {part.lower() for part in self.o_parts}:
                 why = say("why: has part")
             elif not _PLAIN_PART.fullmatch(name):
                 why = say("why: bad name")
-            elif self.mode == "editor":
+            elif self.mode == "editor" and back is None:
                 if name.lower().endswith(".xml"):
                     if kind not in (f"{_CONTENT}slide+xml", f"{_CONTENT}notesSlide+xml") and kind not in had:
                         why = say("why: new kind")
@@ -346,21 +423,26 @@ class _PptxSave:
             if why is not None:
                 raise ReceivedFileError(say("part added", part=shown(name), why=why))
             self.added[name] = data
-            if self.mode == "editor" and kind == f"{_CONTENT}slide+xml":
+            if self.mode == "editor" and back is None and kind == f"{_CONTENT}slide+xml":
                 self.whole_copy(name)
+                was = next(iter(self.before.pages(name)), None)
+                if was is not None and (what := lacks(was, _told(self.n1_parts, name))):
+                    where = say("slide", number=str(self.n1_slides.index(name) + 1))
+                    self.notes.append(say("came back without", where=where, what=listed(what)))
             rels = _rels_of(name)
-            if rels in self.n1_parts:
-                edit = PartEdit(self.n1_parts[rels], rels)
+            if rels in parts:
+                edit = PartEdit(parts[rels], rels)
                 for entry in edit.root:
                     if entry.tag != _RELATIONSHIP:
                         continue
                     if entry.get("TargetMode") == "External":
-                        if self.mode == "editor" and (entry.get("Type"), entry.get("Target")) not in outside:
+                        if self.mode == "editor" and (entry.get("Type"), entry.get("Target")) not in outside \
+                                and not self.before.led(name, _meaning(parts, name, entry)):
                             _check_relationship(rels, entry, {}, lambda part: "", [])
                         continue
                     target = _target(name, entry)
-                    if target.startswith(_MEDIA) and target in self.n1_parts:
-                        place = self.picture(target, self.n1_parts[target])
+                    if target.startswith(_MEDIA) and target in parts:
+                        place = self.picture(target, parts[target])
                         if place != target:
                             entry.set("Target", posixpath.relpath(place, posixpath.dirname(name)))
                             edit.changed(entry)
@@ -373,19 +455,19 @@ class _PptxSave:
                         raise ReceivedFileError(say("dangling", references=shown(f"{rels} {entry.get('Id')}")))
                 self.added[rels] = edit.to_bytes()
             if name.lower().endswith(".xml"):
-                links = _links(self.n1_parts, name)
+                links = _links(parts, name)
                 for node, key in _references(parse_xml(data, name)):
                     if node.get(key) not in links:
                         raise ReceivedFileError(say("dangling", references=shown(f"{name} {node.get(key)}")))
 
     def whole_copy(self, name: str) -> None:
         """Refuse a copy of a slide that lacks what the file's own holds and the editor dropped."""
-        new = parse_xml(self.n1_parts[name], name)
+        new = _told(self.n1_parts, name)
         for number, slide in enumerate(self.slides, 1):
             before = self.n0_parts.get(slide)
             if before is None or before == self.o_parts[slide]:
                 continue
-            lost = copy_loses(parse_xml(self.o_parts[slide], slide), parse_xml(before, slide), new)
+            lost = copy_loses(_told(self.o_parts, slide), _told(self.n0_parts, slide), new)
             if lost is not None:
                 raise ReceivedFileError(say("would lose", where=say("the copy of", number=str(number)), tag=lost))
 
@@ -410,7 +492,7 @@ class _PptxSave:
             if self.mode == "editor" and self.n0_parts[slide] != self.o_parts[slide]:
                 what += unseen(root, parse_xml(self.n0_parts[slide], slide))
             if what:
-                where = say("block", ref=self.places[slide][0], text=shown(self.title(slide)[:40]))
+                where = say("block", ref=self.places[slide][0], text=shown(self.title(self.o_parts, slide)[:40]))
                 self.notes.append(say("deleted with", where=where, what=listed(what)))
 
     def merged_order(self) -> list[str]:
@@ -427,7 +509,7 @@ class _PptxSave:
         elif self.mode == "file":
             raise self.conflict(next(a for a, b in zip(both, was) if a != b))
         else:
-            raise ReceivedFileError(say("part changed", part=PPTX_MAIN))
+            raise self.deck_changed()
         return _with_others(order, others)
 
     def presentation(self) -> None:
@@ -479,7 +561,7 @@ class _PptxSave:
             mine.entries[slide] = entry
         _arrange(deck, mine.list, [mine.entries[slide] for slide in self.order])
         self.write_sections(deck, mine, file.sections(), before.sections(), after)
-        if self.mode == "file":
+        if self.new:
             self.shows_again(deck, file, before, after, ids)
         self.written[PPTX_MAIN], self.written[rels] = deck.to_bytes(), links.to_bytes()
 
@@ -490,7 +572,7 @@ class _PptxSave:
         if not any(slide in self.new for _, slide in shows[2]):
             return
         if shows[0] != shows[1]:
-            raise ReceivedFileError(say("part changed", part=PPTX_MAIN))
+            raise self.deck_changed()
         rids = {_target(PPTX_MAIN, entry): rid for rid, entry in ids.items() if entry.get("Type") == _SLIDE}
         for show in deck.root.iterfind(f"{{{P}}}custShowLst/{{{P}}}custShow"):
             places = show.find(f"{{{P}}}sldLst")
@@ -501,25 +583,39 @@ class _PptxSave:
                     etree.SubElement(places, f"{{{P}}}sld").set(f"{{{_OFFICE}}}id", rids[slide])
             deck.changed(places)
 
+    def merged_sections(self, file, before, theirs) -> list[tuple[str, str, list[str]]] | None:
+        """The file's sections with the slides n1 put into another section there too, and its new
+        ones in n1's section, or beside the slide they follow where the file has no such section."""
+        if [_names(side) for side in (before, theirs)] != [_names(before)] * 2:
+            raise self.deck_changed()
+        mine, was, now = (_homes(side) for side in (file, before, theirs))
+        moving = {slide: now.get(slide) for slide in self.n1_slides
+                  if slide in self.n0_slides and now.get(slide) != was.get(slide)}
+        if file is None:
+            if moving:
+                raise self.deck_changed()
+            return None
+        known = {number for number, _, _ in file}
+        for slide, home in moving.items():
+            if slide not in self.slides:
+                continue  # deleted since
+            if mine.get(slide) != was.get(slide) or home not in known:
+                raise self.conflict(slide)
+            mine[slide] = home
+        for slide in self.new:
+            earlier = self.order[:self.order.index(slide)][::-1]
+            beside = next((mine[other] for other in earlier if other in mine), file[0][0])
+            mine[slide] = now[slide] if now.get(slide) in known else beside
+        wanted = [(number, name, [slide for slide in self.order if mine.get(slide) == number])
+                  for number, name, _ in file]
+        if _flat(file) == self.slides and _flat(wanted) != self.order:
+            raise self.deck_changed()  # a section would no longer be a run of slides
+        return wanted
+
     def write_sections(self, deck: PartEdit, mine: _Deck, file, before, after: _Deck) -> None:
-        """The section list: n1's when the file's is n0's, else the file's with the new slides beside
-        the one they follow."""
+        """The section list: n1's when the file's is n0's, else the file's with what the edit did."""
         theirs = after.sections()
-        if file == before:
-            wanted = theirs
-        else:
-            come_or_go = {*self.new, *self.gone}
-            shape = [None if side is None else [(number, name, [slide for slide in slides if slide not in come_or_go])
-                                                for number, name, slides in side] for side in (before, theirs)]
-            if shape[0] != shape[1]:
-                raise ReceivedFileError(say("part changed", part=PPTX_MAIN))
-            wanted = None if file is None else [(number, name, [slide for slide in slides if slide not in self.gone])
-                                                for number, name, slides in file]
-            for slide in self.new if wanted else ():
-                earlier = self.order[:self.order.index(slide)][::-1]
-                at = next((slides for other in earlier for _, _, slides in wanted if other in slides), wanted[0][2])
-                at.append(slide)
-                at.sort(key=self.order.index)
+        wanted = theirs if file == before else self.merged_sections(file, before, theirs)
         if wanted == file:
             return
         old = mine.section_list
@@ -580,8 +676,7 @@ class _PptxSave:
     def lead_nowhere(self) -> None:
         """Take the relationships to a removed part out of the parts that stay."""
         for rels in [name for name in self.o_parts if name.endswith(".rels")] if self.removed else ():
-            folder, base = posixpath.split(rels)
-            part = posixpath.join(posixpath.dirname(folder), base[:-len(".rels")])
+            part = _part_of(rels)
             if rels in self.removed or part == PPTX_MAIN:
                 continue
             edit = PartEdit(self.written.get(rels, self.o_parts[rels]), rels)
@@ -612,44 +707,87 @@ class _PptxSave:
         if before == after and self.n0_parts.get(rels) == self.n1_parts.get(rels) and not pictures:
             return
         too_large(name, self.o_parts[name], before, after)  # before anything parses them
-        where, ref = self.places[name]
+        where = self.places[name][0]
         rules = PptxRules(where)
         file, n0, n1 = (parse_xml(data, name) for data in (self.o_parts[name], before, after))
+        if self.since is not None:
+            self.still_there(name, file, n0, n1)
         if self.mode == "editor":
+            earlier = Earlier(self.before.pages(name), _told(self.n1_parts, name)) if self.returns(n0, n1) else None
             rules.fit(file, n0, n1)
-            rules.judge(n0, n1)
+            rules.judge(n0, n1, earlier)
+            rules.came_back(n0, earlier)
         meant = self.relationships(name, n0, n1)
         if self.mode == "editor":  # an id that now names another part of the file, by its relationship alone
-            rules.judge(n0, n1)
+            rules.judge(n0, n1, earlier)
         self.left_inside(name, where, n0, n1, meant)
         try:
             grafted = graft(self.o_parts[name], etree.tostring(n0, encoding="UTF-8"),
                             etree.tostring(n1, encoding="UTF-8"), name, "opc", self.mode,
                             pristine=self.pristine_parts.get(name))
         except SpliceConflict:  # named by the ref of a Word or Hangul block
-            raise SpliceConflict(ref, self.title(name)) from None
+            raise self.conflict(name) from None
         if grafted.data is self.o_parts[name]:
             self.notes += rules.notes
             return
         written = parse_xml(grafted.data, name)
-        rules.kept(file, n0, n1, written, ordered=self.mode == "editor")
+        try:
+            rules.kept(file, n0, n1, written, ordered=self.mode == "editor")
+        except ReceivedFileError:
+            if self.mode == "file":  # n1 onto n0 is written as it is: only a later change is in the way
+                raise self.conflict(name) from None
+            raise
         self.check_references(name, file, written, meant)
         self.notes += rules.notes
         self.written[name], self.placed[name] = grafted.data, grafted.placed
 
+    @staticmethod
+    def returns(n0: etree._Element, n1: etree._Element) -> bool:
+        """Whether *n1* has shapes or animations that *n0* lacks, which may have been there before."""
+        return bool(_shapes(n1).keys() - _shapes(n0).keys()) or (
+            sum(1 for root in _timings(n1) for _ in root.iter()) > sum(1 for root in _timings(n0) for _ in root.iter()))
+
+    def still_there(self, name: str, file: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
+        """In file mode, the conflict when a slide or a shape *n1* changes is not certainly the one
+        *n0* has, or the file has given the number of one that is new or comes back."""
+        numbers = [[key[1] for key in _shapes(root)] for root in (file, n0, n1)]
+        given_again = (set(numbers[2]) - set(numbers[1])) & set(numbers[0])
+        changed = touched(n0, n1) | set(reordered(*numbers[1:])) & set(numbers[0])
+        if given_again or not self.since.same_slide(self.places[name][2], name) \
+                or not self.since.same_shapes(name, changed):
+            raise self.conflict(name)
+
     def left_inside(self, name: str, where: str, n0: etree._Element, n1: etree._Element,
                     meant: dict[str, Meaning]) -> None:
-        """Say that a picture or a chart deleted from the page stays in the package (*n0* and *n1*
-        name relationships by the file's ids)."""
+        """Remember what the page no longer shows, for stay_inside (*n0* and *n1* name relationships
+        by the file's ids)."""
         links, now = _links(self.o_parts, name), {node.get(key) for node, key in _references(n1)}
-        kinds = [links[rid].get("Type", "").rpartition("/")[2] for rid in dict.fromkeys(
-                     node.get(key) for node, key in _references(n0)) if rid in links and rid not in now
-                 and links[rid].get("TargetMode") != "External"
-                 and _meaning(self.o_parts, name, links[rid]) not in meant.values()
-                 and _target(name, links[rid]) not in self.removed]
-        what = [say(phrase) for phrase in dict.fromkeys(_NAMED[kind] for kind in kinds if kind in _NAMED)]
-        if what:
-            self.notes.append(say("stays inside", where=where, what=listed(what)))
+        self.unshown += [(where, links[rid].get("Type", "").rpartition("/")[2], _target(name, links[rid]))
+                         for rid in dict.fromkeys(node.get(key) for node, key in _references(n0))
+                         if rid in links and rid not in now and links[rid].get("TargetMode") != "External"
+                         and _meaning(self.o_parts, name, links[rid]) not in meant.values()]
+
+    def stay_inside(self) -> None:
+        """Say that a picture or a chart deleted from a page stays in the package, unless another
+        page still shows it."""
+        parts = {name: data for name, data in {**self.o_parts, **self.added, **self.written}.items()
+                 if name not in self.removed}
+        shown = set()
+        for name in parts if self.unshown else ():
+            if not name.endswith(".rels") or not name.startswith("ppt/"):
+                continue
+            part = _part_of(name)
+            links = _links(parts, part)
+            if part.startswith(("ppt/slides/", "ppt/notesSlides/")):  # a page keeps those it no longer uses
+                links = {rid: links[rid] for rid in {node.get(key) for node, key in _references(
+                    parse_xml(parts[part], part))} if rid in links}
+            shown.update(_target(part, entry) for entry in links.values() if entry.get("TargetMode") != "External")
+        left: dict[str, list[str]] = {}
+        for where, kind, target in self.unshown:
+            if kind in _NAMED and target in parts and target not in shown:
+                left.setdefault(where, []).append(_NAMED[kind])
+        self.notes += [say("stays inside", where=where, what=listed([say(phrase) for phrase in dict.fromkeys(what)]))
+                       for where, what in left.items()]
 
     def relationships(self, name: str, n0: etree._Element, n1: etree._Element) -> dict[str, Meaning]:
         """Give the ids *n0* and *n1* name relationships by the file's, in place, and write the
@@ -717,14 +855,15 @@ class _PptxSave:
         if entry.get("Type") == _IMAGE and entry.get("TargetMode") != "External":
             target = _target(name, entry)
             data = self.n1_parts.get(target) if target.startswith(_MEDIA) else None
-            if data is None or sniffed(data) is None:
+            if data is None or sniffed(data) is None and not self.before.picture(data):
                 # Never a picture for this check, so it says which: no such part, or no picture.
                 parts = {part.lower(): held for part, held in self.n1_parts.items()}
                 _check_relationship(_rels_of(name), entry, parts, lambda part: "", [])
                 raise ReceivedFileError(say("part added", part=shown(target), why=say("why: not a picture")))
             entry.set("Target", posixpath.relpath(self.picture(target, data), posixpath.dirname(name)))
-        elif self.mode == "editor" or entry.get("TargetMode") != "External" and (
-                (target := _target(name, entry)) in self.removed or target not in {**self.o_parts, **self.added}):
+        elif self.mode == "editor" and not self.before.led(name, _meaning(self.n1_parts, name, entry)) or (
+                entry.get("TargetMode") != "External" and ((target := _target(name, entry)) in self.removed
+                                                           or target not in {**self.o_parts, **self.added})):
             _check_relationship(_rels_of(name), entry, {}, lambda part: "", [])
         entry.set("Id", rid)
         return entry
@@ -735,8 +874,9 @@ class _PptxSave:
         for parts in (self.o_parts, self.added):
             for part, held in parts.items():
                 if part.startswith(_MEDIA) and held == data:
+                    self.removed.discard(part)  # it went with a slide that is deleted
                     return part
-        if self.mode == "editor":
+        if self.mode == "editor" and not self.before.picture(data):
             new_parts([], [], {name: data}, "docx")  # a plain name, a PNG, JPEG or GIF, not too large
         taken = {part.lower() for part in (*self.o_parts, *self.added)}
         number, extension = 1, name.rpartition(".")[2]
@@ -814,6 +954,10 @@ class _PptxSave:
 
         parts = {name: data for name, data in {**self.o_parts, **self.written, **self.added}.items()
                  if name not in self.removed}
+        for name in {*self.written, *self.added}:
+            if name in parts and _says_the_same(name, parts[name], self.pristine_parts.get(name)):
+                parts[name] = self.pristine_parts[name]
+                (self.added if name in self.added else self.written)[name] = parts[name]
         if self.pristine is not None and parts == self.pristine_parts:
             return self.pristine
         data = self.o
@@ -831,6 +975,19 @@ class _PptxSave:
         if report.preservation.untouched_part_payloads.changed != 0:
             raise ReceivedFileError(say("untouched changed"))
         return data
+
+
+def _says_the_same(name: str, data: bytes, received: bytes | None) -> bool:
+    """Whether a list of content types or relationships, or the deck, says what the *received* one
+    does: the lists in any order."""
+    if received is None or name not in (CONTENT_TYPES, PPTX_MAIN) and not name.endswith(".rels"):
+        return False
+    roots = [parse_xml(part, name) for part in (data, received)]
+    if name == PPTX_MAIN:
+        return canonical(roots[0], "opc") == canonical(roots[1], "opc")
+    a, b = (sorted(tuple(sorted(kid.attrib.items())) + (kid.tag,) for kid in root if isinstance(kid.tag, str))
+            for root in roots)
+    return a == b
 
 
 def _types(parts: dict[str, bytes]) -> dict[str, str]:

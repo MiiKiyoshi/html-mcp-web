@@ -40,6 +40,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 _MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 _MATH = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_CREATION = "{http://schemas.microsoft.com/office/drawing/2014/main}creationId"
 _DECORATIVE = "{http://schemas.microsoft.com/office/drawing/2017/decorative}decorative"
 
 
@@ -144,6 +146,12 @@ def _own(element: etree._Element) -> etree._Element:
     return bare
 
 
+def _timings(root: etree._Element) -> list[etree._Element]:
+    """The animations of a slide: its p:timing, or the mc:AlternateContent that holds it twice."""
+    return [kid for kid in _kids(root) if kid.tag == _TIMING
+            or kid.tag == _ALTERNATE and next(kid.iter(_TIMING), None) is not None]
+
+
 def _table(frame: etree._Element) -> etree._Element | None:
     return frame.find(f"{_a('graphic')}/{_a('graphicData')}/{_TBL}")
 
@@ -164,6 +172,151 @@ def _what(shape: etree._Element) -> str:
     if shape.tag == _FRAME:
         return say("an embedded object")
     return say("a two-version drawing")
+
+
+def _rest(shape: etree._Element) -> etree._Element:
+    """What a save does not copy: the shape without what it does."""
+    bare = copy.deepcopy(shape)
+    for kid in _kids(bare):
+        if kid.tag in _COPIED or kid.tag == _a("graphic"):
+            bare.remove(kid)
+    for named in bare.iterfind(f"*/{_C_NV_PR}"):
+        for attribute in ("name", "descr", "title", "hidden"):
+            named.attrib.pop(attribute, None)
+        for kid in _kids(named):
+            if kid.tag in (_a("hlinkClick"), _a("hlinkHover")):
+                named.remove(kid)
+        for extensions in named.findall(_a("extLst")):
+            for extension in [found for found in extensions if found.find(_DECORATIVE) is not None]:
+                extensions.remove(extension)
+            if not len(extensions):
+                named.remove(extensions)
+    for joined in bare.findall(f"*/{_p('cNvCxnSpPr')}"):  # the shapes a connector is tied to
+        for kid in _kids(joined):
+            if kid.tag in (_a("stCxn"), _a("endCxn")):
+                joined.remove(kid)
+    return bare
+
+
+def _place(shape: etree._Element) -> tuple | None:
+    """Where the shape stands, and its width; its height may follow its text."""
+    xfrm = next((found for path in (f"{_p('spPr')}/{_a('xfrm')}", f"{_p('grpSpPr')}/{_a('xfrm')}", _p("xfrm"))
+                 if (found := shape.find(path)) is not None), None)
+    if xfrm is None or xfrm.find(_a("off")) is None or xfrm.find(_a("ext")) is None:
+        return None
+    return tuple(sorted(xfrm.find(_a("off")).attrib.items())), xfrm.find(_a("ext")).get("cx")
+
+
+def _holds(shape: etree._Element) -> list[str]:
+    """What tells a shape from another of its kind: its words, the picture or chart it shows, the
+    numbers of the shapes in a group."""
+    if shape.tag == _GROUP:
+        return [_number(kid) for kid in _kids(shape) if kid.tag in _SHAPES]
+    return [*("".join(text.itertext()) for text in shape.iter(_a("t")) if (text.text or "").strip()),
+            *(value for node in shape.iter(etree.Element) for name, value in node.attrib.items()
+              if name.startswith(f"{{{_OFFICE}}}") and node.tag not in (_a("hlinkClick"), _a("hlinkHover")))]
+
+
+def _marked(shape: etree._Element) -> str | None:
+    """The id PowerPoint gives a shape when it is made, and never again."""
+    named = next(shape.iter(_C_NV_PR), None)
+    mark = None if named is None else next(named.iter(_CREATION), None)
+    return None if mark is None else mark.get("id")
+
+
+def same_one(was: etree._Element, now: etree._Element) -> bool:
+    """Whether two shapes with one number, in a revision and the next, are certainly one shape. The
+    number says little: in one save the editor gives that of a deleted shape to a new one, and
+    names it by its number."""
+    a, b = _own(was), _own(now)
+    if _same(a, b):
+        return True
+    if was.tag in (_ALTERNATE, _INK) or not _same(_rest(a), _rest(b)):
+        return False
+    holder, name = next(a.iter(_p("ph")), None), _name(a)
+    if _marked(a) or holder is not None or name and name == _name(b) and not name.endswith(_numbered(a)):
+        return True  # _rest is the same, so the mark and the placeholder are
+
+    def look(shape, words):
+        """The shape without its place and the fit of its text, and without its *words*."""
+        bare = copy.deepcopy(shape)
+        for node in [*bare.iter(_a("xfrm"), _p("xfrm")), *(() if words else bare.iter(_a("p")))]:
+            node.getparent().remove(node)
+        for fit in bare.iter(_NORMAL):
+            fit.attrib.clear()
+        return bare
+
+    holds = _holds(was), _holds(now)
+    if _place(a) is not None and _place(a) == _place(b):
+        return bool(set(holds[0]) & set(holds[1])) or _same(look(a, False), look(b, False))
+    return bool(holds[0]) and _same(look(a, True), look(b, True))
+
+
+def _replaced(was: etree._Element, now: etree._Element) -> bool:
+    """Whether the editor deleted *was* and gave its number to the new shape *now* in one save: what
+    a save does not copy differs, and nothing says that they are one shape."""
+    a, b = _own(was), _own(now)
+    if was.tag in (_ALTERNATE, _INK, _GROUP):
+        return False
+    if _same(_rest(a), _rest(b)) and (was.tag != _FRAME or (_table(a) is None) == (_table(b) is None)):
+        return False
+    held = [next(shape.iter(_p("ph")), None) for shape in (a, b)]
+    return not (_marked(a) and _marked(a) == _marked(b) or held[0] is not None and _same(*held)
+                or _place(a) is not None and _place(a) == _place(b) or set(_holds(was)) & set(_holds(now))
+                or _name(a) and _name(a) == _name(b) and not _name(a).endswith(_numbered(a)))
+
+
+def _numbered(shape: etree._Element) -> str:
+    """The end of the name a program gives the shape: one less than its number."""
+    number = _number(shape)
+    return f" {int(number) - 1}" if number.isascii() and number.isdigit() else ""
+
+
+def reordered(before: list, after: list) -> list:
+    """What *after* has on another side of something else than *before* does, of what both have."""
+    now = {item: at for at, item in enumerate(after)}
+    was = [item for item in before if item in now]
+    return [item for at, item in enumerate(was) if any(now[other] > now[item] for other in was[:at])
+            or any(now[other] < now[item] for other in was[at + 1:])]
+
+
+def touched(n0: etree._Element, n1: etree._Element) -> set[str]:
+    """The numbers of n0's shapes the change from *n0* to *n1* is about: those that differ or go,
+    the groups shapes are put in or taken from, and those a changed connector or animation names."""
+    before, after = _shapes(n0), _shapes(n1)
+    groups = _groups(before), _groups(after)
+    out = {key[1] for key in before if key not in after}
+    for key, shape in after.items():
+        if key not in before or not _same(_own(before[key]), _own(shape)):
+            out.add(key[1])
+            out.update(end.get("id", "") for end in _own(shape).iter(_a("stCxn"), _a("endCxn")))
+        if key not in before or groups[0][key] != groups[1][key]:
+            out.update(group[1] for group in (groups[0].get(key), groups[1][key]) if group is not None)
+    if [canonical(timing, "opc") for timing in _timings(n0)] != [canonical(timing, "opc") for timing in _timings(n1)]:
+        out.update(number for root in (n0, n1) for number, _ in _targets(root))
+    return out & {key[1] for key in before}
+
+
+class Earlier:
+    """The page as *earlier* versions of the file had it, newest first, and as *n1* has it now, each
+    relationship id in them given as what it names."""
+
+    def __init__(self, pages: list[etree._Element], n1: etree._Element):
+        self.pages, self.n1 = pages, n1
+
+    def shapes(self, rules: PptxRules) -> set[Key]:
+        """The shapes n1 has as an earlier page had them, but for what a save copies."""
+        def passes(was, now) -> bool:
+            if _same(_own(was), _own(now)):
+                return True
+            try:
+                rules.changed(_own(was), _own(now))
+            except ReceivedFileError:
+                return False
+            return True
+
+        now, found = _shapes(self.n1), [_shapes(page) for page in self.pages]
+        return {key for key, shape in now.items() if any(key in had and passes(had[key], shape) for had in found)}
 
 
 class PptxRules:
@@ -243,7 +396,9 @@ class PptxRules:
 
     # What a save does not copy
 
-    def judge(self, n0: etree._Element, n1: etree._Element) -> None:
+    def judge(self, n0: etree._Element, n1: etree._Element, earlier: Earlier | None = None) -> None:
+        """Refuse what a save from *n0* to *n1* does not copy, but what an *earlier* version of the
+        page held: an owner may take a deletion back."""
         if not n0.tag == n1.tag or n0.tag not in (_p("sld"), _p("notes")):
             raise self.refused(None, say("the slide's settings"))
         self.settings(n0, n1)
@@ -251,19 +406,28 @@ class PptxRules:
         touched = set()
         for key, shape in before.items():
             now = after.get(key)
-            if now is None:
+            if now is not None and _replaced(shape, now):
+                self.new(key, now, None)
+                touched.add(key[1])
+            elif now is None:
                 touched.update(named.get("id") for named in _own(shape).iter(_C_NV_PR))
             elif not _same(was_own := _own(shape), now_own := _own(now)):
                 self.changed(was_own, now_own)
                 if not _same(shape.find(_TX_BODY), now.find(_TX_BODY)):
                     touched.add(key[1])
         for key, shape in after.items():
-            if key in before:
-                continue
-            strange = next(_own(shape).iter(_ALTERNATE, _INK, *_EMBEDDED), None)
-            if strange is not None or shape.tag == _FRAME and _table(shape) is None:
-                raise self.refused(shape, _what(shape))
-        self.animations(n0, n1, touched)
+            if key not in before:
+                self.new(key, shape, earlier)
+                touched.add(key[1])
+        self.animations(n0, n1, touched, earlier)
+
+    def new(self, key: Key, shape: etree._Element, earlier: Earlier | None) -> None:
+        """Refuse a new *shape* of a kind a save does not add, unless it comes back."""
+        strange = next(_own(shape).iter(_ALTERNATE, _INK, *_EMBEDDED), None)
+        if strange is None and (shape.tag != _FRAME or _table(shape) is not None):
+            return
+        if earlier is None or key not in earlier.shapes(self):
+            raise self.refused(shape, _what(shape))
 
     def settings(self, n0: etree._Element, n1: etree._Element) -> None:
         """The slide but its shapes and animations, which no save changes."""
@@ -275,7 +439,7 @@ class PptxRules:
                     for inner in _kids(kid):
                         bare = inner if inner.tag != _TREE else _own(root).find(f"{_p('cSld')}/{_TREE}")
                         out.append((inner, canonical(bare, "opc")))
-                elif kid.tag != _TIMING:
+                elif kid not in _timings(root):
                     out.append((kid, canonical(kid, "opc")))
             return out
 
@@ -294,30 +458,7 @@ class PptxRules:
             if not _same(*data) and (_table(was) is None or _table(now) is None):
                 raise self.refused(was, _what(was))
 
-        def rest(shape):
-            """What a save does not copy: the shape without what it does."""
-            bare = copy.deepcopy(shape)
-            for kid in _kids(bare):
-                if kid.tag in _COPIED or kid.tag == _a("graphic"):
-                    bare.remove(kid)
-            for named in bare.iterfind(f"*/{_C_NV_PR}"):
-                for attribute in ("name", "descr", "title", "hidden"):
-                    named.attrib.pop(attribute, None)
-                for kid in _kids(named):
-                    if kid.tag in (_a("hlinkClick"), _a("hlinkHover")):
-                        named.remove(kid)
-                for extensions in named.findall(_a("extLst")):
-                    for extension in [found for found in extensions if found.find(_DECORATIVE) is not None]:
-                        extensions.remove(extension)
-                    if not len(extensions):
-                        named.remove(extensions)
-            for joined in bare.findall(f"*/{_p('cNvCxnSpPr')}"):  # the shapes a connector is tied to
-                for kid in _kids(joined):
-                    if kid.tag in (_a("stCxn"), _a("endCxn")):
-                        joined.remove(kid)
-            return bare
-
-        if not _same(rest(was), rest(now)):
+        if not _same(_rest(was), _rest(now)):
             raise self.refused(was, say("a shape's settings"))
         held = [Counter(canonical(node, "opc") for node in shape.iter(_ALTERNATE, *_EMBEDDED)) for shape in (was, now)]
         if held[0] != held[1]:
@@ -327,19 +468,33 @@ class PptxRules:
         if fields[0] - fields[1]:
             raise self.refused(was, say("a field"))
 
-    def animations(self, n0: etree._Element, n1: etree._Element, touched: set[str]) -> None:
-        """Only the shapes *touched* (deleted, or whose text changed) may lose animations or have
-        them aimed at other paragraphs; every other effect stays, in its order, and none is new."""
-        before, after = n0.find(_TIMING), n1.find(_TIMING)
-        if _same(before, after):
+    def came_back(self, n0: etree._Element, earlier: Earlier | None) -> None:
+        """Say what a shape that comes back lacks of what the file held in it."""
+        before, now = _shapes(n0), _shapes(earlier.n1) if earlier else {}
+        was = _shapes(earlier.pages[0]) if earlier and earlier.pages else {}
+        for key in now:
+            if key in before or key not in was or not set(_holds(was[key])) & set(_holds(now[key])):
+                continue  # a new shape may have the number of one deleted before
+            if what := _less(_count(was[key]), _count(now[key])):
+                self.notes.append(say("came back without", where=self.at(now[key]), what=listed(what)))
+
+    def animations(self, n0: etree._Element, n1: etree._Element, touched: set[str],
+                   earlier: Earlier | None) -> None:
+        """Only the shapes *touched* (deleted, new, or whose text changed) may lose animations or have
+        them aimed at other paragraphs; every other effect stays, in its order, and none is new but
+        those an *earlier* version of the page had for them."""
+        before, after = _timings(n0), _timings(n1)
+        if len(before) == len(after) and all(_same(*pair) for pair in zip(before, after)):
             return
 
-        def effects(timing, whose):
+        def effects(timings, whose):
+            return [effect for timing in timings for effect in effects_of(timing, whose)]
+
+        def effects_of(timing, whose):
             """Each target of an effect: its shape, and what is done to it, without the numbers
             an editor gives the steps again, and for a touched shape without its paragraphs."""
             out = []
-            for target in timing.iter(_p("spTgt"), _p("bldP"), _p("bldDgm"), _p("bldGraphic"), _p("bldOleChart")) \
-                    if timing is not None else ():
+            for target in timing.iter(_p("spTgt"), _p("bldP"), _p("bldDgm"), _p("bldGraphic"), _p("bldOleChart")):
                 number = target.get("spid", "")
                 if (number in touched) != whose:
                     continue
@@ -361,8 +516,9 @@ class PptxRules:
                 out.append((number, tuple(steps), canonical(act, "opc")))
             return out
 
-        if not touched or effects(before, False) != effects(after, False) \
-                or Counter(effects(after, True)) - Counter(effects(before, True)):
+        new = Counter(effects(after, True)) - Counter(effects(before, True))
+        if not touched or effects(before, False) != effects(after, False) or new and not any(
+                new <= Counter(effects(_timings(root), True)) for root in (earlier.pages if earlier else ())):
             raise self.refused(None, say("an animation"))
 
     # What the written part must hold
@@ -379,6 +535,8 @@ class PptxRules:
             if count > 1 and count > numbers[0][number]:
                 raise ReceivedFileError(say("shape id taken", where=self.where, id=number))
         deleted = _deleted(*shapes[:3]) if ordered else set()
+        replaced = {key for key in shapes[1] if ordered and key in shapes[2] and key in shapes[0]
+                    and _replaced(shapes[1][key], shapes[2][key])}
         for key in deleted:
             if key in shapes[3]:
                 raise ReceivedFileError(say("would differ", where=self.at(shapes[0][key])))
@@ -396,7 +554,7 @@ class PptxRules:
             if (out - file) - (after - before):
                 raise ReceivedFileError(say("would differ", where=self.at(named)))
             plain = [None if own is None else _plain(own) for own in owns]
-            if plain[0] == plain[1] and plain[3] != plain[2]:
+            if (plain[0] == plain[1] or key in replaced) and plain[3] != plain[2]:
                 raise ReceivedFileError(say("would differ", where=self.at(named)))
         if ordered and [key for key in shapes[3] if key in shapes[2]] != list(shapes[2]):
             raise ReceivedFileError(say("would differ", where=self.where))
@@ -411,7 +569,8 @@ class PptxRules:
         moving = Counter(target for target, _ in _targets(o)) - Counter(target for target, _ in _targets(written))
         for key in shapes[0]:
             shape = shapes[0][key]
-            if key in deleted and not any(above in shapes[0].values() for above in shape.iterancestors(_GROUP)):
+            if key in deleted | replaced and not any(
+                    above in shapes[0].values() for above in shape.iterancestors(_GROUP)):
                 inside = {named.get("id") for named in shape.iter(_C_NV_PR)}
                 unseen = [other for other in shapes[0] if other in deleted and other not in shapes[1]
                           and shape in shapes[0][other].iterancestors()]
@@ -429,7 +588,8 @@ class PptxRules:
 def copy_loses(o: etree._Element, n0: etree._Element, new: etree._Element) -> str | None:
     """What *new*, a slide the editor made, lacks because it is a copy of *n0*, the editor's form of
     the file's slide *o*, from which the editor dropped something; None when *new* is no copy of it
-    or nothing was dropped. It is a copy when a shape of both has the same words or is the same."""
+    or nothing was dropped. It is a copy when a shape of both has the same words or is the same. A
+    value worked out to fit a text or a table (PptxRules.fit) is not dropped. *n0* is changed."""
     file, before, copied = _shapes(o), _shapes(n0), _shapes(new)
 
     def words(shape):
@@ -438,6 +598,7 @@ def copy_loses(o: etree._Element, n0: etree._Element, new: etree._Element) -> st
     both = [key for key in before if key in copied]
     if not any(set(words(before[key])) & set(words(copied[key])) or _same(before[key], copied[key]) for key in both):
         return None
+    PptxRules("").fit(o, n0, copy.deepcopy(n0))
     for key, shape in file.items():
         if key not in before:
             return _said(("element", None, shape.tag))
@@ -456,6 +617,23 @@ def unseen(o: etree._Element, n0: etree._Element) -> list[Said]:
             hidden += _count(file[key]) - _count(before[key])
     return [*(say("a shape", text=_name(shape)[:40]) for key, shape in file.items() if key not in before),
             *_not_shown(hidden)]
+
+
+def lacks(was: etree._Element, now: etree._Element) -> list[Said]:
+    """What the slide *was* held that *now*, the same slide come back, lacks; nothing when *now*
+    also holds something else, for then it was edited since, or no words or pictures of *was*, for
+    then it is another slide that got its name."""
+    PptxRules("").fit(was, copy.deepcopy(was), now)
+    had, has = _shapes(was), _shapes(now)
+    if not any(key in had and set(_holds(had[key])) & set(_holds(has[key])) for key in has):
+        return []
+    if has.keys() - had.keys() or any(_count(has[key]) - _count(had[key]) for key in has) or _count(now) - _count(was):
+        return []
+    return unseen(was, now)
+
+
+def _less(was: Counter, now: Counter) -> list[Said]:
+    return [] if now - was else _not_shown(was - now)
 
 
 def _not_shown(hidden: Counter) -> list[Said]:
@@ -518,8 +696,8 @@ def _text(shape: etree._Element) -> bytes:
 
 
 def _targets(root: etree._Element) -> list[tuple[str, etree._Element]]:
-    return [(node.get("spid", ""), node) for node in root.iter(etree.Element) if "spid" in node.attrib
-            and etree.QName(node).namespace == P]
+    return [(node.get("spid", ""), node) for timing in _timings(root) for node in timing.iter(etree.Element)
+            if "spid" in node.attrib and etree.QName(node).namespace == P]
 
 
 def _count(element: etree._Element) -> Counter:

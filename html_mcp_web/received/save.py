@@ -49,7 +49,7 @@ import posixpath
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
@@ -133,10 +133,11 @@ class Spliced:
 
 def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "file"],
                    pristine: bytes | None = None, rewrites: list[Rewrite] = [],
-                   known: Maps | None = None) -> Spliced:
+                   known: Maps | None = None, since: list[tuple[str, Any]] | None = None,
+                   earlier: list[Any] | None = None) -> Spliced:
     """*o* with the change from *n0* to *n1* and the *rewrites* written in, as the module says. A
     ReceivedFileError (a graft.SpliceConflict in file mode) names what could not be written, and
-    nothing is."""
+    nothing is. *since* and *earlier* are for a PowerPoint file (pptx_save.splice_pptx)."""
     if mode not in ("editor", "file"):
         raise ValueError(f"no splice mode {mode!r}")
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
@@ -147,7 +148,8 @@ def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "f
 
         if rewrites:
             raise ValueError("a PowerPoint file takes no rewrites")
-        return splice_pptx(o, n0, n1, mode=mode, pristine=pristine, known=known)
+        return splice_pptx(o, n0, n1, mode=mode, pristine=pristine, known=known, since=since,
+                           earlier=earlier)
     work = _Save(o, n0, n1, mode, pristine)
     return work.run(list(rewrites), maps)
 
