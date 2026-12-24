@@ -17,6 +17,7 @@ export const TO_EDITOR = {
   highlight: ['blocks'], // mark what an agent batch changed, for 4 seconds
   // Scroll to `block`, to `offset` (UTF-16 units of its text) in it. With the fields of a `viewing`
   // the reader is put back there: the line `top` pixels below the top of the view, and the caret.
+  // Answered by `viewed`.
   view: ['block', 'offset', 'text', 'top', 'caret'],
 };
 
@@ -31,8 +32,10 @@ export const TO_PAGE = {
   selection: ['quote', 'prefix', 'suffix', 'block', 'exact'],
   // Where the reader is, once a scroll has ended and right before each `save`: the topmost block in
   // view, its text, and the offset in it of a line `top` pixels below the top of the view (negative
-  // for a line cut by it); `caret` is {block, text, offset}, or null where it is in no block's text.
+  // for a line cut by it); `caret` is {block, text, offset, before, after}, the last two what tells its
+  // paragraph from others alike (host/words.mjs), or null where it is in no block's text.
   viewing: ['block', 'offset', 'text', 'top', 'caret'],
+  viewed: ['caret'], // whether the caret stands again where the `caret` of a `view` was
   failed: ['message'],
 };
 

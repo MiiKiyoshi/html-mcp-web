@@ -102,7 +102,7 @@ try {
       open.find(data);
       selection.own(open.selection()?.key ?? null);
     }),
-    view: loaded((data) => open.view(data)),
+    view: loaded((data) => post('viewed', { caret: open.view(data) })),
     highlight: loaded((data) => open.highlight(data)),
   });
   // A studio that stops answering is said once, and the watch stops.
