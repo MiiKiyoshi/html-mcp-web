@@ -229,7 +229,7 @@ const panel = createCommentPanel({
   },
 });
 
-// The sidebar's tabs: Pages, Comments, which the panel fills, and Problems.
+// The sidebar's tabs: Pages, Comments, which the panel fills, Problems, and a received file's Changes.
 const strip = createTabStrip({ shown: (name, clicked) => panel.showTab(name, clicked) });
 
 // Help, with the artifact's own Start here, search story and keys. The Search page's terms in a
@@ -286,7 +286,9 @@ const socket = createSocket({
 });
 
 // A received Word or Hangul file in its own editor, over the page made from it.
-const native = createNativeView({ project, socket, prefix: PREFIX, anchors, commentOn });
+const native = createNativeView({
+  project, socket, prefix: PREFIX, anchors, commentOn, showRange: marks.showRange, showTab: strip.show,
+});
 
 // ----- What the parts follow of each other, once they all exist -----
 

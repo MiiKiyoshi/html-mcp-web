@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/static/shared/share.css">
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/page/native-editor.css">
+  <link rel="stylesheet" href="/static/page/native-review.css">
   <script src="/static/shared/look-early.js" data-prefix="htmlMcp"></script>
   <!-- Inside a host's frame, as labdeck's, the page draws its artifacts as the host's second row
        of tabs (page/embedded.js). Set before the page is drawn. -->
@@ -67,6 +68,7 @@
               <button id="import-btn" class="download-btn" type="button" role="menuitem" data-label="Import DOCX, HWPX or HWP" title="Make a document artifact from a received Word or Hangul file">Import DOCX, HWPX or HWP</button>
               <button id="edit-as-file-btn" class="download-btn" type="button" role="menuitem" data-label="Edit as file" title="Edit the imported Word or Hangul file itself from now on" hidden>Edit as file</button>
               <button id="native-versions-btn" type="button" role="menuitem" hidden>Versions…</button>
+              <button id="native-copy-btn" type="button" role="menuitem" hidden>Download a copy for sending…</button>
               <button id="artifact-comment-btn" type="button" role="menuitem">Add a note on the whole artifact…</button>
               <button id="help-btn" type="button" role="menuitem">Help (?)</button>
               <button id="settings-menu-btn" type="button" role="menuitem">Settings…</button>
@@ -122,6 +124,7 @@
                       title="Read the file as a page">Read</button>
             </nav>
             <span id="native-status" class="native-status" role="status"></span>
+            <button id="native-review-btn" type="button" title="Show the tracked changes and comments in the file" hidden></button>
           </div>
           <button id="area-btn" type="button" title="Draw a box on a page to comment on it"
                   aria-label="Draw a box on a page to comment on it" aria-pressed="false">
@@ -225,6 +228,7 @@
           <button class="tab-btn" data-tab="pages" type="button">Pages</button>
           <button class="tab-btn active" data-tab="comments" type="button">Comments<span id="comments-tab-count" class="tab-count hidden"></span></button>
           <button class="tab-btn" data-tab="problems" type="button">Problems<span id="problems-count" class="tab-count hidden"></span></button>
+          <button class="tab-btn" data-tab="changes" type="button" hidden>Changes<span id="changes-tab-count" class="tab-count hidden"></span></button>
         </div>
 
         <div id="tab-pages" class="tab-pane">
@@ -234,6 +238,9 @@
         <div id="tab-problems" class="tab-pane">
           <div id="problems-list" class="problems-list"></div>
         </div>
+
+        <!-- A received file's own tracked changes and comments (page/native-review.js). -->
+        <div id="tab-changes" class="tab-pane"></div>
 
         <!-- The comment panel draws itself here (shared/comment-panel.js). -->
         <div id="tab-comments" class="tab-pane active"></div>
@@ -274,6 +281,18 @@
         <ul id="native-copies-list"></ul>
       </section>
       <div class="dialog-actions"><button value="close" autofocus>Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="native-copy" aria-labelledby="native-copy-title">
+    <form method="dialog">
+      <h3 id="native-copy-title">Download a copy for sending</h3>
+      <p>The file on this page stays as it is.</p>
+      <label><input id="native-copy-threads" type="checkbox" checked> My comments on this page, as comments in the file</label>
+      <label><input id="native-copy-proposals" type="checkbox" checked> Open proposals, as tracked changes</label>
+      <p id="native-copy-word">The tracked changes in the file are in the copy too.</p>
+      <div id="native-copy-said" role="status"></div>
+      <div class="dialog-actions"><button value="close">Close</button><button id="native-copy-make" type="button" autofocus>Download</button></div>
     </form>
   </dialog>
 

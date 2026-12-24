@@ -29,7 +29,9 @@
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
 // frame; heard(message), a native-* message of the server's; known(revision, sha256), a revision the
-// file is said to be at; connected() and lost(), the socket's; reload(), undoLast(), undo(batch) and
+// file is said to be at; connected() and lost(), the socket's; during(words, work), work that writes
+// the file from beside the editor (the Changes panel's), done with everything typed saved and the
+// frame held, words over it; reload(), undoLast(), undo(batch) and
 // restore(revision, sha256); unsaved(); and point(block, offset), a paragraph shown and marked a
 // moment.
 
@@ -85,10 +87,15 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The agent's lock, numbered so that an unlock ends its own and none that came after it.
   let locked = false;
   let locks = 0;
+  let locker = null;
   let holding = null;
+  // What is being done to the file from beside the editor, in words, or null.
+  let working = null;
   // Where the focus was when the frame was held, and the field typed in last.
   let focused = false;
   let caret = null;
+  // What has just lost the focus in the page around the frame.
+  let lost = null;
   let lastKey = 0;
   // The words chosen in the editor, and where on the screen the pointer was let go last, until a
   // key or a scroll.
@@ -254,7 +261,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The frame takes neither the pointer nor the keys while it is held. inert alone leaves the keys
   // with a field that has the focus inside the frame, so the frame gives the focus up too.
   function freeze() {
-    const words = locked ? "The agent is editing…" : holding;
+    const words = working ?? (locked ? locker : holding);
     const held = words !== null || view !== "edit";
     if (held && !frame.inert) {
       focused = document.activeElement === frame;
@@ -274,6 +281,23 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     frame.contentWindow.focus();
     caret.focus();
     if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 50);
+  }
+
+  // An editor takes the focus as it opens a file. While the frame is held that is never the reader's
+  // doing, so whoever is writing beside it (an answer, a comment) goes on there: the next key would
+  // go into the file.
+  function losing(event) {
+    lost = event.target;
+    setTimeout(() => { lost = null; });
+  }
+
+  function taken() {
+    const writing = lost;
+    if (!frame.inert || document.activeElement !== frame || writing === null) return;
+    // Given back at once, it would be the page's in name only and the keys still the frame's.
+    setTimeout(() => {
+      if (document.activeElement === frame && writing.isConnected) writing.focus();
+    });
   }
 
   function hold(words) {
@@ -321,7 +345,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The file as the server has it now.
   async function fetched() {
     const known = latest;
-    const response = await reach("file?editor", { cache: "no-store" });
+    const response = await reach("file?for=editor", { cache: "no-store" });
     if (!response.ok) throw new Error(await response.text());
     const revision = Number(response.headers.get("X-Revision"));
     const sha256 = response.headers.get("X-Sha256");
@@ -570,7 +594,43 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     settle();
   }
 
+  // Before the page goes to another artifact: everything typed saved, the frame held from then on. It
+  // answers null, or why something is not in the file.
+  function leave() {
+    if (kept !== null) hold("Saving…");
+    return inTurn(async () => {
+      if (kept === null) return null;
+      hold("Saving…");
+      await saveAll();
+      const why = problem?.message
+        ?? (clash === null ? null : `${clash}; your version is kept as a file`);
+      if (why === null) return null;
+      hold(null);
+      await follow();
+      return why;
+    });
+  }
+
+  // Held first, which ends a syllable being composed. The server's own flush and lock come in between,
+  // so *work* is not in the queue; the frame is let go in it, after the file that was written is loaded.
+  async function during(words, work) {
+    working = words;
+    freeze();
+    try {
+      const why = await leave();
+      if (why !== null) throw new Error(`Nothing was done, as what you typed is not in the file: ${why}`);
+      return await work();
+    } finally {
+      inTurn(() => {
+        working = null;
+        hold(null);
+      });
+    }
+  }
+
   window.addEventListener("message", receive);
+  window.addEventListener("blur", taken);
+  document.addEventListener("focusout", losing);
   document.addEventListener("visibilitychange", hidden);
   window.addEventListener("beforeunload", leaving);
   window.addEventListener("pagehide", left);
@@ -590,6 +650,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       clearTimeout(timer);
       stopWaiting(new Error("the editor was closed"));
       window.removeEventListener("message", receive);
+      window.removeEventListener("blur", taken);
+      document.removeEventListener("focusout", losing);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("pagehide", left);
@@ -602,22 +664,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       await follow();
       return problem === null;
     }),
-    // Before the page goes to another artifact: everything typed saved, the frame held from then
-    // on. It answers null, or why something is not in the file.
-    leave() {
-      if (kept !== null) hold("Saving…");
-      return inTurn(async () => {
-        if (kept === null) return null;
-        hold("Saving…");
-        await saveAll();
-        const why = problem?.message
-          ?? (clash === null ? null : `${clash}; your version is kept as a file`);
-        if (why === null) return null;
-        hold(null);
-        await follow();
-        return why;
-      });
-    },
+    leave,
+    during,
     // Not left after all: the reader chose the file shown again.
     stay: () => hold(null),
     keydown,
@@ -633,6 +681,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       } else if (message.type === "native-lock") {
         locked = true;
         locks += 1;
+        locker = message.by === "owner" ? "The file is being changed…" : "The agent is editing…";
         if (source !== null) send({ type: "lock" });
         freeze();
       } else if (message.type === "native-unlock") {

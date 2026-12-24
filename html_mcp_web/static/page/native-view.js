@@ -4,24 +4,31 @@
 // under the editor after an agent's batch, with its Undo. The ⋯ menu lists the file's versions, and
 // the copies kept of what could not be written into it. Such a copy may be the only place of
 // someone's words: each is told of, one after the other, in every tab and over reloads, until the
-// reader downloads it or dismisses the message, which the browser keeps.
+// reader downloads it or dismisses the message, which the browser keeps. The file's own tracked
+// changes and comments are in the Changes panel (native-review.js); native-copy.js makes the copy
+// for sending.
 // Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
 // or as the reader last chose for it. On a touch device it opens in Read, and the editor, tens of
 // megabytes, is loaded once Edit is tapped; so does a page that was ended while its editor loaded.
 // Every message is shown as text: a refusal quotes the file.
 //
 // createNativeView takes project; the socket (open(), send(message)); prefix, what the browser
-// keeps the choice under; and anchors and commentOn(anchor), for the comments on the editor's words
-// (native-comments.js). It gives render(), the artifact shown followed; opened(comment), a comment
-// opened in the list, shown in the editor while Edit shows; mayLeave(), what is typed saved before
-// another artifact is shown, answering whether the page may go, and stay(), when it does not go
-// after all; settle(), the same before an export; heard(message), a message of the server's;
-// connected() and lost(), the socket's; and attach().
+// keeps the choice under; anchors and commentOn(anchor), for the comments on the editor's words
+// (native-comments.js); and for the Changes panel showRange(range), words of the page marked a
+// moment, and showTab(name), a tab of the sidebar shown. It gives render(), the artifact shown
+// followed; opened(comment), a comment opened in the list, shown in the editor while Edit shows;
+// mayLeave(), what is typed saved before another artifact is shown, answering whether the page may
+// go, and stay(), when it does not go after all; settle(), the same before an export;
+// heard(message), a message of the server's; connected() and lost(), the socket's; and attach().
 
-import { $, h } from "../shared/dom.js";
-import { fetchJson } from "./fetch-json.js";
+import { $, h, scrollToShow } from "../shared/dom.js";
+import { setSidebarCollapsed } from "../shared/sidebar.js";
+import { frameDocument } from "./deck-dom.js";
+import { fetchJson, refusedWith } from "./fetch-json.js";
 import { nativeComments } from "./native-comments.js";
+import { attachCopy } from "./native-copy.js";
 import { loadingKey, nativeEditor } from "./native-editor.js";
+import { createNativeReview } from "./native-review.js";
 
 const BY = { owner: "You", agent: "Agent", disk: "Changed on disk", import: "As received",
   restore: "Restored", undo: "Agent's edit undone" };
@@ -30,6 +37,7 @@ const button = (text, title, onclick) => h("button", { type: "button", text, tit
 
 // The note every batch has, of which of the file's parts it wrote; the reader is told the others.
 const ROUTINE = ", every other part kept as received";
+const toldNotes = (notes) => (notes ?? []).filter((note) => !note.endsWith(ROUTINE));
 
 // What an agent's batch changed, by the blocks it names: b12 a paragraph, t3 or t3.r2.c1 a table.
 function changedWords(blocks) {
@@ -41,11 +49,9 @@ function changedWords(blocks) {
 }
 
 // What the server refused in its own words, out of its JSON answer.
-export function refusal(error) {
-  try { return JSON.parse(error.message).error ?? error.message; } catch { return error.message; }
-}
+export const refusal = (error) => refusedWith(error).error;
 
-export function createNativeView({ project, socket, prefix, anchors, commentOn }) {
+export function createNativeView({ project, socket, prefix, anchors, commentOn, showRange, showTab }) {
   // The artifact whose file is open, its editor, and the view shown of it.
   let shown = null;
   let editor = null;
@@ -53,13 +59,13 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
   const pane = $("#artifact-pane");
   const band = $("#native-band");
   // What the band says, by its kind; the first of these that is set shows.
-  const said = { problem: null, conflict: null, notice: null, comment: null, shut: null };
+  const said = { problem: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
 
   const file = (path) => `${project.base()}/native/${path}`;
   const chosen = (alias) => `${prefix}NativeView:${alias}`;
 
   function drawBand() {
-    const line = said.problem ?? said.conflict ?? said.notice ?? said.comment ?? said.shut;
+    const line = said.problem ?? said.conflict ?? said.notice ?? said.comment ?? said.shut ?? (view === "edit" ? said.typing : null);
     band.hidden = line === null;
     pane.classList.toggle("has-native-band", line !== null);
     if (line !== null) band.replaceChildren(h("p", { text: line.words }), ...line.actions);
@@ -151,7 +157,7 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
       line.hidden = message === null;
       if (message === null) return;
       const words = h("p", { role: "status", text: [changedWords(message.blocks),
-        ...(message.notes ?? []).filter((note) => !note.endsWith(ROUTINE))].join(" ") });
+        ...toldNotes(message.notes)].join(" ") });
       const undo = button("Undo", "Take this edit of the agent's back", async () => {
         undo.disabled = true;
         try {
@@ -171,8 +177,57 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
     },
   };
 
+  // ----- The Changes panel -----
+
+  // A block shown: in the editor, or on the page Read shows, whose blocks are numbered as the file's.
+  function point(block) {
+    if (view === "edit") {
+      editor.point(block, 0);
+      return;
+    }
+    const [, number, row] = /^[bt](\d+)(?:\.r(\d+))?/.exec(block) ?? [];
+    const parts = number === undefined ? [] : [...frameDocument().querySelectorAll(`[data-block="${number}"]`)];
+    if (parts.length === 0) return;
+    // A table cut by a page's end repeats its head there, so its rows cannot be counted.
+    const place = (parts.length === 1 && row !== undefined && parts[0].querySelectorAll("tr")[row]) || parts[0];
+    const range = place.ownerDocument.createRange();
+    range.selectNodeContents(place);
+    scrollToShow(place, { behavior: "smooth", block: "center" });
+    showRange(range);
+  }
+
+  const toldKey = () => `${prefix}NativeTold:${shown}`;
+  const review = createNativeReview({
+    root: $("#tab-changes"), project, fetchJson,
+    settle: (words, work) => editor.during(words, work),
+    view: {
+      open() {
+        setSidebarCollapsed(false);
+        showTab("changes");
+      },
+      away: () => showTab("comments"),
+      point,
+      // What has to be known before typing, until the reader has closed it once.
+      tell(words) {
+        if (words === null || localStorage.getItem(toldKey()) === words) say("typing", null);
+        else if (said.typing?.words !== words) {
+          say("typing", words, [button("Dismiss", "Close this message; the Changes panel still says it", () => {
+            localStorage.setItem(toldKey(), words);
+            say("typing", null);
+          })]);
+        }
+      },
+      // The page Read shows is made from the file as it is now.
+      wrote() {
+        if (view === "read") fetchJson(file("project"), { method: "POST" }).catch((error) => console.error(error));
+      },
+      notes: toldNotes,
+    },
+  });
+
   function reveal(wanted) {
     view = wanted;
+    drawBand();
     $(".layout").classList.toggle("native-edit", wanted === "edit");
     for (const choice of document.querySelectorAll(".native-view")) {
       const on = choice.dataset.nativeView === wanted;
@@ -215,10 +270,16 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
   }
 
   function render() {
+    renderFile();
+    review.render();
+  }
+
+  function renderFile() {
     const artifact = project.project().artifacts[project.alias()];
     const native = artifact?.native !== undefined;
     $("#native-switch").hidden = !native;
     $("#native-versions-btn").hidden = !native;
+    $("#native-copy-btn").hidden = !native;
     if (native && shown === project.alias()) {
       if (editor.format === artifact.received) {
         editor.known(artifact.native.revision, artifact.native.sha256);
@@ -287,6 +348,10 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
       }))));
   }
 
+  async function settle() {
+    if (editor !== null && !(await editor.settle())) throw new Error(`The last changes to ${shown} are not saved`);
+  }
+
   return {
     render,
     opened(comment) {
@@ -301,18 +366,22 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
         || confirm(`Your last changes to ${shown} are not in the file: ${why}. Go on without them?`);
     },
     stay: () => editor?.stay(),
-    async settle() {
-      if (editor !== null && !(await editor.settle())) throw new Error(`The last changes to ${shown} are not saved`);
-    },
+    settle,
     heard(message) {
       if (editor === null || message.alias !== shown) return;
       if (message.type === "native-conflict") tellCopies().catch((error) => console.error(error));
-      else editor.heard(message);
+      else if (message.type !== "native-review") editor.heard(message);
+      review.heard(message);
     },
-    connected: () => editor?.connected(),
+    connected() {
+      editor?.connected();
+      // What changed while the server could not be heard.
+      review.heard({ type: "native-review", alias: shown });
+    },
     lost: () => editor?.lost(),
     attach() {
       comments.attach();
+      attachCopy({ base: () => project.base(), format: () => project.artifact().received, ready: settle });
       for (const choice of document.querySelectorAll(".native-view")) {
         choice.addEventListener("click", () => choose(choice.dataset.nativeView));
       }
