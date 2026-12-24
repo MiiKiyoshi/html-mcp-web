@@ -1268,7 +1268,7 @@ def test_an_oriented_jpeg_too_big_for_any_reduced_decode_is_never_loaded(monkeyp
         image_format(_jpeg_claiming(60000, 60000))
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS and ru_maxrss in kilobytes are Linux's")
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux's")
 def test_an_oriented_jpeg_too_big_for_any_reduced_decode_stays_small_in_memory():
     """The same picture, in a process whose memory is capped at 2 GB, stays under 300 MB."""
     import subprocess
@@ -1279,6 +1279,7 @@ def test_an_oriented_jpeg_too_big_for_any_reduced_decode_stays_small_in_memory()
         resource.setrlimit(resource.RLIMIT_AS, (2 * 1024 ** 3, 2 * 1024 ** 3))
         from PIL import Image
         from html_mcp_web.hwpx_export import LeftOut, image_format
+        from tests.received import peak_mib
         exif = Image.Exif()
         exif[0x0112] = 6
         buffer = io.BytesIO()
@@ -1290,7 +1291,7 @@ def test_an_oriented_jpeg_too_big_for_any_reduced_decode_stays_small_in_memory()
             image_format(bytes(data))
             print("kept")
         except LeftOut as error:
-            print(error.reason, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+            print(error.reason, peak_mib())
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             cwd=Path(__file__).resolve().parents[1])

@@ -345,8 +345,17 @@ def hangul_hwpx(section: str, *, header: str = HEADER, media: dict[str, bytes] =
 
 
 def peak_mib() -> int:
-    """This process's peak resident memory in MiB, or -1 where it cannot be read: ru_maxrss is
-    in KiB on Linux and in bytes on macOS, and Windows has no resource module."""
+    """This process's peak resident memory in MiB, or -1 where it cannot be read. Linux gives it as
+    VmHWM, which starts again at exec; ru_maxrss there counts the parent's memory before exec too,
+    so a probe started by a large pytest worker would report the worker's. Without /proc it is
+    ru_maxrss, in bytes on macOS (in KiB elsewhere), and Windows has no resource module."""
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="replace") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
     try:
         import resource
     except ImportError:
@@ -644,6 +653,27 @@ def hangul_sample() -> bytes:
         + _sample_p(4, prompt) + _sample_p(5, box) + _sample_p(6, table) + _sample_p(7, picture) + _sample_p(8, note)
         + _sample_p(9, _sample_run("<hp:t>마지막 문단입니다.</hp:t>")))
     return hangul_hwpx(section, media={"image1.png": sample_png()})
+
+
+def tracked_hwpx(hide: int = 0) -> bytes:
+    """hangul_sample() with three tracked changes in its second paragraph, in the marks Hangul's
+    format has for them: '지운말' struck out (not shown at all when *hide* is 1), '넣은말' put in
+    its place and ' 덧붙인 말' added at the end."""
+    changes = "".join(f'<hh:trackChange type="{kind}" date="2026-12-20T09:0{id}:00Z" authorID="1" '
+                      f'hide="{hidden}" id="{id}"/>'
+                      for id, kind, hidden in ((1, "Delete", hide), (2, "Insert", 0), (3, "Insert", 0)))
+    lists = (f'<hh:trackChanges itemCnt="3">{changes}</hh:trackChanges><hh:trackChangeAuthors itemCnt="1">'
+             '<hh:trackChangeAuthor name="김검토" mark="1" color="#FF0000" id="1"/></hh:trackChangeAuthors></hh:refList>')
+    edits = {"Contents/header.xml": [("</hh:refList>", lists)], "Contents/section0.xml": [
+        ("본문 첫째", '본문 <hp:deleteBegin Id="1" TcId="1"/>지운말<hp:deleteEnd Id="1" TcId="1"/>'
+                      '<hp:insertBegin Id="2" TcId="2"/>넣은말<hp:insertEnd Id="2" TcId="2"/>첫째'),
+        ("섞여 있습니다.", '섞여 있습니다.<hp:insertBegin Id="3" TcId="3"/> 덧붙인 말<hp:insertEnd Id="3" TcId="3"/>')]}
+    parts = []
+    for name, (info, data) in entries(hangul_sample()).items():
+        for old, text in edits.get(name, ()):
+            data = data.replace(old.encode(), text.encode(), 1)
+        parts.append((name, data, info.compress_type))
+    return _zip(parts)
 
 
 def _escaped(text: str) -> str:
