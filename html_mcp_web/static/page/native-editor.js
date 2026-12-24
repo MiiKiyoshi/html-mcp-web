@@ -55,6 +55,7 @@ const AGAIN_MOST_MS = 60000;
 const START_MS = 180000;
 const LOAD_MS = 120000;
 const FLUSH_MS = 30000;
+const VIEW_MS = 10000;
 const SAVE_MS = 180000;
 // The longest the server may send nothing while the file is fetched.
 const SILENT_MS = 20000;
@@ -109,6 +110,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let caret = null;
   // From when the frame that had the focus was held, until the reader goes elsewhere in the page.
   let resting = false;
+  // Whether the editor is kept from taking the focus: rhwp's takes it with each file it opens, and what
+  // is typed next would be written at the file's start. Until the reader goes into the frame.
+  let away = false;
+  // What of the page around the frame has the focus.
+  let outside = null;
   let lastKey = 0;
   // The words chosen in the editor, and where on the screen the pointer was let go last, until a
   // key or a scroll.
@@ -259,7 +265,19 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       }, true);
       win.addEventListener("pointerup", (event) => pointed(onScreen(win, event.clientX, event.clientY)), true);
       win.addEventListener("wheel", () => pointed(null), { capture: true, passive: true });
-      win.addEventListener("focusin", (event) => { caret = event.target; });
+      win.addEventListener("pointerdown", () => {
+        away = false;
+        outside = null;
+      }, true);
+      win.addEventListener("focusin", (event) => {
+        if (!away) {
+          caret = event.target;
+          return;
+        }
+        event.target.blur();
+        frame.blur();
+        outside?.focus({ preventScroll: true });
+      });
       win.addEventListener("compositionstart", () => { composing = true; }, true);
       // Word's editor tells of a syllable once it is done: until then its letters are no pause.
       win.addEventListener("compositionupdate", () => { if (dirty && !saving) later(PAUSE_MS); }, true);
@@ -317,13 +335,21 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (closed || frame.inert || ![document.body, frame].includes(document.activeElement)) return;
     if (!caret?.isConnected) caret = frame.contentDocument.querySelector('.docx-pages[contenteditable="true"]');
     if (caret === null) return;
+    away = false;
+    outside = null;
     frame.contentWindow.focus();
     caret.focus();
     if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 50);
   }
 
   function elsewhere(event) {
-    if (event.target !== frame) resting = false;
+    if (event.target === frame) return;
+    resting = false;
+    outside = event.type === "focusin" ? event.target : null;
+  }
+
+  function tabbed(event) {
+    if (event.key === "Tab") away = false;
   }
 
   function hold(words) {
@@ -417,6 +443,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     choose(null);
     // Until the caret is back, a key would land at the file's start.
     focused = false;
+    away = settled !== null;
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
     marked(true);
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
@@ -437,9 +464,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (latest === known) latest = revision;
     watch();
     if (reader !== null) {
-      const viewed = answer("viewed", FLUSH_MS, "the editor did not answer");
+      const viewed = answer("viewed", VIEW_MS, "the editor did not answer");
       send({ ...reader, type: "view" });
-      focused = await viewed.then(({ caret: back }) => typed && back, () => false);
+      // The file is open all the same: an editor that does not say has not stopped.
+      focused = await viewed.then(({ caret: back }) => typed && back, () => { hung = false; return false; });
     }
     if (marks.length > 0) send({ type: "highlight", blocks: marks });
     marks = [];
@@ -713,6 +741,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   window.addEventListener("pagehide", left);
   document.addEventListener("pointerdown", elsewhere, true);
   document.addEventListener("focusin", elsewhere);
+  document.addEventListener("keydown", tabbed, true);
 
   return {
     alias,
@@ -736,6 +765,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       window.removeEventListener("pagehide", left);
       document.removeEventListener("pointerdown", elsewhere, true);
       document.removeEventListener("focusin", elsewhere);
+      document.removeEventListener("keydown", tabbed, true);
       left();
       if (source !== null) tell(false);
       startFrame(null);

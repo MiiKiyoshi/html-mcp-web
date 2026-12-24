@@ -958,6 +958,8 @@ def test_the_files_bar_fits_a_touch_screen(tmp_path: Path, width: int) -> None:
         page.type("a")
         wait_until(lambda: page.status() == "Not saved", 20)
         assert page.run(over) == []
+        page.run("document.querySelector('#native-status').textContent = 'Not in the file'")  # the longest
+        assert page.run(over) == []
 
 
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
@@ -1416,7 +1418,8 @@ def test_typing_goes_on_after_the_agents_edit(tmp_path: Path, fmt: str) -> None:
 
 def test_keys_meant_for_the_editor_never_work_the_comments(tmp_path: Path, fmt: str) -> None:
     """Review 1b, 3. Letters typed while the agent edits, and after its edit took the paragraph the
-    caret was in. Catches: R resolving the comment whose card was opened last, A archiving it."""
+    caret was in. Catches: R resolving the comment whose card was opened last, A archiving it; the
+    letters written at the file's start, whose editor takes the focus by itself with each file."""
     with received(tmp_path, letter(fmt)) as page:
         anchor = {"kind": "text", "quote": "nowhere", "prefix": "", "suffix": "", "start": {"path": [0], "offset": 0},
                   "end": {"path": [0], "offset": 0}, "artifact_digest": ""}
@@ -1454,12 +1457,36 @@ def test_keys_meant_for_the_editor_never_work_the_comments(tmp_path: Path, fmt: 
         for letter_ in "rac":
             keys.key_down(letter_).key_up(letter_).pause(30)
         keys.perform()
-        time.sleep(2.5)
-        assert cards() == before and page.revision() == revision
+        time.sleep(4)
+        assert cards() == before and page.revision() == revision and "rac" not in page.text()
         # The reader goes elsewhere in the page, and the keys work the list again.
         page.press("#native-status")
         page.browser.actions("key", "keyboard").key_down("c").key_up("c").perform()
         wait_until(lambda: page.run("return document.querySelector('dialog[open]') !== null"))
+        page.run("document.querySelector('dialog[open]').close()")
+        # A click in the text takes the keys back.
+        page.click(fmt)
+        page.type("냑")
+        page.saved("냑")
+
+
+def test_the_agents_edit_leaves_the_focus_where_it_is(tmp_path: Path, fmt: str) -> None:
+    """Catches: a reply being written in the list as the agent edits the file, its next words written at
+    the file's start or taken for the list's keys."""
+    find, block = OTHER[fmt]
+    with received(tmp_path, letter(fmt)) as page:
+        page.click(fmt)
+        page.run("""const box = document.createElement('textarea'); box.id = 'reply';
+          box.style.cssText = 'position:fixed;right:20px;bottom:60px;z-index:99';
+          document.body.append(box)""")
+        page.press("#reply")
+        page.type("on")
+        with page.reloading():
+            agent(page, fmt, find, block, "새낱말")
+        page.browser.actions("key", "keyboard").key_down("e").key_up("e").perform()
+        time.sleep(4)
+        assert page.run("return [document.activeElement.id, document.querySelector('#reply').value]") == ["reply", "one"]
+        assert page.revision() == 2
 
 
 def test_an_artifact_taken_out_while_typed_in_is_told_of(tmp_path: Path) -> None:
