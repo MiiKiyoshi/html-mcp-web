@@ -23,7 +23,9 @@ export const TO_EDITOR = {
 /** Editor to page, with each message's fields. */
 export const TO_PAGE = {
   ready: ['format', 'version'], // the editor is up; `format` is 'hwpx' or 'docx'
-  loaded: ['revision', 'baseline'], // `baseline` is the editor's export right after the load
+  // `baseline` is the editor's export right after the load; `tracking` is whether the document asks
+  // for what is typed in it to be tracked (Word only).
+  loaded: ['revision', 'baseline', 'tracking'],
   dirty: [], // the owner changed the document since the last save
   save: ['bytes', 'base'], // the editor's export, made from revision `base`
   // The words the owner selected; `quote` is '' once nothing is. `exact` is false where the editor
