@@ -144,7 +144,8 @@ MARKS = {"hwpx": "return document.getElementById('editor-frame').contentDocument
 class Held:
     """An editor's page in a frame, with the sample of its format open in it."""
 
-    def __init__(self, browser, url: str, kind: str):
+    def __init__(self, browser, url: str, kind: str, before: str = ""):
+        """*before* is a script run in the page ahead of the opening."""
         self.driver, self.kind = browser.driver, kind
         app = "hwp" if kind == "hwpx" else "docx"
         prefix = editors.manifest()["sha256"][:12]
@@ -152,7 +153,7 @@ class Held:
         self.driver.execute_script(HOLD, f"{url}/_editors/{prefix}/apps/{app}/index.html",
                                    f"{url}/artifacts/sample/native/file", f"sample.{kind}")
         self.wait("ready")
-        self.driver.execute_script("load(1)")
+        self.driver.execute_script(before + "load(1)")
         self.baseline = self.wait("loaded")["baseline"]
 
     def said(self, kind: str | None = None) -> list[dict]:
@@ -239,19 +240,36 @@ class Held:
                            ".querySelector('button[aria-label^=Undo]').disabled")
 
 
+#: Every font of the Word editor comes this much later than asked for, as on a slow machine.
+LATE_FONTS = """const inner = document.getElementById('editor-frame').contentWindow, fetched = inner.fetch;
+    window.fonts = [];
+    inner.fetch = async (...asked) => {
+      const font = /\\.(ttf|otf|woff2?)$/.test(String(asked[0]?.url ?? asked[0]));
+      if (font) await new Promise((resolve) => setTimeout(resolve, 1500));
+      const answer = await fetched.apply(inner, asked);
+      if (font) window.fonts.push(performance.now());
+      return answer;
+    };
+    """
+
+
 @pytest.fixture(params=["hwpx", "docx"])
 def held(tmp_path, request):
+    yield from opened(tmp_path, request.param)
+
+
+def opened(tmp_path, kind: str, before: str = ""):
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
-    sample = {"hwpx": hangul_sample, "docx": word_sample}[request.param]()
-    import_file(tmp_path, config_path, sample, f"sample.{request.param}", port=port, native=True)
+    sample = {"hwpx": hangul_sample, "docx": word_sample}[kind]()
+    import_file(tmp_path, config_path, sample, f"sample.{kind}", port=port, native=True)
     shared = SharedProjectServer(load_config(config_path))
     shared.ensure()
     try:
         browser = launch()
         try:
             browser.driver.set_window_size(1300, 1000)
-            yield Held(browser, f"http://127.0.0.1:{port}", request.param)
+            yield Held(browser, f"http://127.0.0.1:{port}", kind, before)
         finally:
             browser.quit()
     finally:
@@ -672,6 +690,31 @@ def test_lines_that_move_after_the_reader_was_put_back_are_followed(held):
         window.there = scroller.scrollTop; }, 100)""")
     time.sleep(1)
     assert held.script(SCROLLED["docx"]) == held.script("return there")
+
+
+@pytest.fixture
+def held_with_late_fonts(tmp_path):
+    yield from opened(tmp_path, "docx", LATE_FONTS)
+
+
+@needs_editors
+@needs_browser
+def test_the_reader_stays_where_they_were_when_the_fonts_come_late(held_with_late_fonts):
+    """Catches: the place let go while the text stands in stand-in fonts, and the lines then moved
+    from under the reader by the fonts themselves."""
+    held = held_with_late_fonts
+    held.driver.set_window_size(1300, 460)
+    line = """const inner = document.getElementById('editor-frame').contentWindow;
+      const lines = [...inner.document.querySelectorAll('.docx-line')];
+      const line = lines.find((one) => one.textContent.includes('Closing')).getBoundingClientRect();
+      return [line.top - inner.document.querySelector('.docx-editor__scroll-container').getBoundingClientRect().top,
+        line.top - lines[0].getBoundingClientRect().top];"""
+    held.tell("view", block="b13", offset=0, text="Closing paragraph of the letter.", top=40)
+    held.until(lambda: abs(held.script(line)[0] - 40) <= 2)
+    below = held.script(line)[1]
+    held.until(lambda: abs(held.script(line)[1] - below) > 5, 30)  # laid out anew: the lines above it grew
+    held.until(lambda: held.script("return performance.now() - window.fonts.at(-1)") > 2500, 30)
+    assert abs(held.script(line)[0] - 40) <= 2
 
 
 @needs_editors
