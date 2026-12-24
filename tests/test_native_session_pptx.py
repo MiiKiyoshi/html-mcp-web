@@ -4,6 +4,7 @@ owner overtook must know from the revisions in between that the slide or the sha
 still that one. The editor's outputs and the host's are received_pptx's."""
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -18,11 +19,12 @@ from html_mcp_web.native.session import Conflict, Coordinator  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.record import ImportRecord, write_record  # noqa: E402
 from tests.received_pptx import (  # noqa: E402
-    added_slide, as_editor_writes, changed_parts, copied_slide, deleted_slide, element, korean_pptx, parts_of, shape,
-    slides_of, tag, typed, zipped)
+    added_slide, as_editor_writes, changed_parts, copied_slide, deleted_slide, element, korean_pptx, led_to, parts_of,
+    rels_of, shape, slides_of, tag, typed, zipped)
 from tests.test_native_session import current_bytes, sha, the_worker  # noqa: E402
 
 FIFTH, NEW = "ppt/slides/slide5.xml", "ppt/slides/slide13.xml"
+LINK = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
 
 
 class Host:
@@ -375,3 +377,98 @@ async def test_a_late_save_refused_beside_the_later_file_keeps_a_copy(tmp_path: 
     with pytest.raises(Conflict, match="would not hold") as conflict:
         await deck.owner(on(FIFTH, at(LINE, 111)))
     assert conflict.value.path.is_file() and current_bytes(deck.of) == now
+
+
+# Review of PR 3
+
+SECOND = "ppt/slides/slide2.xml"  # has notes
+
+
+async def test_the_notes_of_a_slide_copied_again_lead_to_their_own_slide(tmp_path: Path) -> None:
+    """Finding 1: the copy's notes page has the name, and says the same, as that of a copy the agent made
+    and took back, whose slide had the name that a new slide has now."""
+    deck = Deck(tmp_path)
+    batch = await deck.agent(copy_of(SECOND))
+    await deck.of.undo(batch)
+    deck.load()
+    await deck.agent(lambda parts: added_slide(parts, 2)[0])
+    await deck.agent(copy_of(SECOND))
+    parts = parts_of(current_bytes(deck.of))
+    pages = {slide: page for slide in slides_of(parts) for page in led_to(parts, slide).values() if "notesSlide" in page}
+    assert len(pages) == len(set(pages.values())) == 3
+    for slide, page in pages.items():
+        assert [part for part in led_to(parts, page).values() if part.startswith("ppt/slides/")] == [slide]
+    await deck.agent(without(slides_of(parts)[2]))  # and the slides beside it can go
+
+
+async def test_a_new_slide_has_the_layout_the_editor_shows(tmp_path: Path) -> None:
+    """Finding 1: two layouts may give a new slide the same content. Catches: the layout of the slide that
+    had this one's name before."""
+    def added(layout: str):
+        def change(parts: dict[str, bytes]) -> dict[str, bytes]:
+            parts, slide = added_slide(parts, 2)
+            had = next(name for name in led_to(parts, slide).values() if "slideLayout" in name)
+            rels = parts[rels_of(slide)].replace(had.rpartition("/")[2].encode(), layout.encode())
+            return {**parts, rels_of(slide): rels}
+        return change
+
+    deck = Deck(tmp_path)
+    for layout in ("slideLayout7.xml", "slideLayout11.xml"):
+        await deck.owner(added(layout))
+        assert f"ppt/slideLayouts/{layout}" in led_to(parts_of(current_bytes(deck.of)), NEW).values()
+        await deck.owner(without(NEW))
+
+
+async def test_a_chart_deleted_from_a_copy_before_its_first_save_comes_back(tmp_path: Path) -> None:
+    """Finding 3: no revision held the chart on the copy, whose parts are in the file all the same."""
+    deck = Deck(tmp_path)
+    copied = copied_slide(deck.parts, CHART)[0]
+    chart = next(etree.fromstring(copied[NEW]).iter(tag("p:graphicFrame"))).find(f".//{tag('p:cNvPr')}").get("id")
+    await deck.owner(lambda _: changed_parts(copied, (NEW, gone(int(chart)))))
+    await deck.owner(lambda _: copied)
+    parts = parts_of(current_bytes(deck.of))
+    part = next(name for name in led_to(parts, NEW).values() if "charts/" in name)
+    assert next(etree.fromstring(parts[NEW]).iter(tag("p:graphicFrame"))) is not None
+    assert part not in led_to(parts, CHART).values() and parts[part] == copied[part]
+
+
+@pytest.mark.parametrize("data", [b"", b"x" * 2000, None], ids=["empty", "no zip", "one part"])
+async def test_a_damaged_old_revision_is_passed_over(tmp_path: Path, data: bytes | None) -> None:
+    """Finding 4: the revisions are looked through for whatever is new in a save."""
+    deck = Deck(tmp_path)
+    await deck.owner(on(FIFTH, typed("기획", "계획")))
+    await deck.owner(on(FIFTH, typed("계획", "기획")))
+    path = deck.of.revisions.path(2)
+    path.chmod(0o644)
+    if data is None:  # the list of its parts is whole, slide 5 is not
+        data = path.read_bytes()
+        at = zipfile.ZipFile(path).getinfo(FIFTH).header_offset + 100
+        data = data[:at] + b"\0" * 100 + data[at + 100:]
+    path.write_bytes(data)
+    await deck.owner(on(FIFTH, box("새 상자", 635000)))
+    assert "새 상자" in "".join(etree.fromstring(parts_of(current_bytes(deck.of))[FIFTH]).itertext())
+    # Nor does it say what became of a slide between a late save's file and this one.
+    await deck.owner(copy_of(SECOND))
+    late = Deck.__new__(Deck)
+    late.of, late.key = deck.of, None
+    late.parts, late.base = as_editor_writes(deck.of.revisions.bytes(1)), 1
+    with pytest.raises(Conflict):
+        await late.owner(on(FIFTH, typed("개발", "계발")))
+
+
+async def test_a_slide_with_a_link_that_names_nothing_can_be_copied(tmp_path: Path) -> None:
+    """Finding 5: text pasted from Word leaves links such as #_ftn1 as if they were parts. The copy has
+    them as the slide has; one the file has not is refused still."""
+    def linked(target: str):
+        def change(parts: dict[str, bytes], slide: str = SECOND) -> dict[str, bytes]:
+            entry = f'<Relationship Id="rId77" Type="{LINK}" Target="{target}"/></Relationships>'.encode()
+            return {**parts, rels_of(slide): parts[rels_of(slide)].replace(b"</Relationships>", entry)}
+        return change
+
+    deck = Deck(tmp_path, zipped(linked("#_ftn1")(parts_of(korean_pptx()))))
+    await deck.owner(copy_of(SECOND))
+    parts = parts_of(current_bytes(deck.of))
+    assert b'Target="#_ftn1"' in parts[rels_of(NEW)] and parts[rels_of(SECOND)].count(b"#_ftn1") == 1
+    await deck.owner(on(NEW, typed("추진 계획", "사본")))
+    with pytest.raises(ReceivedFileError, match="naming nothing"):
+        await deck.owner(lambda parts: linked("#_ftn2")(copied_slide(parts, FIFTH)[0], "ppt/slides/slide14.xml"))

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
+from collections.abc import Callable, Iterable
 
 from lxml import etree
 
@@ -306,7 +307,7 @@ class Earlier:
     """The page as *earlier* versions of the file had it, newest first, and as *n1* has it now, each
     relationship id in them given as what it names."""
 
-    def __init__(self, pages: list[etree._Element], n1: etree._Element):
+    def __init__(self, pages: Iterable[etree._Element], n1: etree._Element):
         self.pages, self.n1 = [_unspaced(page) for page in pages], _unspaced(n1)
 
     def shapes(self, rules: PptxRules) -> set[Key]:
@@ -329,6 +330,7 @@ class PptxRules:
 
     def __init__(self, where: str):
         self.where = where
+        self.copies: Callable[[], Earlier] | None = None  # the file's other slides, as an Earlier
         self.notes: list[str] = []  # what the owner did that is not written, or took more along
 
     def at(self, shape: etree._Element | None) -> str:
@@ -427,11 +429,13 @@ class PptxRules:
         self.animations(n0, n1, touched, earlier)
 
     def new(self, key: Key, shape: etree._Element, earlier: Earlier | None) -> None:
-        """Refuse a new *shape* of a kind a save does not add, unless it comes back."""
+        """Refuse a new *shape* of a kind a save does not add, unless it comes back, or is the one of the
+        slide this one is a copy of."""
         strange = next(_own(shape).iter(_ALTERNATE, _INK, *_EMBEDDED), None)
         if strange is None and (shape.tag != _FRAME or _table(shape) is not None):
             return
-        if earlier is None or key not in earlier.shapes(self):
+        if earlier is None or key not in earlier.shapes(self) and (
+                self.copies is None or key not in self.copies().shapes(self)):
             raise self.refused(shape, _what(shape))
 
     def settings(self, n0: etree._Element, n1: etree._Element) -> None:

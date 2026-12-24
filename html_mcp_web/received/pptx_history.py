@@ -9,6 +9,8 @@ editor may name the next new one the same. So the bytes of n0 and of the file ca
 "slide 4" or "shape 5" is still the one the change was made to. Since looks at every revision from
 n0 to the file, and calls a slide or a shape the same one only when nothing in between puts it in
 doubt; a change to any other is a conflict, never written.
+
+A revision that is damaged on the disk holds nothing for Before, and leaves Since in doubt.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import io
 import zipfile
 import zlib
 from collections.abc import Iterator, Mapping
+from functools import cached_property
 from pathlib import Path
 
 from lxml import etree
@@ -27,6 +30,9 @@ from html_mcp_web.received.pptx_rules import P, Key, PptxRules, _plain, _shapes,
 
 #: A revision: its bytes, or the file that holds them.
 Source = bytes | str | Path
+
+# What zipfile raises for a file that is no whole package.
+_DAMAGED = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
 
 
 class Version(Mapping[str, bytes]):
@@ -48,6 +54,22 @@ class Version(Mapping[str, bytes]):
     def __len__(self) -> int:
         return len(self.names)
 
+    @cached_property
+    def whole(self) -> bool:
+        """Whether every part of it can be read."""
+        try:
+            return self.archive.testzip() is None
+        except _DAMAGED:
+            return False
+
+
+def _opened(source: Source) -> Version | None:
+    """The revision *source*, or None for one that is no package any more."""
+    try:
+        return Version(source)
+    except _DAMAGED:
+        return None
+
 
 def _alike(name: str, a: Mapping[str, bytes], b: Mapping[str, bytes]) -> bool:
     if name not in a or name not in b:
@@ -61,17 +83,19 @@ class Before:
 
     def __init__(self, sources: list[Source]):
         self.sources = sources
-        self.versions: list[Version] = []
+        self.versions: list[Version | None] = []
 
     def holding(self, *names: str) -> Iterator[Version]:
         """The versions that hold the part named first, one for each form these parts had."""
         seen = set()
         for at in range(len(self.sources)):
             if at == len(self.versions):
-                self.versions.append(Version(self.sources[at]))
+                self.versions.append(_opened(self.sources[at]))
             version = self.versions[at]
+            if version is None:
+                continue
             marks = tuple(version.names.get(name) for name in names)
-            if marks[0] is not None and marks not in seen:
+            if marks[0] is not None and marks not in seen and version.whole:
                 seen.add(marks)
                 yield version
 
@@ -83,8 +107,9 @@ class Before:
 
     def same(self, name: str, parts: Mapping[str, bytes]) -> Version | None:
         """The version that had the part *name* as *parts* has it: the same bytes, or an XML part that
-        says the same and leads to the same."""
-        from html_mcp_web.received.pptx_save import _rels_of, _told
+        says the same and leads to the same, also where no element of it says so (a slide's layout,
+        its notes page and that page's slide)."""
+        from html_mcp_web.received.pptx_save import _rels_of, _silent, _told
 
         xml = name.lower().endswith(".xml")
         now = _told(parts, name) if xml else None
@@ -98,7 +123,7 @@ class Before:
             if name.startswith("ppt/slides/"):  # what an editor works out to fit a text or a table
                 told = [was, copy.deepcopy(now)]
                 PptxRules("").fit(was, copy.deepcopy(was), told[1])
-            if _plain(told[0]) == _plain(told[1]):
+            if _plain(told[0]) == _plain(told[1]) and _silent(version, name) == _silent(parts, name):
                 return version
         return None
 
@@ -122,7 +147,9 @@ class Since:
 
     def __init__(self, n0: Mapping[str, bytes], file: Mapping[str, bytes], since: list[tuple[str, Source]] | None):
         since = since or [("", b"")]
-        self.versions = [n0, *(Version(source) for _, source in since[:-1]), file]
+        between = [_opened(source) for _, source in since[:-1]]
+        self.certain = all(version is not None and version.whole for version in between)
+        self.versions = [n0, *(version or {} for version in between), file]
         self.steps = list(zip([by for by, _ in since], self.versions, self.versions[1:]))
         self.lists: list[dict[str, str]] = []
 
@@ -144,6 +171,8 @@ class Since:
         from html_mcp_web.received.pptx_save import _links, _rels_of, _target
 
         page = page or slide
+        if not self.certain:
+            return False
         if len({listed.get(slide) for listed in self.numbers()}) != 1 or slide not in self.lists[0]:
             return False
         if page != slide and any(page not in (_target(slide, entry) for entry in _links(parts, slide).values())

@@ -147,13 +147,17 @@ def _meaning(parts: dict[str, bytes], part: str, entry: etree._Element) -> Meani
     return kind, False, parts[target] if target.startswith(_MEDIA) and target in parts else target.lower()
 
 
-def _told(parts: Mapping[str, bytes], name: str) -> etree._Element:
+def _told(parts: Mapping[str, bytes], name: str, held: Mapping[str, bytes] | None = None) -> etree._Element:
     """The part *name* with each relationship id given as what it names, which two versions of a
-    file may number differently."""
+    file may number differently; a part, by its name, or by what it holds in *held*."""
     root, links = parse_xml(parts[name], name), _links(parts, name)
     for node, key in _references(root):
         if node.get(key) in links:
-            kind, _, what = _meaning(parts, name, links[node.get(key)])
+            kind, external, what = _meaning(parts, name, links[node.get(key)])
+            if held and not external and (target := _target(name, links[node.get(key)])) in held:
+                what = held[target]
+                if target.lower().endswith(_XML):
+                    what = etree.tostring(parse_xml(what, target), method="c14n")
             what = hashlib.sha256(what).hexdigest()[:16] if isinstance(what, bytes) else what
             node.set(key, f"{kind.rpartition('/')[2]} {what}")
     return root
@@ -164,6 +168,16 @@ def _references(root: etree._Element) -> list[tuple[etree._Element, str]]:
     link that is an action) names none."""
     return [(node, name) for node in root.iter(etree.Element) for name, value in node.attrib.items()
             if value and name.startswith(f"{{{_OFFICE}}}")]
+
+
+def _silent(parts: Mapping[str, bytes], name: str, root: etree._Element | None = None) -> set[Meaning]:
+    """What the relationships of the part *name* (its content *root*) mean that no element of it names: a
+    slide's layout, its notes and comments, a notes page's slide. A picture or a link nothing shows
+    any more is none of them."""
+    root = parse_xml(parts[name], name) if root is None else root
+    used = {node.get(key) for node, key in _references(root)}
+    return {meaning for rid, entry in _links(parts, name).items()
+            if (meaning := _meaning(parts, name, entry))[0] not in (_IMAGE, _HYPERLINK) and rid not in used}
 
 
 def _names(sections) -> list[tuple[str, str]] | None:
@@ -402,8 +416,12 @@ class _PptxSave:
         has, and one that is not XML (a chart's workbook) a copy of one in the file, or come back as
         an earlier version of the file had it; that version's bytes are written then."""
         kinds, had = _types(self.n1_parts), set(_types(self.o_parts).values()) - {"application/xml"}
-        outside = {(entry.get("Type"), entry.get("Target")) for name in self.o_parts if name.endswith(".rels")
-                   for entry in parse_xml(self.o_parts[name], name) if entry.get("TargetMode") == "External"}
+        links = [(_part_of(name), entry) for name in self.o_parts if name.endswith(".rels")
+                 for entry in parse_xml(self.o_parts[name], name) if entry.tag == _RELATIONSHIP]
+        outside = {(entry.get("Type"), entry.get("Target")) for _, entry in links if entry.get("TargetMode") == "External"}
+        # Such as #_ftn1, in text pasted from Word: the file has it so, and a copy may.
+        nowhere = {(entry.get("Type"), entry.get("Target")) for part, entry in links
+                   if entry.get("TargetMode") != "External" and _target(part, entry) not in self.o_parts}
         pending = [slide]
         while pending:
             name = pending.pop()
@@ -454,7 +472,7 @@ class _PptxSave:
                         self.used.add(target)
                     elif target in self.n1_parts and target not in self.n0_parts:
                         pending.append(target)
-                    else:
+                    elif target in self.n1_parts or (entry.get("Type"), entry.get("Target")) not in nowhere:
                         raise ReceivedFileError(say("dangling", references=shown(f"{rels} {entry.get('Id')}")))
                 self.added[rels] = edit.to_bytes()
             if name.lower().endswith(".xml"):
@@ -718,6 +736,7 @@ class _PptxSave:
         if self.mode == "editor":
             earlier = Earlier(self.before.pages(name), _told(self.n1_parts, name)) if self.returns(n0, n1) else None
             rules.fit(file, n0, n1)
+            rules.copies = lambda: self.copies(name)
             rules.judge(n0, n1, earlier)
             rules.came_back(n0, earlier)
         meant = self.relationships(name, n0, n1)
@@ -743,6 +762,13 @@ class _PptxSave:
         self.check_references(name, file, written, meant)
         self.notes += rules.notes
         self.written[name], self.placed[name] = grafted.data, grafted.placed
+
+    def copies(self, name: str) -> Earlier:
+        """The file's slides, in place of earlier versions of the page *name*: a chart deleted from a new
+        copy of a slide before its first save, and brought back after it, was in no version of the
+        copy, but is on the slide the copy was made of. Parts are told by what the file holds in them."""
+        return Earlier((_told(self.o_parts, slide, self.o_parts) for slide in self.slides if slide != name),
+                       _told(self.n1_parts, name, self.o_parts))
 
     @staticmethod
     def returns(n0: etree._Element, n1: etree._Element) -> bool:
@@ -805,9 +831,7 @@ class _PptxSave:
         used = [_references(root) for root in (n0, n1)]
 
         # The relationships no element names (the layout, the notes, comments) are the slide's own.
-        silent = [{meaning for rid, meaning in side.items()
-                   if meaning[0] not in (_IMAGE, _HYPERLINK) and rid not in {node.get(key) for node, key in references}}
-                  for side, references in zip(theirs, used)]
+        silent = [_silent(parts, name, root) for parts, root in ((self.n0_parts, n0), (self.n1_parts, n1))]
         if silent[1] - set(theirs[0].values()) or silent[0] - set(theirs[1].values()):
             raise ReceivedFileError(say("part changed", part=shown(rels)))
 
