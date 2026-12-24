@@ -18,14 +18,16 @@
 // nativeEditor takes alias and format ("docx" or "hwpx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null), problem(message) or problem(null),
-// conflict(name), batch(message) after an agent's batch or batch(null), notice(words, name) and
-// shut(message), the editor not to be had; socket (open(), send(message)); and fetchJson. It gives
+// conflict(name), batch(message) after an agent's batch or batch(null), notice(words, name),
+// shut(message), the editor not to be had, and selection(words, place), the words chosen in the
+// editor or null, with where the pointer chose them on the screen or null; socket (open(),
+// send(message)); and fetchJson. It gives alias;
 // show("edit" or "read"); close(); settle(), everything typed saved, answering whether it is;
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
 // frame; heard(message), a native-* message of the server's; known(revision), a revision the file
 // is said to be at; connected() and lost(), the socket's; reload(), undoLast(), undo(batch) and
-// restore(revision).
+// restore(revision); unsaved(); and point(block, offset), a paragraph shown and marked a moment.
 
 const PAUSE_MS = 1500;
 // How long until a save whose answer did not come is sent again, doubled each time up to a minute.
@@ -77,6 +79,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let focused = false;
   let caret = null;
   let lastKey = 0;
+  // The words chosen in the editor, and where on the screen the pointer was let go last, until a
+  // key or a scroll.
+  let chosen = null;
+  let pointer = null;
   let timer = null;
   let again = AGAIN_MS;
   let marks = [];
@@ -128,11 +134,35 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         problem = error;
         draw();
       }
+    } else if (message?.type === "selection") {
+      choose(message.quote ? message : null);
     } else if (message?.type === "ready") {
       restarted();
     } else if (message?.type === "dirty" || message?.type === "save") {
       changed();
     }
+  }
+
+  // Words the editor cannot name exactly, such as a note's, are the start of the text beside them.
+  function choose(words) {
+    if (words === null && chosen === null) return;
+    chosen = words?.exact === false ? { ...words, quote: words.quote.slice(0, 80), suffix: "" } : words;
+    bar.selection(chosen, pointer);
+  }
+
+  function pointed(place) {
+    pointer = place;
+    if (chosen !== null) bar.selection(chosen, pointer);
+  }
+
+  // A point of a window inside the frame, on the screen of this page.
+  function onScreen(win, x, y) {
+    for (let inner = win; inner !== window; inner = inner.parent) {
+      const box = inner.frameElement.getBoundingClientRect();
+      x += box.left;
+      y += box.top;
+    }
+    return { x, y };
   }
 
   // The frame was loaded again by the reader: the editor in it holds no document, and must be given
@@ -169,8 +199,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       watched.add(win.document);
       win.addEventListener("keydown", (event) => {
         if (types(event)) lastKey = Date.now();
+        pointer = null;
         keydown(event);
       }, true);
+      win.addEventListener("pointerup", (event) => pointed(onScreen(win, event.clientX, event.clientY)), true);
+      win.addEventListener("wheel", () => pointed(null), { capture: true, passive: true });
       win.addEventListener("focusin", (event) => { caret = event.target; });
       win.addEventListener("blur", () => { if (dirty) settle(); });
       // The studio asks the reader to stay for a document it did not save itself, which this page
@@ -282,6 +315,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const bytes = new Uint8Array(await response.arrayBuffer().catch(unreached));
     const top = kept === null ? 0 : scroller()?.scrollTop ?? 0;
     kept = null;
+    choose(null);
     // The caret does not come back with the file, and a key would land at its start.
     focused = false;
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
@@ -494,6 +528,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   window.addEventListener("beforeunload", leaving);
 
   return {
+    alias,
     show(wanted) {
       view = wanted;
       freeze();
@@ -535,6 +570,12 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     // Not left after all: the reader chose the file shown again.
     stay: () => hold(null),
     keydown,
+    unsaved,
+    point(block, offset) {
+      if (kept === null) return;
+      send({ type: "view", block, offset });
+      send({ type: "highlight", blocks: [block] });
+    },
     heard(message) {
       if (message.type === "native-flush") {
         settle(message.token);

@@ -179,9 +179,13 @@ const panel = createCommentPanel({
   showPlace: (comment) => {
     if (panel.isOpen(comment.id)) room.reveal(comment.id);
     places.showComment(comment).catch((error) => console.error(error));
+    native.opened(comment);
   },
   // K takes the keys to a comment's words in the source.
-  enterPlace: (comment) => places.enterComment(comment),
+  enterPlace: (comment) => {
+    places.enterComment(comment);
+    native.opened(comment);
+  },
   marked: (comments) => {
     markedComments = comments;
     marks.render();
@@ -282,7 +286,7 @@ const socket = createSocket({
 });
 
 // A received Word or Hangul file in its own editor, over the page made from it.
-const native = createNativeView({ project, socket, prefix: PREFIX });
+const native = createNativeView({ project, socket, prefix: PREFIX, anchors, commentOn });
 
 // ----- What the parts follow of each other, once they all exist -----
 

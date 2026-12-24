@@ -22,6 +22,8 @@
 .native-hold[hidden] { display: none; }
 .native-hold p { margin: 0; padding: .45rem .8rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); font-size: var(--text-body); }
 
+.native-hold { z-index: 21; }
+
 .native-band, .native-batch { position: relative; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; padding: .35rem .8rem; background: var(--bg-elev); color: var(--fg); font-size: var(--text-body); pointer-events: auto; }
 .native-band { border-bottom: 1px solid var(--err); }
 .native-batch { border-top: 1px solid var(--border); }
@@ -32,7 +34,7 @@
 .layout:not(.native-edit) #artifact-pane.has-native-band :is(.artifact-frame, #thumbs-pane) { top: var(--native-band-height, 0px); height: calc(100% - var(--native-band-height, 0px)); }
 
 /* What works on the artifact's page has nothing to work on in the editor, which has its own. */
-.native-edit :is(#thumbs-btn, #area-btn, #search-btn, #scripts-btn, #zoom-reset-btn, #fit-column-btn, #thumbs-pane, .search-bar, .selection-menu, .build-band) { display: none !important; }
+.native-edit :is(#thumbs-btn, #area-btn, #search-btn, #scripts-btn, #zoom-reset-btn, #fit-column-btn, #thumbs-pane, .search-bar, #selection-menu, .build-band) { display: none !important; }
 
 #native-versions h3 { margin: 0 0 .5rem; font-size: 1rem; }
 .native-versions-note { margin: 0 0 .4rem; color: var(--err); font-size: var(--text-body); overflow-wrap: anywhere; }
@@ -44,5 +46,8 @@
 #native-versions-list button { flex: none; padding: .1rem .55rem; border-radius: 3px; font-size: var(--text-fine); }
 .native-version-now { flex: none; padding: 0 .55rem; color: var(--fg-dim); font-size: var(--text-fine); }
 @media (pointer: coarse) {
+  /* A finger's menu stands in a corner of the pane (style.css), here the one the editor's own
+     buttons leave free. */
+  #native-selection { top: auto !important; bottom: 36px !important; }
   #native-versions-list li { min-height: 44px; }
 }

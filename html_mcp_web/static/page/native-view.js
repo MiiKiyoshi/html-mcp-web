@@ -5,15 +5,17 @@
 // Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
 // or as the reader last chose for it. Every message is shown as text: a refusal quotes the file.
 //
-// createNativeView takes project, the socket (open(), send(message)) and prefix, what the browser
-// keeps the choice under. It gives render(), the artifact shown followed; mayLeave(), what is
-// typed saved before another artifact is shown, answering whether the page may go, and stay(), when
-// it does not go after all; settle(),
-// the same before an export; heard(message), a message of the server's; connected() and lost(),
-// the socket's; and attach().
+// createNativeView takes project; the socket (open(), send(message)); prefix, what the browser
+// keeps the choice under; and anchors and commentOn(anchor), for the comments on the editor's words
+// (native-comments.js). It gives render(), the artifact shown followed; opened(comment), a comment
+// opened in the list, shown in the editor while Edit shows; mayLeave(), what is typed saved before
+// another artifact is shown, answering whether the page may go, and stay(), when it does not go
+// after all; settle(), the same before an export; heard(message), a message of the server's;
+// connected() and lost(), the socket's; and attach().
 
 import { $, h } from "../shared/dom.js";
 import { fetchJson } from "./fetch-json.js";
+import { nativeComments } from "./native-comments.js";
 import { nativeEditor } from "./native-editor.js";
 
 const BY = { owner: "You", agent: "Agent", disk: "Changed on disk", import: "As received",
@@ -33,7 +35,7 @@ function changedWords(blocks) {
   return `The agent changed ${parts.join(" and ") || "the file"}.`;
 }
 
-export function createNativeView({ project, socket, prefix }) {
+export function createNativeView({ project, socket, prefix, anchors, commentOn }) {
   // The artifact whose file is open, its editor, and the view shown of it.
   let shown = null;
   let editor = null;
@@ -41,13 +43,13 @@ export function createNativeView({ project, socket, prefix }) {
   const pane = $("#artifact-pane");
   const band = $("#native-band");
   // What the band says, by its kind; the first of these that is set shows.
-  const said = { problem: null, conflict: null, notice: null, shut: null };
+  const said = { problem: null, conflict: null, notice: null, comment: null, shut: null };
 
   const file = (path) => `${project.base()}/native/${path}`;
   const chosen = (alias) => `${prefix}NativeView:${alias}`;
 
   function drawBand() {
-    const line = said.problem ?? said.conflict ?? said.notice ?? said.shut;
+    const line = said.problem ?? said.conflict ?? said.notice ?? said.comment ?? said.shut;
     band.hidden = line === null;
     pane.classList.toggle("has-native-band", line !== null);
     if (line !== null) band.replaceChildren(h("p", { text: line.words }), ...line.actions);
@@ -62,7 +64,13 @@ export function createNativeView({ project, socket, prefix }) {
   const download = (name) => h("a", { class: "download-btn", href: file(`conflicts/${encodeURIComponent(name)}`),
     download: name, text: "Download", title: "Download your version of the file" });
 
+  const comments = nativeComments({
+    editor: () => editor, file, anchors, commentOn,
+    tell: (words) => say("comment", words, [dismiss("comment")]),
+  });
+
   const bar = {
+    selection: comments.selected,
     status(words, state) {
       $("#native-status").textContent = words;
       $("#native-status").dataset.state = state;
@@ -152,6 +160,7 @@ export function createNativeView({ project, socket, prefix }) {
     view = null;
     for (const kind of Object.keys(said)) said[kind] = null;
     drawBand();
+    comments.forget();
     bar.status("", "");
     bar.hold(null);
     bar.batch(null);
@@ -198,6 +207,11 @@ export function createNativeView({ project, socket, prefix }) {
 
   return {
     render,
+    opened(comment) {
+      if (view !== "edit") return;
+      comments.opened(comment).catch((error) => say("comment", `The comment's words could not be shown: ${refusal(error)}`,
+        [dismiss("comment")]));
+    },
     async mayLeave() {
       if (editor === null) return true;
       const why = await editor.leave();
@@ -214,6 +228,7 @@ export function createNativeView({ project, socket, prefix }) {
     connected: () => editor?.connected(),
     lost: () => editor?.lost(),
     attach() {
+      comments.attach();
       for (const choice of document.querySelectorAll(".native-view")) {
         choice.addEventListener("click", () => choose(choice.dataset.nativeView));
       }

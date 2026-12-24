@@ -25,11 +25,17 @@ from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from tests.chrome import ALT, KIND, MOD, not_in_safari  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
-from tests.native import needs_editors  # noqa: E402
+from tests.native import BUNDLE, needs_editors  # noqa: E402
 from tests.received import RELATIONSHIPS, changed_blocks, entries, hangul_sample, word_docx, word_sample  # noqa: E402
 from tests.received import zip_report  # noqa: E402
 from tests.test_comment_panel_browser import available_port, wait_until  # noqa: E402
 
+#: Whether the installed editors name the words chosen in them and mark blocks, as those of editors-1
+#: do not: only the later ones open the studio in its embed chrome.
+SPEAKS = BUNDLE is not None and any(b"chrome=embed" in file.read_bytes()
+                                    for file in (BUNDLE / "apps" / "hwp").rglob("*.js") if "studio" not in file.parts)
+needs_words = pytest.mark.skipif(not SPEAKS, reason="the installed editors name no words chosen in them and mark nothing "
+                                 "(editors-1); it runs with the bundle after it")
 pytestmark = [needs_browser, needs_editors]
 FORMATS = ["hwpx", "docx"]
 SAMPLE = {"hwpx": hangul_sample, "docx": word_sample}
@@ -47,7 +53,7 @@ INNER = """
 # its text in Word. The studio draws on a canvas, 794 pixels wide at full size, and the sample's
 # lines stand 21 pixels apart from the title's at 139.
 PLACE = INNER + """
-  const [words, line] = arguments;
+  const [words, line, across] = arguments;
   let box;
   if (line === null) {
     const node = [...inner.document.querySelectorAll('.docx-pages *')]
@@ -60,7 +66,7 @@ PLACE = INNER + """
     if (!canvas) return null;
     const drawn = canvas.getBoundingClientRect();
     const scale = drawn.width / 794;
-    box = {x: drawn.left + 200 * scale, y: drawn.top + (139 + 21.4 * line) * scale};
+    box = {x: drawn.left + across * scale, y: drawn.top + (139 + 21.4 * line) * scale};
   }
   for (let win = inner; win !== window; win = win.parent) {
     const frame = win.frameElement.getBoundingClientRect();
@@ -149,8 +155,8 @@ class Page:
         """Wait until the file holds *words* and the page says so."""
         wait_until(lambda: words in self.text(alias) and self.status() == "Saved", 30)
 
-    def click(self, fmt: str, words: str | None = None, line: int = 1) -> None:
-        place = wait_until(lambda: self.run(PLACE, words or SECOND[fmt][1], line if fmt == "hwpx" else None))
+    def click(self, fmt: str, words: str | None = None, line: float = 1, across: int = 200) -> None:
+        place = wait_until(lambda: self.run(PLACE, words or SECOND[fmt][1], line if fmt == "hwpx" else None, across))
         self.browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
             .pointer_move(place["x"], place["y"]).pause(50).pointer_down().pause(50).pointer_up().perform()
         time.sleep(0.3)
@@ -218,12 +224,15 @@ def letter(fmt: str) -> tuple[str, bytes]:
     return f"Letter.{fmt}", SAMPLE[fmt]()
 
 
-def agent(page: Page, fmt: str, find: str, block: str, put: str, alias: str = "Letter") -> dict:
+def agent(page: Page, fmt: str, find: str, block: str, put: str) -> dict:
+    return batch(page, [{"op": "replace_text", "block": block, "find": find, "with": put}])
+
+
+def batch(page: Page, ops: list[dict], alias: str = "Letter") -> dict:
     """A batch of the agent's by the route its tool calls."""
     request = urllib.request.Request(
         f"{page.base}/artifacts/{quote(alias)}/native/edit", method="POST", headers={"Content-Type": "application/json"},
-        data=json.dumps({"revision": page.revision(alias),
-                         "ops": [{"op": "replace_text", "block": block, "find": find, "with": put}]}).encode("utf-8"))
+        data=json.dumps({"revision": page.revision(alias), "ops": ops}).encode("utf-8"))
     with urllib.request.urlopen(request, timeout=90) as reply:
         return json.loads(reply.read())
 
@@ -810,7 +819,7 @@ def test_the_bars_fit_the_screen(tmp_path: Path, width: int) -> None:
         assert over == []
 
 
-@pytest.mark.skipif(editors.manifest()["version"] < 2, reason="the editors of editors-1 mark nothing on highlight")
+@needs_words
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
     find, block = OTHER[fmt]
     with received(tmp_path, letter(fmt)) as page:
@@ -818,11 +827,13 @@ def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> 
             agent(page, fmt, find, block, "새낱말")
         time.sleep(1)
 
-        def seen() -> str:
-            return page.browser.driver.find_element("css selector", "#native-frame").screenshot_as_base64
+        def seen() -> set[str]:
+            """The frame over a second and more: its caret blinks."""
+            frame = page.browser.driver.find_element("css selector", "#native-frame")
+            return {frame.screenshot_as_base64 for _ in range(8) if time.sleep(0.15) is None}
         marked = seen()
-        time.sleep(5)
+        time.sleep(4)
         plain = seen()
-        assert marked != plain
+        assert not marked & plain
         time.sleep(1)
-        assert seen() == plain
+        assert seen() & plain

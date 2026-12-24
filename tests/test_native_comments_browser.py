@@ -1,0 +1,239 @@
+"""Comments on the words of a received Word or Hangul file while its editor shows: words chosen in
+the editor become a comment on the same words of the page Read shows, a comment opens at its words
+in the editor, and the agent is called and answered as on any artifact."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+
+from tests.chrome import SHIFT  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
+from tests.native import needs_editors  # noqa: E402
+from tests.received import entries, hard_docx, hard_hwpx, word_docx  # noqa: E402
+from tests.test_comment_panel_browser import wait_until  # noqa: E402
+from tests.test_native_browser import (  # noqa: E402
+    BAND, FORMATS, INNER, MAIN, Page, batch, letter, needs_words, received)
+
+pytestmark = [needs_browser, needs_editors]
+END, LEFT, HOME, DOWN = "\ue010", "\ue012", "\ue011", "\ue015"
+#: The words the tests choose: how many characters stand after them in their line, the line's words
+#: and number to click it by, the words, and the block's ref.
+CHOSEN = {"hwpx": (0, None, 2, "예산 검토", "b2"), "docx": (1, "A centred paragraph", 2, "budget", "b2")}
+SELECTED = "return !document.querySelector('#native-selection').classList.contains('hidden')"
+
+
+@pytest.fixture(params=FORMATS)
+def fmt(request) -> str:
+    return request.param
+
+
+def keys(page: Page, *pressed: str, held: str | None = None) -> None:
+    actions = page.browser.actions("key", "keyboard")
+    if held:
+        actions.key_down(held)
+    for key in pressed:
+        actions.key_down(key).key_up(key).pause(15)
+    if held:
+        actions.key_up(held)
+    actions.perform()
+
+
+def choose(page: Page, fmt: str) -> str:
+    """Select the words in the editor by the keys."""
+    after, line, number, words, _ = CHOSEN[fmt]
+    page.run("""if (window.chosen === undefined) window.addEventListener('message', (event) => {
+      if (event.data?.type === 'selection') window.chosen = event.data.quote; });
+      window.chosen = null;""")
+    time.sleep(0.6)  # apart from a click before, or the two are a double click
+    page.click(fmt, line, number)
+    keys(page, END, *[LEFT] * after)
+    keys(page, *[LEFT] * len(words), held=SHIFT)
+    wait_until(lambda: page.run("return window.chosen") == words and page.run(SELECTED))
+    return words
+
+
+def comment(page: Page, text: str = "Is this right?") -> dict:
+    """The comment made by the button beside the words now chosen."""
+    page.press("#native-comment-btn")
+    wait_until(lambda: page.run("return document.querySelector('#compose-dialog')?.open === true"), 40)
+    page.run("const box = document.querySelector('#compose-text'); box.value = arguments[0];"
+             "box.dispatchEvent(new Event('input', {bubbles: true}))", text)
+    page.run("document.querySelector('#compose-form').requestSubmit()")
+    made = wait_until(lambda: next((made for made in stored(page) if made["thread"][0]["text"] == text), None))
+    wait_until(lambda: made["id"] in page.run("return document.querySelector('#comments-list').textContent")
+               and not page.run("return document.querySelector('#compose-dialog').open"))
+    return made
+
+
+def stored(page: Page) -> list[dict]:
+    with urllib.request.urlopen(f"{page.base}/artifacts/Letter/comments") as reply:
+        said = json.loads(reply.read())
+    return said["comments"] if isinstance(said, dict) else said
+
+
+@needs_words
+def test_a_selection_in_the_editor_becomes_a_comment(tmp_path: Path, fmt: str) -> None:
+    """Catches: a comment on other words than those chosen, or on the page as it was before what was
+    just typed; one whose place Read does not find, or Read makes another anchor for."""
+    with received(tmp_path, letter(fmt)) as page:
+        page.click(fmt, CHOSEN[fmt][1], CHOSEN[fmt][2])
+        keys(page, HOME)
+        page.type("햔")
+        words = choose(page, fmt)
+        made = comment(page)
+        assert made["anchor"]["kind"] == "text" and made["anchor"]["quote"] == words
+        assert "햔" in made["anchor"]["prefix"] and "햔" in page.text()
+        assert not page.run(SELECTED)
+
+        page.press("#native-switch [data-native-view=read]")
+        mark = """const doc = document.querySelector('#artifact-frame').contentDocument;
+          const mark = doc.querySelector('.html-mcp-highlight');
+          if (!mark || document.querySelector('#native-switch .active').textContent !== 'Read') return null;
+          const box = mark.getBoundingClientRect();
+          return doc.elementsFromPoint(box.left + 3, box.top + 3).map((part) => part.closest('p')?.textContent).find(Boolean)"""
+        assert words in wait_until(lambda: page.run(mark))
+        assert page.run("return document.querySelectorAll('#comments-list .stale').length") == 0
+        # The same words selected in Read give the same anchor. The watcher counts the page poured
+        # for a revision as a change of its own a moment later, which would take the selection away.
+        time.sleep(1.5)
+        page.run("""const doc = document.querySelector('#artifact-frame').contentDocument;
+          const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+          const [first, last] = [arguments[0].split(' ')[0], arguments[0].split(' ').pop()];
+          const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+          const start = nodes.find((node) => node.nodeValue.includes(first));
+          const end = nodes.slice(nodes.indexOf(start)).find((node) => node.nodeValue.includes(last));
+          doc.defaultView.getSelection().setBaseAndExtent(start, start.nodeValue.indexOf(first),
+            end, end.nodeValue.indexOf(last) + last.length);""", words)
+        wait_until(lambda: page.run("return !document.querySelector('#selection-menu').classList.contains('hidden')"))
+        page.press("#selection-comment-btn")
+        wait_until(lambda: page.run("return document.querySelector('#compose-dialog').open"))
+        page.run("""const box = document.querySelector('#compose-text'); box.value = 'From Read';
+          box.dispatchEvent(new Event('input', {bubbles: true}));
+          document.querySelector('#compose-form').requestSubmit()""")
+        read = wait_until(lambda: next((one for one in stored(page) if one["thread"][0]["text"] == "From Read"), None))
+        assert read["anchor"] == made["anchor"]
+
+
+@needs_words
+def test_a_repeated_word_is_commented_on_where_it_was_chosen(tmp_path: Path) -> None:
+    """Catches: the first of two like words taken for the one chosen."""
+    line = "<w:p><w:r><w:t>{}</w:t></w:r></w:p>".format
+    data = word_docx("".join(map(line, ("The total", "One between", "The total", "Closing words"))))
+    with received(tmp_path, ("Letter.docx", data)) as page:
+        page.click("docx", "Closing words")
+        keys(page, "\ue013", END)
+        keys(page, *[LEFT] * 5, held=SHIFT)
+        wait_until(lambda: page.run(SELECTED))
+        anchor = comment(page)["anchor"]
+        assert anchor["quote"] == "total" and anchor["prefix"].split() == "The total One between The".split()
+
+
+@needs_words
+@pytest.mark.parametrize("data", [hard_hwpx, hard_docx], ids=FORMATS)
+def test_opening_a_comment_shows_its_words_in_the_editor(tmp_path: Path, data) -> None:
+    """A report of many pages. Catches: an editor left where it was; the keys taken from the list."""
+    fmt = "hwpx" if data is hard_hwpx else "docx"
+    with received(tmp_path, (f"Letter.{fmt}", data())) as page:
+        # A comment written in Read, near the end.
+        page.press("#native-switch [data-native-view=read]")
+        words, number = wait_until(lambda: page.run("""const doc = document.querySelector('#artifact-frame').contentDocument;
+          const lines = [...doc.querySelectorAll('.page-body p[data-block]')].filter((line) => line.textContent.trim().length > 20
+            && !line.closest('table'));
+          const line = lines[lines.length - 3];
+          const walker = doc.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          const nodes = []; while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('[data-label]')) nodes.push(walker.currentNode);
+          line.scrollIntoView();
+          doc.defaultView.getSelection().setBaseAndExtent(nodes[0], 0, nodes.at(-1), nodes.at(-1).nodeValue.length);
+          return [line.textContent, line.dataset.block]"""), 60)
+        wait_until(lambda: page.run("return !document.querySelector('#selection-menu').classList.contains('hidden')"))
+        page.press("#selection-comment-btn")
+        page.run("""const box = document.querySelector('#compose-text'); box.value = 'Look here';
+          document.querySelector('#compose-form').requestSubmit()""")
+        wait_until(lambda: stored(page))
+        page.press("#native-switch [data-native-view=edit]")
+        page.opened()
+        top = INNER + """return Math.max(...[...inner.document.querySelectorAll('*')].map((part) => part.scrollTop))"""
+        assert page.run(top) == 0
+        page.run("window.sent = []; document.querySelector('#native-frame').contentWindow"
+                 ".addEventListener('message', (event) => window.sent.push(event.data));")
+        page.run("document.querySelector('#comments-list .cmt .cmt-head').click()")
+        wait_until(lambda: page.run(top) > 3000, 30)
+        shown = [sent for sent in page.run("return window.sent") if sent["type"] == "view"]
+        # The report says the same in many paragraphs: the one the comment is on is shown.
+        assert [sent["block"] for sent in shown] == [f"b{number}"], words
+        assert page.run("return document.activeElement.id") == "comments-list"
+        assert page.run(BAND) == ""
+
+
+@needs_words
+def test_call_agent_reaches_the_agent(tmp_path: Path, fmt: str) -> None:
+    """Catches: a press on an artifact edited in place lost, or a thread the agent does not get."""
+    from html_mcp_web.mcp_client import ProjectBinding
+    from html_mcp_web.mcp_server import create_server
+
+    with received(tmp_path, letter(fmt)) as page:
+        words = choose(page, fmt)
+        made = comment(page)
+        page.press("#call-agent-btn")
+        wait_until(lambda: page.shared.review.review.queued)
+        binding = ProjectBinding(tmp_path)
+        try:
+            reply = asyncio.run(create_server(binding).call_tool("read_comments", {"artifact": "Letter", "new": True}))
+        finally:
+            binding.stop()
+        given = json.loads(reply[0].text)["comments"]
+        assert [one["id"] for one in given] == [made["id"]] and words in json.dumps(given, ensure_ascii=False)
+
+
+#: A cell to click, by its words in Word and its place on the Hangul canvas, the cell the agent sets,
+#: and the widths the received file gives the table.
+CELLS = {"hwpx": ((None, 5.2, 148), "t5.r2.c1", '<hp:sz width="42520"'),
+         "docx": (("D",), "t11.r2.c1", '<w:gridCol w:w="4000"/><w:gridCol w:w="4000"/>')}
+
+
+@pytest.mark.parametrize("fmt", ["docx", pytest.param("hwpx", marks=pytest.mark.xfail(strict=True, reason=(
+    "the splicer's file mode takes hp:sz's height, which the Hangul editor counts anew on both sides, "
+    "for two edits of one place (received/graft.py merged()), and refuses the agent's batch")))])
+def test_typing_in_a_cell_survives_an_agent_batch_on_the_table(tmp_path: Path, fmt: str) -> None:
+    """Hangul composed into a cell, and the agent's set_cell on another before the pause is over.
+    Catches: either lost; the table given the widths the editor counts."""
+    place, cell, widths = CELLS[fmt]
+    with received(tmp_path, letter(fmt)) as page:
+        page.click(fmt, *place)
+        page.type("햔귤")
+        with page.reloading():
+            batch(page, [{"op": "set_cell", "cell": cell, "text": "새낱말"}])
+        assert "햔귤" in page.text() and "새낱말" in page.text()
+        xml = entries(page.file())[MAIN[fmt]][1].decode("utf-8")
+        assert widths in xml
+        table = xml[xml.index("<hp:tbl" if fmt == "hwpx" else "<w:tbl>"):]
+        assert "햔귤" in table and "새낱말" in table
+
+
+@needs_words
+@pytest.mark.parametrize("fmt, line, quote", [
+    ("docx", "Name: 홍길동", "Name: 홍길동 Class: 나2026년 12월 1일"), ("hwpx", "성명:", "성명:")])
+def test_a_line_with_a_field_is_commented_on(tmp_path: Path, fmt: str, line: str, quote: str) -> None:
+    """Catches: no comment to be made on words with a checkbox or a field's hint among them, which the
+    page draws where the editor has a character."""
+    with received(tmp_path, letter(fmt)) as page:
+        page.run("""window.addEventListener('message', (event) => {
+          if (event.data?.type === 'selection') window.chosen = event.data.quote; });""")
+        # In Word, End takes the paragraph's mark too, and Down goes from there past the next line.
+        page.click(fmt, "A centred paragraph" if fmt == "docx" else None)
+        for _ in range(12):
+            keys(page, HOME)
+            keys(page, END, held=SHIFT)
+            time.sleep(0.4)
+            if (page.run("return window.chosen") or "").startswith(line):
+                break
+            keys(page, DOWN)
+        made = comment(page)["anchor"]
+        assert " ".join(made["quote"].split()) == quote
