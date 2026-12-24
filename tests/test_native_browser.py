@@ -1506,6 +1506,34 @@ def test_the_agents_edit_leaves_the_focus_where_it_is(tmp_path: Path, fmt: str) 
         assert page.revision() == 2
 
 
+@pytest.mark.parametrize("begun", ["before", "meanwhile"])
+def test_the_first_opening_leaves_the_focus_where_it_is(tmp_path: Path, fmt: str, begun: str) -> None:
+    """Catches: a reply being written as the file is first opened, its next words written into the file."""
+    with received(tmp_path, letter(fmt)) as page:
+        page.press('#native-switch [data-native-view="read"]')
+        page.browser.navigate(page.base + "/")
+        page.run(WRAP)
+        wait_until(lambda: page.run(SHOWN) == "Read")
+        page.run("""const box = document.createElement('textarea'); box.id = 'reply';
+          box.style.cssText = 'position:fixed;right:20px;bottom:60px;z-index:99';
+          document.body.append(box); window.stop = {path: 'native/file', how: 'hold'}""")
+        page.press(EDIT)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
+        if begun == "before":
+            page.press("#reply")
+            page.type("on")
+        else:  # as the editor is handed the file
+            page.run("""document.querySelector('#native-frame').contentWindow.addEventListener('message',
+              ({data}) => { if (data.type === 'load') document.querySelector('#reply').focus(); })""")
+        page.run("window.release()")
+        page.opened()
+        time.sleep(1)
+        page.browser.actions("key", "keyboard").key_down("e").key_up("e").perform()
+        time.sleep(3)
+        assert page.run("return document.querySelector('#reply').value") == ("one" if begun == "before" else "e")
+        assert page.revision() == 1
+
+
 def test_an_artifact_taken_out_while_typed_in_is_told_of(tmp_path: Path) -> None:
     """Review 1b, 6. Catches: the last words gone with the editor as the page goes to another
     artifact, without a word to the reader."""
