@@ -6,7 +6,7 @@
   "purl.org": "Dublin Core namespace names in document properties, never requested.",
   "www.w3.org": "XML, SVG and MathML namespace names, never requested.",
   "www.docx-editor.dev": "Links to eigenpal's documentation in its console messages, never requested.",
-  "github.com": "eigenpal's 'report a problem' link, opened only if the owner follows it.",
+  "github.com": "eigenpal's 'report a problem' link, whose menu row apps/docx/main.jsx leaves out, so nothing opens it.",
   "react.dev": "React's error-message links in its console messages, never requested.",
   "rolldown.rs": "A link in the bundler's error message, never requested.",
   "example.com": "The placeholder shown in eigenpal's link dialog, never requested.",

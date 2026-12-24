@@ -34,7 +34,8 @@ async function engine(name) {
 }
 
 async function run(job) {
-  const { Refusal, checkBatch, locate } = await import('./ops.mjs');
+  const { Refusal, checkBatch } = await import('./ops.mjs');
+  const { locate } = await import('./words.mjs');
   const { readText } = await import('./markup.mjs');
   try {
     if (!['read', 'edit', 'baseline', 'locate'].includes(job.do)) return { failed: `no job '${String(job.do).slice(0, 40)}'` };
