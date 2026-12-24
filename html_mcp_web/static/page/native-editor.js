@@ -265,13 +265,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       }, true);
       win.addEventListener("pointerup", (event) => pointed(onScreen(win, event.clientX, event.clientY)), true);
       win.addEventListener("wheel", () => pointed(null), { capture: true, passive: true });
-      win.addEventListener("pointerdown", () => {
-        away = false;
-        outside = null;
-      }, true);
+      win.addEventListener("pointerdown", () => { away = false; }, true);
       win.addEventListener("focusin", (event) => {
         if (!away) {
           caret = event.target;
+          outside = null;
           return;
         }
         event.target.blur();
@@ -336,7 +334,6 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (!caret?.isConnected) caret = frame.contentDocument.querySelector('.docx-pages[contenteditable="true"]');
     if (caret === null) return;
     away = false;
-    outside = null;
     frame.contentWindow.focus();
     caret.focus();
     if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 50);

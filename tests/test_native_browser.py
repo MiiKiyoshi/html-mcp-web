@@ -1447,6 +1447,12 @@ def test_keys_meant_for_the_editor_never_work_the_comments(tmp_path: Path, fmt: 
         assert cards() == before and not page.run("return document.querySelector('dialog[open]') !== null")
         page.on_server(page.coordinator().broadcast({"type": "native-unlock", "alias": "Letter"}))
         wait_until(lambda: page.run(HELD) == "")
+        # The focus goes to a button and back without a click, as a jump or a tab key takes it.
+        page.run("""let at = document.activeElement;
+          while (at.tagName === 'IFRAME' && at.contentDocument.activeElement) at = at.contentDocument.activeElement;
+          document.querySelector('#native-switch button').focus();
+          document.querySelector('#native-frame').contentWindow.focus();
+          at.focus()""")
         # The caret's own paragraph is written anew.
         line = next(line for line in page.on_server(page.coordinator().read(None, None))["text"].splitlines() if "갹" in line)
         at, word = line.split()[0], re.search(r"[가-힣A-Za-z]*갹[가-힣A-Za-z]*", line)[0]
@@ -1459,6 +1465,7 @@ def test_keys_meant_for_the_editor_never_work_the_comments(tmp_path: Path, fmt: 
         keys.perform()
         time.sleep(4)
         assert cards() == before and page.revision() == revision and "rac" not in page.text()
+        assert not page.run("return document.querySelector('dialog[open]') !== null")
         # The reader goes elsewhere in the page, and the keys work the list again.
         page.press("#native-status")
         page.browser.actions("key", "keyboard").key_down("c").key_up("c").perform()
