@@ -575,13 +575,13 @@ def test_aligning_ten_thousand_paragraphs_is_linear(empty_half):
     for t in edited:
         t.text += "."
     n1 = as_bytes(root)
-    started = time.perf_counter()
+    started = time.process_time()
     result = graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
-    took = time.perf_counter() - started
+    took = time.process_time() - started
     assert len(result.placed) == len(edited)
-    # About 2.4 s here with every paragraph written (1.2 s with one), linear in the part; the
-    # quadratic alignment took 18 s.
-    assert took < 5.0, f"{took:.1f} s"
+    # About 2.4 s here with every paragraph written (1.2 s with one), linear in the part, and up to 8 s
+    # on GitHub's machines; the quadratic alignment took 18 s here.
+    assert took < 12.0, f"{took:.1f} s"
 
 
 def test_a_part_past_the_graft_limit_is_refused(monkeypatch):

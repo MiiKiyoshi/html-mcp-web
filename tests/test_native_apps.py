@@ -594,10 +594,19 @@ def test_the_reader_is_put_back_where_they_were(held):
     block, words = {"hwpx": ("b7", "문단"), "docx": (None, "Closing")}[held.kind]
     held.tell("find", quote=words, prefix="", suffix="", block=block)
     held.until(lambda: held.chosen() == words)
-    held.until(lambda: held.said("viewing"))
-    before = held.script(SCROLLED[held.kind])
-    assert before > 0
-    was = held.said("viewing")[-1]
+    held.until(lambda: held.script(SCROLLED[held.kind]) > 0)
+
+    def looked() -> tuple:
+        held.flush()
+        return held.script(SCROLLED[held.kind]), held.said("viewing")[-1]
+
+    # The words are scrolled to over a few frames, and a font that comes late moves the lines once more:
+    # on a slow machine either may still be to come.
+    held.until(lambda: held.script("return document.fonts.status") == "loaded")
+    seen = None
+    while seen != (seen := looked()):
+        time.sleep(.5)
+    before, was = seen
     assert was["block"] and was["text"] and was["caret"]["block"], was
 
     held.script("said.length = 0; load(2)")
@@ -614,9 +623,7 @@ def test_the_reader_is_put_back_where_they_were(held):
     # Each save is preceded by the place the reader is at.
     assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
     now = held.said("viewing")[seen]
-    # Within a line: the page is scrolled as before, but a picture or a font that came later than the
-    # first look at it can move the lines a little, as on Windows.
-    assert now["caret"] == was["caret"] and now["block"] == was["block"] and abs(now["top"] - was["top"]) <= 20, (now, was)
+    assert now["caret"] == was["caret"] and now["block"] == was["block"] and abs(now["top"] - was["top"]) <= 2, (now, was)
 
 
 @needs_editors
