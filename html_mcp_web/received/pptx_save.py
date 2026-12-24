@@ -42,7 +42,7 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.graft import SpliceConflict, graft, too_large
 from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, ReceivedFileError, parse_xml, shown
-from html_mcp_web.received.pptx_rules import A, P, PptxRules, copy_loses, held_by, listed
+from html_mcp_web.received.pptx_rules import A, P, PptxRules, copy_loses, held_by, listed, unseen
 from html_mcp_web.received.registry import _check_relationship, new_parts, sniffed
 from html_mcp_web.received.save import _NOTHING, Spliced, _appended, _editor_output, _listed, _parts
 from html_mcp_web.received.splice import PartEdit
@@ -230,6 +230,12 @@ class _PptxSave:
                 if kinds.get(name.lower()) in (f"{_CONTENT}slide+xml", f"{_CONTENT}notesSlide+xml")}
 
     def run(self, maps: Maps) -> Spliced:
+        for slide in self.n1_slides:
+            # The editor gives a deleted slide's name again: a slide that comes back may find
+            # another in its place.
+            if slide not in self.n0_slides and slide in self.slides and self.mode == "file" and any(
+                    self.o_parts.get(name) != self.n1_parts.get(name) for name in (slide, _rels_of(slide))):
+                raise self.conflict(slide)
         for slide in self.new:
             self.bring(slide)
         self.sort_parts()
@@ -266,7 +272,7 @@ class _PptxSave:
                  _rels_of(PPTX_MAIN), _AUTHORS}
         for name in self.n1_parts:
             if name not in self.n0_parts and not name.startswith(_MEDIA) and name not in self.added:
-                if self.mode == "file" and name in self.o_parts:
+                if self.mode == "file" and self.o_parts.get(name) == self.n1_parts[name]:
                     continue  # a part the file kept
                 raise ReceivedFileError(say("part added", part=shown(name), why=say("why: powerpoint part")))
         with_slides = reachable(self.n0_parts, set(self.gone))
@@ -401,6 +407,8 @@ class _PptxSave:
             what += held_by(root)
             if next(root.iter(f"{{{P}}}spTgt"), None) is not None:
                 what.append(say("animations"))
+            if self.mode == "editor" and self.n0_parts[slide] != self.o_parts[slide]:
+                what += unseen(root, parse_xml(self.n0_parts[slide], slide))
             if what:
                 where = say("block", ref=self.places[slide][0], text=shown(self.title(slide)[:40]))
                 self.notes.append(say("deleted with", where=where, what=listed(what)))

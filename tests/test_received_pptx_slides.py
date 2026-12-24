@@ -173,6 +173,8 @@ def test_a_slide_with_what_the_editor_dropped_may_be_deleted_but_not_copied():
                                                       for link in list(root.iter(tag("a:hlinkClick")))]))
     out = splice(korean_pptx(), less, deleted_slide(less, slide(2)))
     assert slide(2) not in parts_of(out.data)
+    assert out.notes[1:] == ["slide 2 ('추진 계획'): deleted, and with it its notes and something the editor does not show "
+                             "(a:hlinkClick)"]
     copy, new = copied_slide(less, slide(2))
     for after in (copy, changed_parts(copy, (new, typed("추진 계획", "사본")))):
         with pytest.raises(ReceivedFileError, match="the copy of slide 2: the file holds a:hlinkClick"):
@@ -427,6 +429,27 @@ def test_a_layout_undone_is_refused_not_skipped():
     later = splice(n0, as_editor_writes(n0), moved_slide(as_editor_writes(n0), slide(2), 5)).data
     with pytest.raises(ReceivedFileError, match=f"the editor changed {re.escape(rels_of(slide(4)))}"):
         in_file(later, n0, deck)
+
+
+@pytest.mark.parametrize("number", [6, 12])
+def test_a_slide_undone_after_its_name_was_given_again_is_a_conflict(number):
+    """After a reload the editor names a new slide like the deleted last one. The slide that comes
+    back is another, so the undo must not pass for done."""
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+    n1 = n0
+    for last in range(12, number - 1, -1):
+        n1 = deleted_slide(n1, slide(last))
+    first = splice(deck, n0, n1).data
+    n2, new = added_slide(n1, 2, "새 쪽")
+    assert new == slide(number)
+    second = splice(first, n1, n2).data
+    with pytest.raises(SpliceConflict) as conflict:
+        in_file(second, first, deck, pristine=deck)
+    assert (conflict.value.ref, conflict.value.text) == ("s3", "새 쪽")
+    # The new slide taken away again, the old ones come back.
+    third = splice(second, n2, deleted_slide(n2, new)).data
+    assert slides_of(parts_of(in_file(third, first, deck).data)) == slides_of(n0)
 
 
 # The dispatch

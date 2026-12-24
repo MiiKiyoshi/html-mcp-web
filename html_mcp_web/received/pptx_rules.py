@@ -421,8 +421,7 @@ class PptxRules:
                         hidden += _count(shapes[0][other]) - _count(shapes[1][other])
                 with_it = [*([say("its animation")] if inside & set(moving) else []), *held_by(shape),
                            *(say("a shape", text=_name(shapes[0][other])[:40]) for other in unseen),
-                           *(say("not shown", tag=tag) for tag in dict.fromkeys(
-                               _said(item) for item in ([item for item in hidden if item[0] == "element"] or hidden)))]
+                           *_not_shown(hidden)]
                 if with_it:
                     self.notes.append(say("deleted with", where=self.at(shape), what=listed(with_it)))
 
@@ -446,6 +445,23 @@ def copy_loses(o: etree._Element, n0: etree._Element, new: etree._Element) -> st
             return _said(next(iter(lost)))
     lost = _count(o) - _count(n0)
     return _said(next(iter(lost))) if lost else None
+
+
+def unseen(o: etree._Element, n0: etree._Element) -> list[Said]:
+    """What the file's slide *o* holds that the editor, whose form of it is *n0*, does not show."""
+    file, before = _shapes(o), _shapes(n0)
+    hidden = _count(o) - _count(n0)
+    for key in file:
+        if key in before:
+            hidden += _count(file[key]) - _count(before[key])
+    return [*(say("a shape", text=_name(shape)[:40]) for key, shape in file.items() if key not in before),
+            *_not_shown(hidden)]
+
+
+def _not_shown(hidden: Counter) -> list[Said]:
+    """Items of _count as a note names them: the elements, or without one the attributes and texts."""
+    items = [item for item in hidden if item[0] == "element"] or hidden
+    return [say("not shown", tag=tag) for tag in dict.fromkeys(_said(item) for item in items)]
 
 
 def listed(things: list[str]) -> Said:

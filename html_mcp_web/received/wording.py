@@ -160,8 +160,6 @@ PHRASES: dict[str, str] = {
     "animations": "its animations",
     "its notes": "its notes",
     "its comments": "its comments",
-    "a chart": "a chart",
-    "a picture": "a picture",
     "a video or sound": "a video or sound",
     "a shape": "the shape '{text}', which the editor does not show",
     "not shown": "something the editor does not show ({tag})",
