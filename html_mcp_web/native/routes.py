@@ -113,9 +113,13 @@ class NativeRoutes:
 
     @_answered
     async def file(self, request: web.Request) -> web.Response:
+        """The file as it is now; with ?editor, as its editor on the page opens it."""
         coordinator = self.coordinator(request)
-        current = coordinator.revisions.current()
-        data = coordinator.revisions.bytes(current.number)
+        if "editor" in request.query:
+            current, data = await asyncio.get_running_loop().run_in_executor(None, coordinator.for_editor)
+        else:
+            current = coordinator.revisions.current()
+            data = coordinator.revisions.bytes(current.number)
         return web.Response(body=data, content_type=TYPES[coordinator.fmt],
                             headers={"X-Revision": str(current.number), "X-Sha256": current.sha256,
                                      "Cache-Control": "no-store"})

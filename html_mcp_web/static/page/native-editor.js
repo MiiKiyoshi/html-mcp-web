@@ -317,7 +317,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
 
   async function load() {
     const known = latest;
-    const response = await reach("file", { cache: "no-store" });
+    const response = await reach("file?editor", { cache: "no-store" });
     if (!response.ok) throw new Error(await response.text());
     const revision = Number(response.headers.get("X-Revision"));
     const sha256 = response.headers.get("X-Sha256");

@@ -22,6 +22,7 @@ pytest.importorskip("hwpx")
 
 from html_mcp_web.native import revisions as revisions_module  # noqa: E402
 from html_mcp_web.native.host import HostRefused  # noqa: E402
+from html_mcp_web.native.mark import MARK, stamped, unstamped  # noqa: E402
 from html_mcp_web.native.revisions import LOG_STEPS, PRUNE_STEP, WRITE_STEPS, Revisions  # noqa: E402
 from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
@@ -53,6 +54,10 @@ def edit(data: bytes, old: str, new: str) -> bytes:
 def main_part(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         return archive.read(MAIN).decode("utf-8")
+
+
+def names(data: bytes) -> list[str]:
+    return zipfile.ZipFile(io.BytesIO(data)).namelist()
 
 
 def sha(data: bytes) -> str:
@@ -407,6 +412,44 @@ async def test_an_edit_or_a_restore_of_the_file_before_is_refused(tmp_path: Path
     assert (await coordinator.agent_edit(2, [{"find": "Beta 2", "with": "Beta x", "block": "b1"}],
                                          sha256=coordinator.revisions.current().sha256))["revision"] == 3
     assert (await coordinator.restore(1, sha256=sha(o)))["revision"] == 4
+
+
+async def test_a_document_opened_in_its_place_in_the_editor_is_not_saved(tmp_path: Path) -> None:
+    """Review of Task 10, 2. The file is marked for the load the editor has of it. Catches: a
+    document opened in the editor in the place of this one saved over it, whether it has no mark
+    or the mark of another load; a mark that reaches the working file, a revision or a conflict
+    copy, by a save, a save again, a rebased one or a copy over document.docx."""
+    coordinator, _, _ = made(tmp_path)
+    o = stamped(LETTER)
+    assert o != stamped(LETTER) and unstamped(o)[0] != o
+    assert unstamped(stamped(o))[1] != unstamped(o)[1] and MARK not in names(unstamped(stamped(o))[0])
+    baseline = await coordinator.baseline(o)
+    for other in (CONTRACT, stamped(CONTRACT), edit(LETTER, "Beta two", "Beta x")):
+        with pytest.raises(ReceivedFileError, match="another document"):
+            await coordinator.save(other, 1, baseline)
+    assert coordinator.revisions.current().number == 1 and not coordinator.conflicts.exists()
+
+    n1 = edit(o, "Beta two", "Beta 2")
+    first = await coordinator.save(n1, 1, baseline)
+    n2 = edit(n1, "Beta 2", "Beta 3")
+    assert (await coordinator.save(n2, 2, first["baseline"]))["revision"] == 3
+    await coordinator.agent_edit(3, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    late = await coordinator.save(edit(o, "Alpha one", "Alpha late"), 1, baseline)
+    assert late["revision"] == 5 and late["rebased"]
+    clash = edit(o, "Gamma three", "Gamma late")
+    with pytest.raises(Conflict) as kept:
+        await coordinator.save(clash, 1, baseline)
+    assert main_part(kept.value.path.read_bytes()) == main_part(clash)
+    coordinator.document.write_bytes(stamped(edit(current_bytes(coordinator), "Beta 3", "Beta 4")))
+    await coordinator.disk_changed()
+    assert "Beta 4" in main_part(current_bytes(coordinator)) and coordinator.revisions.current().by == "disk"
+    await coordinator.restore(5)
+    again = coordinator.for_editor()[1]
+    await coordinator.save(edit(again, "Beta 3", "Beta 5"), 7, await coordinator.baseline(again))
+    everywhere = [coordinator.document, kept.value.path, *coordinator.revisions.folder.glob("*.docx")]
+    assert len(everywhere) == 10
+    for path in everywhere:
+        assert MARK not in names(path.read_bytes()) and MARK.encode() not in path.read_bytes(), path
 
 
 async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:

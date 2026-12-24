@@ -47,7 +47,8 @@ A revision's number alone does not say which file it is of: another file importe
 starts again at 1. The page and the agent's tools therefore send the sha256 of the revision a save,
 an edit or a restore is made on; a save made on another file is kept in conflicts/, an edit or a
 restore is refused. And a write is made only while the current revision is the one it was spliced
-onto.
+onto. A Word file is given to its editor with a mark (mark.py), by which a save of another document
+opened in the editor is refused.
 
 The projection (content.html, which the page builds from) is made PROJECT_SECONDS after the last
 revision, a new revision restarting the wait, or at once when the page asks; never on the save path.
@@ -66,6 +67,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, write_atomically
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -272,7 +274,24 @@ class Coordinator:
         if self._disk_task is not None:
             self._disk_task.cancel()
 
-    # The editor's baselines
+    # What the editor is given, and its baselines
+
+    def for_editor(self) -> tuple[Revision, bytes]:
+        """The current revision and its bytes as the editor opens them."""
+        current = self.revisions.current()
+        data = self.revisions.bytes(current.number)
+        return current, stamped(data) if self.fmt == "docx" else data
+
+    def _unmarked(self, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
+        """The editor's output before a save and the save, without the mark they share; a save that
+        lacks it is of another document."""
+        if self.fmt != "docx":
+            return n0, n1
+        (n0, mark), (n1, now) = unstamped(n0), unstamped(n1)
+        if mark is not None and now != mark:
+            raise ReceivedFileError("another document was opened in the editor in the place of this file; nothing was "
+                                    "written, and Reload file opens this file again")
+        return n0, n1
 
     def _baseline_paths(self, sha: str) -> tuple[Path, Path]:
         # 16 hex digits name the file, for Windows' path limit; the whole hash is checked on reading.
@@ -488,12 +507,14 @@ class Coordinator:
         await self._take_disk()
         # Before a baseline is asked for: that of another file is none of this one's.
         self._same_file(base, sha256)
+        output = n1
         n0, known = self._baseline(baseline)
         onto = self._onto(baseline)
+        loop = asyncio.get_running_loop()
+        n0, n1 = await loop.run_in_executor(None, self._unmarked, n0, n1)
         current = self.revisions.current()
         if not isinstance(base, int) or not 1 <= base <= current.number:
             raise ReceivedFileError(f"there is no revision {base} of this file (now {current.number}); reload it")
-        loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._checked)
         now = self.revisions.bytes(current.number)
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
@@ -524,7 +545,7 @@ class Coordinator:
         if data != now:
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
             current = await self._written(data, "owner", save_id, blocks, current)
-        key = await self._next_baseline(n1, maps, onto if rebased else b"")
+        key = await self._next_baseline(output, maps, onto if rebased else b"")
         return {"revision": current.number, "sha256": current.sha256, "blocks": blocks,
                 "notes": result.get("notes", []), "baseline": key, "rebased": rebased}
 
@@ -546,6 +567,10 @@ class Coordinator:
             return _sha(onto + n1)
 
     def _keep_conflict(self, data: bytes) -> Path:
+        if self.fmt == "docx":
+            # One that cannot be read is kept as it is.
+            with contextlib.suppress(ReceivedFileError):
+                data = unstamped(data)[0]
         self.conflicts.mkdir(parents=True, exist_ok=True)
         stem = f"{alias_folder(self.alias)}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         path, number = self.conflicts / f"{stem}.{self.fmt}", 1
@@ -732,6 +757,11 @@ class Coordinator:
             return
         if sha == self._refused:
             return
+        there = data
+        if self.fmt == "docx":
+            # A copy of the editor's own output; one that cannot be read is refused below.
+            with contextlib.suppress(ReceivedFileError):
+                data = (await loop.run_in_executor(None, unstamped, data))[0]
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"disk.{self.fmt}"
             file.write_bytes(data)
@@ -744,6 +774,9 @@ class Coordinator:
             def taken() -> Revision:
                 revision = self.revisions.append(data, "disk", None, [])
                 self._set_written(sha)
+                if data is not there and self.document.read_bytes() == there:
+                    write_atomically(self.document, data)
+                    self._set_written(revision.sha256)
                 return revision
 
             revision = await loop.run_in_executor(None, taken)

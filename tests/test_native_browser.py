@@ -912,10 +912,12 @@ def test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once(tmp_path: Pat
 
 def replace_file(page: Page, data: bytes) -> None:
     """Letter removed and another file imported under its name, within one look of the watcher."""
-    config = page.root / ".html-mcp-web.yaml"
-    remove_artifact(config, "Letter", page.root / "artifacts/Letter")
-    shutil.rmtree(page.root / "artifacts/Letter")
-    import_file(page.root, config, data, "Letter.docx")
+    async def replaced() -> None:
+        config = page.root / ".html-mcp-web.yaml"
+        remove_artifact(config, "Letter", page.root / "artifacts/Letter")
+        shutil.rmtree(page.root / "artifacts/Letter")
+        import_file(page.root, config, data, "Letter.docx")
+    page.on_server(replaced())
 
 
 OLD = word_docx("".join(f"<w:p><w:r><w:t>{words}</w:t></w:r></w:p>" for words in ("Old title", "Dear old reader", "Bye")))
@@ -969,6 +971,27 @@ def test_a_version_of_the_file_before_is_not_restored(tmp_path: Path) -> None:
         page.run("document.querySelector('#native-versions-list button').click()")
         wait_until(lambda: "another file" in page.run("return document.querySelector('#native-versions-note').textContent"), 30)
         assert page.file() == CONTRACT and page.revision() == 1
+
+
+def test_a_document_opened_inside_the_editor_is_never_saved_over_the_file(tmp_path: Path) -> None:
+    """The Word editor made to hold another document without the page's knowing, as a File, Open of its
+    own would. Catches: that document written over the file at the next key; no way back to the file."""
+    with received(tmp_path, ("Letter.docx", OLD)) as page:
+        page.run("""const bytes = Uint8Array.from(atob(arguments[0]), (byte) => byte.charCodeAt(0));
+          document.querySelector('#native-frame').contentWindow.postMessage(
+            {type: 'load', bytes, revision: 1, name: 'Contract.docx'}, location.origin);""",
+                 base64.b64encode(CONTRACT).decode())
+        wait_until(lambda: "Clause 1" in page.run(INNER + "return inner.document.body.innerText"), 20)
+        page.click("docx", "Clause 1")
+        page.type("9")
+        wait_until(lambda: page.run(BAND).startswith("Not saved: another document was opened in the editor"), 30)
+        assert page.status() == "Not saved" and page.file() == OLD and page.revision() == 1
+        with page.reloading():
+            page.button("#native-band", "Reload file")
+        page.click("docx", "Dear old reader")
+        page.type("9")
+        page.saved("9")
+        assert "Old title" in page.text() and "Clause" not in page.text() and page.run(BAND) == ""
 
 
 async def deafen(server) -> None:
