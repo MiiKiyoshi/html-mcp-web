@@ -419,6 +419,54 @@ def test_a_slide_undone_after_its_numbers_were_given_again_gets_new_ones():
     assert len(slides_of(parts_of(out))) == 13 and texts(out)[-1] == texts(deck)[-1]
 
 
+def in_section(parts: dict, name: str, to: int, section: int) -> dict:
+    """The slide *name* moved to the place *to* and into the section numbered *section*."""
+    number = next(entry.get("id") for entry, part in zip(etree.fromstring(parts[DECK]).find(tag("p:sldIdLst")),
+                                                         slides_of(parts)) if part == name)
+    out = moved_slide(parts, name, to)
+    order = {entry.get("id"): at for at, entry in enumerate(etree.fromstring(out[DECK]).find(tag("p:sldIdLst")))}
+
+    def change(root):
+        item = next(item for item in root.iter(f"{{{P14}}}sldId") if item.get("id") == number)
+        listed = list(root.iter(f"{{{P14}}}section"))[section].find(f"{{{P14}}}sldIdLst")
+        listed.append(item)
+        listed[:] = sorted(listed, key=lambda item: order[item.get("id")])
+    return changed_parts(out, (DECK, change))
+
+
+def test_a_move_to_another_section_is_undone_or_saved_late_beside_a_new_slide():
+    deck = tied_pptx()
+    n0 = as_editor_writes(deck)
+    n1 = in_section(n0, slide(2), 5, 1)
+    moved = splice(deck, n0, n1).data
+    n2, new = added_slide(n1, 9, "나중 쪽")
+    out = in_file(splice(moved, n1, n2).data, moved, deck, pristine=deck).data
+    resolves(out)
+    rest = [slide(number) for number in range(4, 13)]
+    assert sections(out) == [("앞", [slide(1), slide(2), slide(3)]), ("뒤", [*rest[:6], new, *rest[6:]])]
+    # The owner's move, saved after the agent added a slide.
+    late = in_file(splice(deck, n0, added_slide(n0, 9, "나중 쪽")[0]).data, deck, moved, pristine=deck).data
+    assert sections(late) == sections(splice(moved, n1, n2).data)
+    assert slides_of(parts_of(late)) == slides_of(n2)
+
+
+def test_a_move_meets_another_section_list():
+    """The file moved the same slide elsewhere, or took the sections away."""
+    deck = tied_pptx()
+    n0 = as_editor_writes(deck)
+    moved = splice(deck, n0, in_section(n0, slide(2), 5, 1)).data
+
+    def none(root):
+        root.remove(root.find(tag("p:extLst")))
+    last = in_section(n0, slide(3), 2, 1)
+    for theirs in (in_section(n0, slide(2), 8, 1), changed_parts(n0, (DECK, none))):
+        with pytest.raises(SpliceConflict):
+            in_file(splice(deck, n0, theirs).data, deck, moved)
+    # Another slide put into the other section stays there.
+    both = in_file(splice(deck, n0, last).data, deck, splice(deck, n0, in_section(n0, slide(1), 2, 1)).data)
+    assert sections(both.data)[0] == ("앞", [slide(2)])
+
+
 def test_a_layout_undone_is_refused_not_skipped():
     deck = korean_pptx()
 

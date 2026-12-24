@@ -10,11 +10,12 @@ line: an import's received file is read from "data" (made native unless "native"
 projection reads the working file from "file" and writes the content file of "folder", titled
 "title", its pictures named under "media_dir" (html_mcp_web/native/projection.py); a check reads
 "file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
-"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
-given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
-line; or null), and writes the file to "out". The process is given no input, as every process the
-package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
-true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
+"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known", and
+for a PowerPoint file in file mode the revisions made after n0 as "since", pairs of who made one
+and its path, o the last (each given as is, or as the path of a JSON file holding it, so a long one
+need not be on the command line; or null), and writes the file to "out". The process is given no
+input, as every process the package starts. The answer is one JSON object on stdout: {"result":
+...}, {"needs_confirmation": true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
 place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
 other error. A splice that does not succeed writes nothing. A SIGTERM is taken as an interrupt, so
 an import being stopped takes itself back.
@@ -51,7 +52,7 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     out = Path(job["out"])
     spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
-                             known=loaded("known"))
+                             known=loaded("known"), since=loaded("since"))
     write_bytes_atomically(out, spliced.data)
     return {"parts": spliced.parts, "added": spliced.added, "notes": spliced.notes, "maps": spliced.maps,
             "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()

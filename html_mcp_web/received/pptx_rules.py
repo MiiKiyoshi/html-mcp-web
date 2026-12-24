@@ -40,6 +40,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 _MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 _MATH = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_CREATION = "{http://schemas.microsoft.com/office/drawing/2014/main}creationId"
 _DECORATIVE = "{http://schemas.microsoft.com/office/drawing/2017/decorative}decorative"
 
 
@@ -164,6 +166,109 @@ def _what(shape: etree._Element) -> str:
     if shape.tag == _FRAME:
         return say("an embedded object")
     return say("a two-version drawing")
+
+
+def _rest(shape: etree._Element) -> etree._Element:
+    """What a save does not copy: the shape without what it does."""
+    bare = copy.deepcopy(shape)
+    for kid in _kids(bare):
+        if kid.tag in _COPIED or kid.tag == _a("graphic"):
+            bare.remove(kid)
+    for named in bare.iterfind(f"*/{_C_NV_PR}"):
+        for attribute in ("name", "descr", "title", "hidden"):
+            named.attrib.pop(attribute, None)
+        for kid in _kids(named):
+            if kid.tag in (_a("hlinkClick"), _a("hlinkHover")):
+                named.remove(kid)
+        for extensions in named.findall(_a("extLst")):
+            for extension in [found for found in extensions if found.find(_DECORATIVE) is not None]:
+                extensions.remove(extension)
+            if not len(extensions):
+                named.remove(extensions)
+    for joined in bare.findall(f"*/{_p('cNvCxnSpPr')}"):  # the shapes a connector is tied to
+        for kid in _kids(joined):
+            if kid.tag in (_a("stCxn"), _a("endCxn")):
+                joined.remove(kid)
+    return bare
+
+
+def _place(shape: etree._Element) -> tuple | None:
+    """Where the shape stands, and its width; its height may follow its text."""
+    xfrm = next((found for path in (f"{_p('spPr')}/{_a('xfrm')}", f"{_p('grpSpPr')}/{_a('xfrm')}", _p("xfrm"))
+                 if (found := shape.find(path)) is not None), None)
+    if xfrm is None or xfrm.find(_a("off")) is None or xfrm.find(_a("ext")) is None:
+        return None
+    return tuple(sorted(xfrm.find(_a("off")).attrib.items())), xfrm.find(_a("ext")).get("cx")
+
+
+def _holds(shape: etree._Element) -> list[str]:
+    """What tells a shape from another of its kind: its words, the picture or chart it shows, the
+    numbers of the shapes in a group."""
+    if shape.tag == _GROUP:
+        return [_number(kid) for kid in _kids(shape) if kid.tag in _SHAPES]
+    return [*("".join(text.itertext()) for text in shape.iter(_a("t")) if (text.text or "").strip()),
+            *(value for node in shape.iter(etree.Element) for name, value in node.attrib.items()
+              if name.startswith(f"{{{_OFFICE}}}") and node.tag not in (_a("hlinkClick"), _a("hlinkHover")))]
+
+
+def _marked(shape: etree._Element) -> str | None:
+    """The id PowerPoint gives a shape when it is made, and never again."""
+    named = next(shape.iter(_C_NV_PR), None)
+    mark = None if named is None else next(named.iter(_CREATION), None)
+    return None if mark is None else mark.get("id")
+
+
+def same_one(was: etree._Element, now: etree._Element) -> bool:
+    """Whether two shapes with one number, in a revision and the next, are certainly one shape. The
+    number says little: in one save the editor gives that of a deleted shape to a new one, and
+    names it by its number."""
+    a, b = _own(was), _own(now)
+    if _same(a, b):
+        return True
+    if was.tag in (_ALTERNATE, _INK) or not _same(_rest(a), _rest(b)):
+        return False
+    holder, name = next(a.iter(_p("ph")), None), _name(a)
+    if _marked(a) or holder is not None or name and name == _name(b) and not name.endswith(_numbered(a)):
+        return True  # _rest is the same, so the mark and the placeholder are
+
+    def look(shape, words):
+        """The shape without its place and the fit of its text, and without its *words*."""
+        bare = copy.deepcopy(shape)
+        for node in [*bare.iter(_a("xfrm"), _p("xfrm")), *(() if words else bare.iter(_a("p")))]:
+            node.getparent().remove(node)
+        for fit in bare.iter(_NORMAL):
+            fit.attrib.clear()
+        return bare
+
+    holds = _holds(was), _holds(now)
+    if _place(a) is not None and _place(a) == _place(b):
+        return bool(set(holds[0]) & set(holds[1])) or _same(look(a, False), look(b, False))
+    return bool(holds[0]) and _same(look(a, True), look(b, True))
+
+
+def _numbered(shape: etree._Element) -> str:
+    """The end of the name a program gives the shape: one less than its number."""
+    number = _number(shape)
+    return f" {int(number) - 1}" if number.isascii() and number.isdigit() else ""
+
+
+def touched(n0: etree._Element, n1: etree._Element) -> set[str]:
+    """The numbers of n0's shapes the change from *n0* to *n1* is about: those that differ or go,
+    the groups shapes are put in or taken from, and those a changed connector or animation names."""
+    before, after = _shapes(n0), _shapes(n1)
+    groups = _groups(before), _groups(after)
+    out = {key[1] for key in before if key not in after}
+    for key, shape in after.items():
+        if key not in before or not _same(_own(before[key]), _own(shape)):
+            out.add(key[1])
+            out.update(end.get("id", "") for end in _own(shape).iter(_a("stCxn"), _a("endCxn")))
+        if key not in before or groups[0][key] != groups[1][key]:
+            out.update(group[1] for group in (groups[0].get(key), groups[1][key]) if group is not None)
+    if [key for key in before if key in after] != [key for key in after if key in before]:
+        out.update(key[1] for key in before)
+    if not _same(n0.find(_TIMING), n1.find(_TIMING)):
+        out.update(number for root in (n0, n1) for number, _ in _targets(root))
+    return out & {key[1] for key in before}
 
 
 class PptxRules:
@@ -294,30 +399,7 @@ class PptxRules:
             if not _same(*data) and (_table(was) is None or _table(now) is None):
                 raise self.refused(was, _what(was))
 
-        def rest(shape):
-            """What a save does not copy: the shape without what it does."""
-            bare = copy.deepcopy(shape)
-            for kid in _kids(bare):
-                if kid.tag in _COPIED or kid.tag == _a("graphic"):
-                    bare.remove(kid)
-            for named in bare.iterfind(f"*/{_C_NV_PR}"):
-                for attribute in ("name", "descr", "title", "hidden"):
-                    named.attrib.pop(attribute, None)
-                for kid in _kids(named):
-                    if kid.tag in (_a("hlinkClick"), _a("hlinkHover")):
-                        named.remove(kid)
-                for extensions in named.findall(_a("extLst")):
-                    for extension in [found for found in extensions if found.find(_DECORATIVE) is not None]:
-                        extensions.remove(extension)
-                    if not len(extensions):
-                        named.remove(extensions)
-            for joined in bare.findall(f"*/{_p('cNvCxnSpPr')}"):  # the shapes a connector is tied to
-                for kid in _kids(joined):
-                    if kid.tag in (_a("stCxn"), _a("endCxn")):
-                        joined.remove(kid)
-            return bare
-
-        if not _same(rest(was), rest(now)):
+        if not _same(_rest(was), _rest(now)):
             raise self.refused(was, say("a shape's settings"))
         held = [Counter(canonical(node, "opc") for node in shape.iter(_ALTERNATE, *_EMBEDDED)) for shape in (was, now)]
         if held[0] != held[1]:

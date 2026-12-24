@@ -1,0 +1,294 @@
+"""The coordinator's writes to a received PowerPoint file. The editor gives the name of a deleted
+slide and the number of a deleted shape to the next new one, so an undo, a late save or a batch the
+owner overtook must know from the revisions in between that the slide or the shape it was made on is
+still that one. The editor's outputs and the host's are received_pptx's."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+pytest.importorskip("pptx")
+
+from lxml import etree  # noqa: E402
+
+from html_mcp_web.native.revisions import Revisions  # noqa: E402
+from html_mcp_web.native.session import Conflict, Coordinator  # noqa: E402
+from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.received import record  # noqa: E402
+from html_mcp_web.received.record import ImportRecord, write_record  # noqa: E402
+from tests.received_pptx import (  # noqa: E402
+    added_slide, as_editor_writes, changed_parts, copied_slide, deleted_slide, element, korean_pptx, parts_of, shape,
+    slides_of, tag, typed, zipped)
+from tests.test_native_session import current_bytes, sha, the_worker  # noqa: E402
+
+FIFTH, NEW = "ppt/slides/slide5.xml", "ppt/slides/slide13.xml"
+
+
+@pytest.fixture(autouse=True)
+def received_decks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The importer takes no deck yet, so its record is made here."""
+    monkeypatch.setattr("html_mcp_web.received.record._FORMATS", (*record._FORMATS, "pptx"))
+
+
+class Host:
+    """The agent's host: each op is a function of the parts as the editor writes them."""
+
+    async def edit(self, path: Path, fmt: str, ops: list, workdir: Path) -> dict:
+        n0 = as_editor_writes(Path(path).read_bytes())
+        n1 = n0
+        for op in ops:
+            n1 = op(n1)
+        out = {name: Path(workdir) / f"{name}.pptx" for name in ("n0", "n1")}
+        out["n0"].write_bytes(zipped(n0))
+        out["n1"].write_bytes(zipped(n1))
+        return {"applied": len(ops), "rewrites": [], "blocks": [], **out}
+
+
+class Deck:
+    """A deck open in the owner's editor, which holds *parts* made on the revision *base*."""
+
+    def __init__(self, tmp_path: Path, data: bytes | None = None):
+        data = data or korean_pptx()
+        folder = tmp_path / "artifacts" / "Deck"
+        folder.mkdir(parents=True)
+        (folder / "received.pptx").write_bytes(data)
+        (folder / "document.pptx").write_bytes(data)
+        write_record(folder, ImportRecord(
+            format="pptx", received="received.pptx", source_name="Deck.pptx", sha256=sha(data),
+            converted_from_hwp=False, conversion_report=None, imported_at="2026-12-24T00:00:00Z",
+            content="content.html", mode="native"))
+
+        async def broadcast(message: dict) -> None:
+            pass
+
+        self.of = Coordinator("Deck", folder, "pptx", Revisions(tmp_path, "Deck", "pptx"), Host(), the_worker([]),
+                              broadcast, project_seconds=600)
+        self.load()
+
+    @property
+    def number(self) -> int:
+        return self.of.revisions.current().number
+
+    def load(self) -> None:
+        """The page opens the current file in the editor, as it does after an agent's batch."""
+        self.parts, self.base = as_editor_writes(current_bytes(self.of)), self.number
+
+    async def owner(self, *changes) -> dict:
+        """The owner's *changes*, autosaved."""
+        baseline = await self.of.baseline(zipped(self.parts))
+        n1 = self.parts
+        for change in changes:
+            n1 = change(n1)
+        answer = await self.of.save(zipped(n1), self.base, baseline)
+        self.parts, self.base = n1, answer["revision"]
+        return answer
+
+    async def agent(self, *changes) -> str:
+        """A batch of the agent's, after which the page loads the file again."""
+        batch = (await self.of.agent_edit(self.number, list(changes)))["batch"]
+        self.load()
+        return batch
+
+    async def undo_is_a_conflict(self, batch: str) -> str:
+        """The undo of *batch* refused, and nothing written."""
+        number, now = self.number, current_bytes(self.of)
+        with pytest.raises(ReceivedFileError, match="not undone") as refused:
+            await self.of.undo(batch)
+        assert (self.number, current_bytes(self.of)) == (number, now)
+        return str(refused.value)
+
+
+def on(part: str, change):
+    return lambda parts: changed_parts(parts, (part, change))
+
+
+def copy_of(slide: str):
+    return lambda parts: copied_slide(parts, slide)[0]
+
+
+def without(slide: str):
+    return lambda parts: deleted_slide(parts, slide)
+
+
+def at(number: int, x: int):
+    return lambda root: shape(root, number).find(f".//{tag('a:off')}").set("x", str(x))
+
+
+def gone(number: int):
+    def change(root):
+        found = shape(root, number)
+        found.getparent().remove(found)
+    return change
+
+
+def box(words: str, x: int, turn: int = 0, number: int = 10):
+    """A text box as the editor draws one, with the next free number."""
+    return lambda root: root.find(f".//{tag('p:spTree')}").append(element(
+        f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="TextBox {number - 1}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+        f'<p:spPr><a:xfrm{f" rot={chr(34)}{turn}{chr(34)}" if turn else ""}><a:off x="{x}" y="635000"/>'
+        '<a:ext cx="1270000" cy="762000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+        f'<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>{words}</a:t></a:r></a:p>'
+        '</p:txBody></p:sp>'))
+
+
+def turned(number: int, turn: int):
+    def change(root):
+        place = shape(root, number).find(f".//{tag('a:xfrm')}")
+        place.attrib.pop("rot", None)
+        if turn:
+            place.set("rot", str(turn))
+    return change
+
+
+def where(data: bytes, slide: str, number: int) -> str:
+    return shape(etree.fromstring(parts_of(data)[slide]), number).find(f".//{tag('a:off')}").get("x")
+
+
+LINE = 9  # the connector of slide 5
+
+
+async def moved_by_the_agent(deck: Deck) -> tuple[str, str]:
+    """A copy of slide 5 whose line the owner moved and the agent put back: the batch, and where the
+    line of slide 5 stands."""
+    x = where(current_bytes(deck.of), FIFTH, LINE)
+    await deck.owner(copy_of(FIFTH))
+    await deck.owner(on(NEW, at(LINE, 111)))
+    return await deck.agent(on(NEW, at(LINE, int(x)))), x
+
+
+async def test_an_undo_does_not_change_another_slide_of_the_same_name(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    batch, x = await moved_by_the_agent(deck)
+    await deck.owner(without(NEW))
+    deck.load()
+    await deck.owner(copy_of(FIFTH))
+    assert "s6" in await deck.undo_is_a_conflict(batch)
+    assert where(current_bytes(deck.of), NEW, LINE) == x
+
+
+async def test_an_undo_on_a_slide_that_stayed_is_written_below_later_edits(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    batch, _ = await moved_by_the_agent(deck)
+    await deck.owner(on(NEW, typed("묶음", "도형 묶음")), without("ppt/slides/slide2.xml"))
+    await deck.owner(on(NEW, typed("기획", "계획")), copy_of("ppt/slides/slide7.xml"))
+    await deck.of.undo(batch)
+    now = current_bytes(deck.of)
+    assert where(now, NEW, LINE) == "111" and "도형 묶음 도형" in parts_of(now)[NEW].decode()
+
+
+@pytest.mark.parametrize("saves", [1, 2], ids=["in one save", "in two saves"])
+async def test_an_undo_does_not_change_another_shape_of_the_same_number(tmp_path: Path, saves: int) -> None:
+    """The owner deletes the box the batch turned and draws another, which gets its number."""
+    deck = Deck(tmp_path)
+    await deck.owner(on(FIFTH, box("첫 상자", 635000, 1800000)))
+    batch = await deck.agent(on(FIFTH, turned(10, 0)))
+    changes = [on(FIFTH, gone(10)), on(FIFTH, box("다른 상자", 2540000))]
+    for step in [changes] if saves == 1 else [[change] for change in changes]:
+        await deck.owner(*step)
+    assert "s5" in await deck.undo_is_a_conflict(batch)
+
+
+async def test_an_undo_on_a_shape_edited_since_is_written(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    await deck.owner(on(FIFTH, box("첫 상자", 635000, 1800000)))
+    batch = await deck.agent(on(FIFTH, turned(10, 0)))
+    await deck.owner(on(FIFTH, typed("첫 상자", "새 글")))
+    await deck.owner(on(FIFTH, at(10, 777)))
+    await deck.of.undo(batch)
+    now = current_bytes(deck.of)
+    assert where(now, FIFTH, 10) == "777"
+    assert shape(etree.fromstring(parts_of(now)[FIFTH]), 10).find(f".//{tag('a:xfrm')}").get("rot") == "1800000"
+
+
+async def test_a_late_save_does_not_write_on_another_slide(tmp_path: Path) -> None:
+    """The owner moves a line on a slide while the agent deletes that slide and copies another."""
+    deck = Deck(tmp_path)
+    await deck.owner(copy_of(FIFTH))
+    asleep = deck.parts, deck.base
+    await deck.agent(without(NEW))
+    await deck.agent(copy_of(FIFTH))
+    deck.parts, deck.base = asleep
+    now, own = current_bytes(deck.of), zipped(on(NEW, at(LINE, 111))(deck.parts))
+    with pytest.raises(Conflict) as conflict:
+        await deck.owner(on(NEW, at(LINE, 111)))
+    assert conflict.value.path.read_bytes() == own and current_bytes(deck.of) == now
+    # On a slide that stayed the same one it is written.
+    await deck.owner(on(FIFTH, at(LINE, 111)))
+    assert where(current_bytes(deck.of), FIFTH, LINE) == "111"
+
+
+async def test_an_overtaken_batch_does_not_write_on_another_slide(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    await deck.owner(copy_of(FIFTH))
+    read = deck.number
+    await deck.owner(without(NEW))
+    deck.load()
+    await deck.owner(copy_of(FIFTH))
+    now = current_bytes(deck.of)
+    with pytest.raises(ReceivedFileError, match="batch was not written"):
+        await deck.of._agent_edit(read, [on(NEW, at(LINE, 111))])
+    assert current_bytes(deck.of) == now
+
+
+async def test_a_revision_no_longer_kept_leaves_no_certainty(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(on(FIFTH, typed("기획", "계획")))
+    await deck.agent(on(FIFTH, typed("평가", "점검")))
+    deck.of.revisions.path(2).unlink()
+    deck.parts, deck.base = asleep
+    with pytest.raises(Conflict, match="revision 2.*no longer kept"):
+        await deck.owner(on(FIFTH, at(LINE, 111)))
+    assert deck.number == 3
+
+
+@pytest.mark.parametrize("by", ["restore", "disk"])
+async def test_a_file_put_back_leaves_no_certainty_where_it_differs(tmp_path: Path, by: str) -> None:
+    """An old revision restored, or a file PowerPoint saved, may hold another slide under the name
+    and number with no revision in between that lacks it."""
+    deck = Deck(tmp_path)
+    old = current_bytes(deck.of)
+    batch = await deck.agent(on(FIFTH, at(LINE, 111)), on("ppt/slides/slide4.xml", at(3, 111)))
+    whole = changed_parts(parts_of(current_bytes(deck.of)), (FIFTH, typed("기획", "계획")))
+    if by == "disk":
+        deck.of.document.write_bytes(zipped(whole))
+        await deck.of.disk_changed()
+    else:
+        deck.load()
+        await deck.owner(on(FIFTH, typed("기획", "계획")))
+        changed = deck.number
+        await deck.owner(on(FIFTH, typed("계획", "기획")))
+        await deck.of.restore(changed)
+    assert deck.of.revisions.current().by == by and current_bytes(deck.of) != old
+    assert "s5" in await deck.undo_is_a_conflict(batch)
+
+
+async def test_the_same_blank_slide_added_twice_is_a_conflict(tmp_path: Path) -> None:
+    """The owner and the agent both add a slide, which the editor names alike: one is not dropped."""
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(lambda parts: added_slide(parts, 12)[0])
+    deck.parts, deck.base = asleep
+    with pytest.raises(Conflict) as conflict:
+        await deck.owner(lambda parts: added_slide(parts, 12)[0])
+    assert len(slides_of(parts_of(conflict.value.path.read_bytes()))) == 13 and deck.number == 2
+
+
+async def test_typing_on_a_slide_the_agent_deleted_keeps_a_copy(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(without(FIFTH))
+    deck.parts, deck.base = asleep
+    with pytest.raises(Conflict, match="s5 .'묶음 도형'."):
+        await deck.owner(on(FIFTH, typed("묶음", "도형")))
+
+
+async def test_a_box_added_by_both_keeps_a_copy(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(on(FIFTH, box("에이전트", 635000)))
+    deck.parts, deck.base = asleep
+    with pytest.raises(Conflict, match="s5"):
+        await deck.owner(on(FIFTH, box("내 상자", 2540000)))

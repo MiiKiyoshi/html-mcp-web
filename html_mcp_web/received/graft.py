@@ -104,8 +104,8 @@ class Grafted:
 class SpliceConflict(ReceivedFileError):
     """In file mode, a place the file changed at since the version the splice takes back from."""
 
-    def __init__(self, ref: str, text: str):
-        super().__init__(say("changed since", where=say("block", ref=ref, text=shown(text[:40]))))
+    def __init__(self, ref: str, text: str, where: str | None = None):
+        super().__init__(say("changed since", where=where or say("block", ref=ref, text=shown(text[:40]))))
         self.ref = ref
         self.text = text
 

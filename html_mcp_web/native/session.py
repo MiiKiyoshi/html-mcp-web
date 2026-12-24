@@ -319,9 +319,11 @@ class Coordinator:
     # The worker
 
     async def _splice(self, work: Path, step: str, o: bytes, n0: bytes, n1: bytes, mode: str, *,
-                      known: dict | None = None, rewrites: list | None = None) -> tuple[bytes, dict]:
-        """The worker's splice of *n0* to *n1* into *o*, and its result. A conflict raises
-        _Conflicted, a refusal ReceivedFileError, any other failure Failed."""
+                      known: dict | None = None, rewrites: list | None = None,
+                      after: int | None = None) -> tuple[bytes, dict]:
+        """The worker's splice of *n0* to *n1* into *o*, and its result; in file mode *after* is the
+        revision n0 is. A conflict raises _Conflicted, a refusal ReceivedFileError, any other
+        failure Failed."""
         names = {}
         for name, data in (("o", o), ("n0", n0), ("n1", n1)):
             names[name] = work / f"{step}-{name}.{self.fmt}"
@@ -330,7 +332,7 @@ class Coordinator:
                                "out": str(work / f"{step}-out.{self.fmt}"), "known": None, "rewrites": None,
                                **{name: str(path) for name, path in names.items()}}
         # By file: the job travels on the worker's command line.
-        for key, value in (("known", known), ("rewrites", rewrites)):
+        for key, value in (("known", known), ("rewrites", rewrites), ("since", self._since(after))):
             if value:
                 (work / f"{step}-{key}.json").write_text(json.dumps(value), "utf-8")
                 job[key] = str(work / f"{step}-{key}.json")
@@ -342,6 +344,19 @@ class Coordinator:
         if "result" not in answer:
             raise Failed(f"the splice failed: {answer.get('failed', 'no answer')}")
         return (work / f"{step}-out.{self.fmt}").read_bytes(), answer["result"]
+
+    def _since(self, after: int | None) -> list[tuple[str, str]] | None:
+        """Who made each revision after *after* and its file, for a PowerPoint file, whose slides and
+        shapes are given names and numbers again (received/pptx_history.py)."""
+        if after is None or self.fmt != "pptx":
+            return None
+        made = {revision.number: revision.by for revision in self.revisions.list(limit=10**9)}
+        numbers = range(after + 1, self.revisions.current().number + 1)
+        lost = next((number for number in numbers if number not in made), None)
+        if lost is not None:
+            raise _Conflicted(f"revision {lost}, made since, is no longer kept, so it is not certain that the slides "
+                              "and shapes are the same ones")
+        return [(made[number], str(self.revisions.path(number))) for number in numbers]
 
     def _checked(self) -> None:
         """Refuse every write once the received file is not the one imported: it is the file the
@@ -482,7 +497,7 @@ class Coordinator:
                 # The editor's known ids are its own, for the first step; the second is between html-mcp's files.
                 step, first = await self._splice(work, "save", then, n0, n1, "editor", known=known)
                 try:
-                    data, result = await self._splice(work, "rebase", now, then, step, "file")
+                    data, result = await self._splice(work, "rebase", now, then, step, "file", after=base)
                 except _Conflicted as conflict:
                     raise Conflict(self._keep_conflict(n1), str(conflict)) from None
                 maps = compose(first.get("maps") or {}, result.get("maps") or {})
@@ -565,7 +580,7 @@ class Coordinator:
             if current.number != revision:
                 # The owner's flush or another save came first: the batch goes onto it as a late save does.
                 try:
-                    data, result = await self._splice(work, "rebase", now, then, data, "file")
+                    data, result = await self._splice(work, "rebase", now, then, data, "file", after=revision)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the agent's batch was not written") from None
         blocks = [str(block) for block in answer.get("blocks") or []]
@@ -619,7 +634,8 @@ class Coordinator:
             now = self.revisions.bytes(current.number)
             with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
                 try:
-                    data, result = await self._splice(Path(folder), "undo", now, after, before, "file")
+                    data, result = await self._splice(Path(folder), "undo", now, after, before, "file",
+                                                      after=made.number)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the batch was not undone") from None
             if data == now:
