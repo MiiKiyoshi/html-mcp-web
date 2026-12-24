@@ -91,6 +91,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let holding = null;
   // What is being done to the file from beside the editor, in words, or null.
   let working = null;
+  let works = 0;
   // Where the focus was when the frame was held, and the field typed in last.
   let focused = false;
   let caret = null;
@@ -614,6 +615,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // Held first, which ends a syllable being composed. The server's own flush and lock come in between,
   // so *work* is not in the queue; the frame is let go in it, after the file that was written is loaded.
   async function during(words, work) {
+    const turn = works += 1;
     working = words;
     freeze();
     try {
@@ -621,7 +623,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       if (why !== null) throw new Error(`Nothing was done, as what you typed is not in the file: ${why}`);
       return await work();
     } finally {
+      // Not when the next thing asked for has begun, which holds the frame for itself.
       inTurn(() => {
+        if (turn !== works) return;
         working = null;
         hold(null);
       });
