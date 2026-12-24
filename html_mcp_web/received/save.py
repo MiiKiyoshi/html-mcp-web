@@ -215,6 +215,8 @@ class _Save:
         names = maps.pop("media", {})
         if self.fmt == "docx":
             names = self.name_media(names)
+        elif self.mode == "editor":
+            self.n0_parts, self.n1_parts = self.name_pictures()
         kept = self.sort_parts()
         added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts, self.fmt)
         maps = self.merge(maps, added)
@@ -301,6 +303,26 @@ class _Save:
         for name in held:  # the file's own part, not one to add
             self.n0_parts.setdefault(name, mine[name])
         return {name: value for name, value in after.items() if name != value}
+
+    def name_pictures(self) -> list[dict[str, bytes]]:
+        """The Hangul editor's two outputs with the file's names for their pictures (registry.name_pictures),
+        also where the text and the tables show one."""
+        from lxml import etree
+
+        from html_mcp_web.received.graft import too_large
+        from html_mcp_web.received.registry import name_pictures
+
+        out = []
+        for parts, ids in name_pictures(self.o_parts, self.n0_parts, self.n1_parts):
+            for name in [name for name, data in parts.items() if ids and b"binaryItemIDRef" in data]:
+                too_large(name, parts[name])  # before anything parses it
+                root = parse_xml(parts[name], name)
+                for element in root.iter(etree.Element):
+                    if element.get("binaryItemIDRef") in ids:
+                        element.set("binaryItemIDRef", ids[element.get("binaryItemIDRef")])
+                parts[name] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            out.append(parts)
+        return out
 
     def pictures_lead(self, added: dict[str, bytes]) -> None:
         """Refuse a part with a swapped picture unless its pictures show, in order, the images n1's

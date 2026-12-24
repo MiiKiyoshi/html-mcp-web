@@ -165,8 +165,9 @@ sha256, offline after). Without them the page shows the file read only and says 
   fills with about 17, and Versions says so.
 - In a PowerPoint file **File comments** in the bar lists its comments to be read. PowerPoint
   tracks no changes, so the agent edits the slides directly, and there is no copy for sending. A chart or SmartArt drawing
-  pasted into a deck cannot be written yet: nothing is saved until you undo the paste. A new picture
-  has to be a PNG, JPEG or GIF of 32 MB at most; the editor takes any other out again and says so.
+  pasted into a deck cannot be written yet: nothing is saved until you undo the paste.
+- A picture you put into a PowerPoint or Hangul file has to be a PNG, JPEG or GIF of 32 MB at most.
+  The editor takes any other out again and says so.
 - "Not saved" with a reason means that a change could not be written without risk to the rest of the
   file, such as one to a drawing. Nothing was written. **Undo last change** takes it back, and
   **Reload file** opens the file without it. Until a later save holds the change, Versions lists a

@@ -1047,6 +1047,86 @@ def merge_memos(o: bytes, n0: bytes | None, n1: bytes | None, had: set[str], has
     return edit.to_bytes() if wrote else o
 
 
+def name_pictures(o_parts: dict[str, bytes], *sides: dict[str, bytes]) \
+        -> list[tuple[dict[str, bytes], dict[str, str]]]:
+    """The Hangul editor's two outputs, *sides* (n0 and n1), with their pictures under the file's items
+    and names, each with the ids that changed, the editor's to the file's. rhwp numbers the pictures
+    it opens in the order of their list, whatever the file calls them, gives the number of a picture
+    undone to the next one, and names a picture by what its file was called. So a picture is known
+    by its bytes: each is one the file holds, or a new one, which gets a free number and the name of
+    what its bytes are. An object that is no picture a save adds (an OLE one, a BMP) goes by its item
+    where its bytes are not the file's. One the file holds and n0 has not is the file's own put back, and left out of
+    n1, where it would be a part to add."""
+    if any(HWPX_CONTENT not in parts for parts in (o_parts, *sides)):
+        return [(parts, {}) for parts in sides]
+    tag = f"{{{_OPF}}}item"
+
+    def listed(parts: dict[str, bytes]) -> tuple[etree._Element, list[etree._Element]]:
+        root = parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT)
+        return root, [item for item in root.iter(tag)
+                      if (item.get("href") or "").startswith(_BIN_DATA) and item.get("href") in parts]
+
+    def named(item: etree._Element) -> tuple[str, str, str]:
+        return item.get("id") or "", item.get("href"), item.get("media-type") or ""
+
+    root, mine = listed(o_parts)
+    order = [named(item) for item in mine]  # the names given, the file's first
+    left = [(named(item), o_parts[item.get("href")]) for item in mine]  # the file's no picture has yet
+    taken = {(item.get("id") or "").lower() for item in root.iter(tag)} | {name.lower() for name in o_parts}
+    given: dict[tuple[str, bytes], tuple[str, str, str]] = {}
+
+    def name_of(item: etree._Element, data: bytes) -> tuple[str, str, str]:
+        (id, href, media_type), kind = named(item), sniffed(data)
+        if (id, data) in given:
+            return given[id, data]
+        same = [one for one in left if one[1] == data] or [
+            one for one in left if one[0][0] == id and kind is None and sniffed(one[1]) is None]
+        if same:
+            found = next((one for one in same if one[0][0] == id), same[0])
+            left.remove(found)
+            return given.setdefault((id, data), found[0])
+        stem, _, ending = href.rpartition(".")
+        if kind:
+            ending = ending if ending.lower() in _PICTURE_EXTENSIONS[kind] else _PICTURE_EXTENSIONS[kind][0]
+            media_type = _PICTURE_TYPES[kind]
+        name, number = id, 1
+        while name.lower() in taken or f"{stem}.{ending}".lower() in taken:
+            name, stem, number = f"image{number}", f"{_BIN_DATA}image{number}", number + 1
+        order.append((name, f"{stem}.{ending}", media_type))
+        taken.update((name.lower(), order[-1][1].lower()))
+        return given.setdefault((id, data), order[-1])
+
+    names = []
+    for parts in sides:
+        root, items = listed(parts)
+        names.append((root, [(item, name_of(item, parts[item.get("href")])) for item in items]))
+    own = {named(item) for item in mine} - {name for _, name in names[0][1]}
+    if all(named(item) == name and name not in own for _, items in names for item, name in items):
+        return [(parts, {}) for parts in sides]
+    out = []
+    for parts, (root, items) in zip(sides, names):
+        renamed = {item.get("href") for item, _ in items}
+        written = {name: data for name, data in parts.items() if name not in renamed}
+        kept, ids = {}, {}
+        holder = items[0][0].getparent() if items else None  # the manifest
+        for item, name in items:
+            data = parts[item.get("href")]
+            ids[item.get("id") or ""] = name[0]
+            item.getparent().remove(item)
+            if name in own:
+                continue
+            for attribute, value in zip(("id", "href", "media-type"), name):
+                item.set(attribute, value)
+            item.tail = None
+            kept[name] = item
+            written[name[1]] = data
+        for name in sorted(kept, key=order.index):
+            holder.append(kept[name])
+        written[HWPX_CONTENT] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        out.append((written, {id: name for id, name in ids.items() if id != name}))
+    return out
+
+
 def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes], dropped: frozenset[str] = frozenset()) \
         -> bytes:
     """Hangul's Contents/content.hpf *o* with an opf:item for each picture *added* (new_parts'),

@@ -819,6 +819,13 @@ class HwpxRules(_Rules):
         images = element.findall(f"{{{HC}}}img") if element.tag == _hp("pic") else []
         return len(images) == 1 and bool(images[0].get("binaryItemIDRef"))
 
+    def same_picture(self, o, n0):
+        """As _Rules', or two frames with no picture in them yet, which one put in takes the place of."""
+        def frame(element) -> bool:
+            images = element.findall(f"{{{HC}}}img") if element is not None and element.tag == _hp("pic") else []
+            return len(images) == 1 and not images[0].get("binaryItemIDRef")
+        return super().same_picture(o, n0) or frame(o) and frame(n0)
+
     def key(self, element):
         """As _Rules', but a field moved by Enter is compared whole, its settings with it (a link
         field's target), as in place; only its dirty flag is not."""
