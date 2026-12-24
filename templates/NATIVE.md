@@ -17,6 +17,8 @@ h0.p0 ¶ a header line of section 0 (f0.p0 a footer line)
 
 `find` gives the blocks holding that text; `blocks="12-30"` a range. What is not text shows as `{field 성명: 홍길동}`, `{checkbox 동의: off}`, `{picture}`, `{chart}`, `{drawing}`, `{equation}`, `{footnote}`, `{table}`, and `{form}`, a Hangul form object no operation changes.
 
+Word's tracked words stand in `{deleted: …}`, `{inserted: …}`, `{moved away: …}` or `{moved here: …}`; a `¶` in one is the paragraph's end. Edits there are refused: propose, or wait for the owner. `nth` counts struck-out words.
+
 A line end or a control character is shown escaped (`\n`, `\u{2028}`), and `\ * _ { } [ ] ¶` take a backslash. Send text back unescaped, as the document has it. A long read ends with `read on with blocks=a-b`: read that next.
 
 ## edit_document
@@ -49,4 +51,4 @@ A text holds no line break: a new paragraph is `insert_paragraph`. What the file
 
 The reviewer may be typing in the file: that is saved before your batch, and a block they changed since your revision is refused.
 
-`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the comment is on that whole paragraph, the chosen words not found (a footnote's, say); `quote` is only how it starts.
+`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the comment is on that whole paragraph, the chosen words not found; `quote` is only how it starts.
