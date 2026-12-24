@@ -220,7 +220,8 @@ class NativeRoutes:
     @_answered
     async def send_copy(self, request: web.Request) -> web.Response:
         """The file with the chosen threads and proposals in it, as a download; X-Left-Out says what is not
-        in it: a JSON list of [id, why], percent-encoded."""
+        in it: a JSON list of [id, why], percent-encoded. A header is read up to 8 KB, so past the first
+        few a reason is left empty, never an id."""
         from urllib.parse import quote
 
         from html_mcp_web.config import alias_file_name
@@ -229,9 +230,14 @@ class NativeRoutes:
         review, data = self.review(request), await self.body(request)
         copy, left = await review.send_copy(data.get("threads") is True, data.get("proposals") is True)
         fmt, alias = review.coordinator.fmt, review.coordinator.alias
+        said, room = [], 3000
+        for id, why in left:
+            why = why[:100]
+            room -= len(quote(why, safe=""))
+            said.append([id, why if room > 0 else ""])
         return web.Response(body=copy, content_type=TYPES[fmt], headers={
             "Content-Disposition": _attachment(f"{alias_file_name(alias)}.{fmt}"), "Cache-Control": "no-store",
-            "X-Left-Out": quote(json.dumps([[id, why[:200]] for id, why in left], ensure_ascii=False), safe="")})
+            "X-Left-Out": quote(json.dumps(said, ensure_ascii=False, separators=(",", ":")), safe="[],:-")})
 
     @_answered
     async def locate(self, request: web.Request) -> web.Response:

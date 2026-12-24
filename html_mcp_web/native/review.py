@@ -383,11 +383,12 @@ class Review:
         self._host()
         async with self._turn:
             current = self.coordinator.fresh(revision, sha256)
-            if ids == "all":
+            whole = ids == "all"
+            if whole:
                 ids = self._all(await self._list(current), accept)
             ids = list(dict.fromkeys(ids))
             if self.coordinator.fmt == "docx":
-                return await self._decide_word(current, ids, accept)
+                return await self._decide_word(current, ids, accept, whole)
             return await self._decide_hangul(current, ids, accept)
 
     @staticmethod
@@ -405,9 +406,12 @@ class Review:
             raise ReceivedFileError("the file has no tracked changes; nothing was written")
         return [change["id"] for change in changes]
 
-    async def _decide_word(self, current: Revision, ids: list[str], accept: bool) -> dict:
+    async def _decide_word(self, current: Revision, ids: list[str], accept: bool, whole: bool) -> dict:
+        # "all" goes to the host as such: it then also refuses a file in which a mark is left.
+        op = {"op": "decide_changes", "changes": "all" if whole else ids, "accept": accept}
+
         async def decided(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
-            return await self.coordinator.edited(work, then, [{"op": "decide_changes", "changes": ids, "accept": accept}], "Agent")
+            return await self.coordinator.edited(work, then, [op], "Agent")
 
         try:
             return await self.coordinator.batch(current.number, current.sha256, _timed(decided), "owner")
@@ -422,7 +426,7 @@ class Review:
                 why += f" (beside it: {', '.join(beside[:NAMED])})" if beside else ""
             raise Together(f"{why}; nothing was written", together) from None
         except ReceivedFileError as refused:
-            if accept or len(ids) < 2:
+            if accept or len(ids) < 2 or "changed a field" not in str(refused):
                 raise
             # Joined paragraphs can carry a field back, which a save does not write; one by one from the
             # end, many such changes leave the paragraphs beside them alone.
@@ -519,10 +523,14 @@ class Review:
     async def _with_threads(self, data: bytes, lines: dict[str, str], left: list[tuple[str, str]]) -> bytes:
         said: dict[str, list[tuple[str, str]]] = {}
         roots: dict[str, dict] = {}
+        # No memo is written into a Hangul paragraph that holds tracked changes.
+        closed = {change["block"] for change in (await self.list())["changes"] if not change.get("held")
+                  and str(change["block"]).startswith("b")} if self.coordinator.fmt == "hwpx" else set()
         for thread in self.threads():
             op = await self._anchored(thread.anchor, data, lines)
-            if op is None:
-                left.append((thread.id, "its place is not found in the file"))
+            if op is None or op["block"] in closed:
+                left.append((thread.id, "its place is not found in the file" if op is None
+                             else "its paragraph holds tracked changes"))
                 continue
             entries = [((entry.account or self.owner) if entry.author == "human" else "Agent", " ".join(entry.text.split()))
                        for entry in thread.thread if not entry.applied and not entry.rejected]

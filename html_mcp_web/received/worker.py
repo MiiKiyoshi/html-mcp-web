@@ -60,7 +60,11 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     if out.suffix == ".hwpx" and job["mode"] == "editor":
         from html_mcp_web.received.review import memos_gone
 
-        notes = [*notes, *memos_gone(read("o"), spliced.data)]
+        # The save is good and written: a memo that cannot be read costs its note, not the save.
+        try:
+            notes = [*notes, *memos_gone(read("o"), spliced.data)]
+        except Exception as error:  # noqa: BLE001
+            print(f"the memos that went could not be named: {error}", file=sys.stderr)
     return {"parts": spliced.parts, "added": spliced.added, "notes": notes, "maps": spliced.maps,
             "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}

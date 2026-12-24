@@ -19,6 +19,7 @@ pytest.importorskip("hwpx")
 from html_mcp_web.comments import DomPosition, TextAnchor  # noqa: E402
 from html_mcp_web.config import load_config  # noqa: E402
 from html_mcp_web.native.host import HostRunner  # noqa: E402
+from html_mcp_web.native.review import Review  # noqa: E402
 from html_mcp_web.native.revisions import alias_folder  # noqa: E402
 from html_mcp_web.received import hwpx_tracking, worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
@@ -253,6 +254,20 @@ async def test_marks_the_editor_does_not_name_are_counted_and_named(opened) -> N
     assert "2 of the 3" in said and "표시만 있는 글" in said and "Lee" in said
     assert odd.bytes == before and odd.number == 1
     assert (await odd.decide(["k0"]))["revision"] == 2
+
+
+@needs_editors
+async def test_a_mark_the_list_misses_still_stops_all(opened, monkeypatch) -> None:
+    """Catches: "all" sent to the host as the ids listed, by which it no longer looks for marks left over."""
+    listing = Review._list
+
+    async def short(self, revision) -> dict:
+        return {**await listing(self, revision), "unnamed": []}
+
+    monkeypatch.setattr(Review, "_list", short)
+    odd = await opened(word_docx(f'<w:p><w:ins w:id="1" {KIM}><w:r><w:t>더함</w:t></w:r></w:ins></w:p>' + UNNAMED))
+    said = (await odd.decide("all", status=400))["refused"]
+    assert "does not name" in said and odd.number == 1
 
 
 @needs_editors
@@ -528,6 +543,29 @@ async def test_the_copy_for_sending_holds_the_threads(opened, tmp_path: Path, fm
     assert list(left) == [lost] and here not in left
     assert one.bytes == data and one.number == 1 and not any(event["type"] == "native-revision" for event in one.events)
     assert await one.copy(threads=False, proposals=False) == (data, {})
+
+
+@needs_editors
+async def test_a_copy_names_all_it_leaves_out(opened) -> None:
+    """Catches: a header too long to be read, and the download lost with it; a thread left out unnamed."""
+    data = tracked_hwpx()
+    hangul = await opened(data, "hwpx")
+    marked = hangul.thread("첫째 문단", ("human", "여기요"))
+    lost = [hangul.thread(f"없는 글 {number}", ("human", "?")) for number in range(60)]
+    copy, left = await hangul.copy(threads=True, proposals=True)
+    assert copy == data and set(left) == {marked, *lost} and left[marked] == "its paragraph holds tracked changes"
+
+
+def test_a_memo_that_cannot_be_named_does_not_cost_the_save(tmp_path: Path, monkeypatch) -> None:
+    def broken(o: bytes, written: bytes) -> list[str]:
+        raise ValueError("no such memo")
+
+    monkeypatch.setattr("html_mcp_web.received.review.memos_gone", broken)
+    file, out = tmp_path / "o.hwpx", tmp_path / "out.hwpx"
+    file.write_bytes(hangul_sample())
+    answer = worker.run({"do": "splice", "mode": "editor", "o": str(file), "n0": str(file), "n1": str(file), "pristine": None,
+                         "rewrites": None, "known": None, "out": str(out)})
+    assert "result" in answer and out.read_bytes() == hangul_sample()
 
 
 @needs_editors
