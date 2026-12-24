@@ -59,6 +59,8 @@ def agent_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
             # whitespace, which would spend the context on nothing.
             "prefix": re.sub(r"\s+", " ", anchor["prefix"])[-CONTEXT:],
             "suffix": re.sub(r"\s+", " ", anchor["suffix"])[:CONTEXT],
+            # The block's ref is left out: it is of the revision the comment was made on.
+            **({"on": "the whole paragraph"} if anchor.get("exact") is False else {}),
         }
     if anchor["kind"] == "source":
         return {

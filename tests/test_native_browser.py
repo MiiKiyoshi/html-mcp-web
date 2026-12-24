@@ -26,18 +26,14 @@ from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from tests.chrome import ALT, KIND, MOD, not_in_safari  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
-from tests.native import BUNDLE, needs_editors  # noqa: E402
-from tests.received import RELATIONSHIPS, changed_blocks, entries, hangul_sample, word_docx, word_sample  # noqa: E402
+from tests.native import needs_editors  # noqa: E402
+from tests.received import (  # noqa: E402
+    RELATIONSHIPS, changed_blocks, entries, hangul_hwpx, hangul_sample, word_docx, word_sample)
 from tests.received import zip_report  # noqa: E402
 from tests.test_comment_panel_browser import available_port, wait_until  # noqa: E402
+from tests.test_native_apps import REACT, SCROLLED, STUDIO  # noqa: E402
 from tests.test_native_session import CONTRACT  # noqa: E402
 
-#: Whether the installed editors name the words chosen in them and mark blocks, as those of editors-1
-#: do not: only the later ones open the studio in its embed chrome.
-SPEAKS = BUNDLE is not None and any(b"chrome=embed" in file.read_bytes()
-                                    for file in (BUNDLE / "apps" / "hwp").rglob("*.js") if "studio" not in file.parts)
-needs_words = pytest.mark.skipif(not SPEAKS, reason="the installed editors name no words chosen in them and mark nothing "
-                                 "(editors-1); it runs with the bundle after it")
 pytestmark = [needs_browser, needs_editors]
 FORMATS = ["hwpx", "docx"]
 SAMPLE = {"hwpx": hangul_sample, "docx": word_sample}
@@ -396,7 +392,6 @@ def test_an_agent_batch_reloads_the_editor(tmp_path: Path, fmt: str) -> None:
         assert page.run("return document.querySelector('#native-batch p').textContent") == (
             "The agent changed 1 paragraph.")
         assert ["highlight", [block]] in page.run("return window.sent")
-        wait_until(lambda: ["highlight", []] in page.run("return window.sent"), 10)
         if fmt == "docx":
             assert "새낱말" in page.run(INNER + "return inner.document.body.innerText")
         before = page.coordinator().revisions.bytes(2)
@@ -482,7 +477,7 @@ def test_an_agents_batch_leaves_a_refused_save_in_the_editor(tmp_path: Path) -> 
         coordinator = page.coordinator()
         real = coordinator._save
 
-        async def refused(n1, base, baseline):
+        async def refused(*save):
             from html_mcp_web.received.package import ReceivedFileError
 
             raise ReceivedFileError("b1: not this")
@@ -821,19 +816,18 @@ def test_the_bars_fit_the_screen(tmp_path: Path, width: int) -> None:
         assert over == []
 
 
-@needs_words
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
     find, block = OTHER[fmt]
     with received(tmp_path, letter(fmt)) as page:
         with page.reloading():
             agent(page, fmt, find, block, "새낱말")
-        time.sleep(1)
 
-        def seen() -> set[str]:
-            """The frame over a second and more: its caret blinks."""
+        def seen(times: int = 8) -> set[str]:
+            """The frame over a moment: its caret blinks."""
             frame = page.browser.driver.find_element("css selector", "#native-frame")
-            return {frame.screenshot_as_base64 for _ in range(8) if time.sleep(0.15) is None}
-        marked = seen()
+            return {frame.screenshot_as_base64 for _ in range(times) if time.sleep(0.15) is None}
+        time.sleep(0.8)
+        marked = seen(2)
         time.sleep(4)
         plain = seen()
         assert not marked & plain
@@ -1082,6 +1076,76 @@ def test_two_conflict_copies_are_told_of_one_after_the_other(tmp_path: Path) -> 
         wait_until(lambda: page.run(BAND) == "")
         copies_open(page)
         assert len(wait_until(lambda: page.run(KEPT))) == 2
+
+
+# The editors' own handles, found in my frame as the bundle's tests find them in theirs.
+HANDLES = {kind: text.replace("editor-frame", "native-frame") for kind, text in (("hwpx", STUDIO), ("docx", REACT))}
+
+
+def lines(fmt: str, *words: str) -> bytes:
+    """A file of these paragraphs alone."""
+    if fmt == "docx":
+        return word_docx("".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in words))
+    return hangul_hwpx("".join(
+        '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+        f'<hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p>' for text in words))
+
+
+def test_the_reader_is_put_back_where_they_were(tmp_path: Path, fmt: str) -> None:
+    """Catches: the file loaded again after an agent's edit shown from its top, or at the place that
+    was so many pixels down, which the paragraphs put in above have moved."""
+    top = SCROLLED[fmt].replace("editor-frame", "native-frame")
+    with received(tmp_path, (f"Letter.{fmt}", lines(fmt, *(f"Paragraph {n}" for n in range(200))))) as page:
+        page.run("""window.places = [];
+          window.addEventListener('message', (event) => { if (event.data?.type === 'viewing') window.places.push(event.data); });
+          document.querySelector('#native-frame').contentWindow.addEventListener('message', (event) => {
+            if (event.data?.type === 'view') window.view = event.data; });""")
+        page.run(top.replace("return ", "").rstrip(";") + " = 2600;" if fmt == "docx"
+                 else top.replace("return input.container.scrollTop", "input.container.scrollTop = 2600"))
+        wait_until(lambda: page.run("return window.places.length"), 10)
+        time.sleep(1)
+        place = page.run("return window.places.at(-1)")
+        was = page.run(top)
+        assert was > 2000 and place["block"] != "b0"
+        with page.reloading():
+            batch(page, [{"op": "insert_paragraph", "after": "b0", "text": "New words from the agent"}] * 8)
+        # The bar with the agent's Undo makes the editor a little lower, which may move it by a line.
+        last = page.run("return window.view")
+        assert abs(int(last["text"].split()[1]) - int(place["text"].split()[1])) <= 1
+        page.run("window.places = []")
+        wait_until(lambda: page.run(top) > was + 40, 10)
+        time.sleep(1)
+        page.run(top.replace("return ", "").rstrip(";") + " += 1;" if fmt == "docx"
+                 else top.replace("return input.container.scrollTop", "input.container.scrollTop += 1"))
+        now = wait_until(lambda: page.run("return window.places.at(-1)"), 10)
+        assert now["text"] == last["text"] and abs(now["top"] - last["top"]) <= 3, (last, now)
+
+
+def test_an_editor_with_another_document_in_it_saves_nothing(tmp_path: Path, fmt: str) -> None:
+    """Catches: the editor's word that it holds another document taken for a passing fault: the
+    message gone at the next key, or that document saved; no way back to the file."""
+    other = lines(fmt, *(f"Another document's paragraph {n}" for n in range(30)))
+    way = {"hwpx": "deps.loadDocument(bytes, 'other.hwpx')", "docx": "editor.getEditor().load(bytes)"}[fmt]
+    with received(tmp_path, letter(fmt)) as page:
+        before = page.file()
+        page.run(INNER + HANDLES[fmt] + "const bytes = new inner.Uint8Array(arguments[0]);" + way, list(other))
+        time.sleep(2)
+        # What opens a document this way in the studio asks for the computer's fonts.
+        page.run(INNER + "[...inner.document.querySelectorAll('button')].find((one) => one.textContent === '대체 글꼴로 보기')?.click()")
+        page.browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(500, 600) \
+            .pointer_down().pointer_up().perform()
+        page.type("햔")
+        wait_until(lambda: "another document" in page.run(BAND), 30)
+        page.type("귤")
+        time.sleep(3)
+        assert "another document" in page.run(BAND) and page.status() == "Not saved"
+        assert page.file() == before and page.revision() == 1
+        with page.reloading():
+            page.button("#native-band", "Reload file")
+        page.click(fmt)
+        page.type("닭")
+        page.saved("닭")
+        assert page.run(BAND) == "" and changed_blocks(SAMPLE[fmt](), page.file(), MAIN[fmt], fmt) == [SECOND[fmt][0]]
 
 
 async def deafen(server) -> None:

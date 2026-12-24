@@ -83,8 +83,13 @@ export function nativeComments({ editor, file, anchors, commentOn, tell }) {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(anchors.wordsOf(anchor)),
       });
       if (mine !== asked || editor() !== session) return;
-      if (at === null) tell("The words of this comment are not in the file any more.");
-      else session.point(at.ref, at.offset);
+      if (at !== null) {
+        session.point(at.ref, at.offset);
+        return;
+      }
+      const gone = "The words of this comment are not in the file any more.";
+      tell(anchor.block ? `${gone} The paragraph now at their place is shown.` : gone);
+      if (anchor.block) session.point(anchor.block, 0);
     },
     forget() {
       asked += 1;

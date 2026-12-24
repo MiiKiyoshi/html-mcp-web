@@ -64,6 +64,10 @@ class TextAnchor:
     start: DomPosition
     end: DomPosition
     artifact_digest: str
+    # Of words chosen in a received file's editor: the ref of the block they were in when the comment
+    # was made, and whether the comment is on the words, or on that block as a whole.
+    block: str | None = None
+    exact: bool = True
     kind: Literal["text"] = "text"
 
     def to_dict(self) -> dict[str, Any]:
@@ -75,6 +79,8 @@ class TextAnchor:
             "start": self.start.to_dict(),
             "end": self.end.to_dict(),
             "artifact_digest": self.artifact_digest,
+            **({"block": self.block} if self.block else {}),
+            **({} if self.exact else {"exact": False}),
         }
 
 
@@ -159,6 +165,8 @@ def anchor_from_dict(data: dict[str, Any]) -> Anchor:
             start=DomPosition.from_dict(data["start"]),
             end=DomPosition.from_dict(data["end"]),
             artifact_digest=str(data["artifact_digest"]),
+            block=str(data["block"]) if data.get("block") else None,
+            exact=data.get("exact") is not False,
         )
     if kind == "artifact":
         return ArtifactAnchor()

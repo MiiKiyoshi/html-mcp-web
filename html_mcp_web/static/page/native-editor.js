@@ -42,7 +42,6 @@ const START_MS = 180000;
 const LOAD_MS = 120000;
 const FLUSH_MS = 30000;
 const SAVE_MS = 180000;
-const HIGHLIGHT_MS = 4000;
 // The Hangul editor's page looks for a change twice a second: a key this recent may be one it has
 // not said yet.
 const UNSEEN_MS = 700;
@@ -94,6 +93,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let timer = null;
   let again = AGAIN_MS;
   let marks = [];
+  // Where in the document the reader was when the editor said so last, before each save at the latest.
+  let place = null;
   let turn = Promise.resolve();
   const inTurn = (work) => {
     const done = turn.then(() => (closed ? undefined : work()));
@@ -144,6 +145,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       }
     } else if (message?.type === "selection") {
       choose(message.quote ? message : null);
+    } else if (message?.type === "viewing") {
+      place = message;
     } else if (message?.type === "ready") {
       restarted();
     } else if (message?.type === "dirty" || message?.type === "save") {
@@ -273,22 +276,6 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     freeze();
   }
 
-  // The part of the editor that scrolls the pages: the largest that scrolls.
-  function scroller() {
-    const area = (element) => element.clientWidth * element.clientHeight;
-    return windows().flatMap((win) => Array.from(win.document.querySelectorAll("*")).filter((element) =>
-      element.scrollHeight > element.clientHeight && ["auto", "scroll"].includes(win.getComputedStyle(element).overflowY)))
-      .sort((a, b) => area(b) - area(a))[0];
-  }
-
-  // The pages are laid out over the moments after a load: the place is set until it holds.
-  function scrollBack(top, tries = 20) {
-    if (closed || top === 0) return;
-    const pages = scroller();
-    if (pages !== undefined) pages.scrollTop = top;
-    if (tries > 0 && Math.abs((pages?.scrollTop ?? 0) - top) > 1) setTimeout(() => scrollBack(top, tries - 1), 100);
-  }
-
   function startFrame(address) {
     const fresh = frame.cloneNode();
     fresh.removeAttribute("src");
@@ -322,7 +309,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const revision = Number(response.headers.get("X-Revision"));
     const sha256 = response.headers.get("X-Sha256");
     const bytes = new Uint8Array(await response.arrayBuffer().catch(unreached));
-    const top = kept === null ? 0 : scroller()?.scrollTop ?? 0;
+    const reader = place;
     kept = null;
     choose(null);
     // The caret does not come back with the file, and a key would land at its start.
@@ -340,12 +327,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     // What the file is at now, unless a later revision was heard of meanwhile.
     if (latest === known) latest = revision;
     watch();
-    scrollBack(top);
-    if (marks.length > 0) {
-      send({ type: "highlight", blocks: marks });
-      marks = [];
-      setTimeout(() => { if (!closed && kept !== null) send({ type: "highlight", blocks: [] }); }, HIGHLIGHT_MS);
-    }
+    if (reader !== null) send({ ...reader, type: "view" });
+    if (marks.length > 0) send({ type: "highlight", blocks: marks });
+    marks = [];
     // The first save asks for it again when this one fails.
     await baselineKey().catch(() => {});
   }

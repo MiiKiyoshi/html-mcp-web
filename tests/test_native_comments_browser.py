@@ -13,13 +13,14 @@ import pytest
 
 pytest.importorskip("hwpx")
 
+from html_mcp_web.mcp_contract import agent_anchor  # noqa: E402
 from tests.chrome import SHIFT  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import entries, hard_docx, hard_hwpx, word_docx  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402
-    BAND, FORMATS, INNER, MAIN, Page, batch, letter, needs_words, received)
+    BAND, FORMATS, HANDLES, INNER, MAIN, Page, batch, letter, received)
 
 pytestmark = [needs_browser, needs_editors]
 END, LEFT, HOME, DOWN = "\ue010", "\ue012", "\ue011", "\ue015"
@@ -78,7 +79,6 @@ def stored(page: Page) -> list[dict]:
     return said["comments"] if isinstance(said, dict) else said
 
 
-@needs_words
 def test_a_selection_in_the_editor_becomes_a_comment(tmp_path: Path, fmt: str) -> None:
     """Catches: a comment on other words than those chosen, or on the page as it was before what was
     just typed; one whose place Read does not find, or Read makes another anchor for."""
@@ -121,7 +121,6 @@ def test_a_selection_in_the_editor_becomes_a_comment(tmp_path: Path, fmt: str) -
         assert read["anchor"] == made["anchor"]
 
 
-@needs_words
 def test_a_repeated_word_is_commented_on_where_it_was_chosen(tmp_path: Path) -> None:
     """Catches: the first of two like words taken for the one chosen."""
     line = "<w:p><w:r><w:t>{}</w:t></w:r></w:p>".format
@@ -135,7 +134,6 @@ def test_a_repeated_word_is_commented_on_where_it_was_chosen(tmp_path: Path) -> 
         assert anchor["quote"] == "total" and anchor["prefix"].split() == "The total One between The".split()
 
 
-@needs_words
 @pytest.mark.parametrize("data", [hard_hwpx, hard_docx], ids=FORMATS)
 def test_opening_a_comment_shows_its_words_in_the_editor(tmp_path: Path, data) -> None:
     """A report of many pages. Catches: an editor left where it was; the keys taken from the list."""
@@ -172,7 +170,6 @@ def test_opening_a_comment_shows_its_words_in_the_editor(tmp_path: Path, data) -
         assert page.run(BAND) == ""
 
 
-@needs_words
 def test_call_agent_reaches_the_agent(tmp_path: Path, fmt: str) -> None:
     """Catches: a press on an artifact edited in place lost, or a thread the agent does not get."""
     from html_mcp_web.mcp_client import ProjectBinding
@@ -217,7 +214,6 @@ def test_typing_in_a_cell_survives_an_agent_batch_on_the_table(tmp_path: Path, f
         assert "햔귤" in table and "새낱말" in table
 
 
-@needs_words
 @pytest.mark.parametrize("fmt, line, quote", [
     ("docx", "Name: 홍길동", "Name: 홍길동 Class: 나2026년 12월 1일"), ("hwpx", "성명:", "성명:")])
 def test_a_line_with_a_field_is_commented_on(tmp_path: Path, fmt: str, line: str, quote: str) -> None:
@@ -237,3 +233,41 @@ def test_a_line_with_a_field_is_commented_on(tmp_path: Path, fmt: str, line: str
             keys(page, DOWN)
         made = comment(page)["anchor"]
         assert " ".join(made["quote"].split()) == quote
+
+
+def test_words_the_editor_cannot_name_are_commented_on_by_their_paragraph(tmp_path: Path) -> None:
+    """Words chosen in a footnote, which the editor does not name. Catches: no comment to be made there;
+    one that does not say it is on the paragraph, to the reader or to the agent."""
+    with received(tmp_path, letter("hwpx")) as page:
+        page.run(HANDLES["hwpx"] + """input.cursor.enterFootnoteMode(0, 7, 0, 0, 0); input.cursor.setFnAnchor();
+          input.cursor.setFnCursorPosition(0, 5);""")
+        wait_until(lambda: page.run(SELECTED))
+        page.press("#native-comment-btn")
+        wait_until(lambda: page.run("return document.querySelector('#compose-dialog')?.open === true"), 40)
+        assert page.run("return document.querySelector('#compose-dialog').textContent").count(
+            "The paragraph: 각주가 있는 문단") == 1
+        page.run("document.querySelector('#compose-text').value = 'Is this right?';"
+                 "document.querySelector('#compose-form').requestSubmit()")
+        made = wait_until(lambda: stored(page))[0]["anchor"]
+        assert made["quote"].startswith("각주가 있는 문단") and made["block"] == "b7" and made["exact"] is False
+        assert "paragraph" in wait_until(lambda: page.run("return document.querySelector('#comments-list .cmt')?.textContent"))
+        assert agent_anchor(made)["on"] == "the whole paragraph"
+
+
+def test_a_comment_whose_words_are_gone_opens_at_its_paragraph(tmp_path: Path, fmt: str) -> None:
+    """Catches: nothing shown for a comment whose words were changed since, though its paragraph is
+    there; the reader not told that the words are gone."""
+    with received(tmp_path, letter(fmt)) as page:
+        words = choose(page, fmt)
+        made = comment(page)
+        block = CHOSEN[fmt][4]
+        assert made["anchor"]["block"] == block and "exact" not in made["anchor"]
+        assert "block" not in agent_anchor(made["anchor"])  # a ref of one revision, which moves
+        with page.reloading():
+            batch(page, [{"op": "replace_text", "block": block, "find": words, "with": "새낱말"}])
+        page.run("window.sent = []; document.querySelector('#native-frame').contentWindow"
+                 ".addEventListener('message', (event) => window.sent.push(event.data));")
+        page.run("document.querySelector('#comments-list .cmt .cmt-head').click()")
+        wait_until(lambda: page.run(BAND) == "The words of this comment are not in the file any more. "
+                                             "The paragraph now at their place is shown.", 30)
+        assert [sent["block"] for sent in page.run("return window.sent") if sent["type"] == "view"] == [block]

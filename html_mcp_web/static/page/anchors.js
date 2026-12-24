@@ -302,8 +302,10 @@ export function createAnchors({ digest }) {
   // the block *block* (b3, or t5.r2.c1.p0 in a table; h0.p0 and f0.p0 are a header's and a
   // footer's). Where they stand more than once, the text around them tells, then the block nearest.
   // The page draws a checkbox or a field's hint where the editor has a character: of such words,
-  // as many from the first on as their own block shows.
-  function anchorFromQuote({ quote, prefix, suffix, block }) {
+  // as many from the first on as their own block shows. The anchor keeps the block. Where the editor
+  // cannot name the words (*exact* false) or the page has none of them, it is on the block as a whole,
+  // quotes how that starts, and says so by `exact`.
+  function anchorFromQuote({ quote, prefix, suffix, block, exact }) {
     const plain = (words) => (words ?? "").replace(/[\s\ufffc]+/gu, "");
     const wanted = plain(quote);
     if (!wanted) return null;
@@ -325,7 +327,14 @@ export function createAnchors({ digest }) {
         range = best(own, wanted.slice(0, length));
       }
     }
-    return range === undefined ? null : captureTextAnchor(range);
+    let whole = exact === false;
+    if (range === undefined && !Number.isNaN(number)) {
+      const { raw } = squeezed(snapshot, (parent) => kept(parent) && parent.closest(`[data-block="${number}"]`) !== null);
+      if (raw.length > 0) range = rangeFromAbsolute(doc, snapshot, raw[0], raw[Math.min(raw.length, 80) - 1] + 1);
+      whole = true;
+    }
+    if (range === undefined) return null;
+    return { ...captureTextAnchor(range), ...(block ? { block } : {}), ...(whole ? { exact: false } : {}) };
   }
 
   // The words are read off the page while it has them, with all of the text around them: a form's
