@@ -976,7 +976,7 @@ def as_rhwp_shows(o: bytes) -> dict[str, bytes]:
     root = etree.fromstring(n0[SECTION])
     if b'type="Delete" date="2026-12-20T09:01:00Z" authorID="1" hide="1"' in n0[HEADER]:
         next(root.iter(MARKS[2])).tail = None
-    etree.strip_tags(root, *MARKS)
+    etree.strip_tags(root, *MARKS, f"{{{HP}}}hyphen")
     return {**n0, SECTION: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
 
 
@@ -1208,3 +1208,43 @@ def test_undo_in_file_mode_takes_back_a_tracked_change_and_gives_a_lost_one_back
     # A batch an earlier version saved without the marks, undone: they come back.
     lost = zipped(changed(parts_of(before), lambda sec: etree.strip_tags(sec, *MARKS)))
     assert marks_of(splice_package(lost, lost, before, mode="file").data) == marks_of(before)
+
+
+HYPHEN = "<hp:t>전자<hp:hyphen/>결재 문서</hp:t>"
+
+
+@pytest.mark.parametrize("change", [
+    lambda sec: setattr(sec[8][0][0], "text", "전자결재 새 문서"),
+    lambda sec: (sec[7].append(sec[8][0]), sec.remove(sec[8])),
+    lambda sec: sec.remove(sec[8]),
+], ids=["typed_beside", "joined_to_the_paragraph_before", "deleted"])
+def test_a_paragraph_with_a_dropped_hyphen_is_refused(change):
+    """rhwp drops hp:hyphen, a hyphen the reader sees, when it opens the file."""
+    o = hangul_paragraphs(_sample_run(HYPHEN), _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    assert b"hyphen" not in n0[SECTION]
+    with pytest.raises(ReceivedFileError, match=r"^b8 \('전자결재 문서'\): the save would lose a hyphen Hangul placed, "
+                                                r"which the editor does not show; nothing was saved$"):
+        saved(o, n0, changed(n0, change))
+    out = entries(saved(o, n0, edited(n0, SECTION, "다음", "그다음")).data)[SECTION][1].decode()
+    assert HYPHEN in out and "그다음" in out
+
+
+KEPT = ('<hp:tab width="4000" leader="0" type="1"/>', "<hp:lineBreak/>", "<hp:nbSpace/>", "<hp:fwSpace/>",
+        '<hp:markpenBegin color="#FFFF00"/>', "<hp:markpenEnd/>", '<hp:titleMark ignore="0"/>')
+
+
+def test_what_rhwp_keeps_inside_a_text_is_still_written():
+    o = hangul_paragraphs(_sample_run("<hp:t>앞" + "말".join(KEPT) + " 뒤</hp:t>"), _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    out = entries(saved(o, n0, edited(n0, SECTION, " 뒤", " 바로 뒤")).data)[SECTION][1].decode()
+    assert " 바로 뒤" in out and all(out.count(element) == 1 for element in KEPT)
+
+    def without_tab(sec):  # one the editor shows is the owner's to delete
+        tab = next(sec[8].iter(f"{{{HP}}}tab"))
+        sec[8][0][0].text += tab.tail
+        sec[8][0][0].remove(tab)
+    out = entries(saved(o, n0, changed(n0, without_tab)).data)[SECTION][1].decode()
+    assert "<hp:tab" not in out and all(element in out for element in KEPT[1:])
+    assert "다음" not in entries(saved(o, n0, changed(n0, lambda sec: sec.remove(sec[9]))).data)[SECTION][1].decode()
+    assert saved(o, n0, changed(n0, lambda sec: sec.remove(sec[8]))).parts == [SECTION]

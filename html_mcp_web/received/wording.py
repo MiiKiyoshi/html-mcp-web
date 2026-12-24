@@ -27,6 +27,7 @@ PHRASES: dict[str, str] = {
                      "yet; nothing was saved",
     "tracked change lost": "{where}: the save would lose or change a tracked change there, which the editor does not "
                            "show; accept or reject it in Hangul first; nothing was saved",
+    "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
     # The package.
     "part changed": "the editor changed {part}, which html-mcp cannot write into the file yet; nothing was saved",
     "part taken": "the editor took {part} out of the file, which html-mcp cannot write yet; nothing was saved",
@@ -99,6 +100,7 @@ PHRASES: dict[str, str] = {
     "a hyperlink": "a hyperlink",
     "a hyperlink's settings": "a hyperlink's settings",
     "a symbol": "a symbol",
+    "a hyphen Hangul placed": "a hyphen Hangul placed",
     "a non-breaking hyphen": "a non-breaking hyphen",
     "an optional hyphen": "an optional hyphen",
     "a table": "a table",
@@ -158,7 +160,7 @@ _THINGS = {
         ("listEntry", "a drop-down list's choices"), ("ddList", "a drop-down list's choices"),
         ("ffData", "a field's settings"))},
     **{f"{{{_HP}}}{name}": thing for name, thing in (
-        ("tab", "a tab"), ("ctrl", "a control"), ("cellSpan", "the table's layout"),
+        ("tab", "a tab"), ("hyphen", "a hyphen Hangul placed"), ("ctrl", "a control"), ("cellSpan", "the table's layout"),
         ("cellAddr", "the table's layout"), ("cellSz", "the table's layout"), ("cellMargin", "the table's layout"),
         ("cellzoneList", "the table's layout"), ("header", "a header or footer"), ("footer", "a header or footer"),
         ("parameters", "a field's settings"), ("stringParam", "a field's settings"),

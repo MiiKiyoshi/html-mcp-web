@@ -32,10 +32,10 @@ Parts n1 adds (registry.new_parts) are appended after the received entries, in n
 agent's rewrites (operations the editor cannot make: a check box set in the file's own form, a Word
 table row deleted) are applied. A written Hangul section must hold every tracked change of the
 received one (marks_kept): rhwp drops their marks when it opens a file, so its outputs have none.
-The written file must leave no reference naming nothing that the
-received file did not already leave so, must give every relationship a written element names the
-target the editor meant, and must pass check_written and python-hwpx's mutation report that every
-untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
+Nor may a text lose anything else rhwp does not keep (texts_kept). The written file must leave no
+reference naming nothing that the received file did not already leave so, must give every
+relationship a written element names the target the editor meant, and must pass check_written and
+python-hwpx's mutation report that every untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
 is the pristine file's (typing a word and undoing it) returns the pristine bytes unchecked, the one
 write not checked: they are the received file, which Hangul or Word opened.
 
@@ -54,7 +54,7 @@ from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
 from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
-from html_mcp_web.received.wording import say
+from html_mcp_web.received.wording import say, thing
 
 if TYPE_CHECKING:
     from lxml import etree
@@ -197,6 +197,8 @@ class _Save:
             if name in self.content:
                 undone = (self.n0_parts[name], self.n1_parts[name]) if self.mode == "file" else None
                 marks_kept(self.o_parts[name], self.written[name], name, undone)
+                texts_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
+                           self.n1_parts.get(name), name)
         if kept:
             self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
                               f"changes {'it' if len(kept) == 1 else 'them'} on its own")
@@ -667,6 +669,26 @@ def marks_kept(o: bytes, written: bytes, part: str, undone: tuple[bytes, bytes] 
     if lost:
         where = _lost_from([mark for key, mark in changes if key in lost], after, part)
         raise ReceivedFileError(say("tracked change lost", where=where))
+
+
+def texts_kept(o: bytes, written: bytes, n0: bytes | None, n1: bytes | None, part: str) -> None:
+    """Refuse the Hangul section *written* when a text lost an element the owner did not delete: one
+    of the received *o* the editor's output had not before the edit either (rhwp drops hp:hyphen).
+    Counted by tag; the marks of tracked changes are marks_kept's."""
+    def inside(section: etree._Element) -> list[etree._Element]:
+        return [kid for text in section.iter(_HP_T) for kid in text if isinstance(kid.tag, str) and kid.tag not in _MARKS]
+
+    def count(data: bytes | None) -> Counter:
+        return Counter(kid.tag for kid in inside(parse_xml(data, part))) if data is not None else Counter()
+
+    held = inside(parse_xml(o, part))
+    lost = Counter(kid.tag for kid in held) - count(written)
+    if lost:
+        lost -= count(n0) - count(n1)
+    if lost:
+        elements = [kid for kid in held if kid.tag in lost]
+        raise ReceivedFileError(say("text lost", where=_lost_from(elements, parse_xml(written, part), part),
+                                    what=thing(elements[0])))
 
 
 def _lost_from(lost: list[etree._Element], written: etree._Element, part: str) -> str:
