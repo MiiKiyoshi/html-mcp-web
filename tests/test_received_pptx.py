@@ -351,17 +351,117 @@ def test_what_a_save_does_not_write_is_refused_by_name(number, change, said):
     assert message.startswith(f"slide {number}") and f"the editor changed {said}" in message
 
 
-def test_an_embedded_object_is_neither_changed_nor_deleted():
+def with_object() -> bytes:
+    """The deck with an embedded workbook on slide 6, number 8."""
     parts = parts_of(korean_pptx())
     parts[slide(6)] = parts[slide(6)].replace(b"</p:spTree>", (
         '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="개체 7"/><p:cNvGraphicFramePr/><p:nvPr/>'
         '</p:nvGraphicFramePr><p:xfrm><a:off x="1" y="1"/><a:ext cx="9" cy="9"/></p:xfrm><a:graphic>'
         '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj progId="Excel.Sheet.12"/>'
         '</a:graphicData></a:graphic></p:graphicFrame></p:spTree>').encode())
-    deck = zipped(parts)
-    for change in (gone(8), lambda root: shape(root, 8).find(f".//{tag('p:oleObj')}").set("progId", "x")):
-        assert "('개체 7'): the editor changed an embedded object" in refusal(deck, (slide(6), change))
+    return zipped(parts)
+
+
+def test_an_embedded_object_is_not_changed_inside():
+    deck = with_object()
+    assert "('개체 7'): the editor changed an embedded object" in refusal(
+        deck, (slide(6), lambda root: shape(root, 8).find(f".//{tag('p:oleObj')}").set("progId", "x")))
     assert changed(deck, edit(deck, (slide(6), placed(8, x=5)))) == {slide(6): 2}
+
+
+def notes_of(deck: bytes, *edits, **more) -> list[str]:
+    """What the save of *edits* says besides the parts it wrote."""
+    parts = as_editor_writes(deck)
+    return splice_pptx(deck, zipped(parts), saved(parts, *edits, **more), mode="editor").notes[1:]
+
+
+def test_a_deleted_shape_names_what_went_with_it():
+    assert notes_of(with_object(), (slide(6), gone(8))) == [
+        "slide 6 ('개체 7'): deleted, and with it an embedded object"]
+    assert notes_of(korean_pptx(), (slide(9), without_the_animated_text)) == [
+        "slide 9 ('Content Placeholder 2'): deleted, and with it its animation"]
+    assert notes_of(korean_pptx(), (slide(3), gone(4))) == []
+    # What the editor dropped by itself, and a shape in a group it does not show.
+    parts = as_editor_writes(korean_pptx())
+    dropped = slide(2), dropping(3, "a:hlinkClick")
+    out = splice_pptx(korean_pptx(), saved(parts, dropped), saved(parts, dropped, (slide(2), gone(3))), mode="editor")
+    assert out.notes[1:] == ["slide 2 ('Content Placeholder 2'): deleted, and with it something the editor does not "
+                             "show (a:hlinkClick)"]
+    assert b"hlinkClick" not in parts_of(out.data)[slide(2)]
+
+
+def group_and_inner() -> tuple[int, int]:
+    """The numbers of slide 5's group and of its first shape."""
+    group = etree.fromstring(parts_of(korean_pptx())[slide(5)]).find(f".//{tag('p:grpSp')}")
+    return tuple(int(node.find(f"*/{tag('p:cNvPr')}").get("id")) for node in (group, group.find(tag("p:sp"))))
+
+
+def test_a_deleted_group_takes_a_shape_the_editor_does_not_show_but_ungrouping_loses_none():
+    group, inner = group_and_inner()
+    parts, unseen = as_editor_writes(korean_pptx()), (slide(5), gone(inner))
+    n0 = saved(parts, unseen)
+    out = splice_pptx(korean_pptx(), n0, saved(parts, unseen, (slide(5), gone(group))), mode="editor")
+    assert "which the editor does not show" in out.notes[1] and "기획" not in parts_of(out.data)[slide(5)].decode()
+
+    def ungrouped(root):
+        found = shape(root, group)
+        for kid in [kid for kid in found if kid.tag not in (tag("p:nvGrpSpPr"), tag("p:grpSpPr"))]:
+            found.addprevious(kid)
+        found.getparent().remove(found)
+    with pytest.raises(ReceivedFileError, match="nothing was saved"):  # the graft would put it into another group
+        splice_pptx(korean_pptx(), n0, saved(parts, unseen, (slide(5), ungrouped)), mode="editor")
+    whole = etree.fromstring(parts_of(edit(korean_pptx(), (slide(5), ungrouped)))[slide(5)])
+    assert shape(whole, inner).getparent().tag == tag("p:spTree")
+
+
+def test_a_deleted_picture_or_chart_is_said_to_stay_inside():
+    link = shape(etree.fromstring(parts_of(korean_pptx())[slide(7)]), 3).find(f".//{tag('a:blip')}").get(tag("r:embed"))
+    image = target(korean_pptx(), 7, link)
+    assert notes_of(korean_pptx(), (slide(7), gone(3)), (rels(7), unlinked(link)), take=[image]) == [
+        "slide 7: a picture deleted there can no longer be seen, but its data stays inside the file"]
+    assert notes_of(korean_pptx(), (slide(6), gone(3))) == [
+        "slide 6: a chart deleted there can no longer be seen, but its data stays inside the file"]
+
+
+@pytest.mark.parametrize("number, change, said", [
+    pytest.param(3, lambda root: height(root, 4, 999999),
+                 "slide 3 ('TextBox 3'): its height stays as the file has it, because PowerPoint fits the height of "
+                 "this box to its text", id="growing box"),
+    pytest.param(4, lambda root: height(root, 3, 999999),
+                 "slide 4 ('Table 2'): its height stays as the file has it, because PowerPoint takes it from the rows",
+                 id="table"),
+    pytest.param(3, lambda root: fitted(root, 3, "40000"),
+                 "slide 3 ('Content Placeholder 2'): the text size worked out to fit the box stays as the file has it, "
+                 "because its text did not change", id="text size"),
+])
+def test_what_a_save_leaves_out_is_said(number, change, said):
+    parts = as_editor_writes(korean_pptx())
+    n0, n1 = zipped(parts), saved(parts, (slide(number), change))
+    out = splice_pptx(korean_pptx(), n0, n1, mode="editor")
+    assert out.data == korean_pptx() and out.notes == ["nothing changed: the file is kept as it was", said]
+    # Said once: the editor keeps its value in both its outputs from then on.
+    later = splice_pptx(korean_pptx(), n1, saved(parts, (slide(number), change), (slide(number), placed(2, x=5))),
+                        mode="editor")
+    assert later.notes[1:] == []
+
+
+def test_fitting_turned_on_or_off_is_written():
+    def settings(data):
+        return shape(etree.fromstring(parts_of(data)[slide(9)]), 3).find(f".//{tag('a:bodyPr')}")
+    on = edit(korean_pptx(), (slide(9), lambda root: fitted(root, 3, "90000")))
+    assert settings(on).find(tag("a:normAutofit")).get("fontScale") == "90000"
+    parts = as_editor_writes(on)
+    off = splice_pptx(on, zipped(parts), saved(parts, (slide(9), lambda root: fitted(root, 3, None))), mode="editor")
+    assert len(settings(off.data)) == 0 and off.notes[1:] == []
+
+
+def test_the_text_size_of_a_box_made_smaller_is_written():
+    def smaller(root):
+        shape(root, 3).find(tag("p:spPr")).append(element(
+            '<a:xfrm><a:off x="1" y="1"/><a:ext cx="3000000" cy="3000000"/></a:xfrm>'))
+        fitted(root, 3, "30000")
+    out = parts_of(edit(korean_pptx(), (slide(3), smaller)))[slide(3)]
+    assert b'fontScale="30000"' in out
 
 
 @pytest.mark.parametrize("name", ["ppt/tags/tag1.xml", "ppt/comments/modernComment_1.xml", "ppt/slides/slide13.xml",
@@ -507,7 +607,12 @@ def test_what_the_editor_drops_is_kept_or_the_save_is_refused(what, act):
         out = splice_pptx(deck, n0, n1, mode="editor").data
     except ReceivedFileError as error:
         assert "would lose" in str(error)
-        assert act not in (typed_in, restyled), "typing beside it loses nothing"
+        assert act not in (typed_in, restyled, gone), "typing beside it loses nothing, and a deleted shape goes whole"
+        return
+    if act is gone:  # everything in the shape goes, and nothing beside it
+        whole = etree.fromstring(parts_of(deck)[slide(number)])
+        gone(inside)(whole)
+        assert held_by(out) == etree.tostring(whole).count(mark.encode())
         return
     assert n0 == n1 or out != deck
     assert held_by(n0) < held_by(deck)
@@ -644,6 +749,13 @@ def test_undo_in_the_file_keeps_later_edits_or_names_the_conflict():
     with pytest.raises(SpliceConflict) as conflict:
         splice_pptx(third, first, deck, mode="file", pristine=deck)
     assert (conflict.value.ref, conflict.value.text) == ("s3", "반자동 맞춤")
+
+
+def test_the_last_save_is_taken_back_whole():
+    link = (slide(9), linked_text("rId9")), (rels(9), linked("rId9", "hyperlink", "https://example.com/x", True))
+    out = edit(korean_pptx(), *link)
+    back = splice_pptx(out, out, korean_pptx(), mode="file")
+    assert back.data == korean_pptx() and back.parts == sorted([slide(9), rels(9)])
 
 
 # The package

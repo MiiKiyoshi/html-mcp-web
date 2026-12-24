@@ -12,6 +12,7 @@ back byte for byte when nothing was edited, and one LibreOffice made without the
 elements (as_editor_writes).
 """
 import io
+import posixpath
 import re
 import zipfile
 from functools import lru_cache
@@ -389,3 +390,165 @@ def typed(old: str, new: str):
         found = next(text for text in root.iter(tag("a:t")) if old in (text.text or ""))
         found.text = found.text.replace(old, new, 1)
     return change
+
+
+# What the editor writes for a slide that comes, goes or moves (saved() of these parts is its save)
+
+DECK, DECK_RELS, TYPES = "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "[Content_Types].xml"
+_OWN = ("ppt/notesSlides/", "ppt/charts/", "ppt/embeddings/", "ppt/diagrams/", "ppt/comments/")
+
+
+def rels_of(part: str) -> str:
+    folder, _, base = part.rpartition("/")
+    return f"{folder}/_rels/{base}.rels"
+
+
+def led_to(parts: dict[str, bytes], part: str) -> dict[str, str]:
+    """The parts *part* has relationships to, by id."""
+    if rels_of(part) not in parts:
+        return {}
+    return {entry.get("Id"): posixpath.normpath(posixpath.join(posixpath.dirname(part), entry.get("Target")))
+            for entry in etree.fromstring(parts[rels_of(part)]) if entry.get("TargetMode") != "External"}
+
+
+def slides_of(parts: dict[str, bytes]) -> list[str]:
+    """The slides in the order they are shown."""
+    links = led_to(parts, DECK)
+    return [links[entry.get(tag("r:id"))] for entry in etree.fromstring(parts[DECK]).find(tag("p:sldIdLst"))]
+
+
+def changed_parts(parts: dict[str, bytes], *edits) -> dict[str, bytes]:
+    """*parts* with *edits*, pairs of a part's name and a function of its root."""
+    return parts_of(saved(parts, *edits))
+
+
+def moved_slide(parts: dict[str, bytes], slide: str, to: int) -> dict[str, bytes]:
+    """*slide* as the slide at place *to*, counted from 0."""
+    at = slides_of(parts).index(slide)
+
+    def move(root):
+        listed = root.find(tag("p:sldIdLst"))
+        entry = listed[at]
+        listed.remove(entry)
+        listed.insert(to, entry)
+    return changed_parts(parts, (DECK, move))
+
+
+def deleted_slide(parts: dict[str, bytes], slide: str) -> dict[str, bytes]:
+    """The parts without *slide*, what only it led to, and the links and custom shows naming it."""
+    number = next(rid for rid, part in led_to(parts, DECK).items() if part == slide)
+    out = dict(parts)
+    going = [slide]
+    while going:
+        part = going.pop()
+        inner = set(led_to(out, part).values())
+        out.pop(rels_of(part), None)
+        out.pop(part)
+        others = {name for left in out if not left.endswith(".rels") for name in led_to(out, left).values()}
+        going += [name for name in inner if name in out and name not in others and name not in going
+                  and name.startswith((*_OWN, "ppt/media/"))]
+
+    def out_of_the_list(root):
+        entry = next(entry for entry in root.find(tag("p:sldIdLst")) if entry.get(tag("r:id")) == number)
+        for item in [*root.iter(f"{{{NAMESPACES['p14']}}}sldId")]:
+            if item.get("id") == entry.get("id"):
+                item.getparent().remove(item)
+        for place in [entry, *(place for place in root.iter(tag("p:sld")) if place.get(tag("r:id")) == number)]:
+            place.getparent().remove(place)
+
+    def without(names):
+        def change(root):
+            for entry in [entry for entry in root if entry.get("Id") in names]:
+                root.remove(entry)
+        return change
+
+    def untyped(root):
+        for entry in [entry for entry in root if entry.get("PartName") and entry.get("PartName")[1:] not in out]:
+            root.remove(entry)
+    edits = [(DECK, out_of_the_list), (DECK_RELS, without({number})), (TYPES, untyped)]
+    for name in [name for name in out if name.startswith("ppt/slides/slide")]:
+        jumps = {rid for rid, part in led_to(out, name).items() if part == slide}
+        if jumps:
+            def unlinked(root, jumps=jumps):
+                for link in [node for node in root.iter(tag("a:hlinkClick")) if node.get(tag("r:id")) in jumps]:
+                    link.getparent().remove(link)
+            edits += [(name, unlinked), (rels_of(name), without(jumps))]
+    return changed_parts(out, *edits)
+
+
+def _next_name(parts: dict[str, bytes], name: str) -> str:
+    stem, extension = re.fullmatch(r"(.*?)\d+(\.\w+)", name).groups()
+    numbers = [int(found[1]) for part in parts if (found := re.fullmatch(re.escape(stem) + r"(\d+)\.\w+", part))]
+    return f"{stem}{max(numbers) + 1}{extension}"
+
+
+def _listed_slide(parts: dict[str, bytes], slide: str, at: int) -> dict[str, bytes]:
+    """*parts*, which hold the new part *slide*, with it in the list at place *at*."""
+    root = etree.fromstring(parts[DECK])
+    number = str(max(int(entry.get("id")) for entry in root.find(tag("p:sldIdLst"))) + 1)
+    rid = f"rId{max(int(entry.get('Id')[3:]) for entry in etree.fromstring(parts[DECK_RELS])) + 1}"
+    before = root.find(tag("p:sldIdLst"))[at - 1].get("id")
+
+    def listed(root):
+        slides = root.find(tag("p:sldIdLst"))
+        entry = slides.makeelement(tag("p:sldId"), {"id": number, tag("r:id"): rid})
+        slides.insert(at, entry)
+        for item in [*root.iter(f"{{{NAMESPACES['p14']}}}sldId")]:
+            if item.get("id") == before:
+                item.addnext(item.makeelement(item.tag, {"id": number}))
+
+    def linked(root):
+        etree.SubElement(root, root[0].tag, Id=rid, Type=f"{OFFICE}/slide", Target=slide.removeprefix("ppt/"))
+    return changed_parts(parts, (DECK, listed), (DECK_RELS, linked))
+
+
+def _typed(names: dict[str, str]):
+    """An edit of the content types that gives each new part of *names* the type of the old one."""
+    def change(root):
+        kinds = {entry.get("PartName"): entry for entry in root if entry.get("PartName")}
+        for old, new in names.items():
+            if f"/{old}" in kinds:
+                etree.SubElement(root, kinds[f"/{old}"].tag, PartName=f"/{new}",
+                                 ContentType=kinds[f"/{old}"].get("ContentType"))
+    return change
+
+
+def copied_slide(parts: dict[str, bytes], slide: str) -> tuple[dict[str, bytes], str]:
+    """The parts with a copy of *slide* after it, which has its own notes, chart and SmartArt and
+    shows the same pictures; and the copy's name."""
+    names, pending, out = {slide: _next_name(parts, slide)}, [slide], dict(parts)
+    while pending:
+        for part in led_to(parts, pending.pop()).values():
+            if part.startswith(_OWN) and part not in names:
+                names[part] = _next_name({**parts, **dict.fromkeys(names.values(), b"")}, part)
+                pending.append(part)
+    for old, new in names.items():
+        out[new] = parts[old]
+        if rels_of(old) in parts:
+            root = etree.fromstring(parts[rels_of(old)])
+            for entry in root:
+                led = posixpath.normpath(posixpath.join(posixpath.dirname(old), entry.get("Target")))
+                if entry.get("TargetMode") != "External" and led in names:
+                    entry.set("Target", posixpath.relpath(names[led], posixpath.dirname(new)))
+            out[rels_of(new)] = DECLARATION + _written(root)
+    out = changed_parts(out, (TYPES, _typed(names)))
+    return _listed_slide(out, names[slide], slides_of(parts).index(slide) + 1), names[slide]
+
+
+def added_slide(parts: dict[str, bytes], at: int, text: str = "") -> tuple[dict[str, bytes], str]:
+    """The parts with a new slide on the first slide's layout at place *at*, its title *text*; and
+    its name."""
+    first = slides_of(parts)[0]
+    slide = _next_name(parts, first)
+    layout = next(entry.get("Target") for entry in etree.fromstring(parts[rels_of(first)])
+                  if entry.get("Type") == f"{OFFICE}/slideLayout")
+    body = f"<a:r><a:t>{text}</a:t></a:r>" if text else ""
+    root = element(
+        '<p:sld><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        '<p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/>'
+        '</p:nvPr></p:nvSpPr>'
+        f'<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p>{body}</a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+    out = {**parts, slide: DECLARATION + _written(root), rels_of(slide): DECLARATION + (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
+        f'Type="{OFFICE}/slideLayout" Target="{layout}"/></Relationships>').encode()}
+    return _listed_slide(changed_parts(out, (TYPES, _typed({first: slide}))), slide, at), slide

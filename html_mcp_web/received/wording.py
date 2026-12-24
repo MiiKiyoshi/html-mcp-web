@@ -145,6 +145,26 @@ PHRASES: dict[str, str] = {
     "a SmartArt drawing": "a SmartArt drawing",
     "an ink drawing": "an ink drawing",
     "a two-version drawing": "a drawing PowerPoint keeps in two versions",
+    "why: no copy": "which is no copy of a file the deck holds",
+    "why: new kind": "a part of a kind the deck does not have, which a new slide cannot bring yet",
+    "the copy of": "the copy of slide {number}",
+    # PowerPoint: what a save did besides the edit, or left out.
+    "kept height": "{where}: its height stays as the file has it, because PowerPoint fits the height of this box to "
+                   "its text",
+    "kept table height": "{where}: its height stays as the file has it, because PowerPoint takes it from the rows",
+    "kept text size": "{where}: the text size worked out to fit the box stays as the file has it, because its text "
+                      "did not change",
+    "deleted with": "{where}: deleted, and with it {what}",
+    "stays inside": "{where}: {what} deleted there can no longer be seen, but its data stays inside the file",
+    "its animation": "its animation",
+    "animations": "its animations",
+    "its notes": "its notes",
+    "its comments": "its comments",
+    "a chart": "a chart",
+    "a picture": "a picture",
+    "a video or sound": "a video or sound",
+    "a shape": "the shape '{text}', which the editor does not show",
+    "not shown": "something the editor does not show ({tag})",
 }
 
 

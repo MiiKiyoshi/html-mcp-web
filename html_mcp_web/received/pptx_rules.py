@@ -6,12 +6,14 @@ PptxRules has three steps, two before the graft and one after it:
 
 - fit(o, n0, n1): the values an editor computes to fit a text or a table (a:normAutofit with its
   fontScale and lnSpcReduction, the height of a box that grows with its text and of a table's
-  frame) change only with that text or table. Elsewhere n0 and n1 take the file's value, so the
-  graft sees no change there.
+  frame) change only with that text or table, or with the size of a box whose text shrinks.
+  Elsewhere n0 and n1 take the file's value, so the graft sees no change there, and a note says
+  so: PowerPoint takes both heights from the text and the rows, whatever the file says. Turning
+  the fitting itself on or off is the owner's choice, and is written.
 - judge(n0, n1): refuse a change a save does not copy. Copied: text and its formatting, tables,
   place, size, turn, geometry, fills, lines, order, name and alternative text, shapes, groups,
-  pictures, tables and connectors that are new, any shape but an embedded object deleted, and the
-  animations a deleted shape or an edited text takes along. Refused: anything changed in an
+  pictures, tables and connectors that are new, any shape deleted, and the animations a deleted
+  shape or an edited text takes along. Refused: anything changed in an
   mc:AlternateContent (an equation box), a chart, SmartArt, ink or an embedded object, a new one
   of these, a field taken out of a text that stays, any other animation, and the slide's own
   settings, background and transition.
@@ -19,7 +21,9 @@ PptxRules has three steps, two before the graft and one after it:
   what n0 to n1 took away, and nothing n1 did not bring. What an editor drops on its own is in
   neither n0 nor n1, so a piece written from n1 would lose it silently: elements, attributes and
   texts are counted for each shape on its own, and any loss or gain the edit does not explain
-  refuses the save.
+  refuses the save, as does a shape in another group than it was put in. A shape deleted whole
+  takes with it what the editor does not show, and a note names that, its animations and an
+  embedded object. A group taken apart is no deleted shape.
 """
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ from lxml import etree
 
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.package import ReceivedFileError, shown
-from html_mcp_web.received.wording import say
+from html_mcp_web.received.wording import Said, say
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -167,6 +171,7 @@ class PptxRules:
 
     def __init__(self, where: str):
         self.where = where
+        self.notes: list[str] = []  # what the owner did that is not written, or took more along
 
     def at(self, shape: etree._Element | None) -> str:
         name = "" if shape is None else _name(shape)
@@ -188,57 +193,53 @@ class PptxRules:
                 continue
             if was.tag == _SP:
                 edited = _text(was) != _text(now)
-                self.shrink(file, was, now, edited)
                 grows = all(shape.find(f"{_TX_BODY}/{_BODY_PR}/{_GROWS}") is not None for shape in (was, now))
                 path = f"{_p('spPr')}/{_a('xfrm')}"
+                sizes = [shape.find(f"{path}/{_a('ext')}") for shape in (was, now)]
+                if self.shrink(file, was, now, edited or not _same(*sizes)):
+                    self.notes.append(say("kept text size", where=self.at(now)))
             else:
                 edited = not _same(_table(was), _table(now))
                 grows = _table(was) is not None and _table(now) is not None
                 path = _p("xfrm")
             if grows:
-                self.height(*(None if shape is None else shape.find(path) for shape in (file, was, now)), edited)
+                places = [None if shape is None else shape.find(path) for shape in (file, was, now)]
+                if self.height(*places, edited):
+                    self.notes.append(say("kept height" if was.tag == _SP else "kept table height",
+                                          where=self.at(now)))
 
     @staticmethod
-    def shrink(file, was, now, edited: bool) -> None:
-        """a:normAutofit, there or not. Another choice of the owner's (no fitting, a box that
-        grows) is a change like any other."""
-        def body(shape):
-            found = None if shape is None else shape.find(f"{_TX_BODY}/{_BODY_PR}")
-            return None if found is None or any(kid.tag in (_a("noAutofit"), _GROWS) for kid in found) else found
-
-        def put(target, source):
-            old, new = target.find(_NORMAL), copy.deepcopy(source.find(_NORMAL))
-            at = target.index(old) if old is not None else None
-            if old is not None:
-                target.remove(old)
-            if new is not None:
-                new.tail = None
-                if at is None:  # after a:prstTxWarp, the one element before it
-                    at = 1 if target.find(_a("prstTxWarp")) is not None else 0
-                target.insert(at, new)
-
-        file, was, now = body(file), body(was), body(now)
+    def shrink(file, was, now, edited: bool) -> bool:
+        """The values of a:normAutofit, where n0 and n1 both have it: whether n1's was left out.
+        One that comes or goes is the owner's choice of fitting."""
+        file, was, now = (None if shape is None else shape.find(f"{_TX_BODY}/{_BODY_PR}/{_NORMAL}")
+                          for shape in (file, was, now))
         if was is None:
-            return
-        if now is not None and not edited:
-            put(now, file if file is not None else was)
-        if file is not None:
-            put(was, file)
+            return False
+        value = dict((was if file is None else file).attrib)
+        left_out = now is not None and not edited and dict(now.attrib) not in (dict(was.attrib), value)
+        for target in (was, *([now] if now is not None and not edited else ())):
+            target.attrib.clear()
+            target.attrib.update(value)
+        return left_out
 
     @staticmethod
-    def height(file, was, now, edited: bool) -> None:
-        """The height in the a:xfrm or p:xfrm of a box that grows with its text, or of a table."""
-        sizes = [None if xfrm is None else xfrm.find(_a("ext")) for xfrm in (file, was, now)]
-        file_size, was_size, now_size = sizes
+    def height(file, was, now, edited: bool) -> bool:
+        """The height in the a:xfrm or p:xfrm of a box that grows with its text, or of a table:
+        whether n1's was left out."""
+        file_size, was_size, now_size = (None if xfrm is None else xfrm.find(_a("ext")) for xfrm in (file, was, now))
         if was_size is None or now_size is None:
-            return
-        value = was_size.get("cy") if file_size is None else file_size.get("cy")
+            return False
+        value = (was_size if file_size is None else file_size).get("cy", "")
+        left_out = False
         if not edited:
             moved = copy.deepcopy(now)
             moved.find(_a("ext")).set("cy", was_size.get("cy", ""))
             if now_size.get("cy") == was_size.get("cy") or _same(moved, was):
-                now_size.set("cy", value or "")
-        was_size.set("cy", value or "")
+                left_out = now_size.get("cy") not in (was_size.get("cy"), value)
+                now_size.set("cy", value)
+        was_size.set("cy", value)
+        return left_out
 
     # What a save does not copy
 
@@ -251,8 +252,6 @@ class PptxRules:
         for key, shape in before.items():
             now = after.get(key)
             if now is None:
-                if shape.tag != _GROUP and next(shape.iter(*_EMBEDDED), None) is not None:
-                    raise self.refused(shape, say("an embedded object"))
                 touched.update(named.get("id") for named in _own(shape).iter(_C_NV_PR))
             elif not _same(was_own := _own(shape), now_own := _own(now)):
                 self.changed(was_own, now_own)
@@ -379,7 +378,13 @@ class PptxRules:
         for number, count in numbers[3].items():
             if count > 1 and count > numbers[0][number]:
                 raise ReceivedFileError(say("shape id taken", where=self.where, id=number))
+        deleted = _deleted(*shapes[:3]) if ordered else set()
+        for key in deleted:
+            if key in shapes[3]:
+                raise ReceivedFileError(say("would differ", where=self.at(shapes[0][key])))
         for key in dict.fromkeys([None, *(key for side in shapes for key in side)]):
+            if key in deleted:
+                continue
             elements = [root if key is None else side.get(key) for root, side in zip(sides, shapes)]
             owns = [None if element is None else _own(element) for element in elements]
             counts = [Counter() if element is None else _count(element) for element in elements]
@@ -395,9 +400,95 @@ class PptxRules:
                 raise ReceivedFileError(say("would differ", where=self.at(named)))
         if ordered and [key for key in shapes[3] if key in shapes[2]] != list(shapes[2]):
             raise ReceivedFileError(say("would differ", where=self.where))
+        groups = [_groups(side) for side in shapes]
+        for key, group in groups[3].items():
+            meant = [side[key] for side in (groups[2], groups[0]) if key in side]
+            if group not in (meant[:1] if ordered else meant):
+                raise ReceivedFileError(say("would differ", where=self.at(shapes[3][key])))
         gone = {target for target, _ in _targets(written)} - set(numbers[3])
         if gone - ({target for target, _ in _targets(o)} - set(numbers[0])):
             raise self.refused(None, say("an animation"))
+        moving = Counter(target for target, _ in _targets(o)) - Counter(target for target, _ in _targets(written))
+        for key in shapes[0]:
+            shape = shapes[0][key]
+            if key in deleted and not any(above in shapes[0].values() for above in shape.iterancestors(_GROUP)):
+                inside = {named.get("id") for named in shape.iter(_C_NV_PR)}
+                unseen = [other for other in shapes[0] if other in deleted and other not in shapes[1]
+                          and shape in shapes[0][other].iterancestors()]
+                hidden = Counter()
+                for other in [key, *(other for other in deleted if shape in shapes[0][other].iterancestors())]:
+                    if other in shapes[1]:
+                        hidden += _count(shapes[0][other]) - _count(shapes[1][other])
+                with_it = [*([say("its animation")] if inside & set(moving) else []), *held_by(shape),
+                           *(say("a shape", text=_name(shapes[0][other])[:40]) for other in unseen),
+                           *(say("not shown", tag=tag) for tag in dict.fromkeys(
+                               _said(item) for item in ([item for item in hidden if item[0] == "element"] or hidden)))]
+                if with_it:
+                    self.notes.append(say("deleted with", where=self.at(shape), what=listed(with_it)))
+
+
+def copy_loses(o: etree._Element, n0: etree._Element, new: etree._Element) -> str | None:
+    """What *new*, a slide the editor made, lacks because it is a copy of *n0*, the editor's form of
+    the file's slide *o*, from which the editor dropped something; None when *new* is no copy of it
+    or nothing was dropped. It is a copy when a shape of both has the same words or is the same."""
+    file, before, copied = _shapes(o), _shapes(n0), _shapes(new)
+
+    def words(shape):
+        return [text.text for text in shape.iter(_a("t")) if (text.text or "").strip()]
+
+    both = [key for key in before if key in copied]
+    if not any(set(words(before[key])) & set(words(copied[key])) or _same(before[key], copied[key]) for key in both):
+        return None
+    for key, shape in file.items():
+        if key not in before:
+            return _said(("element", None, shape.tag))
+        if key in copied and (lost := _count(shape) - _count(before[key])):
+            return _said(next(iter(lost)))
+    lost = _count(o) - _count(n0)
+    return _said(next(iter(lost))) if lost else None
+
+
+def listed(things: list[str]) -> Said:
+    """*things*, phrases of say(), as one."""
+    return Said(things[0] if len(things) == 1 else f"{', '.join(things[:-1])} and {things[-1]}")
+
+
+def held_by(element: etree._Element) -> list[Said]:
+    """What a shape or a slide holds that an owner who deletes it may not see: an embedded object,
+    a video or a sound."""
+    out = []
+    if next(element.iter(*_EMBEDDED), None) is not None:
+        out.append(say("an embedded object"))
+    if next(element.iter(*(_a(name) for name in ("videoFile", "audioFile", "wavAudioFile", "quickTimeFile"))),
+            None) is not None:
+        out.append(say("a video or sound"))
+    return out
+
+
+def _groups(shapes: dict[Key, etree._Element]) -> dict[Key, Key | None]:
+    """The group each shape stands in, None for the slide itself."""
+    keys = {id(element): key for key, element in shapes.items()}
+    return {key: next((keys[id(above)] for above in shape.iterancestors(_GROUP)), None)
+            for key, shape in shapes.items()}
+
+
+def _deleted(file: dict[Key, etree._Element], before: dict[Key, etree._Element],
+             after: dict[Key, etree._Element]) -> set[Key]:
+    """The shapes of the file that n1 deletes whole: those n0 has and n1 has not, a group only when
+    nothing that was in it is left, and the ones the editor does not show in such a group."""
+    out: set[Key] = set()
+    keys = {id(element): key for key, element in file.items()}
+    known = {id(element): key for key, element in before.items()}
+    for key, shape in file.items():
+        if key in after:
+            continue
+        if key in before:
+            if not any(known.get(id(inner)) in after for inner in before[key].iter(*_SHAPES)
+                       if inner is not before[key]):
+                out.add(key)
+        elif any(keys.get(id(above)) in out for above in shape.iterancestors(_GROUP)):
+            out.add(key)
+    return out
 
 
 def _text(shape: etree._Element) -> bytes:
