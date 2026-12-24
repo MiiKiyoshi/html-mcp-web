@@ -658,7 +658,8 @@ class Coordinator:
         flushed = self._flushes[token] = asyncio.Event()
         await self.broadcast({"type": "native-flush", "alias": self.alias, "token": token})
         self._locks += 1
-        await self.broadcast({"type": "native-lock", "alias": self.alias})
+        # Whose work the editor waits for, when it is not the agent's.
+        await self.broadcast({"type": "native-lock", "alias": self.alias, **({"by": by} if by == "owner" else {})})
         try:
             if self.editor_open():
                 with contextlib.suppress(asyncio.TimeoutError):

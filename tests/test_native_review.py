@@ -164,6 +164,8 @@ async def test_deciding_flushes_the_owners_typing_first(opened) -> None:
     text = main_part(word.bytes)
     assert "마지막 문단을 고쳤다." in text and "산학 연구" in text and '<w:delText xml:space="preserve">연구<' not in text
     kinds = [event["type"] for event in word.events]
+    # The page says whose work the editor waits for.
+    assert next(event for event in word.events if event["type"] == "native-lock")["by"] == "owner"
     assert kinds.index("native-lock") < kinds.index("native-revision") < kinds.index("native-unlock")
 
 
