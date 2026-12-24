@@ -36,6 +36,10 @@ same element leaves the paragraph before it in the same save: Enter pressed befo
 note reference moves it into the new paragraph (moved() is told each paragraph the
 inserts follow; the graft writes the moved element with the file's attributes, see moving()).
 
+A Word picture may show another image: the r:embed of its a:blip changes and nothing else does,
+where the drawing is inline and that is its one link (swapped()). With a second link, an SVG original
+beside its PNG, the swap would change the copy and leave the original, so it is refused.
+
 One Rules serves one graft: a Hangul table whose row count changed, and the guarded elements a
 paragraph gave up to the paragraph inserted after it, are remembered between its write points.
 """
@@ -147,6 +151,8 @@ class _Rules:
         #: package, or None (a picture linked from outside, a part missing). The save sets it;
         #: without it no picture is deleted.
         self.media = None
+        #: Whether a picture was given another image.
+        self.swaps = False
 
     def decide(self, o, n0, n1, part) -> Answer:
         self.pending = []
@@ -166,6 +172,9 @@ class _Rules:
         decide() applies."""
         element = o if o is not None else n1
         chain = _chain(element)
+        if self.swapped(o, n0, n1):
+            self.pending.append(lambda: setattr(self, "swaps", True))
+            return "copy", ""
         new = o is None and n0 is None and self.new_object(element)  # a picture inserted
         gone = n1 is None and n0 is not None and self.same_picture(o, n0)  # one deleted, the file's as n0 showed it
         for node in (chain[1:] if new or gone else chain):
@@ -191,6 +200,10 @@ class _Rules:
         if inner is not None:  # a Hangul control is named by what it holds
             return "refuse", say({**self.refused, **self.guarded}[inner.tag])
         return "refuse", say(self.guarded[element.tag]) if element.tag in self.guarded else thing(element)
+
+    def swapped(self, o, n0, n1) -> bool:
+        """Whether the write point is a picture's link to its image and nothing but it changed."""
+        return False
 
     def special(self, o, n0, n1, element, chain) -> tuple[Answer, str] | None:
         """The answer for the format's own classes, or None to judge by tag."""
@@ -620,6 +633,18 @@ class DocxRules(_Rules):
 
     def picture(self, element):
         return element.tag == _w("drawing") and _embedded_picture(element)
+
+    def swapped(self, o, n0, n1):
+        """As _Rules': the r:embed of the a:blip of an inline picture of one image, which o shows as n0
+        did, in no other drawing or embedded object."""
+        if any(side is None or side.tag != f"{{{_A}}}blip" for side in (o, n0, n1)):
+            return False
+        if _changed_attributes(n0, n1) != {f"{{{R}}}embed"} or not same_children(n0, n1, self.fmt):
+            return False
+        above = [node for node in _chain(o) if node.tag in self.refused]
+        drawings = [next((node for node in _chain(side) if node.tag == _w("drawing")), None) for side in (n0, n1)]
+        return (len(above) == 1 and None not in drawings and self.picture(drawings[1])
+                and self.same_picture(above[0], drawings[0]))
 
     def start_tag(self, element):
         """As _Rules', but a field's begin is compared with its form field settings (a drop-down's

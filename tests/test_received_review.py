@@ -708,3 +708,173 @@ def test_the_display_copy_hides_struck_out_words_and_changes_nothing_else():
     assert after == entry.sub(rb'\g<1>1"', before)
     for untouched in (received.hangul_sample(), received.tracked_hwpx(hide=1)):
         assert tracking().display(untouched) is untouched
+
+
+# A replaced picture
+
+IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+HEADER_RELS = "word/_rels/header1.xml.rels"
+A_PICTURE = re.search(r"<w:r><w:drawing>.*?</w:drawing></w:r>", parts_of(word_sample())[DOCUMENT].decode()).group(0)
+
+
+def png(shade: int) -> bytes:
+    """A PNG no other *shade* has the bytes of."""
+    from tests.received import sample_png
+
+    return sample_png() + bytes([shade])
+
+
+def pictured_docx(pictures: int = 1) -> bytes:
+    """A Word file whose image1.png is drawn in *pictures* paragraphs, and once in the header."""
+    from tests.received import word_docx
+
+    body = "".join(f"<w:p><w:r><w:t>Picture {n}: </w:t></w:r>{A_PICTURE}</w:p>" for n in range(1, pictures + 1))
+    parts = parts_of(word_docx(body + "<w:p><w:r><w:t>The end.</w:t></w:r></w:p>", media={"image1.png": png(0)},
+                               rels=f'<Relationship Id="rId10" Type="{IMAGE}" Target="media/image1.png"/>',
+                               header=f"<w:p>{A_PICTURE}</w:p>"))
+    parts[HEADER_RELS] = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId10" '
+        f'Type="{IMAGE}" Target="media/image1.png"/></Relationships>').encode()
+    return zipped(parts)
+
+
+def replaced(parts: dict[str, bytes], which: int, data: bytes, ending: str = "png") -> dict[str, bytes]:
+    """*parts* as the Word editor writes them once picture *which* of the body was replaced by *data*: an
+    image nothing uses any more goes, with its relationship, and frees its name for the next (probe 3)."""
+    document, rels = parts[DOCUMENT].decode(), parts[RELS].decode()
+    embeds = list(re.finditer(r'r:embed="(\w+)"', document))
+    old = embeds[which].group(1)
+    link = f"rId{max(int(number) for number in re.findall('rId([0-9]+)', rels + document)) + 1}"
+    document = f'{document[:embeds[which].start()]}r:embed="{link}"{document[embeds[which].end():]}'
+    names = {name.rpartition("/")[2].rpartition(".")[0] for name in parts if name.startswith("word/media/")}
+    name = next(f"image{n}" for n in range(1, 99) if f"image{n}" not in names) + f".{ending}"
+    entry = re.search(rf'<Relationship [^>]*Id="{old}"[^>]*/>', rels).group(0)
+    target = re.search(r'Target="([^"]+)"', entry).group(1)
+    out = dict(parts)
+    types = parts["[Content_Types].xml"].decode()
+    if f'"{old}"' not in document:
+        rels = rels.replace(entry, "")
+        if target not in rels + parts.get(HEADER_RELS, b"").decode():
+            del out[f"word/{target}"]
+            types = re.sub(rf'<Override [^>]*PartName="/word/{target}"[^>]*/>', "", types)
+    rels = rels.replace("</Relationships>", f'<Relationship Id="{link}" Target="media/{name}" Type="{IMAGE}"/></Relationships>')
+    types = types.replace("</Types>", f'<Override ContentType="image/{ending}" PartName="/word/media/{name}"/></Types>')
+    return {**out, DOCUMENT: document.encode(), RELS: rels.encode(), "[Content_Types].xml": types.encode(),
+            f"word/media/{name}": data}
+
+
+def shown_pictures(data: bytes, part: str = DOCUMENT, rels: str = RELS) -> list[bytes]:
+    """The bytes each picture of a part leads to, in order."""
+    parts = parts_of(data)
+    targets = {entry.get("Id"): entry.get("Target") for entry in etree.fromstring(parts[rels])}
+    return [parts[f"word/{targets[id]}"] for id in re.findall(r'r:embed="(\w+)"', parts[part].decode())]
+
+
+def test_a_replaced_picture_adds_a_part_and_moves_one_link():
+    o = pictured_docx(2)
+    n0 = as_editor_writes(o)
+    done = saved(o, n0, replaced(n0, 1, png(1)))
+    assert shown_pictures(done.data) == [png(0), png(1)]
+    assert shown_pictures(done.data, "word/header1.xml", HEADER_RELS) == [png(0)]
+    report = zip_report(o, done.data)
+    assert report["added"] == ["word/media/image2.png"] and report["removed"] == []
+    assert set(report["changed"]) == {DOCUMENT, RELS, "[Content_Types].xml"}
+    before, after = parts_of(o), parts_of(done.data)
+    assert after[RELS].count(b"<Relationship ") == before[RELS].count(b"<Relationship ") + 1
+    assert after["[Content_Types].xml"].count(b"image2.png") <= 1
+    links = [re.findall(rb'r:embed="\w+"', parts[DOCUMENT]) for parts in (before, after)]
+    assert links[0][0] == links[1][0] != links[1][1]
+    assert after[DOCUMENT].replace(links[1][1], links[0][1]) == before[DOCUMENT]
+    assert any("the old picture stays inside the file" in note for note in done.notes)
+
+
+def test_a_picture_is_replaced_four_times():
+    parts = parts_of(pictured_docx())
+    parts["word/header1.xml"] = re.sub(rb"<w:drawing>.*?</w:drawing>", b"", parts["word/header1.xml"])
+    del parts[HEADER_RELS]
+    o = zipped(parts)
+    n0, known, names = as_editor_writes(o), None, []
+    for shade in (1, 2, 3, 4):
+        n1 = replaced(n0, 0, png(shade))
+        names.append(next(name for name in n1 if name.startswith("word/media/")))
+        done = saved(o, n0, n1, known=known)
+        assert shown_pictures(done.data) == [png(shade)]
+        assert all(parts_of(done.data)[name] == data for name, data in parts_of(o).items() if "media" in name)
+        o, n0, known = done.data, n1, done.maps
+    assert names == [f"word/media/image{n}.png" for n in (2, 1, 2, 1)]
+    assert len([name for name in parts_of(o) if "media" in name]) == 5
+    # The picture deleted, another inserted under its freed name.
+    n1 = edited(n0, DOCUMENT, re.search(r"<w:r><w:drawing>.*?</w:drawing></w:r>", n0[DOCUMENT].decode()).group(0), "")
+    gone = re.search(r'<Relationship [^>]*relationships/image"/>', n1[RELS].decode()).group(0)
+    n1 = {name: data for name, data in edited(n1, RELS, gone, "").items() if "media" not in name}
+    n1 = edited(n1, "[Content_Types].xml", re.search(r"<Override [^>]*image1.png[^>]*/>",
+                                                      n1["[Content_Types].xml"].decode()).group(0), "")
+    done = saved(o, n0, n1, known=known)
+    assert shown_pictures(done.data) == []
+    o, n0, known = done.data, n1, done.maps
+    new = A_PICTURE.replace('"rId10"', '"rId70"').replace('docPr id="1"', 'docPr id="7"')
+    n1 = edited(n0, DOCUMENT, "<w:t>The end.</w:t></w:r>", f"<w:t>The end.</w:t></w:r>{new}")
+    n1 = edited(n1, RELS, "</Relationships>", f'<Relationship Id="rId70" Target="media/image1.png" Type="{IMAGE}"/></Relationships>')
+    n1 = edited(n1, "[Content_Types].xml", "</Types>",
+                '<Override ContentType="image/png" PartName="/word/media/image1.png"/></Types>')
+    done = saved(o, n0, {**n1, "word/media/image1.png": png(9)}, known=known)
+    assert shown_pictures(done.data) == [png(9)]
+
+
+def test_two_pictures_replaced_between_two_saves_keep_their_own():
+    o = pictured_docx(2)
+    n0 = as_editor_writes(o)
+    n1 = replaced(replaced(n0, 0, png(1)), 1, png(2))
+    done = saved(o, n0, n1)
+    assert shown_pictures(done.data) == [png(1), png(2)]
+    # Each again, twice for the first: the editor's names trade places, and one is used anew.
+    n2 = replaced(replaced(replaced(n1, 0, png(3)), 1, png(4)), 0, png(5))
+    again = saved(done.data, n1, n2, known=done.maps)
+    assert shown_pictures(again.data) == [png(5), png(4)]
+    assert shown_pictures(again.data, "word/header1.xml", HEADER_RELS) == [png(0)]
+    # Typing after that names nothing anew.
+    typed = saved(again.data, n2, edited(n2, DOCUMENT, "The end.", "The very end."), known=again.maps)
+    assert typed.added == [] and typed.maps == again.maps and shown_pictures(typed.data) == [png(5), png(4)]
+
+
+def test_a_replaced_picture_taken_back_shows_the_old_one():
+    o = pictured_docx()
+    n0 = as_editor_writes(o)
+    n1 = replaced(n0, 0, png(1))
+    done = saved(o, n0, n1)
+    back = saved(done.data, n1, n0, known=done.maps)  # the editor's own undo
+    assert shown_pictures(back.data) == [png(0)] and parts_of(back.data)[DOCUMENT] == parts_of(o)[DOCUMENT]
+    undone = splice_package(done.data, done.data, o, mode="file", pristine=o)  # a revision taken back
+    assert parts_of(undone.data)[DOCUMENT] == parts_of(o)[DOCUMENT]
+    again = splice_package(undone.data, o, done.data, mode="file")
+    assert shown_pictures(again.data) == [png(1)]
+
+
+SVG = ('<a:blip r:embed="rId10"/>', '<a:blip r:embed="rId10"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
+       '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId10"/></a:ext>'
+       '</a:extLst></a:blip>')
+
+
+@pytest.mark.parametrize("changes, data, why", [
+    ([SVG], png(1), "a drawing"),
+    ([("<wp:inline ", '<wp:anchor behindDoc="0" '), ("</wp:inline>", "</wp:anchor>")], png(1), "a drawing"),
+    ([('<a:blip r:embed="rId10"/>', '<a:blip r:embed="rId10" r:link="rId10"/>')], png(1), "a drawing"),
+    ([], b"<svg/>", "not the picture"),
+])
+def test_a_picture_that_cannot_be_swapped_is_refused(changes, data, why):
+    parts = parts_of(pictured_docx())
+    for old, new in changes:
+        parts = edited(parts, DOCUMENT, old, new)
+    o = zipped(parts)
+    n0 = as_editor_writes(o)
+    with pytest.raises(ReceivedFileError, match=why):
+        saved(o, n0, replaced(n0, 0, data))
+
+
+def test_a_swapped_picture_changed_in_another_way_is_refused():
+    o = pictured_docx()
+    n0 = as_editor_writes(o)
+    n1 = replaced(n0, 0, png(1))
+    link = re.search(r'<a:blip r:embed="\w+"', n1[DOCUMENT].decode()).group(0)
+    with pytest.raises(ReceivedFileError, match="a drawing"):
+        saved(o, n0, edited(n1, DOCUMENT, link, link + ' cstate="print"'))

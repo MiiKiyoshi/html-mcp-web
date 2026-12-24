@@ -23,7 +23,9 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   back with the marks (registry.merge_changes).
 
 Word's comments and their threads are merged by their ids (registry.merge_comments), and so are the
-threads of a Hangul file's memos (registry.merge_memos), whose texts stand in the sections. A new
+threads of a Hangul file's memos (registry.merge_memos), whose texts stand in the sections. The
+pictures of Word's two editor outputs take the file's names first (name_media), as the editor uses
+the name of an image it dropped again. A new
 Hangul part is taken only when it is those threads or a picture under BinData/, and
 Contents/content.hpf lists it (registry.merge_manifest appends its item). A table change that cannot be written names the
 block the edit was made in. Every XML part of each version
@@ -176,6 +178,7 @@ class _Save:
         self.placed: dict[str, list[Placed]] = {}
         self.refs: dict[str, dict[str, set[str]]] = {}
         self.notes: list[str] = []
+        self.swapped: list[str] = []  # the parts in which a picture was given another image
         self.gone: list[str] = []  # the review marks that went with what was deleted (review.went_along)
 
     def content_parts(self, file: Package) -> list[str]:
@@ -196,6 +199,9 @@ class _Save:
     def run(self, rewrites: list[Rewrite], maps: Maps) -> Spliced:
         from html_mcp_web.received.registry import new_parts
 
+        names = maps.pop("media", {})
+        if self.fmt == "docx":
+            names = self.name_media(names)
         kept = self.sort_parts()
         added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts, self.fmt)
         maps = self.merge(maps, added)
@@ -203,7 +209,10 @@ class _Save:
             self.graft(name, maps)
         if self.fmt == "hwpx":
             self.merge_memos(added)
+        self.pictures_lead(added)
         done = self.rewrite(rewrites)
+        if names:
+            maps["media"] = names
         self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
         for name in self.written if self.fmt == "hwpx" else ():
             if name in self.content:
@@ -217,6 +226,8 @@ class _Save:
             from html_mcp_web.received.review import note
 
             self.notes.append(note(self.gone))
+        if self.swapped:
+            self.notes.append(say("picture replaced"))
         if kept:
             self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
                               f"changes {'it' if len(kept) == 1 else 'them'} on its own")
@@ -233,6 +244,72 @@ class _Save:
         return Spliced(data, parts, list(added), placed, self.notes, maps)
 
     # The parts
+
+    def name_media(self, known: dict[str, str]) -> dict[str, str]:
+        """Give the pictures of the editor's two outputs the file's names, and return those of n1's that
+        differ, the editor's name to the file's. The editor frees the name of an image it drops and
+        uses it for the next one, while the file still holds the old image under it: a new image whose
+        name is taken is the file's part with the same bytes, else goes under the next free name.
+        *known* are the names the save before gave."""
+        from html_mcp_web.received.registry import rename_media
+
+        def media(parts):
+            return {name: data for name, data in parts.items() if name.startswith("word/media/")}
+
+        theirs, mine = media(self.n1_parts), media(self.o_parts)
+        before = {name: known.get(name, name) for name in media(self.n0_parts)}
+        taken = {name.lower() for name in (*self.o_parts, *self.n1_parts, *before.values())}
+        after, held = {}, []
+        for name, data in theirs.items():
+            stem, _, ending = name.rpartition(".")
+            if self.n0_parts.get(name) == data:
+                after[name] = before[name]
+                continue
+            free = name not in before and name.lower() not in {other.lower() for other in mine}
+            same = [other for other in mine if mine[other] == data and other.rpartition(".")[2] == ending]
+            if free:
+                after[name] = name
+            elif same:
+                after[name] = name if name in same else same[0]
+                held.append(after[name])
+            else:
+                stem, number = stem.rstrip("0123456789"), 1
+                while f"{stem}{number}.{ending}".lower() in taken:
+                    number += 1
+                after[name] = f"{stem}{number}.{ending}"
+            taken.add(after[name].lower())
+        self.n0_parts, self.n1_parts = rename_media(self.n0_parts, before), rename_media(self.n1_parts, after)
+        for name in held:  # the file's own part, not one to add
+            self.n0_parts.setdefault(name, mine[name])
+        return {name: value for name, value in after.items() if name != value}
+
+    def pictures_lead(self, added: dict[str, bytes]) -> None:
+        """Refuse a part with a swapped picture unless its pictures show, in order, the images n1's
+        do, where the file's showed n0's."""
+        for name in self.swapped:
+            parts = {**self.o_parts, **added, **self.written}
+            was, before, now, after = (self.images(side, name) for side in (
+                self.o_parts, self.n0_parts, parts, self.n1_parts))
+            if was == before and now != after:
+                raise ReceivedFileError(say("picture differs", part=shown(name)))
+
+    def images(self, parts: dict[str, bytes], name: str) -> list[bytes | None]:
+        """The image each picture of the content part *name* of *parts* leads to, in order."""
+        links = self.links(parts, name)
+        return [parts.get(links.get(blip.get(f"{{{_R}}}embed")) or "") for blip in
+                parse_xml(parts[name], name).iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip")]
+
+    @staticmethod
+    def links(parts: dict[str, bytes], name: str) -> dict[str, str | None]:
+        """The part each relationship of the Word part *name* leads to, by its id; None outside the package."""
+        folder, _, base = name.rpartition("/")
+        rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+        out: dict[str, str | None] = {}
+        for entry in parse_xml(parts[rels], rels) if rels in parts else ():
+            path = unquote(entry.get("Target", ""))
+            out[entry.get("Id")] = None if entry.get("TargetMode") == "External" else posixpath.normpath(
+                path[1:] if path.startswith("/") else posixpath.join(folder, path))
+        return out
 
     def sort_parts(self) -> list[str]:
         """Refuse a part of the file the editor took away (in editor mode), or changed when html-mcp
@@ -370,6 +447,8 @@ class _Save:
             rules.media = self.media(name, part_maps)
         grafted = graft(self.o_parts[name], before, after, name, self.fmt, self.mode,
                         pristine=self.pristine_part(name), rules=rules)
+        if rules is not None and rules.swaps:
+            self.swapped.append(name)
         if grafted.data is not self.o_parts[name]:
             self.written[name] = grafted.data
             self.placed[name] = grafted.placed
@@ -429,17 +508,7 @@ class _Save:
                 return found[side]
             parts, out = sides[side], {}
             if self.fmt == "docx":
-                folder, _, base = name.rpartition("/")
-                rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
-                if rels in parts:
-                    for entry in parse_xml(parts[rels], rels):
-                        target = entry.get("Target", "")
-                        if entry.get("TargetMode") == "External":
-                            out[entry.get("Id")] = None
-                        else:
-                            path = unquote(target)
-                            out[entry.get("Id")] = posixpath.normpath(
-                                path[1:] if path.startswith("/") else posixpath.join(folder, path))
+                out = self.links(parts, name)
             elif HWPX_CONTENT in parts:
                 for item in parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT).iter("{http://www.idpf.org/2007/opf/}item"):
                     out[item.get("id")] = item.get("href") if item.get("isEmbeded", "1") == "1" else None

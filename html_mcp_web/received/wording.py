@@ -45,6 +45,8 @@ PHRASES: dict[str, str] = {
     "proposal not once": "{where}: '{old}' is not there once ({count} times); nothing was saved",
     "proposal in change": "{where}: '{old}' stands in a tracked change; decide it first; nothing was saved",
     "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
+    "picture replaced": "the old picture stays inside the file",
+    "picture differs": "a picture of {part} would show another image than the editor's; nothing was saved",
     "review differs": "{part}: the save would write other words, tracked changes or comments than the editor shows; "
                       "nothing was saved",
     "review lost": "{part}: the save would lose a tracked change, comment, bookmark, field or picture the editor does "

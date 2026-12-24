@@ -11,7 +11,8 @@ elements refer by into the file's; unresolved() lists the references that name n
 
 The maps run from the editor's id to the file's, by kind: "charPr", "paraPr", "borderFill" and
 "numbering" for Hangul's header; "styleId", "numId", "abstractNumId" and "rId:<part>" for Word,
-whose relationships are numbered per part (remap() reads the part's under "rId"). An id the file
+whose relationships are numbered per part (remap() reads the part's under "rId"). "media" (the
+editor's names of pictures to the file's) is the save's, which renames them first. An id the file
 already has for the same entry is not in them. An editor keeps its own ids between saves, so
 *known*, what the previous save of the same editor session returned, says which of the file's
 entries an id the editor made earlier stands for; the maps returned include it.
@@ -455,9 +456,11 @@ class _Table:
         if bare(self.before) != bare(self.after):
             raise _refused(self.name, say(what))
 
-    def fresh_entries(self, tag: str, id_name: str, kind: str, maps: Maps, fresh_id) -> list[etree._Element]:
+    def fresh_entries(self, tag: str, id_name: str, kind: str, maps: Maps, fresh_id,
+                      standing: dict | None = None) -> list[etree._Element]:
         """n1's entries of *tag* that are new, as copies under ids the file has free (mapped in
-        maps[kind]); an entry n0 has that n1 changed is refused."""
+        maps[kind]); an entry n0 has that n1 changed is refused. *standing*: the file's ids of the
+        entries a new one may be, by _relationship()."""
         mine = self.entries(self.edit.root, tag, id_name)
         theirs_before = self.entries(self.before, tag, id_name)
         ids = maps.setdefault(kind, {})
@@ -471,12 +474,15 @@ class _Table:
                 continue
             if ref in theirs_before and canonical(theirs_before[ref], "docx") == canonical(entry, "docx"):
                 continue  # the editor's own entry (a default style), which it had before the edit
-            value = ref if ref not in taken else fresh_id(ref, taken)
+            stands = (standing or {}).get(_relationship(entry))
+            value = stands or (ref if ref not in taken else fresh_id(ref, taken))
             taken.add(value)
             if value != ref:
                 ids[ref] = value
             else:
                 ids.pop(ref, None)
+            if stands:
+                continue
             new = copy.deepcopy(entry)
             new.tail = None
             new.set(id_name, value)
@@ -573,7 +579,10 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
                     raise _refused(name, say("a renumbered relationship", id=ref))
             last = table.edit.root.findall(relationship)
             kinds = [entry.get("Type") for entry in last]
-            for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid):
+            # An image the file links already (one put back after it was replaced) keeps its link.
+            images = {_relationship(entry): ref for ref, entry in reversed(mine.items())
+                      if entry.get("Type") == f"{_OFFICE_RELS}/image"}
+            for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid, images):
                 if new.get("Type") in _COMMENT_LINKS and new.get("Type") in kinds:
                     continue  # the editor dropped the part with its last comment; the file's stayed
                 _check_relationship(name, new, parts, content_type, kinds)
@@ -912,6 +921,32 @@ def _content_types(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_par
         edit.added(new)
         mine[key] = new
     return edit.to_bytes()
+
+
+def rename_media(parts: dict[str, bytes], names: dict[str, str]) -> dict[str, bytes]:
+    """A Word package's *parts* with each picture of *names* under its new name, all at once (two may
+    trade theirs), in the relationships and the content types too."""
+    names = {name: value for name, value in names.items() if name != value}
+    if not names:
+        return parts
+    out = {names.get(name, name): data for name, data in parts.items()}
+    lowered = {name.lower(): value for name, value in names.items()}
+    for part in [name for name in out if _rels(name) or name == _CONTENT_TYPES]:
+        root, renamed = parse_xml(out[part], part), False
+        folder = _rels_source(part).rpartition("/")[0] if part != _CONTENT_TYPES else ""
+        for entry in root.iter(f"{{{_PACKAGE_RELS}}}Relationship", f"{{{_TYPES}}}Override"):
+            place = "Target" if entry.get("Target") is not None else "PartName"
+            path = unquote(entry.get(place) or "")
+            if entry.get("TargetMode") == "External":
+                continue
+            value = lowered.get(posixpath.normpath(
+                path[1:] if path.startswith("/") else posixpath.join(folder, path)).lower())
+            if value is not None:
+                entry.set(place, entry.get(place).rpartition("/")[0] + "/" + value.rpartition("/")[2])
+                renamed = True
+        if renamed:
+            out[part] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    return out
 
 
 def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
