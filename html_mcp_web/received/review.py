@@ -21,7 +21,7 @@ from lxml import etree
 
 from html_mcp_web.received.docx_import import W, W14
 from html_mcp_web.received.hwpx_import import HP
-from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.package import Package, ReceivedFileError, cut, parse_xml, shown
 from html_mcp_web.received.wording import Said, say
 
 
@@ -117,6 +117,32 @@ def kept(o: bytes, written: bytes, n0: bytes, n1: bytes, part: str) -> None:
         raise ReceivedFileError(say("review lost", part=shown(part)))
 
 
+def undecided(o: bytes, written: bytes, part: str) -> None:
+    """Refuse the Word part *written* by an agent's edit when a tracked insertion, deletion or move of
+    *o* is not there as it was, by its author, date and words in each paragraph: only the owner
+    decides one. What the edit proposes itself is another's: it has another date."""
+    was, now = (_tracked(parse_xml(data, part)) for data in (o, written))
+    named = {change for change, _ in was}
+    changed = was - now + Counter({key: count for key, count in (now - was).items() if key[0] in named})
+    if changed:
+        (tag, author, _), words = next(iter(changed))
+        raise ReceivedFileError(say("review decided", part=shown(part), what=say(
+            f"gone: {tag}" if words else "mark: end", text=cut(words, 40), author=author or "")))
+
+
+def _tracked(root: etree._Element) -> Counter:
+    """Each tracked insertion, deletion and move of each paragraph with its words there, and each on a
+    paragraph's end or a table's row, counted."""
+    found: dict[tuple, str] = {}
+    for node in root.iter(*_INSERTED, *_DELETED):
+        above = node.getparent()
+        while above is not None and above.tag not in (_P, _TR):
+            above = above.getparent()
+        key = _change(node), above, len(node) == 0
+        found[key] = found.get(key, "") + _words(node)
+    return Counter((change, words) for (change, _, _), words in found.items())
+
+
 def halves(element: etree._Element) -> str | None:
     """What *element* holds one half of, the other being elsewhere in its part, or None."""
     root = element.getroottree().getroot()
@@ -132,12 +158,13 @@ def halves(element: etree._Element) -> str | None:
 
 
 def went_along(edited: list[tuple[etree._Element, etree._Element | None]], n0: etree._Element, n1: etree._Element,
-               comments: dict[str, tuple[str, str]]) -> list[str]:
+               comments: dict[str, tuple[str, str]], decision: bool = False) -> list[str]:
     """What left the part with the words deleted: *edited* pairs each paragraph, row or table the save
     changed as the editor had it before (under *n0*) with what it became (under *n1*), None when
     it was deleted; a paragraph whose w14:paraId is still there is compared with that one.
-    *comments* gives each comment's author and text by its id."""
-    tags = (*_CHANGES, _w("commentReference"), _w("bookmarkStart"))
+    *comments* gives each comment's author and text by its id. Of a *decision* the tracked changes that
+    left are those it decided."""
+    tags = (*(() if decision else _CHANGES), _w("commentReference"), _w("bookmarkStart"))
 
     def key(node):
         return node.tag, node.get(_ID), node.get(_NAME)
@@ -158,7 +185,7 @@ def went_along(edited: list[tuple[etree._Element, etree._Element | None]], n0: e
                 words = anchors.get(node.get(_ID), "")
                 if now is None or words and words not in now:
                     author, text = comments.get(node.get(_ID), ("", ""))
-                    named[key(node)] = say("gone: comment", text=text[:40], author=author)
+                    named[key(node)] = say("gone: comment", text=cut(text, 40), author=author)
             elif node.tag == _w("bookmarkStart"):
                 if node.get(_NAME) != "_GoBack":
                     named[key(node)] = say("gone: bookmark", name=node.get(_NAME, ""))
@@ -167,7 +194,7 @@ def went_along(edited: list[tuple[etree._Element, etree._Element | None]], n0: e
                     if node.tag in _LOOKS else node
                 words = _words(holder) if holder.tag != _P else ""  # a paragraph's own look has no words
                 if words and not (_whole_change(before) if now is None else _decided(node, before, words, now)):
-                    named[key(node)] = say(f"gone: {etree.QName(node).localname}", text=words[:40],
+                    named[key(node)] = say(f"gone: {etree.QName(node).localname}", text=cut(words, 40),
                                            author=node.get(_AUTHOR, ""))
     return list(named.values())
 
@@ -210,7 +237,7 @@ def _memos(data: bytes) -> tuple[dict[str, tuple[str, str]], list[str]]:
             for begin, start, stop in [*spans, *((begin, start, len(text)) for begin, start in opened.values())]:
                 author = begin.find(f"{{{HP}}}parameters/{{{HP}}}stringParam[@name='Author']")
                 said = "".join(piece for t in begin.iter(f"{{{HP}}}t") for piece in t.itertext())
-                memos[begin.get("id")] = (say("gone: memo", text=said[:40], author=author.text or "" if author is not None
+                memos[begin.get("id")] = (say("gone: memo", text=cut(said, 40), author=author.text or "" if author is not None
                                               else ""), text[max(start - 8, 0):stop + 8])
             texts.append(text)
     return memos, texts
@@ -240,7 +267,7 @@ def unnamed(data: bytes, every: bool) -> list[dict]:
                 continue
             words = "".join((run if run is not None else node).itertext(_T, _DEL_TEXT, "{*}t"))
             out.append({"kind": _DONE.get(mark[2].lower(), "format"), "author": node.get(_AUTHOR, ""),
-                        "date": node.get(_w("date")), "text": words[:80], "part": part})
+                        "date": node.get(_w("date")), "text": cut(words, 80), "part": part})
     return out
 
 

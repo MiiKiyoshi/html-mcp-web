@@ -679,7 +679,8 @@ class Coordinator:
         file.write_bytes(await self.shown(then))
         answer = await self.host.edit(file, self.fmt, ops, work, author=author)
         n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
-        data, result = await self._splice(work, "agent", then, n0, n1, "editor", rewrites=answer.get("rewrites"))
+        mode = "decision" if any(op.get("op") == "decide_changes" for op in ops) else "agent"
+        data, result = await self._splice(work, "agent", then, n0, n1, mode, rewrites=answer.get("rewrites"))
         return data, [str(block) for block in answer.get("blocks") or []], result.get("notes", [])
 
     async def _batch(self, base: Revision, make: Callable, by: str) -> dict:

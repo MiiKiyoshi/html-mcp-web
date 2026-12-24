@@ -142,13 +142,15 @@ class Spliced:
     maps: Maps = field(default_factory=dict)
 
 
-def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "file"],
+def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "agent", "decision", "file"],
                    pristine: bytes | None = None, rewrites: list[Rewrite] = [],
                    known: Maps | None = None) -> Spliced:
-    """*o* with the change from *n0* to *n1* and the *rewrites* written in, as the module says. A
+    """*o* with the change from *n0* to *n1* and the *rewrites* written in, as the module says: what the
+    owner did in the editor, an agent's edit, which may not take a tracked change of a Word file away, the
+    owner's decision on such changes, or, in mode "file", one version of the file put on another. A
     ReceivedFileError (a graft.SpliceConflict in file mode) names what could not be written, and
     nothing is."""
-    if mode not in ("editor", "file"):
+    if mode not in ("editor", "agent", "decision", "file"):
         raise ValueError(f"no splice mode {mode!r}")
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
     if n0 == n1 and not rewrites:
@@ -166,7 +168,9 @@ def _listed(names: list[str]) -> str:
 
 class _Save:
     def __init__(self, o: bytes, n0: bytes, n1: bytes, mode: str, pristine: bytes | None):
-        self.o, self.mode, self.pristine = o, mode, pristine
+        # An agent's edit and the owner's decision are the editor's output too.
+        self.o, self.mode, self.pristine = o, "file" if mode == "file" else "editor", pristine
+        self.by_agent, self.decision = mode == "agent", mode == "decision"
         self.pristine_file = Package.open(pristine) if pristine is not None else None
         file = Package.open(o)
         self.fmt, self.main = file.format, file.main
@@ -222,6 +226,12 @@ class _Save:
                             self.n1_parts.get(name), name)
                 texts_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
                            self.n1_parts.get(name), name)
+        if self.by_agent and self.fmt == "docx":
+            from html_mcp_web.received.review import undecided
+
+            for name in self.written:
+                if name in self.content:
+                    undecided(self.o_parts[name], self.written[name], name)
         if self.gone:
             from html_mcp_web.received.review import note
 
@@ -457,7 +467,7 @@ class _Save:
                 review.kept(self.o_parts[name], grafted.data, before, after, name)
                 if self.mode == "editor" and grafted.edited:
                     was = grafted.edited[0][0].getroottree().getroot()
-                    self.gone += review.went_along(grafted.edited, was, parse_xml(after, name), self.comments())
+                    self.gone += review.went_along(grafted.edited, was, parse_xml(after, name), self.comments(), self.decision)
 
     def comments(self) -> dict[str, tuple[str, str]]:
         """The author and text of each comment the editor had before the edit, by its id."""

@@ -51,6 +51,8 @@ PHRASES: dict[str, str] = {
                       "nothing was saved",
     "review lost": "{part}: the save would lose a tracked change, comment, bookmark, field or picture the editor does "
                    "not show; nothing was saved",
+    "review decided": "{part}: the edit would decide or change a tracked change, {what}, which only the owner decides; propose "
+                      "the change, or wait until the owner has decided; nothing was saved",
     "went along": "went with the deleted words: {things}",
     "gone: ins": "the insertion '{text}' by {author}",
     "gone: del": "the deletion '{text}' by {author}",
@@ -58,6 +60,7 @@ PHRASES: dict[str, str] = {
     "gone: moveTo": "the moved words '{text}' by {author}",
     "gone: rPrChange": "the format change of '{text}' by {author}",
     "gone: pPrChange": "the format change of '{text}' by {author}",
+    "mark: end": "the one of a paragraph's end or a table's row by {author}",
     "gone: comment": "the comment '{text}' by {author}",
     "gone: memo": "the memo '{text}' by {author}",
     "gone: bookmark": "the bookmark '{name}'",

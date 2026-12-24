@@ -338,6 +338,87 @@ def test_a_decision_is_not_noted_as_something_that_went_along():
             assert not [note for note in spliced(name).notes if "went with" in note], name
 
 
+def test_a_hangul_change_names_the_objects_and_tells_the_tables_it_takes():
+    """Catches: a struck-out picture, note or table told as an empty line."""
+    from html_mcp_web.received.hwpx_tracking import changes
+
+    def struck(opens: str, closes: str) -> list:
+        parts = parts_of(received.tracked_hwpx())
+        text = parts["Contents/section0.xml"].decode()
+        begin, end = (f'<hp:run charPrIDRef="0"><hp:t><hp:delete{mark} Id="9" TcId="1"/></hp:t></hp:run>' for mark in ("Begin", "End"))
+        text = re.sub(r'<hp:deleteBegin Id="1" TcId="1"/>지운말<hp:deleteEnd Id="1" TcId="1"/>', "", text)
+        at = text.index(opens)
+        at = text.rindex("<hp:run", 0, at)
+        stop = text.index("</hp:run>", text.index(closes, at)) + len("</hp:run>")
+        parts["Contents/section0.xml"] = (text[:at] + begin + text[at:stop] + end + text[stop:]).encode()
+        return [change.text for change in changes(zipped(parts)) if change.kind == "delete"]
+
+    assert struck("<hp:pic ", "</hp:pic>") == ["그림: [picture]"]
+    assert struck("<hp:footNote ", "</hp:footNote>") == ["각주가 있는 문단[footnote]"]
+    assert struck("<hp:tbl ", "</hp:tbl>") == ["이름 | 김철수 | 나이\n가로로 합친 칸 | 41\n주소 | 서울 | 끝"]
+
+
+PLAIN = "<w:r><w:t>사업의 목표는 연구산학 연구 기반을 넓히는 것이다.</w:t></w:r>"
+
+
+@pytest.mark.parametrize("pattern, new", [
+    (r"(?<=w14:paraId=\"00000021\")([^>]*>).*?(?=</w:p>)", rf"\1{PLAIN}"),  # both words back as text
+    (r"<w:ins w:id=\"103\"[^>]*>(.*?)</w:ins>", r"\1"),
+    (r"<w:del w:id=\"101\".*?</w:del>", ""),
+    (r"<w:pPr><w:rPr><w:del w:id=\"104\"[^>]*/></w:rPr></w:pPr>", ""),
+    (r"<w:trPr>.*?</w:trPr>", ""),
+    (r"<w:moveFrom w:id=\"110\".*?</w:moveFrom>", ""),
+    (r"<w:moveTo w:id=\"112\"[^>]*>(.*?)</w:moveTo>", r"\1")], ids=["set-text", "ins", "del", "mark", "row", "moveFrom", "moveTo"])
+def test_an_agents_save_that_loses_a_tracked_change_is_refused(pattern, new):
+    """The second wall, behind the host's own: only a decision takes a mark away. The owner's typing may."""
+    o = review_docx()
+    parts = parts_of(o)
+    text, count = re.subn(pattern, new, parts[DOCUMENT].decode(), count=1, flags=re.S)
+    assert count == 1
+    n1 = zipped({**parts, DOCUMENT: text.encode()})
+    with pytest.raises(ReceivedFileError, match="a tracked change, .*, which only the owner decides"):
+        splice_package(o, o, n1, mode="agent")
+    for mode in ("editor", "decision"):
+        assert splice_package(o, o, n1, mode=mode).data != o
+
+
+def test_an_agents_save_does_not_put_words_under_somebodys_mark():
+    o = review_docx()
+    parts = parts_of(o)
+    n1 = zipped({**parts, DOCUMENT: parts[DOCUMENT].replace("모두 ".encode(), "거의 모두 ".encode())})
+    with pytest.raises(ReceivedFileError, match="only the owner decides"):
+        splice_package(o, o, n1, mode="agent")
+
+
+@pytest.mark.parametrize("name", [name for name in WORD_EDITS if name.startswith(("propose", "first_comment", "reply", "resolve"))])
+def test_an_agents_proposals_and_comments_pass_the_wall(name):
+    assert splice_package(*outputs(name), mode="agent").data == spliced(name).data
+
+
+def test_a_decision_does_not_name_what_it_decided_as_lost():
+    """A deletion over three paragraphs, accepted: the words of the middle one are nowhere any more."""
+    who = 'w:author="Kim" w:date="2026-12-20T09:01:00Z"'
+    end = f'<w:pPr><w:rPr><w:del w:id="9" {who}/></w:rPr></w:pPr>'
+    gone = [f'<w:del w:id="{id}" {who}><w:r><w:delText>gone{id}</w:delText></w:r></w:del>' for id in (1, 2, 3)]
+    first, last = '<w:p w14:paraId="00000001">', '<w:p w14:paraId="00000003">'
+    o = received.word_docx(f'{first}{end}<w:r><w:t>가 </w:t></w:r>{gone[0]}</w:p><w:p w14:paraId="00000002">{end}{gone[1]}</w:p>'
+                           f'{last}{gone[2]}<w:r><w:t> 나</w:t></w:r></w:p><w:p w14:paraId="00000004"><w:r><w:t>끝</w:t></w:r></w:p>')
+    parts = parts_of(o)
+    body = re.sub(r"<w:p w14:paraId=\"00000001\">.*?(?=<w:p w14:paraId=\"00000004\")",
+                  f"{last}<w:r><w:t>가 </w:t></w:r><w:r><w:t> 나</w:t></w:r></w:p>", parts[DOCUMENT].decode(), flags=re.S)
+    n1 = zipped({**parts, DOCUMENT: body.encode()})
+    assert any("gone1" in note for note in splice_package(o, o, n1, mode="editor").notes)
+    assert not any("went with" in note for note in splice_package(o, o, n1, mode="decision").notes)
+
+
+def test_a_note_shows_where_it_cuts_words_short():
+    o = review_docx()
+    parts = parts_of(o)
+    long = zipped({**parts, DOCUMENT: parts[DOCUMENT].replace("모두 ".encode(), ("모두 " * 30).encode())})
+    note, = [note for note in splice_package(long, long, without(long, "삼억"), mode="editor").notes if "went with" in note]
+    assert f"'{('모두 ' * 30)[:39]}…'" in note
+
+
 def test_a_deleted_row_takes_its_comment_out_of_the_comment_parts():
     parts = parts_of(review_docx())
     cell = "<w:t xml:space=\"preserve\">항목</w:t></w:r>"
