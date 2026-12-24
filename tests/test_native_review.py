@@ -4,6 +4,7 @@ comments written in the owner's name, and the copy for sending, which carries th
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import uuid
@@ -16,7 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 pytest.importorskip("hwpx")
 
-from html_mcp_web.comments import DomPosition, TextAnchor  # noqa: E402
+from html_mcp_web.comments import WRITER, DomPosition, TextAnchor  # noqa: E402
 from html_mcp_web.config import load_config  # noqa: E402
 from html_mcp_web.native.host import HostRunner  # noqa: E402
 from html_mcp_web.native.review import Review  # noqa: E402
@@ -44,6 +45,16 @@ def with_part(data: bytes, name: str, *edits: tuple[str, str]) -> bytes:
             payload = payload.replace(old.encode(), new.encode(), 1)
         parts.append((part, payload, info.compress_type))
     return _zip(parts)
+
+
+@contextlib.contextmanager
+def writing_as(account: str):
+    """What is written in the comments, as the server writes it for a request of *account*'s."""
+    token = WRITER.set(account)
+    try:
+        yield
+    finally:
+        WRITER.reset(token)
 
 
 def section(data: bytes) -> str:
@@ -244,16 +255,20 @@ async def test_a_save_is_not_undone_as_a_batch(opened) -> None:
 
 
 @needs_editors
-async def test_a_change_that_cannot_be_decided_refuses_accept_all_by_name(opened) -> None:
+async def test_a_change_that_cannot_be_decided_stays_and_is_named(opened) -> None:
     formatted = with_part(tracked_hwpx(), "Contents/header.xml", (
         '<hh:trackChange type="Insert" date="2026-12-20T09:03:00Z"', '<hh:trackChange type="CharShape" date="2026-12-20T09:03:00Z"'))
     hangul = await opened(formatted, "hwpx")
     assert [change["decidable"] for change in (await hangul.get("review"))["changes"]] == [True, True, False]
-    for ids in ("all", ["k1", "k3"]):
-        said = (await hangul.decide(ids, status=400))["refused"]
-        assert "덧붙인 말" in said and "k3" in said, said
+    said = (await hangul.decide(["k1", "k3"], status=400))["refused"]
+    assert "덧붙인 말" in said and "k3" in said and "only in Hangul" in said, said
     assert hangul.bytes == formatted and hangul.number == 1
-    assert (await hangul.decide(["k1", "k2"]))["revision"] == 2
+    answer = await hangul.decide("all")
+    assert answer["revision"] == 2 and answer["stayed"] == 1 and "덧붙인 말" in answer["notes"][-1]
+    assert [(change["before"], change["after"]) for change in (await hangul.get("review"))["changes"]] == [("", " 덧붙인 말")] \
+        or [change["decidable"] for change in (await hangul.get("review"))["changes"]] == [False]
+    said = (await hangul.decide("all", status=400))["refused"]
+    assert "none of the 1" in said and "덧붙인 말" in said
 
 
 UNNAMED = (f'<w:p><w:r><w:rPr><w:ins w:id="60" {KIM}/></w:rPr><w:t>표시만 있는 글</w:t></w:r></w:p>'
@@ -270,10 +285,11 @@ async def test_marks_the_editor_does_not_name_are_counted_and_named(opened) -> N
     assert [change["id"] for change in review["changes"]] == ["k0"]
     assert [(mark["kind"], mark["author"], mark["text"]) for mark in review["unnamed"]] == [
         ("insert", "Kim", "표시만 있는 글"), ("insert", "Lee", "")]
-    said = (await odd.decide("all", status=400))["refused"]
-    assert "2 of the 3" in said and "표시만 있는 글" in said and "Lee" in said
-    assert odd.bytes == before and odd.number == 1
-    assert (await odd.decide(["k0"]))["revision"] == 2
+    answer = await odd.decide("all")
+    assert answer["revision"] == 2 and answer["stayed"] == 2
+    assert "표시만 있는 글" in answer["notes"][-1] and "Lee" in answer["notes"][-1]
+    marks = main_part(before)[main_part(before).index('<w:p><w:r><w:rPr><w:ins w:id="60"'):]
+    assert marks in main_part(odd.bytes) and 'w:id="1"' not in main_part(odd.bytes)
 
 
 @needs_editors
@@ -294,7 +310,7 @@ async def test_a_mark_the_list_misses_still_stops_all(opened, monkeypatch) -> No
 async def test_only_marks_the_editor_does_not_name(opened) -> None:
     odd = await opened(word_docx(UNNAMED))
     said = (await odd.decide("all", status=400))["refused"]
-    assert "2 of the 2" in said and "표시만 있는 글" in said and odd.number == 1
+    assert "none of the 2" in said and "표시만 있는 글" in said and odd.number == 1
 
 
 @needs_editors
@@ -415,6 +431,95 @@ def test_an_accepted_deletion_names_its_memo(tmp_path: Path) -> None:
     assert "MEMO" not in section(out.read_bytes())
 
 
+# An agent's plain edit beside tracked changes
+
+
+@needs_editors
+@pytest.mark.parametrize("op", [
+    {"op": "set_text", "block": "b1", "text": "사업의 목표는 새 연구다."},
+    {"op": "replace_text", "block": "b1", "find": "산학 연구", "with": "공동 연구"},
+    {"op": "delete_block", "block": "b3"}, {"op": "set_cell", "cell": "t10.r1.c0", "text": "줄"}],
+    ids=lambda op: op["op"])
+async def test_an_agents_edit_never_decides_a_tracked_change(opened, tmp_path: Path, op: dict) -> None:
+    """Catches: struck-out words back in the text, and the owner's open changes gone, by a plain edit."""
+    data = review_docx()
+    word = await opened(data)
+    said = (await word.edit(op, status=400))["refused"]
+    assert "tracked" in said and "propose" in said, said
+    assert word.bytes == data and word.number == 1
+    # In the same paragraph, beside the marks, an edit goes through and leaves them.
+    await word.edit({"op": "replace_text", "block": "b1", "find": "사업", "with": "과제"})
+    was, now = (await listed(data, "docx", tmp_path), await word.get("review"))
+    assert [(one["id"], one["before"], one["after"]) for one in now["changes"]] == [
+        (one["id"], one["before"], one["after"]) for one in was["changes"]]
+    assert "과제" in main_part(word.bytes)
+
+
+@needs_editors
+async def test_the_splice_refuses_what_the_host_lets_through(opened, tmp_path: Path) -> None:
+    """The second wall: the host's answer with the marks of a paragraph gone."""
+    data = review_docx()
+    word = await opened(data)
+    host = word.coordinator.host
+
+    async def careless(path, fmt, ops, workdir, author="Agent") -> dict:
+        n0, n1 = Path(workdir) / "n0.docx", Path(workdir) / "n1.docx"
+        n0.write_bytes(data)
+        n1.write_bytes(edit(data, "모두 ", ""))
+        return {"applied": 1, "rewrites": [], "blocks": ["b2"], "n0": n0, "n1": n1}
+
+    word.coordinator.host = type("Careless", (), {"edit": staticmethod(careless)})()
+    said = (await word.edit({"op": "set_text", "block": "b2", "text": "x"}, status=400))["refused"]
+    assert "only the owner decides" in said and word.bytes == data
+    word.coordinator.host = host
+
+
+@needs_editors
+async def test_the_request_does_not_choose_a_comments_author(opened) -> None:
+    word = await opened(review_docx())
+    for by in (None, "owner"):
+        for field, value in (("author", "Kim"), ("replies", [{"author": "Kim", "text": "네"}])):
+            said = await word.edit({"op": "comment_in_file", "block": "b0", "find": "첫", "text": "왜죠?", field: value},
+                                   status=400, **({"by": by} if by else {}))
+            assert field in said["refused"]
+    assert word.number == 1
+
+
+@needs_editors
+async def test_a_visitor_writes_and_deletes_only_as_themselves(opened, monkeypatch) -> None:
+    """Catches: a visitor of a shared page deleting the owner's or a colleague's comment, writing in the
+    agent's or the owner's name, or taking back what the owner did."""
+    word = await opened(review_docx())
+    decided = await word.decide(["k0"])
+    mine = await word.edit({"op": "comment_in_file", "block": "b0", "find": "첫", "text": "내 말"}, by="owner")
+
+    def visiting(request) -> bool:
+        request["account"] = "visitor"
+        return False
+
+    async def refused(path: str, **body) -> None:
+        before = word.bytes
+        reply = await word.client.post(f"{BASE}/{path}", json=body)
+        assert reply.status == 403 and word.bytes == before, await reply.text()
+
+    monkeypatch.setattr(accounts, "is_owner", visiting)
+    for batch in (decided["batch"], mine["batch"]):
+        await refused("undo", batch=batch)
+    for comment in (await word.get("review"))["comments"]:
+        for by in ({"by": "owner"}, {}):
+            await refused("edit", revision=word.number, ops=[{"op": "delete_comment", "comment": comment["id"]}], **by)
+    # Their own is signed with their account whatever the request says, and is theirs to take away.
+    for by in ({"by": "owner"}, {}):
+        made = await word.edit({"op": "comment_in_file", "block": "b0", "find": "문단", "text": "방문"}, **by)
+        written = next(comment for comment in (await word.get("review"))["comments"] if comment["text"] == "방문")
+        assert written["author"] == "visitor"
+        if by:
+            await word.edit({"op": "delete_comment", "comment": written["id"]})
+        else:
+            await word.post("undo", batch=made["batch"])
+        assert not any(comment["text"] == "방문" for comment in (await word.get("review"))["comments"])
+
+
 # Proposals held beside a Hangul file
 
 
@@ -432,7 +537,7 @@ async def test_a_hangul_proposal_waits_beside_the_file(opened, tmp_path: Path) -
     hangul = await opened(data, "hwpx")
     answer = await propose(hangul, {"op": "propose_replace", "block": "b2", "find": "예산", "with": "비용"},
                            {"op": "propose_delete", "block": "b8", "find": "마지막 "},
-                           {"op": "propose_insert", "block": "b0", "text": " (안)"})
+                           {"op": "propose_insert", "block": "b4", "text": " (안)"})
     assert answer["proposed"] == ["p1", "p2", "p3"] and answer["revision"] == 1 and answer["batch"] is None
     assert hangul.bytes == data and hangul.number == 1
     assert (hangul_state(tmp_path)).is_file()
@@ -441,10 +546,10 @@ async def test_a_hangul_proposal_waits_beside_the_file(opened, tmp_path: Path) -
     assert [(one["id"], one["held"], one["kind"], one["block"], one["before"], one["after"], one["author"], one["decidable"])
             for one in held] == [("p1", True, "replace", "b2", "예산", "비용", "Agent", True),
                                  ("p2", True, "delete", "b8", "마지막 ", "", "Agent", True),
-                                 ("p3", True, "insert", "b0", "", " (안)", "Agent", True)]
+                                 ("p3", True, "insert", "b4", "", " (안)", "Agent", True)]
     # Accepted, it edits its one block, wherever that stands by now.
     await hangul.edit({"op": "insert_paragraph", "after": "b0", "text": "새 문단"})
-    assert [one["block"] for one in (await hangul.get("review"))["changes"]] == ["b3", "b9", "b0"]
+    assert [one["block"] for one in (await hangul.get("review"))["changes"]] == ["b3", "b9", "b5"]
     answer = await hangul.decide(["p1"])
     assert answer["revision"] == 3 and answer["changed"] == ["b3"] and hangul.coordinator.revisions.current().by == "owner"
     assert "둘째 문단: 비용 검토" in section(hangul.bytes)
@@ -454,11 +559,11 @@ async def test_a_hangul_proposal_waits_beside_the_file(opened, tmp_path: Path) -
     assert answer["revision"] == 3 and answer["batch"] is None and hangul.bytes == before
     assert [one["id"] for one in (await hangul.get("review"))["changes"]] == ["p3"]
     # A paragraph that changed since refuses, by name.
-    await hangul.edit({"op": "set_text", "block": "b0", "text": "다른 제목"})
+    await hangul.edit({"op": "replace_text", "block": "b5", "find": "동의합니다", "with": "찬성합니다"})
     review = await hangul.get("review")
     assert [(one["id"], one["block"], one["decidable"]) for one in review["changes"]] == [("p3", None, False)]
     before = hangul.bytes
-    for ids in (["p3"], "all"):
+    for ids in (["p3"], "all"):  # nothing else is there to accept
         said = (await hangul.decide(ids, status=400))["refused"]
         assert "p3" in said and "(안)" in said and "changed since" in said, said
     assert hangul.bytes == before
@@ -467,6 +572,76 @@ async def test_a_hangul_proposal_waits_beside_the_file(opened, tmp_path: Path) -
     assert (await hangul.get("review"))["changes"] == []
     # An id is not given twice.
     assert (await propose(hangul, {"op": "propose_insert", "block": "b1", "text": "."}))["proposed"] == ["p4"]
+
+
+async def cells(hangul: Opened, **texts: str) -> None:
+    """Writes cells of hangul_sample()'s table by their row and column (r0c1="70")."""
+    await hangul.edit(*({"op": "set_cell", "cell": f"t5.{name[:2]}.{name[2:]}", "text": text} for name, text in texts.items()))
+
+
+async def standing(hangul: Opened) -> dict[str, tuple[str | None, bool]]:
+    return {one["id"]: (one["block"], one["decidable"]) for one in (await hangul.get("review"))["changes"]}
+
+
+@needs_editors
+@pytest.mark.parametrize(("start", "old", "new", "then"), [
+    ({"r0c0": "30", "r0c1": "70"}, "30", "35", {"r0c0": "70", "r0c1": "30"}),
+    ({"r0c0": "-", "r0c1": "-"}, "-", "100", {"r0c0": "5", "r0c2": "-"}),
+    ({"r0c0": "30"}, "30", "35", {"r0c1": "김영희"})], ids=["swapped", "as-many", "its-row"])
+async def test_a_held_proposal_never_lands_in_another_cell(opened, start, old, new, then) -> None:
+    """Catches: a proposal for one cell made in the cell that came to read the same."""
+    hangul = await opened(hangul_sample(), "hwpx")
+    await cells(hangul, **start)
+    await propose(hangul, {"op": "propose_replace", "block": "t5.r0.c0.p0", "find": old, "with": new})
+    assert await standing(hangul) == {"p1": ("t5.r0.c0.p0", True)}
+    number = hangul.number
+    await cells(hangul, **then)
+    before = hangul.bytes
+    one, = (await hangul.get("review"))["changes"]
+    assert (one["block"], one["decidable"]) == (None, False) and one["why"]
+    for ids in (["p1"], "all"):
+        said = (await hangul.decide(ids, status=400))["refused"]
+        assert "p1" in said and one["why"] in said, said
+    # The copy for sending goes by the same rule.
+    copy, left = await hangul.copy(proposals=True)
+    assert left == {"p1": one["why"]} and hwpx_tracking.changes(copy) == []
+    assert hangul.bytes == before
+    # Once the row reads as it did, it stands again; and it can always be rejected.
+    await hangul.post("restore", revision=number)
+    assert await standing(hangul) == {"p1": ("t5.r0.c0.p0", True)}
+    await cells(hangul, **then)
+    await hangul.decide(["p1"], False)
+    assert await standing(hangul) == {}
+
+
+@needs_editors
+async def test_a_held_proposal_in_the_text_goes_by_its_neighbours(opened) -> None:
+    hangul = await opened(hangul_sample(), "hwpx")
+    await propose(hangul, {"op": "propose_replace", "block": "b2", "find": "예산", "with": "비용"},
+                  {"op": "propose_insert", "block": "b8", "text": " 끝."}, {"op": "propose_insert", "block": "h0.p0", "text": "!"})
+    # Far off, the file may change.
+    await hangul.edit({"op": "insert_paragraph", "after": "b0", "text": "새 문단"})
+    assert await standing(hangul) == {"p1": ("b3", True), "p2": ("b9", True), "p3": ("h0.p0", True)}
+    # Another paragraph comes to read as p1's did, which reads otherwise by then.
+    await hangul.edit({"op": "set_text", "block": "b3", "text": "셋째"}, {"op": "set_text", "block": "b1", "text": "둘째 문단: 예산 검토"})
+    assert await standing(hangul) == {"p1": (None, False), "p2": ("b9", True), "p3": ("h0.p0", True)}
+
+
+@needs_editors
+async def test_deciding_one_proposal_leaves_the_others_standing(opened) -> None:
+    """Catches: the second of two on one word lost when the first is accepted, or when that is undone."""
+    hangul = await opened(hangul_sample(), "hwpx")
+    await hangul.edit({"op": "set_text", "block": "b2", "text": "예산과 예산과 예산"})
+    await propose(hangul, {"op": "propose_replace", "block": "b2", "find": "예산", "with": "비용", "nth": 1},
+                  {"op": "propose_replace", "block": "b2", "find": "예산", "with": "돈", "nth": 3},
+                  {"op": "propose_replace", "block": "b3", "find": "성명", "with": "이름"})
+    answer = await hangul.decide(["p1"])
+    assert await standing(hangul) == {"p2": ("b2", True), "p3": ("b3", True)}
+    await hangul.post("undo", batch=answer["batch"])
+    assert await standing(hangul) == {"p2": ("b2", True), "p3": ("b3", True)}
+    await hangul.decide(["p2"])
+    assert "예산과 예산과 돈" in section(hangul.bytes)
+    assert await standing(hangul) == {"p3": ("b3", True)}
 
 
 @needs_editors
@@ -544,33 +719,99 @@ async def test_the_editor_gets_the_display_copy_and_saves_keep_the_marks(opened,
 
 @needs_editors
 @pytest.mark.parametrize("fmt", ["docx", "hwpx"])
-async def test_the_copy_for_sending_holds_the_threads(opened, tmp_path: Path, fmt: str) -> None:
-    data, quote = (word_docx("<w:p><w:r><w:t>Alpha one two one</w:t></w:r></w:p><w:p><w:r><w:t>Beta two</w:t></w:r></w:p>"),
-                   "one") if fmt == "docx" else (hangul_sample(), "예산")
+async def test_the_copy_for_sending_holds_the_owners_words_alone(opened, tmp_path: Path, fmt: str) -> None:
+    """Catches: what the agent and a colleague wrote to the owner sent along with the owner's comments."""
+    data, quote, prefix = (word_docx("<w:p><w:r><w:t>Alpha one two one</w:t></w:r></w:p><w:p><w:r><w:t>Beta two</w:t></w:r></w:p>"),
+                           "one", "Alpha one two ") if fmt == "docx" else (hangul_sample(), "예산", "둘째 문단: ")
     one = await opened(data, fmt)
+    suffix = "" if fmt == "docx" else " 검토"
     here = one.thread(quote, ("human", "왜\n이 값인가요?"), ("agent", "표에서 왔습니다"), ("human", "좋습니다"),
-                      prefix="two " if fmt == "docx" else "", suffix="")
+                      prefix=prefix, suffix=suffix)
+    with writing_as("Lee"):
+        one.server.artifacts["Letter"].store.reply(here, "저는 반대입니다", "human")
+    theirs = one.thread("Beta" if fmt == "docx" else "본문", ("agent", "여기를 봐 주세요"), ("human", "네"),
+                        suffix=" two" if fmt == "docx" else " 첫째 문단입니다.")
     lost = one.thread("이 글은 파일에 없다", ("human", "어디로 갔나요?"))
     closed = one.thread("two" if fmt == "docx" else "검토", ("human", "끝난 의견"))
     one.server.artifacts["Letter"].store.update_many([closed], "human", "", status="resolved")
-    copy, left = await one.copy(threads=True, proposals=False)
-    comments = (await listed(copy, fmt, tmp_path))["comments"]
-    assert [(comment["author"], comment["text"], comment["quote"], [(reply["author"], reply["text"]) for reply in comment["replies"]])
-            for comment in comments] == [
-        (OWNER, "왜 이 값인가요?", quote, [("Agent", "표에서 왔습니다"), (OWNER, "좋습니다")])]
+
+    def said(comments: list[dict]) -> list:
+        return [(comment["author"], comment["text"], comment["quote"], [(reply["author"], reply["text"]) for reply in comment["replies"]])
+                for comment in comments]
+
+    copy, left = await one.copy(threads=True)
+    assert said((await listed(copy, fmt, tmp_path))["comments"]) == [(OWNER, "왜 이 값인가요?", quote, [(OWNER, "좋습니다")])]
+    assert set(left) == {lost, theirs} and "somebody" in left[theirs]
+    everything = b"".join(payload for _, payload in entries(copy).values()).decode("utf-8", "replace")
+    assert not any(word in everything for word in ("표에서 왔습니다", "반대입니다", "여기를 봐", "Lee"))
+    copy, left = await one.copy(threads=True, answers=True)
+    first, second = sorted(said((await listed(copy, fmt, tmp_path))["comments"]), key=lambda comment: comment[2] != quote)
+    assert first == (OWNER, "왜 이 값인가요?", quote, [("Agent", "표에서 왔습니다"), (OWNER, "좋습니다"), ("Lee", "저는 반대입니다")])
+    assert second[:2] == ("Agent", "여기를 봐 주세요") and second[3] == [(OWNER, "네")]
     if fmt == "docx":
-        assert main_part(copy).index("commentRangeStart") > main_part(copy).index("two")
-    assert list(left) == [lost] and here not in left
+        assert main_part(copy).index("commentRangeStart") > 0 and list(left) == [lost]
     assert one.bytes == data and one.number == 1 and not any(event["type"] == "native-revision" for event in one.events)
-    assert await one.copy(threads=False, proposals=False) == (data, {})
+    assert await one.copy() == (data, {})
+
+
+@needs_editors
+async def test_a_long_first_comment_keeps_its_answers_in_the_copy(opened, tmp_path: Path) -> None:
+    """Catches: "not in it" said of a thread that is, because the host's list cuts a long comment."""
+    word = await opened(word_docx("<w:p><w:r><w:t>Alpha one</w:t></w:r></w:p>"))
+    word.thread("one", ("human", "긴 말 " * 700), ("human", "답"), prefix="Alpha ")
+    copy, left = await word.copy(threads=True)
+    comment, = (await listed(copy, "docx", tmp_path))["comments"]
+    assert left == {} and [reply["text"] for reply in comment["replies"]] == ["답"]
+
+
+@needs_editors
+@pytest.mark.parametrize(("text", "quote", "prefix", "suffix", "at"), [
+    ("Price 45 won|Page 30", "30", "Price ", " won Page 30", None),  # the words are gone, others read the same
+    ("Page 30|Price 30 won", "30", "Price ", " won", ("b1", 1)),
+    ("Price 30 won|Price 30 won", "30", "Price ", " won", None),  # nothing tells the two apart
+    ("Alpha one two one", "one", "Alpha one two ", "", ("b0", 2)),
+    ("In all the total is 30 dollars", "30", "In all the total is ", " won", ("b0", 1)),  # edited on one side
+    ("a 30 b", "30", "Price ", " b", None),
+    ("the whole of a long sentence stays", "whole of a long sentence", "In a ", " ends", ("b0", 1)),
+    ("30", "30", "", "", ("b0", 1)),
+    ("30|text", "30", "a table's other cell ", "more of another row", None)])
+async def test_a_comment_goes_into_the_copy_only_where_its_place_is_certain(opened, tmp_path, text, quote, prefix, suffix, at) -> None:
+    word = await opened(word_docx("".join(f"<w:p><w:r><w:t>{one}</w:t></w:r></w:p>" for one in text.split("|"))))
+    id = word.thread(quote, ("human", "?"), prefix=prefix, suffix=suffix)
+    copy, left = await word.copy(threads=True)
+    comments = (await listed(copy, "docx", tmp_path))["comments"]
+    if at is None:
+        assert comments == [] and list(left) == [id] and "not certain" in left[id]
+    else:
+        assert left == {} and [(comment["block"], comment["quote"]) for comment in comments] == [(at[0], quote)]
+        before = main_part(copy).split("<w:body>")[1].split("<w:commentRangeStart")[0]
+        assert before.split("<w:p>")[-1].count(quote) == at[1] - 1
+
+
+@needs_editors
+async def test_the_copy_leaves_behind_what_the_text_no_longer_says(opened) -> None:
+    """Catches: the preview and pictures of the file as it was, sent with the file as it is."""
+    from tests.received import sample_png
+
+    parts = [(name, "공문 제목\r\n둘째 문단: 예산 검토".encode() if name == "Preview/PrvText.txt" else payload, info.compress_type)
+             for name, (info, payload) in entries(hangul_sample()).items()] + [("Preview/PrvImage.png", sample_png(), 0)]
+    hangul = await opened(_zip(parts), "hwpx")
+    await hangul.edit({"op": "replace_text", "block": "b2", "find": "예산", "with": "비용"})
+    before = hangul.bytes
+    copy, _ = await hangul.copy()
+    said = entries(copy)
+    assert "Preview/PrvImage.png" not in said
+    assert "예산" not in said["Preview/PrvText.txt"][1].decode() and "비용 검토" in said["Preview/PrvText.txt"][1].decode()
+    assert hangul.bytes == before and "예산" in entries(before)["Preview/PrvText.txt"][1].decode()
 
 
 @needs_editors
 async def test_a_copy_names_all_it_leaves_out(opened) -> None:
-    """Catches: a header too long to be read, and the download lost with it; a thread left out unnamed."""
+    """Catches: a header too long to be read, and the download lost with it; a thread left out unnamed; a
+    host started for each of them."""
     data = tracked_hwpx()
     hangul = await opened(data, "hwpx")
-    marked = hangul.thread("첫째 문단", ("human", "여기요"))
+    marked = hangul.thread("첫째 문단", ("human", "여기요"), prefix="공문 제목 본문 넣은말", suffix="입니다. 굵은")
     lost = [hangul.thread(f"없는 글 {number}", ("human", "?")) for number in range(60)]
     copy, left = await hangul.copy(threads=True, proposals=True)
     assert copy == data and set(left) == {marked, *lost} and left[marked] == "its paragraph holds tracked changes"
@@ -595,7 +836,7 @@ async def test_the_copy_for_sending_holds_the_proposals(opened, tmp_path: Path) 
     await propose(hangul, {"op": "propose_replace", "block": "b2", "find": "예산", "with": "비용"},
                   {"op": "propose_replace", "block": "b8", "find": "마지막", "with": "맨 끝"},
                   {"op": "propose_insert", "block": "b1", "text": " 끝."})
-    cut = hangul.thread("지막 문단", ("human", "맞나요?"))
+    cut = hangul.thread("지막 문단", ("human", "맞나요?"), prefix="각주가 있는 문단 마", suffix="입니다.")
     copy, left = await hangul.copy(threads=True, proposals=True)
     # The memo cuts through p2's words, which cannot then be struck out.
     assert list(left) == ["p2"], left

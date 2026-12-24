@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import web
 
-from html_mcp_web.native.review import Review, Together
+from html_mcp_web.native.review import COMMENTS, Review, Together
 from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -64,6 +64,8 @@ class NativeRoutes:
         self.server = server
         self.converting = asyncio.Lock()
         self.reviews: dict[str, Review] = {}
+        # The batches of comments visitors of a shared page wrote, each with its writer's account.
+        self.written: dict[str, str] = {}
 
     def add_routes(self, app: web.Application) -> None:
         base = "/artifacts/{alias}/native"
@@ -193,9 +195,18 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text="ops must be a list of operations")
         if len(ops) > MOST_OPS:
             raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
-        owner = None if by is None else request.get("account") or accounts.name_of(accounts.owner())
-        return web.json_response(await review.edit(self.number(data.get("revision"), "revision"), ops,
-                                                   self.sha256(data.get("sha256")), owner))
+        revision, sha256 = self.number(data.get("revision"), "revision"), self.sha256(data.get("sha256"))
+        account, visiting = request.get("account"), not accounts.is_owner(request)
+        # On a shared page somebody else writes comments as themselves, whatever the request says.
+        if visiting and any(op.get("op") in COMMENTS for op in ops):
+            by = "owner"
+            if account is None or await review.not_theirs(revision, ops, sha256, account):
+                raise web.HTTPForbidden(text="Only the page's owner can delete somebody else's comment")
+        owner = None if by is None else account or accounts.name_of(accounts.owner())
+        answer = await review.edit(revision, ops, sha256, owner)
+        if visiting and owner is not None:
+            self.written[answer["batch"]] = owner
+        return web.json_response(answer)
 
     @_answered
     async def reviewed(self, request: web.Request) -> web.Response:
@@ -220,15 +231,16 @@ class NativeRoutes:
     @_answered
     async def send_copy(self, request: web.Request) -> web.Response:
         """The file with the chosen threads and proposals in it, as a download; X-Left-Out says what is not
-        in it: a JSON list of [id, why], percent-encoded. A header is read up to 8 KB, so past the first
-        few a reason is left empty, never an id."""
+        in it, a JSON list of [id, why], and X-Stays what is in it unseen, a JSON list of lines, both
+        percent-encoded. A header is read up to 8 KB, so past the first few a reason is left empty,
+        never an id."""
         from urllib.parse import quote
 
         from html_mcp_web.config import alias_file_name
         from html_mcp_web.server import _attachment
 
         review, data = self.review(request), await self.body(request)
-        copy, left = await review.send_copy(data.get("threads") is True, data.get("proposals") is True)
+        copy, left, stays = await review.send_copy(*(data.get(what) is True for what in ("threads", "answers", "proposals")))
         fmt, alias = review.coordinator.fmt, review.coordinator.alias
         said, room = [], 3000
         for id, why in left:
@@ -237,6 +249,7 @@ class NativeRoutes:
             said.append([id, why if room > 0 else ""])
         return web.Response(body=copy, content_type=TYPES[fmt], headers={
             "Content-Disposition": _attachment(f"{alias_file_name(alias)}.{fmt}"), "Cache-Control": "no-store",
+            "X-Stays": quote(json.dumps([line[:120] for line in stays[:5]], ensure_ascii=False), safe="[],:-"),
             "X-Left-Out": quote(json.dumps(said, ensure_ascii=False, separators=(",", ":")), safe="[],:-")})
 
     @_answered
@@ -257,10 +270,16 @@ class NativeRoutes:
 
     @_answered
     async def undo(self, request: web.Request) -> web.Response:
+        from html_mcp_web.shared import accounts
+
         coordinator = self.coordinator(request)
         batch = (await self.body(request)).get("batch")
         if not isinstance(batch, str) or not batch:
             raise web.HTTPBadRequest(text="batch must name an agent batch")
+        # What the owner decided or wrote; a batch of a visitor's own comments is known until the server stops.
+        if batch.startswith("review-") and not accounts.is_owner(request) and (
+                batch not in self.written or self.written[batch] != request.get("account")):
+            raise web.HTTPForbidden(text="Only the page's owner can undo this")
         return web.json_response(await coordinator.undo(batch))
 
     @_answered

@@ -9,9 +9,11 @@ rejects it (nothing is written). A decision goes through the coordinator (sessio
 does: fenced by the revision the ids were read from, the open editor's typing saved first, everything
 or nothing, one revision by the owner that Undo takes back.
 
-A held proposal keeps its paragraph as read_document gave it ("quote"), and which of the paragraphs that
-read the same it was ("twin": the place among them, and how many there were). It is made only in that
-paragraph, wherever it stands by now, and refused by name once the paragraph reads otherwise.
+A held proposal keeps where it was made ("anchors"): its paragraph as read_document gave it, and what stands
+around that: in a table its row, its column and the row's other cells, elsewhere the paragraphs before and
+after. It is made only where all of that agrees, wherever it stands by now; one whose place is in doubt can
+be rejected alone. A decision on other proposals writes down anew where those left stand, before the older
+place, which holds again once the decision is undone.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from typing import Any, Awaitable, Callable, NoReturn
 from html_mcp_web.native.host import HostRefused
 from html_mcp_web.native.revisions import Revision, alias_folder, write_atomically
 from html_mcp_web.native.session import Coordinator, Failed
-from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.package import ReceivedFileError, cut
 
 #: What the owner writes through native/edit: comments in the file, in the owner's name.
 COMMENTS = ("comment_in_file", "reply_in_file", "resolve_in_file", "delete_comment")
@@ -37,10 +39,20 @@ PROPOSALS = {"propose_replace": (("block", "find", "with"), ("nth",)), "propose_
              "propose_delete": (("block",), ("find", "nth"))}
 #: How many changes a refusal names, and how many operations go to the host at once.
 NAMED, MOST_OPS = 10, 200
+#: How many characters beside a comment's words tell where they are.
+NEAR = 8
 _OBJECT = "\ufffc"
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
-_TOKEN = re.compile(r"\\u\{([0-9A-F]+)\}|\\(.)|\{((?:\\.|[^\\{}])*)\}|(\*\*|\*|__)|(.)", re.S)
+_TOKEN = re.compile(
+    r"(?P<nothing>\{(?:tracked changes|(?:deleted|inserted|moved away|moved here): ¶)\})"
+    r"|(?P<open>\{(?:deleted|inserted|moved away|moved here|field (?:\\.|[^\\{}])*?): ?)"
+    r"|(?P<object>\{(?:\\.|[^\\{}])*\})|(?P<close>\})"
+    r"|\\u\{(?P<code>[0-9A-F]+)\}|\\(?P<escaped>.)|(?P<look>\*\*|\*|__)|(?P<char>.)", re.S)
 _STYLE = re.compile(r"\[(?:\\.|[^\\\]])*\] ?")
+_CELL = re.compile(r"(.*)\.r(\d+)\.c(\d+)\.([^.]+)")
+#: Why a held proposal cannot be accepted.
+_CHANGED = "its paragraph changed since it was proposed"
+_DOUBT = "what stands beside its paragraph changed since it was proposed, so its place is in doubt"
 _OP = re.compile(r"op (\d+) \([^)]*\): ")
 
 
@@ -71,10 +83,11 @@ async def _worked(child: Callable[[dict], Awaitable[dict]], job: dict) -> dict:
     return answer["result"]
 
 
-async def _rewritten(child: Callable[[dict], Awaitable[dict]], do: str, data: bytes, **job: Any) -> tuple[bytes, list[str]]:
-    """The Hangul file *data* after the worker's job *do*, and its notes; a list travels by file."""
+async def _rewritten(child: Callable[[dict], Awaitable[dict]], do: str, data: bytes, fmt: str = "hwpx",
+                     **job: Any) -> tuple[bytes, list[str]]:
+    """The file *data* after the worker's job *do*, and its notes; a list travels by file."""
     with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
-        file, out = Path(folder) / "file.hwpx", Path(folder) / "out.hwpx"
+        file, out = Path(folder) / f"file.{fmt}", Path(folder) / f"out.{fmt}"
         file.write_bytes(data)
         for name, value in job.items():
             if isinstance(value, list):
@@ -94,18 +107,20 @@ async def display(child: Callable[[dict], Awaitable[dict]], data: bytes) -> byte
 
 
 def _plain(line: str) -> tuple[str, str]:
-    """The text of a paragraph from its line in read_document (an object is one U+FFFC), and the end of it
-    that has one look and no object in it."""
+    """The text of a paragraph from its line in read_document (an object is one U+FFFC, struck-out words
+    are among the others), and the end of it that has one look and no object in it."""
     text, last, fresh = "", "", False
-    for code, escaped, held, look, char in _TOKEN.findall(_STYLE.sub("", line, count=1) if line.startswith("[") else line):
-        if look:
+    for token in _TOKEN.finditer(_STYLE.sub("", line, count=1) if line.startswith("[") else line):
+        kind, said = token.lastgroup, token[token.lastgroup]
+        if kind == "nothing":
+            continue
+        if kind == "look":
             fresh = True
-        elif code or escaped or char:
-            char = chr(int(code, 16)) if code else _ESCAPES.get(escaped, escaped) if escaped else char
-            text, last, fresh = text + char, char if fresh else last + char, False
+        elif kind in ("open", "close", "object"):
+            text, last, fresh = text + (_OBJECT if kind == "object" else ""), "", False
         else:
-            field = re.match(r"field (?:\\.|[^\\])*?: ?(.*)", held, re.S)
-            text, last, fresh = text + (_plain(field[1])[0] if field else _OBJECT), "", False
+            char = chr(int(said, 16)) if kind == "code" else _ESCAPES.get(said, said) if kind == "escaped" else said
+            text, last, fresh = text + char, char if fresh else last + char, False
     return text, last
 
 
@@ -116,11 +131,12 @@ def _places(text: str, find: str) -> list[int]:
 
 def _name(change: dict) -> str:
     """How a refusal names a listed change, a held proposal, or a mark without an id."""
-    words = " to ".join(f"'{text[:40]}'" for text in (change.get("before"), change.get("after"), change.get("text")) if text)
+    words = " to ".join(f"'{cut(text, 40)}'" for text in (change.get("before"), change.get("after"), change.get("text")) if text)
+    why = f", {change['why']}" if change.get("why") else ""
     if change.get("held"):
-        return f"{change['id']} ({words})"
+        return f"{change['id']} ({words}{why})"
     what = {"insert": "insertion", "delete": "deletion", "replace": "replacement", "move": "move"}.get(change["kind"], "format change")
-    said = f"the {what}{f' of {words}' if words else ''}{f' by {author}' if (author := change['author']) else ''}"
+    said = f"the {what}{f' of {words}' if words else ''}{f' by {author}' if (author := change['author']) else ''}{why}"
     return f"{change['id']} ({said})" if "id" in change else f"{said}, which the editor does not list"
 
 
@@ -131,6 +147,67 @@ def _names(changes: list[dict]) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _Paragraphs:
+    """The paragraphs of a file, *lines* as read_document gives them by their refs, and what stands around each."""
+
+    def __init__(self, lines: dict[str, str]):
+        self.lines = lines
+        self._alike: dict[str, list[str]] = {}
+        self._stories: dict[str, list[str]] = {}
+        self._rows: dict[tuple[str, str], list[list]] = {}
+        self._at: dict[str, int] = {}
+        tables: dict[str, int] = {}
+        for ref, line in lines.items():
+            self._alike.setdefault(line, []).append(ref)
+            story = self._stories.setdefault(_story(ref), [])
+            self._at[ref] = len(story)
+            story.append(line)
+            if cell := _CELL.fullmatch(ref):
+                table, row, col, own = cell.groups()
+                tables.setdefault(table, len(tables))
+                self._rows.setdefault((table, row), []).append([col, own, line])
+        self._tables = tables
+
+    def around(self, ref: str) -> list:
+        if cell := _CELL.fullmatch(ref):
+            table, row, col, own = cell.groups()
+            return ["cell", self._tables[table], row, col, own,
+                    [one for one in self._rows[table, row] if one[:2] != [col, own]]]
+        story, at = self._stories[_story(ref)], self._at[ref]
+        return ["text", _story(ref), story[at - 1] if at else None, story[at + 1] if at + 1 < len(story) else None]
+
+    def anchor(self, ref: str, nth: int) -> dict:
+        """Where a proposal for the paragraph *ref* stands, on the *nth* place of its words there."""
+        line, around = self.lines[ref], self.around(ref)
+        return {"block": ref, "quote": line, "around": around, "nth": nth, "alike": len(self._same(line, around))}
+
+    def _same(self, line: str, around: list) -> list[str]:
+        return [ref for ref in self._alike.get(line, ()) if self.around(ref) == around]
+
+    def place(self, one: dict) -> tuple[str, int] | None:
+        """The paragraph the proposal *one* is for as they are now, and which of its places there; None when
+        that is in doubt."""
+        for anchor in one["anchors"]:
+            same = self._same(anchor["quote"], anchor["around"])
+            # Of several that nothing tells apart, only the one that never moved.
+            if len(same) == anchor["alike"] and (len(same) == 1 or anchor["block"] in same):
+                return anchor["block"] if len(same) > 1 else same[0], anchor["nth"]
+        return None
+
+    def told(self, one: dict) -> dict:
+        """The proposal *one* as the list gives it."""
+        place = self.place(one)
+        why = {} if place else {"why": _CHANGED if one["anchors"][0]["quote"] not in self._alike else _DOUBT}
+        return {"id": one["id"], "held": True, "kind": "replace" if one["old"] and one["new"] else "delete" if one["old"] else "insert",
+                "author": one["author"], "date": one["date"], "block": place[0] if place else None, "before": one["old"],
+                "after": one["new"], "decidable": place is not None, **why}
+
+
+def _story(ref: str) -> str:
+    """The header or footer *ref* is in, or "" for the text."""
+    return found[0] if (found := re.match(r"[hf]\d+", ref)) else ""
 
 
 class Review:
@@ -163,8 +240,8 @@ class Review:
             listed = self._listed[1]
         held = self._held()["proposals"]
         if held:
-            lines = await self._lines(revision)
-            listed = {**listed, "changes": [*listed["changes"], *(self._told(one, self._place(one, lines)) for one in held)]}
+            now = _Paragraphs(await self._lines(revision))
+            listed = {**listed, "changes": [*listed["changes"], *map(now.told, held)]}
         return listed
 
     def _host(self) -> Any:
@@ -215,6 +292,10 @@ class Review:
     async def edit(self, revision: int, ops: list[dict], sha256: str | None = None, owner: str | None = None) -> dict:
         """The agent's batch, a Hangul file's proposals held; or comments in the name of *owner*."""
         names = [op.get("op") for op in ops]
+        for number, op in enumerate(ops, 1):
+            if own := next((field for field in ("author", "replies") if field in op), None):
+                raise ReceivedFileError(f"op {number} ({op.get('op')}): it takes no '{own}', as whoever asks is its author; "
+                                        "nothing was written")
         if "decide_changes" in names:
             raise ReceivedFileError("the owner decides changes, on the page; nothing was written")
         if owner is not None:
@@ -228,10 +309,20 @@ class Review:
             return await self._propose(revision, ops, sha256)
         return await self.coordinator.agent_edit(revision, ops, sha256)
 
+    async def not_theirs(self, revision: int, ops: list[dict], sha256: str | None, name: str) -> bool:
+        """Whether *ops* delete a comment that is not by *name* alone, its answers included."""
+        gone = {str(op.get("comment")) for op in ops if op.get("op") == "delete_comment"}
+        if not gone:
+            return False
+        comments = (await self._list(self.coordinator.fresh(revision, sha256)))["comments"]
+        theirs = {one["id"] for comment in comments for one in (comment, *comment["replies"])
+                  if all(said["author"] == name for said in ((comment, *comment["replies"]) if one is comment else (one,)))}
+        return not gone <= theirs
+
     async def _propose(self, revision: int, ops: list[dict], sha256: str | None) -> dict:
         async with self._turn:
             current = self.coordinator.fresh(revision, sha256)
-            lines, state = await self._lines(current), self._held()
+            lines, state = _Paragraphs(await self._lines(current)), self._held()
             made = [self._proposal(f"op {number} ({op['op']} {op.get('block')})", f"p{state['next'] + number - 1}", op, lines)
                     for number, op in enumerate(ops, 1)]
             # Tried on the file now, so that the owner is not asked about one that cannot be made.
@@ -244,14 +335,14 @@ class Review:
                 "notes": ["held beside the file until the owner accepts them; the file is as it was"]}
 
     @staticmethod
-    def _proposal(where: str, id: str, op: dict, lines: dict[str, str]) -> dict:
+    def _proposal(where: str, id: str, op: dict, now: _Paragraphs) -> dict:
         def refuse(why: str) -> NoReturn:
             raise ReceivedFileError(f"{where}: {why}; nothing was proposed")
 
         needed, more = PROPOSALS[op["op"]]
         for field in op:
             if field not in ("op", *needed, *more):
-                refuse(f"it takes no {str(field)[:40]!r}")
+                refuse(f"it takes no {cut(str(field), 40)!r}")
         for field in needed:
             if field not in op:
                 refuse(f"it needs {field}")
@@ -262,9 +353,9 @@ class Review:
         nth = op.get("nth", 1)
         if isinstance(nth, bool) or not isinstance(nth, int) or nth < 1:
             refuse("nth must be a number from 1")
-        quote = lines.get(op["block"])
+        quote = now.lines.get(op["block"])
         if quote is None:
-            refuse(f"the file has no paragraph {op['block'][:40]}")
+            refuse(f"the file has no paragraph {cut(op['block'], 40)}")
         text, last = _plain(quote)
         if op["op"] == "propose_insert":
             old, new = "", op["text"]
@@ -275,19 +366,17 @@ class Review:
             if "find" not in op and (not text or _OBJECT in text):
                 refuse("the paragraph holds an object; name the words to delete with find" if text else "the paragraph has no words")
             if len(_places(text, old)) < nth:
-                refuse(f"{old[:80]!r} is not in the block{f' {nth} times' if nth > 1 else ''}")
+                refuse(f"{cut(old, 80)!r} is not in the block{f' {nth} times' if nth > 1 else ''}")
             if old == new:
                 refuse("it changes nothing")
-        twins = [ref for ref, line in lines.items() if line == quote]
-        return {"id": id, "block": op["block"], "old": old, "new": new, "nth": nth, "quote": quote,
-                "twin": [twins.index(op["block"]), len(twins)], "author": "Agent", "date": _now()}
+        return {"id": id, "old": old, "new": new, "anchors": [now.anchor(op["block"], nth)], "author": "Agent", "date": _now()}
 
-    async def _tried(self, current: Revision, made: list[dict], lines: dict[str, str]) -> None:
+    async def _tried(self, current: Revision, made: list[dict], lines: _Paragraphs) -> None:
         data = self.coordinator.revisions.bytes(current.number)
 
         async def tried(some: list[dict]) -> None:
             with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
-                await self.coordinator.edited(Path(folder), data, self._ops(some, lines), "Agent")
+                await self.coordinator.edited(Path(folder), data, self._ops(some, lines)[0], "Agent")
 
         try:
             await tried(made)
@@ -297,7 +386,7 @@ class Review:
                 try:
                     await tried([one])
                 except ReceivedFileError as alone:
-                    raise ReceivedFileError(f"op {number} ({one['block']}): {_why(alone)}; nothing was proposed") from None
+                    raise ReceivedFileError(f"op {number} ({one['anchors'][0]['block']}): {_why(alone)}; nothing was proposed") from None
             raise ReceivedFileError(f"{_why(error)}; nothing was proposed") from None
 
     # The proposals held beside a Hangul file
@@ -321,58 +410,57 @@ class Review:
                                           "revision": self.coordinator.revisions.current().number})
 
     @staticmethod
-    def _place(one: dict, lines: dict[str, str]) -> str | None:
-        """The ref of the proposal's paragraph now, or None once it reads otherwise or cannot be told apart."""
-        place, count = one["twin"]
-        twins = [ref for ref, line in lines.items() if line == one["quote"]]
-        return twins[place] if len(twins) == count else None
-
-    @staticmethod
-    def _told(one: dict, block: str | None) -> dict:
-        """The proposal as the list gives it."""
-        return {"id": one["id"], "held": True, "kind": "replace" if one["old"] and one["new"] else "delete" if one["old"] else "insert",
-                "author": one["author"], "date": one["date"], "block": block, "before": one["old"], "after": one["new"],
-                "decidable": block is not None}
-
-    def _ops(self, some: list[dict], lines: dict[str, str]) -> list[dict]:
-        """The host's operations that make the proposals *some*: in each paragraph from its end, so that none
-        moves the words of another."""
-        blocks: dict[str, list[dict]] = {}
+    def _ops(some: list[dict], now: _Paragraphs) -> tuple[list[dict], dict[str, list[tuple[int, str, str]]]]:
+        """The host's operations that make the proposals *some*, in each paragraph from its end, so that none
+        moves the words of another; and what they do to each paragraph: (where, the old words, the new)."""
+        blocks: dict[str, list[tuple[dict, int]]] = {}
         for one in some:
-            ref = self._place(one, lines)
-            if ref is None:
-                raise ReceivedFileError(f"{_name(self._told(one, None))}: its paragraph changed since it was proposed; "
-                                        "nothing was written")
-            blocks.setdefault(ref, []).append(one)
-        ops = []
+            place = now.place(one)
+            if place is None:
+                raise ReceivedFileError(f"{_name(now.told(one))} cannot be accepted; nothing was written")
+            blocks.setdefault(place[0], []).append((one, place[1]))
+        ops, made = [], {}
         for ref, ones in blocks.items():
-            text, last = _plain(lines[ref])
-            added = "".join(one["new"] for one in ones if not one["old"])
+            text, last = _plain(now.lines[ref])
+            added = "".join(one["new"] for one, _ in ones if not one["old"])
             if added and text:
                 ops.append({"op": "replace_text", "block": ref, "find": last, "with": last + added, "nth": len(_places(text, last))})
             elif added:
                 ops.append({"op": "set_text", "block": ref, "text": added})
-            cuts = sorted(((_places(text, one["old"])[one["nth"] - 1], one) for one in ones if one["old"]),
-                          key=lambda cut: cut[0], reverse=True)
-            for (later, above), (start, below) in zip(cuts, cuts[1:]):
+            cuts = sorted(((_places(text, one["old"])[nth - 1], one, nth) for one, nth in ones if one["old"]),
+                          key=lambda found: found[0], reverse=True)
+            for (later, above, _), (start, below, _) in zip(cuts, cuts[1:]):
                 if start + len(below["old"]) > later:
-                    raise ReceivedFileError(f"{_name(self._told(below, ref))} and {_name(self._told(above, ref))} are on the "
+                    raise ReceivedFileError(f"{_name(now.told(below))} and {_name(now.told(above))} are on the "
                                             "same words; decide one of them first; nothing was written")
-            ops += [{"op": "replace_text", "block": ref, "find": one["old"], "with": one["new"], "nth": one["nth"]} for _, one in cuts]
-        return ops
+            ops += [{"op": "replace_text", "block": ref, "find": one["old"], "with": one["new"], "nth": nth} for _, one, nth in cuts]
+            made[ref] = [(len(text), "", added), *((start, one["old"], one["new"]) for start, one, _ in cuts)]
+        return ops, made
 
-    def _moved(self, rest: list[dict], before: dict[str, str], after: dict[str, str]) -> list[dict]:
-        """The proposals *rest* once others were made, which leave every ref as it was: one in a paragraph
-        they changed stands on the paragraph as it reads now, if its own words are as many there."""
+    @staticmethod
+    def _moved(rest: list[dict], before: _Paragraphs, after: _Paragraphs, made: dict[str, list[tuple[int, str, str]]]) -> list[dict]:
+        """The proposals *rest* once others were decided, which *made* that of the paragraphs: each that stood
+        for sure and whose words are still there with where it stands now put first."""
+        if before.lines.keys() != after.lines.keys():
+            return rest  # paragraphs came or went: what was around it tells, or it is in doubt
         out = []
         for one in rest:
-            ref = self._place(one, before)
-            quote = after.get(ref) if ref is not None else None
-            if quote is not None:
-                was, now = (_places(_plain(line)[0], one["old"]) if one["old"] else [] for line in (one["quote"], quote))
-                if len(was) == len(now):
-                    twins = [other for other, line in after.items() if line == quote]
-                    one = {**one, "quote": quote, "twin": [twins.index(ref), len(twins)]}
+            if (place := before.place(one)) is not None:
+                ref, nth = place
+                was, now = (_plain(lines.lines[ref])[0] for lines in (before, after))
+                edits = made.get(ref, [])
+                if one["old"]:
+                    start = _places(was, one["old"])[nth - 1]
+                    moved = start + sum(len(new) - len(old) for at, old, new in edits if at < start)
+                    meant = was
+                    for at, old, new in edits:  # from the paragraph's end
+                        meant = meant[:at] + new + meant[at + len(old):]
+                    found = _places(now, one["old"])
+                    nth = found.index(moved) + 1 if meant == now and moved in found and not any(
+                        at < start + len(one["old"]) and start < at + len(old) for at, old, _ in edits) else None
+                anchor = after.anchor(ref, nth) if nth is not None else None
+                if anchor is not None and anchor != one["anchors"][0]:
+                    one = {**one, "anchors": [anchor, *one["anchors"]]}
             out.append(one)
         return out
 
@@ -383,30 +471,39 @@ class Review:
         self._host()
         async with self._turn:
             current = self.coordinator.fresh(revision, sha256)
-            whole = ids == "all"
+            whole, stay = ids == "all", []
             if whole:
-                ids = self._all(await self._list(current), accept)
+                ids, stay = self._all(await self._list(current), accept)
             ids = list(dict.fromkeys(ids))
             if self.coordinator.fmt == "docx":
-                return await self._decide_word(current, ids, accept, whole)
-            return await self._decide_hangul(current, ids, accept)
+                answer = await self._decide_word(current, ids, accept, whole and not stay)
+            else:
+                answer = await self._decide_hangul(current, ids, accept)
+            if stay:
+                answer = {**answer, "stayed": len(stay), "notes": [*answer["notes"], f"{len(stay)} stayed, which cannot be "
+                                                                   f"{_done(accept)} here: {_names(stay)}"]}
+            return answer
 
     @staticmethod
-    def _all(listed: dict, accept: bool) -> list[str]:
-        """Every change's id; a refusal when one of them cannot be decided, or has none."""
+    def _all(listed: dict, accept: bool) -> tuple[list[str], list[dict]]:
+        """The ids of the changes that can be decided, and the changes that stay."""
         changes = listed["changes"]
-        stuck = [change for change in changes if not change["decidable"] and (accept or not change.get("held"))]
-        stuck += listed["unnamed"]
+        can = [change for change in changes if change["decidable"] or change.get("held") and not accept]
+        stay = [*(change for change in changes if change not in can), *listed["unnamed"]]
+        if not can:
+            raise ReceivedFileError(f"none of the {len(stay)} changes can be {_done(accept)} here: {_names(stay)}; nothing was written"
+                                    if stay else "the file has no tracked changes; nothing was written")
+        return [change["id"] for change in can], stay
+
+    def _refuse_stuck(self, changes: list[dict], accept: bool) -> None:
+        stuck = [change for change in changes if not change["decidable"] and not change.get("held")]
         if stuck:
-            held = "; the paragraph of a proposal changed since it was made" if any(one.get("held") for one in stuck) else ""
-            raise ReceivedFileError(
-                f"{len(stuck)} of the {len(changes) + len(listed['unnamed'])} changes cannot be {_done(accept)} here, so none was: "
-                f"{_names(stuck)}{held}; decide the others by themselves")
-        if not changes:
-            raise ReceivedFileError("the file has no tracked changes; nothing was written")
-        return [change["id"] for change in changes]
+            program = "Word" if self.coordinator.fmt == "docx" else "Hangul"
+            raise ReceivedFileError(f"{_names(stuck)} cannot be {_done(accept)} here, only in {program}; nothing was written")
 
     async def _decide_word(self, current: Revision, ids: list[str], accept: bool, whole: bool) -> dict:
+        if not whole:
+            self._refuse_stuck([change for change in (await self._list(current))["changes"] if change["id"] in ids], accept)
         # "all" goes to the host as such: it then also refuses a file in which a mark is left.
         op = {"op": "decide_changes", "changes": "all" if whole else ids, "accept": accept}
 
@@ -437,27 +534,25 @@ class Review:
         for id in ids:
             if id not in changes:
                 raise ReceivedFileError(f"there is no change {id[:20]} in this file; nothing was written")
-        stuck = [changes[id] for id in ids if not changes[id]["decidable"] and not changes[id].get("held")]
-        if stuck:
-            raise ReceivedFileError(f"{_names(stuck)} cannot be {_done(accept)} here, only in Hangul; nothing was written")
+        self._refuse_stuck([changes[id] for id in ids], accept)
         state = self._held()
         held = [one for one in state["proposals"] if one["id"] in ids]
         rest = [one for one in state["proposals"] if one["id"] not in ids]
         own = [changes[id] for id in ids if not changes[id].get("held")]
-        lines = await self._lines(current) if held and accept else {}
-        ops = self._ops(held, lines) if accept else []
+        lines = _Paragraphs(await self._lines(current) if held or rest else {})
+        ops, made = self._ops(held, lines) if accept else ([], {})
 
         async def decided(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             nonlocal rest
             data, blocks, notes = then, [], []
             if ops:
                 data, blocks, notes = await self.coordinator.edited(work, then, ops, "Agent")
-                if rest:
-                    rest = self._moved(rest, lines, await self._read(data))
             if own:
                 data, more = await _rewritten(self.coordinator.child, "decide", data,
                                               ids=[int(change["id"][1:]) for change in own], accept=accept)
                 blocks, notes = [*blocks, *(change["block"] for change in own)], [*notes, *more]
+            if rest:
+                rest = self._moved(rest, lines, _Paragraphs(await self._read(data)), made)
             return data, list(dict.fromkeys(blocks)), notes
 
         answer = {"revision": current.number, "sha256": current.sha256, "batch": None, "changed": [], "notes": []}
@@ -470,29 +565,31 @@ class Review:
                 if "another tracked change stands in the words" not in str(refused) or not beside:
                     raise
                 raise Together(f"{refused} (in the same paragraph: {', '.join(beside[:NAMED])})", []) from None
-        if held:
+        if rest != state["proposals"]:
             # After the revision: a crash between the two leaves a proposal whose paragraph has changed.
             await self._keep({**state, "proposals": rest})
         return answer
 
     # The copy for sending
 
-    async def send_copy(self, threads: bool, proposals: bool) -> tuple[bytes, list[tuple[str, str]]]:
-        """The current file with the page's open threads as comments in it and the held proposals as tracked
-        changes, as chosen; and what it leaves out: (the thread's or proposal's id, why)."""
+    async def send_copy(self, threads: bool, answers: bool, proposals: bool) -> tuple[bytes, list[tuple[str, str]], list[str]]:
+        """The current file without what its text no longer shows (received/sending.py), and with what the owner
+        said in the page's open threads as comments in it, everybody's *answers* too, and the held proposals as
+        tracked changes, as chosen; what it leaves out: (the thread's or proposal's id, why); and what stays in
+        it unseen."""
         current = self.coordinator.revisions.current()
         data = self.coordinator.revisions.bytes(current.number)
         left: list[tuple[str, str]] = []
         # The threads first: no memo is written into a paragraph that holds struck-out words.
-        if threads:
-            data = await self._with_threads(data, await self._lines(current), left)
+        if threads or answers:
+            data = await self._with_threads(data, await self._lines(current), threads, answers, left)
         if proposals and (held := self._held()["proposals"]):
-            lines, jobs = await self._lines(current), []
+            now, jobs = _Paragraphs(await self._lines(current)), []
             for one in held:
-                block = re.match(r"[bt](\d+)", self._place(one, lines) or "")
+                told = now.told(one)
+                block = re.match(r"[bt](\d+)", told["block"] or "")
                 if block is None:
-                    left.append((one["id"], "its paragraph changed since it was proposed" if self._place(one, lines) is None
-                                 else "it is in a header or a footer"))
+                    left.append((one["id"], told.get("why", "it is in a header or a footer")))
                 else:
                     jobs.append((one["id"], {"block": int(block[1]), "old": one["old"], "new": one["new"]}))
 
@@ -500,7 +597,8 @@ class Review:
                 return (await _rewritten(self.coordinator.child, "propose", data, edits=edits, author="Agent"))[0]
 
             data = await self._applied(data, jobs, proposed, left)
-        return data, left
+        data, stays = await _rewritten(self.coordinator.child, "clean", data, self.coordinator.fmt)
+        return data, left, stays
 
     async def _applied(self, data: bytes, jobs: list[tuple[str, dict]], apply: Callable[[bytes, list[dict]], Awaitable[bytes]],
                        left: list[tuple[str, str]]) -> bytes:
@@ -520,74 +618,81 @@ class Review:
                     data = await self._applied(data, some[half:], apply, left)
         return data
 
-    async def _with_threads(self, data: bytes, lines: dict[str, str], left: list[tuple[str, str]]) -> bytes:
-        said: dict[str, list[tuple[str, str]]] = {}
-        roots: dict[str, dict] = {}
+    async def _with_threads(self, data: bytes, lines: dict[str, str], own: bool, others: bool,
+                            left: list[tuple[str, str]]) -> bytes:
         # No memo is written into a Hangul paragraph that holds tracked changes.
         closed = {change["block"] for change in (await self.list())["changes"] if not change.get("held")
                   and str(change["block"]).startswith("b")} if self.coordinator.fmt == "hwpx" else set()
+        texts = {ref: _plain(line)[0] for ref, line in lines.items()}
+        jobs = []
         for thread in self.threads():
-            op = await self._anchored(thread.anchor, data, lines)
+            entries = [((entry.account or self.owner) if entry.author == "human" else "Agent", " ".join(entry.text.split()),
+                        entry.author == "human" and entry.account in (None, self.owner))
+                       for entry in thread.thread if not entry.applied and not entry.rejected]
+            entries = [entry for entry in entries if entry[1]]
+            chosen = [(author, text) for author, text, mine in entries if (own if mine else others)]
+            if not chosen:
+                continue
+            if (entries[0][0], entries[0][1]) != chosen[0]:
+                left.append((thread.id, "it was begun by somebody whose words were not chosen"))
+                continue
+            op = _anchored(thread.anchor, texts, lines)
             if op is None or op["block"] in closed:
-                left.append((thread.id, "its place is not found in the file" if op is None
+                left.append((thread.id, "its place in the file is not certain" if op is None
                              else "its paragraph holds tracked changes"))
                 continue
-            entries = [((entry.account or self.owner) if entry.author == "human" else "Agent", " ".join(entry.text.split()))
-                       for entry in thread.thread if not entry.applied and not entry.rejected]
-            said[thread.id] = [entry for entry in entries if entry[1]]
-            if said[thread.id]:
-                roots[thread.id] = {**op, "text": said[thread.id][0][1]}
+            (author, text), *more = chosen
+            jobs.append((thread.id, {**op, "text": text, "author": author, **(
+                {"replies": [{"author": by, "text": said} for by, said in more]} if more else {})}))
 
-        def by(author: str) -> Callable[[bytes, list[dict]], Awaitable[bytes]]:
-            async def written(data: bytes, ops: list[dict]) -> bytes:
-                with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
-                    return (await self.coordinator.edited(Path(folder), data, ops, author))[0]
-            return written
+        async def written(data: bytes, ops: list[dict]) -> bytes:
+            with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+                return (await self.coordinator.edited(Path(folder), data, ops, "Agent"))[0]
 
-        for author in dict.fromkeys(said[id][0][0] for id in roots):
-            data = await self._applied(data, [(id, op) for id, op in roots.items() if said[id][0][0] == author], by(author), left)
-        gone = {id for id, _ in left}
-        # A comment gets its number once it is in the file, and the numbers move with every answer.
-        waiting = {id: said[id][1:] for id in roots if id not in gone and len(said[id]) > 1}
-        while waiting:
-            comments = (await self._asked(data, lambda host, file: host.review(file, self.coordinator.fmt)))["comments"]
-            author, jobs, taken = next(iter(waiting.values()))[0][0], [], set()
-            for id, rest in list(waiting.items()):
-                root = next((comment["id"] for comment in comments if comment["id"] not in taken and comment["block"] == roots[id]["block"]
-                             and (comment["author"], comment["text"], comment["quote"]) == (*said[id][0], roots[id]["find"])), None)
-                if root is None:
-                    left.append((id, "its answers could not be put into the file"))
-                    del waiting[id]
-                    continue
-                taken.add(root)
-                if rest[0][0] == author:
-                    jobs.append((id, {"op": "reply_in_file", "comment": root, "text": rest[0][1]}))
-                    waiting[id] = rest[1:]
-                    if not waiting[id]:
-                        del waiting[id]
-            data = await self._applied(data, jobs, by(author), left)
-        return data
+        return await self._applied(data, jobs, written, left)
 
-    async def _anchored(self, anchor: Any, data: bytes, lines: dict[str, str]) -> dict | None:
-        """The comment_in_file operation, without its text, for a thread on words of the file; one that runs
-        over several paragraphs goes to its words in the first."""
-        parts = [part for part in getattr(anchor, "quote", "").split("\n") if part.strip()]
-        if anchor.kind != "text" or not parts:
-            return None
-        words = re.compile(r"\s+".join(map(re.escape, parts[0].split())))
-        texts = {ref: _plain(line)[0] for ref, line in lines.items()}
-        found = [(ref, match) for ref, text in texts.items() for match in words.finditer(text)]
-        if len(parts) > 1 or len(found) != 1:
-            at = await self._asked(data, lambda host, file: host.locate(
-                file, self.coordinator.fmt, anchor.quote, anchor.prefix, anchor.suffix))
-            start = re.compile(r"\s*").match(texts.get(at["ref"], ""), at["offset"]) if at else None
-            match = words.match(texts[at["ref"]], start.end()) if start else None
-            if match is None:
-                return None
-            found = [(at["ref"], match)]
-        ref, match = found[0]
-        return {"op": "comment_in_file", "block": ref, "find": match[0],
-                "nth": _places(texts[ref], match[0]).index(match.start()) + 1}
+
+def _bare(text: str) -> str:
+    return re.sub(rf"[\s{_OBJECT}]+", "", text)
+
+
+def _agrees(wanted: str, inside: str, beyond: str) -> int | None:
+    """How many characters of *wanted*, what a comment's words had on one side of them (nearest first), stand
+    there in the file: *inside* the paragraph, or *beyond* it for words at its edge. None when they differ
+    within the nearest NEAR."""
+    there = inside or beyond
+    if inside and not wanted:
+        return None
+    same = next((at for at, (a, b) in enumerate(zip(wanted, there)) if a != b), min(len(wanted), len(there)))
+    return same if same >= min(NEAR, len(wanted), len(there)) else None
+
+
+def _anchored(anchor: Any, texts: dict[str, str], lines: dict[str, str]) -> dict | None:
+    """The comment_in_file operation, without its text, for a thread on words of the file whose paragraphs read
+    *texts*; one that runs over several paragraphs goes to its words in the first. None unless the words
+    around it say for certain which they are."""
+    parts = [part for part in getattr(anchor, "quote", "").split("\n") if part.strip()]
+    if anchor.kind != "text" or not parts:
+        return None
+    words = re.compile(r"\s+".join(map(re.escape, parts[0].split())))
+    before, after = _bare(anchor.prefix)[::-1], _bare("".join(parts[1:]) + anchor.suffix)
+    refs = list(texts)
+    found = []
+    for at, ref in enumerate(refs):
+        for match in words.finditer(texts[ref]):
+            sides = [_agrees(before, _bare(texts[ref][:match.start()])[::-1], _bare("".join(texts[one] for one in refs[max(0, at - 9):at]))[::-1]),
+                     _agrees(after, _bare(texts[ref][match.end():]), _bare("".join(texts[one] for one in refs[at + 1:at + 10])))]
+            found.append((ref, match, sides))
+    # Both sides agree; or the words were edited beside it: one does at length, or the words are many and
+    # nowhere else.
+    sure = [one for one in found if None not in one[2]] or [one for one in found if max(side or 0 for side in one[2]) >= NEAR]
+    if not sure and len(found) == 1 and len(_bare(parts[0])) >= 2 * NEAR:
+        sure = found
+    sure.sort(key=lambda one: sum(side or 0 for side in one[2]), reverse=True)
+    if not sure or len(sure) > 1 and sum(side or 0 for side in sure[0][2]) - sum(side or 0 for side in sure[1][2]) < NEAR:
+        return None
+    ref, match, _ = sure[0]
+    return {"op": "comment_in_file", "block": ref, "find": match[0], "nth": _places(texts[ref], match[0]).index(match.start()) + 1}
 
 
 def _done(accept: bool) -> str:
