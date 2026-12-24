@@ -41,7 +41,9 @@ looking at it first:
   ran is kept in conflicts/ too, and the page is told.
 - A working file equal to that sha while the log has moved on was left behind by a crash or a
   failed write (Windows refuses to replace a file another program holds open), and is brought
-  forward to the current revision.
+  forward to the current revision. A failed write is told on the page until the file holds the
+  revision ("behind"), and tried again after AGAIN_SECONDS, each pause twice the last, by the same
+  steps, so a file somebody else saved meanwhile is taken and not written over.
 
 A revision's number alone does not say which file it is of: another file imported under the name
 starts again at 1. The page and the agent's tools therefore send the sha256 of the revision a save,
@@ -51,7 +53,11 @@ onto. A Word file is given to its editor with a mark (mark.py), by which a save 
 opened in the editor is refused.
 
 A copy in conflicts/ may be the only place of someone's words: the page is told of each and lists
-them all, none is removed but by the owner, and the same bytes are kept once.
+them all, none is removed but by the owner, and the same bytes are kept once. A save that was
+refused is in the editor alone, which a tablet drops with its tab, so its bytes are kept there too,
+one copy for each time a page opened the file (the save's *session*, which the copy's name holds):
+the next refusal takes its place, and the session's next save that is written, or kept as a clash,
+holds its words and takes it away.
 
 The projection (content.html, which the page builds from) is made PROJECT_SECONDS after the last
 revision, a new revision restarting the wait, or at once when the page asks; never on the save path.
@@ -81,6 +87,9 @@ logger = logging.getLogger(__name__)
 #: the projection is made.
 FLUSH_SECONDS = 3.0
 PROJECT_SECONDS = 30.0
+#: How long until a working file that could not be written is written again, and the longest wait.
+AGAIN_SECONDS = 2.0
+AGAIN_MOST_SECONDS = 60.0
 #: How many of the editors' baselines are kept: one per open editor is used.
 BASELINES = 8
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -155,15 +164,19 @@ def _maps(value: Any) -> dict[str, dict[str, str]] | None:
 
 def convert(project_dir: Path, alias: str, folder: Path, record: Any, data: bytes) -> None:
     """Make the PR 3 artifact *alias* in *folder* a received file edited in place, its working file
-    *data* (PR 3's export of its content): revision 1 by "import", the working file, the sha last
-    written, then the record saying native, last, so a convert cut short is made again whole."""
-    from html_mcp_web.received.record import write_record
-
+    *data* (PR 3's export of its content): revision 1 by "import", the working file and the sha last
+    written. converted() then has the record say native, last, so a convert cut short is made again
+    whole."""
     revisions = Revisions(project_dir, alias, record.format)
     revisions.clear()
     revisions.append(data, "import", None, [])
     write_atomically(Path(folder) / f"document.{record.format}", data)
     write_atomically(revisions.folder / "written", _sha(data).encode("utf-8"))
+
+
+def converted(folder: Path, record: Any) -> None:
+    from html_mcp_web.received.record import write_record
+
     record.mode = "native"
     write_record(Path(folder), record, write=write_atomically)
 
@@ -200,6 +213,9 @@ class Coordinator:
         self.media_dir = media_dir_for(self.folder.resolve().relative_to(self.project_dir.resolve()).as_posix())
         # The message of a file copied over document.<ext> that was refused, until the next revision.
         self.disk_refused: str | None = None
+        # Why document.<ext> lacks the current revision, until it holds it.
+        self.behind: str | None = None
+        self._forward_task: asyncio.Task | None = None
         self._flushes: dict[str, asyncio.Event] = {}
         self._waiting: asyncio.Task | None = None
         self._projecting = asyncio.Lock()
@@ -257,8 +273,9 @@ class Coordinator:
             previous = self.revisions.find(current.number - 1)
             behind = data is None or (previous is not None and _sha(data) == previous.sha256)
         if behind:
-            write_atomically(self.document, self.revisions.bytes(current.number))
-            self._set_written(current.sha256)
+            if data is not None and written is None:
+                self._set_written(_sha(data))
+            self._write_document(self.revisions.bytes(current.number))
         else:
             self._disk_pending = True
 
@@ -273,8 +290,9 @@ class Coordinator:
         write_atomically(self.revisions.folder / "written", sha.encode("utf-8"))
 
     async def start(self) -> None:
-        """Judge a file copied over document.<ext> while the server was stopped, and make the
-        projection when it is behind the current revision."""
+        """Judge a file copied over document.<ext> while the server was stopped, write one that could
+        not be written then, and make the projection when it is behind the current revision."""
+        await self._tell_behind(None)
         if self._disk_pending:
             self._disk_pending = False
             await self.disk_changed()
@@ -285,8 +303,9 @@ class Coordinator:
         if self._waiting is not None:
             self._waiting.cancel()
             self._waiting = None
-        if self._disk_task is not None:
-            self._disk_task.cancel()
+        for task in (self._disk_task, self._forward_task):
+            if task is not None:
+                task.cancel()
 
     # What the editor is given, and its baselines
 
@@ -412,31 +431,56 @@ class Coordinator:
         """document.<ext> written as the current revision, *data*, and the sha kept; the conflict
         copy of a file found there that this coordinator neither wrote nor took (it was saved while
         the splice ran), or None. The revision is made already: a write that fails leaves the
-        working file behind, which the next write or start brings forward."""
-        try:
-            there = self.document.read_bytes()
-        except FileNotFoundError:
-            there = None
+        working file behind, and says why in self.behind."""
         kept = None
-        if there is not None and _sha(there) not in (self._written_sha(), _sha(data), self._refused):
-            kept = self._keep_conflict(there)
         try:
+            try:
+                there = self.document.read_bytes()
+            except FileNotFoundError:
+                there = None
+            if there is not None and _sha(there) not in (self._written_sha(), _sha(data), self._refused):
+                kept = self._keep_conflict(there)
             write_atomically(self.document, data)
-            self._set_written(_sha(data))
         except OSError as error:
-            logger.warning("%s could not be written (%s); it is written again at the next revision",
-                           self.document, error)
+            logger.warning("%s could not be written: %s", self.document, error)
+            self.behind = (f"Version {self.revisions.current().number} is kept, but {self.document.name} could not be "
+                           f"written ({error.strerror or type(error).__name__}). Close it in other programs; it is tried again")
+            return kept
+        self.behind = None
+        # Without it the next look finds the current revision there, and writes it then.
+        with contextlib.suppress(OSError):
+            self._set_written(_sha(data))
         return kept
+
+    async def _tell_behind(self, before: str | None) -> None:
+        """The page told when self.behind is no longer *before*, and the write tried again later."""
+        if self.behind != before:
+            await self.broadcast({"type": "native-behind", "alias": self.alias, "message": self.behind})
+        if self.behind is not None and (self._forward_task is None or self._forward_task.done()):
+            self._forward_task = asyncio.ensure_future(self._forward())
+
+    async def _forward(self) -> None:
+        pause = AGAIN_SECONDS
+        while self.behind is not None:
+            await asyncio.sleep(pause)
+            pause = min(2 * pause, AGAIN_MOST_SECONDS)
+            try:
+                async with self.lock:
+                    await self._take_disk()
+            except Exception as error:  # noqa: BLE001 - it is tried again
+                logger.warning("%s could not be brought forward: %s", self.document, error)
 
     async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str], after: Revision,
                        notes: list[str] | None = None) -> Revision:
         """*data*, spliced onto the revision *after*, made the next one, and the page told."""
+        before = self.behind
         revision, kept = await asyncio.get_running_loop().run_in_executor(
             None, self._commit, data, by, batch, blocks, after)
         self.disk_refused = None
         self.schedule_projection()
         await self.broadcast({"type": "native-revision", "alias": self.alias, "revision": revision.number,
                               "by": by, "batch": batch, "blocks": blocks, **({"notes": notes} if notes else {})})
+        await self._tell_behind(before)
         if kept is not None:
             message = (f"{self.document.name} was changed on disk while revision {revision.number} was written; "
                        f"that file is kept as {kept.name}")
@@ -504,16 +548,28 @@ class Coordinator:
     # The owner's saves
 
     async def save(self, n1: bytes, base: int, baseline: str, token: str | None = None, *,
-                   save_id: str | None = None, sha256: str | None = None) -> dict:
+                   save_id: str | None = None, sha256: str | None = None, session: str | None = None) -> dict:
         """Write the editor's save *n1*, made on revision *base* from its previous output *baseline*
         (a sha256), as the module says. *token* names the flush it answers, if any; *save_id* is the
-        page's name for this save, the same when it is sent again; *sha256* is the base's."""
+        page's name for this save, the same when it is sent again; *sha256* is the base's; *session*
+        names this opening of the file, whose refused save is kept, and is named as the error's *kept*."""
         try:
             async with self.lock:
                 try:
-                    return await self._save(n1, base, baseline, save_id, sha256)
-                except Replaced as replaced:
-                    raise Conflict(self._keep_conflict(n1), str(replaced), replaced=True) from None
+                    try:
+                        answer = await self._save(n1, base, baseline, save_id, sha256)
+                    except Replaced as replaced:
+                        raise Conflict(self._keep_conflict(n1), str(replaced), replaced=True) from None
+                except NeedBaseline:
+                    raise
+                except Conflict:
+                    await self._let_go(session)
+                    raise
+                except Exception as error:
+                    error.kept = self._keep_refused(n1, session)
+                    raise
+                await self._let_go(session)
+                return answer
         except Conflict as conflict:
             # The page that sent it may be gone by now.
             await self.broadcast({"type": "native-conflict", "alias": self.alias, "conflict": conflict.path.name})
@@ -566,7 +622,7 @@ class Coordinator:
             current = await self._written(data, "owner", save_id, blocks, current)
         key = await self._next_baseline(output, maps, onto if rebased else b"")
         return {"revision": current.number, "sha256": current.sha256, "blocks": blocks,
-                "notes": result.get("notes", []), "baseline": key, "rebased": rebased}
+                "notes": result.get("notes", []), "baseline": key, "rebased": rebased, "behind": self.behind}
 
     def _same_file(self, number: int, sha256: str | None) -> None:
         """Raise Replaced unless revision *number* of this file is the one whose sha256 is given."""
@@ -585,12 +641,36 @@ class Coordinator:
             logger.warning("the editor's baseline for %s could not be kept: %s", self.alias, error)
             return _sha(onto + n1)
 
-    def _keep_conflict(self, data: bytes) -> Path:
+    def _keep_refused(self, data: bytes, session: str | None) -> str | None:
+        """The refused save *data* kept in the place of the *session*'s last one: the copy's name, or
+        None when it could not be."""
+        if session is None:
+            return None
+        try:
+            kept = self._keep_conflict(data, session)
+            for old in self._copies(session):
+                if old != kept:
+                    old.unlink()
+        except OSError as error:
+            logger.warning("a refused save of %s could not be kept: %s", self.alias, error)
+            return None
+        return kept.name
+
+    async def _let_go(self, session: str | None) -> None:
+        """The *session*'s refused save removed: a later one holds its words."""
+        copies = [] if session is None else self._copies(session)
+        for path in copies:
+            with contextlib.suppress(OSError):
+                path.unlink()
+        if copies:
+            await self.broadcast({"type": "native-conflict", "alias": self.alias, "conflict": None})
+
+    def _keep_conflict(self, data: bytes, session: str = "") -> Path:
         if self.fmt == "docx":
             # One that cannot be read is kept as it is.
             with contextlib.suppress(ReceivedFileError):
                 data = unstamped(data)[0]
-        for path in self._copies():
+        for path in self._copies(session):
             if path.stat().st_size == len(data) and path.read_bytes() == data:
                 os.utime(path)
                 return path
@@ -598,16 +678,19 @@ class Coordinator:
         stem = f"{alias_folder(self.alias)}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         # A save of the file that had the name before this one may be of the other kind.
         kind = "docx" if b"[Content_Types].xml" in data else "hwpx" if HWPX_MIMETYPE in data else self.fmt
-        path, number = self.conflicts / f"{stem}.{kind}", 1
+        mine = f"-r{session[:16]}" if session else ""
+        path, number = self.conflicts / f"{stem}{mine}.{kind}", 1
         while path.exists():
             number += 1
-            path = self.conflicts / f"{stem}-{number}.{kind}"
+            path = self.conflicts / f"{stem}-{number}{mine}.{kind}"
         write_atomically(path, data)
         return path
 
-    def _copies(self) -> list[Path]:
-        """This artifact's conflict copies, those of another file that had the name included."""
-        pattern = re.compile(re.escape(alias_folder(self.alias)) + r"-\d{8}-\d{6}(-\d+)?\.(docx|hwpx)")
+    def _copies(self, session: str | None = None) -> list[Path]:
+        """This artifact's conflict copies, those of another file that had the name included; with
+        *session*, that session's refused save alone, or for "" all that are no refused save's."""
+        mine = r"(-r[0-9a-f]{16})?" if session is None else f"-r{session[:16]}" if session else ""
+        pattern = re.compile(re.escape(alias_folder(self.alias)) + rf"-\d{{8}}-\d{{6}}(-\d+)?{mine}\.(docx|hwpx)")
         return [path for path in self.conflicts.glob("*") if pattern.fullmatch(path.name) and path.is_file()]
 
     def conflict_file(self, name: str) -> Path | None:
@@ -673,7 +756,8 @@ class Coordinator:
             return {"revision": current.number, "sha256": current.sha256, "batch": None, "changed": [],
                     "notes": result.get("notes", [])}
         written = await self._written(data, "agent", batch, blocks, current, result.get("notes"))
-        return {"revision": written.number, "sha256": written.sha256, "batch": batch, "changed": blocks, "notes": result.get("notes", [])}
+        return {"revision": written.number, "sha256": written.sha256, "batch": batch, "changed": blocks,
+                "notes": [*result.get("notes", []), *([self.behind] if self.behind else [])]}
 
     async def read(self, find: str | None, blocks: str | None) -> dict:
         """The current revision as the agent reads it: {"revision", "text"}."""
@@ -771,20 +855,26 @@ class Coordinator:
         """Under the lock: the working file as this coordinator left it is passed over, and one left
         behind (its sha the one last written, the log moved on) is brought forward. Any other was
         put there by someone else: taken as a revision by "disk" once it passes the checks, else
-        kept in conflicts/ and the page told, the last revision still served."""
+        kept in conflicts/ and the page told, the last revision still served. One removed while it
+        waited to be written is written."""
         try:
             data = self.document.read_bytes()
         except FileNotFoundError:
+            data = None
+        if data is None and self.behind is None:
             return
-        sha = _sha(data)
-        current = self.revisions.current()
+        sha = None if data is None else _sha(data)
+        current, before = self.revisions.current(), self.behind
         loop = asyncio.get_running_loop()
         if sha == current.sha256:
             if self._written_sha() != sha:
                 await loop.run_in_executor(None, self._set_written, sha)
+            self.behind = None
+            await self._tell_behind(before)
             return
-        if sha == self._written_sha():
+        if sha is None or sha == self._written_sha():
             await loop.run_in_executor(None, self._write_document, self.revisions.bytes(current.number))
+            await self._tell_behind(before)
             return
         if sha == self._refused:
             return
@@ -805,9 +895,9 @@ class Coordinator:
             def taken() -> Revision:
                 revision = self.revisions.append(data, "disk", None, [])
                 self._set_written(sha)
+                self.behind = None
                 if data is not there and self.document.read_bytes() == there:
-                    write_atomically(self.document, data)
-                    self._set_written(revision.sha256)
+                    self._write_document(data)
                 return revision
 
             revision = await loop.run_in_executor(None, taken)
@@ -815,6 +905,11 @@ class Coordinator:
             self.schedule_projection()
             await self.broadcast({"type": "native-revision", "alias": self.alias, "revision": revision.number,
                                   "by": "disk", "batch": None, "blocks": []})
+            await self._tell_behind(before)
+            if before is not None:
+                self.disk_refused = (f"{self.document.name} was changed on disk before version {current.number} could "
+                                     "be written into it; that version is under Versions")
+                await self.broadcast({"type": "native-disk-refused", "alias": self.alias, "message": self.disk_refused})
             return
         why = answer.get("refused") or answer.get("failed") or "it could not be checked"
         kept = await loop.run_in_executor(None, self._keep_conflict, data)
@@ -866,4 +961,5 @@ class Coordinator:
 
     def state(self) -> dict:
         current = self.revisions.current()
-        return {"revision": current.number, "sha256": current.sha256, "format": self.fmt, "disk": self.disk_refused}
+        return {"revision": current.number, "sha256": current.sha256, "format": self.fmt, "disk": self.disk_refused,
+                "behind": self.behind}

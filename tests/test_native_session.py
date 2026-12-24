@@ -721,12 +721,163 @@ async def test_a_working_file_left_behind_is_brought_forward_not_taken_as_a_copy
     now = current_bytes(again)
     baseline = await again.baseline(now)
     answer = await again.save(edit(now, "Gamma three", "Gamma saved"), 3, baseline)
-    assert answer["revision"] == 4 and refused and events[-1]["revision"] == 4
+    assert answer["revision"] == 4 and refused and events[-2]["revision"] == 4
     assert "Gamma saved" not in main_part(again.document.read_bytes())
     # The watcher's word, or a later look, finds the file behind: it is brought forward, not taken.
     await again.disk_changed()
     assert again.revisions.current().number == 4 and "check" not in jobs
     assert again.document.read_bytes() == current_bytes(again)
+
+
+def held_open(monkeypatch, coordinator: Coordinator) -> list[bool]:
+    """Every write of the working file refused, as Windows does while Word holds it open, until the
+    list answered is emptied; its writes are tried again at once."""
+    from html_mcp_web.native import session
+
+    monkeypatch.setattr(session, "AGAIN_SECONDS", 0.05)
+    written, held = session.write_atomically, [True]
+
+    def write(path, data):
+        if path == coordinator.document and held:
+            raise PermissionError(13, "Permission denied", str(path))
+        written(path, data)
+
+    monkeypatch.setattr(session, "write_atomically", write)
+    return held
+
+
+async def until(test) -> None:
+    for _ in range(200):
+        if test():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("it did not come")
+
+
+@pytest.mark.parametrize("write", ["save", "agent", "undo", "restore"])
+async def test_a_working_file_that_cannot_be_written_is_told_and_written_later(tmp_path: Path, monkeypatch,
+                                                                              write: str) -> None:
+    """Review 1b, 2. Catches: a revision the page calls saved while document.docx lacks it, by any
+    write; one never told as over; one written only at the next revision."""
+    coordinator, events, _ = made(tmp_path)
+    batch = (await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}]))["batch"]
+    now, stood = current_bytes(coordinator), coordinator.document.read_bytes()
+    held = held_open(monkeypatch, coordinator)
+    baseline = await coordinator.baseline(now)
+    answer = await {
+        "save": lambda: coordinator.save(edit(now, "Beta two", "Beta saved"), 2, baseline),
+        "agent": lambda: coordinator.agent_edit(2, [{"find": "Beta two", "with": "Beta agent", "block": "b1"}]),
+        "undo": lambda: coordinator.undo(batch),
+        "restore": lambda: coordinator.restore(1)}[write]()
+    said = coordinator.state()["behind"]
+    assert answer["revision"] == 3 and coordinator.document.read_bytes() == stood != current_bytes(coordinator)
+    assert "Version 3" in said and "document.docx" in said and str(tmp_path) not in said
+    told = [event for event in events if event["type"] == "native-behind"]
+    assert told == [{"type": "native-behind", "alias": "Letter", "message": said}]
+    if write == "save":
+        assert answer["behind"] == said
+    if write == "agent":
+        assert said in answer["notes"]
+    await asyncio.sleep(0.3)
+    assert coordinator.state()["behind"] == said and len([1 for event in events if event["type"] == "native-behind"]) == 1
+    held.clear()
+    await until(lambda: events[-1].get("message", "") is None)
+    assert coordinator.state()["behind"] is None
+    assert coordinator.document.read_bytes() == current_bytes(coordinator) and coordinator.revisions.current().number == 3
+    assert events[-1] == {"type": "native-behind", "alias": "Letter", "message": None}
+    assert not coordinator.conflicts.exists()
+    coordinator.close()
+
+
+async def test_a_later_write_leaves_a_file_changed_by_somebody_else_alone(tmp_path: Path, monkeypatch) -> None:
+    """Review 1b, 2. Word holds the file open, and saves. Catches: the write tried again over that
+    save; the version it did not hold gone without a word; a file taken away not put back."""
+    coordinator, events, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    held = held_open(monkeypatch, coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta saved"), 1, await coordinator.baseline(o))
+    in_word = edit(o, "Gamma three", "Gamma in Word")
+    coordinator.document.write_bytes(in_word)
+    held.clear()
+    await until(lambda: events[-1]["type"] == "native-disk-refused")
+    assert coordinator.document.read_bytes() == in_word == current_bytes(coordinator)
+    assert [revision.by for revision in coordinator.revisions.list()] == ["disk", "owner", "import"]
+    assert [event["message"] for event in events if event["type"] == "native-behind"][-1] is None
+    assert "version 2" in events[-1]["message"] and events[-1]["type"] == "native-disk-refused"
+    assert coordinator.state()["disk"] == events[-1]["message"]
+
+    held.append(True)
+    await coordinator.restore(2)
+    coordinator.document.unlink()
+    held.clear()
+    await until(lambda: coordinator.state()["behind"] is None)
+    assert coordinator.document.read_bytes() == current_bytes(coordinator) and "Beta saved" in main_part(
+        current_bytes(coordinator))
+    coordinator.close()
+
+
+async def test_a_server_started_while_the_file_is_held_open_serves_it(tmp_path: Path, monkeypatch) -> None:
+    """Review 1b, 2. Catches: an artifact that cannot be edited at all because its working file, a
+    revision behind, could not be written as the server started."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    coordinator.revisions.append(edit(o, "Beta two", "Beta logged"), "owner", None, [])
+    held = held_open(monkeypatch, coordinator)
+    again, events, _ = made(tmp_path)
+    assert "Version 2" in again.state()["behind"]
+    await again.start()
+    held.clear()
+    await until(lambda: again.state()["behind"] is None)
+    assert "Beta logged" in main_part(again.document.read_bytes()) and again.revisions.current().number == 2
+    again.close()
+
+
+async def test_a_refused_save_keeps_its_bytes_until_the_session_saves(tmp_path: Path) -> None:
+    """Review 1b, 1. Catches: words whose save was refused in the page alone, which a tablet drops with
+    its tab; a copy for every try; one that outlives the save that holds its words, or that goes
+    with another editor's save; a clash's copy taken away with it."""
+    coordinator, events, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    mine, other = "a" * 32, "b" * 32
+    splice = coordinator.child
+
+    async def refusing(job: dict) -> dict:
+        return {"refused": "a drawing changed; nothing was saved"} if job["do"] == "splice" else await splice(job)
+
+    def copies() -> list[str]:
+        return sorted(main_part(coordinator.conflict_file(copy["name"]).read_bytes()) for copy in coordinator.kept())
+
+    coordinator.child = refusing
+    drafts = [edit(o, "Beta two", text) for text in ("Beta x", "Beta xy")]
+    for n1 in (*drafts, drafts[1]):
+        with pytest.raises(ReceivedFileError, match="a drawing") as refused:
+            await coordinator.save(n1, 1, baseline, session=mine)
+        assert coordinator.conflict_file(refused.value.kept).read_bytes() == n1
+    assert copies() == [main_part(drafts[1])] and not events
+    elsewhere = edit(o, "Gamma three", "Gamma x")
+    with pytest.raises(ReceivedFileError):
+        await coordinator.save(elsewhere, 1, baseline, session=other)
+    coordinator.child = splice
+    # A server started again knows whose copy is whose.
+    again, events, _ = made(tmp_path)
+    assert len(again.kept()) == 2
+    await again.save(drafts[1], 1, baseline, session=mine)
+    assert [main_part(again.conflict_file(copy["name"]).read_bytes()) for copy in again.kept()] == [main_part(elsewhere)]
+    assert events[-1] == {"type": "native-conflict", "alias": "Letter", "conflict": None}
+
+    # A clash keeps a copy of its own, which no later save takes away.
+    again.child = refusing
+    clash = edit(o, "Beta two", "Beta clash")
+    with pytest.raises(ReceivedFileError):
+        await again.save(clash, 1, baseline, session=mine)
+    again.child = splice
+    with pytest.raises(Conflict) as kept:
+        await again.save(clash, 1, baseline, session=mine)
+    now = current_bytes(again)
+    await again.save(edit(now, "Alpha one", "Alpha 1"), 2, await again.baseline(now), session=mine)
+    assert {copy["name"] for copy in again.kept()} > {kept.value.path.name} and len(again.kept()) == 2
+    again.close()
 
 
 async def test_a_refused_copy_is_kept_before_any_write_replaces_it(tmp_path: Path) -> None:
@@ -862,7 +1013,7 @@ import asyncio, os, sys
 from pathlib import Path
 from html_mcp_web.native import revisions
 from html_mcp_web.native.revisions import Revisions
-from html_mcp_web.native.session import Conflict, Coordinator, convert
+from html_mcp_web.native.session import Conflict, Coordinator, convert, converted
 from html_mcp_web.received import worker
 from html_mcp_web.received.record import read_record
 
@@ -886,7 +1037,8 @@ async def main():
     if action == "convert":
         out = project / "export.docx"
         worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"), "out": str(out)})
-        convert(project, "Letter", folder, read_record(folder), out.read_bytes())
+        convert(project, "Letter", folder, record := read_record(folder), out.read_bytes())
+        converted(folder, record)
         return
     coordinator = Coordinator("Letter", folder, "docx", Revisions(project, "Letter", "docx"), None, child, broadcast)
     if action == "save":
@@ -987,12 +1139,13 @@ async def test_a_process_killed_at_any_step_of_a_write_keeps_the_received_file_a
         assert sha((folder / "received.docx").read_bytes()) == record.sha256 == sha(LETTER)
         if action == "convert":
             if record.mode == "html":
-                from html_mcp_web.native.session import convert
+                from html_mcp_web.native.session import convert, converted
 
                 out = project / "again.docx"
                 assert worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"),
                                    "out": str(out)})["result"]
                 convert(project, "Letter", folder, record, out.read_bytes())
+                converted(folder, record)
             revisions = Revisions(project, "Letter", "docx")
             assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
             assert revisions.bytes(1) == (folder / "document.docx").read_bytes()
