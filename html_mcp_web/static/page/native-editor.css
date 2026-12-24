@@ -1,0 +1,63 @@
+/* A received Word or Hangul file in its editor (page/native-view.js): the Edit | Read switch and
+   the save's state in the artifact's bar, the editor's frame over the artifact's, the band above it
+   and the bar under it. They are drawn as the page's own view tabs, build band and buttons are. */
+.native-switch { display: flex; align-items: center; gap: .8rem; align-self: stretch; }
+.native-switch nav { display: flex; align-self: stretch; }
+.native-switch[hidden] { display: none; }
+.native-view { min-width: 48px; padding: .1rem .6rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
+.native-view.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.native-status { color: var(--fg-dim); font-size: var(--text-fine); white-space: nowrap; }
+.native-status:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: .45em; border-radius: 50%; background: var(--warn); }
+.native-status[data-state="saved"]::before { background: var(--ok); }
+.native-status[data-state="unsaved"] { color: var(--err); }
+.native-status[data-state="unsaved"]::before { background: var(--err); }
+
+/* The pane makes no layer of its own: in Read its band stands over the artifact's frames and its
+   frame, still painted as theirs are (style.css), under them. */
+.native-pane { position: absolute; inset: 0; display: flex; flex-direction: column; pointer-events: none; }
+.native-holder { position: relative; z-index: 0; flex: 1; min-height: 0; visibility: hidden; }
+.native-edit .native-holder { z-index: 2; pointer-events: auto; visibility: visible; background: var(--bg-pdf); }
+#native-frame { display: block; width: 100%; height: 100%; border: 0; }
+.native-hold { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.native-hold[hidden] { display: none; }
+.native-hold p { margin: 0; padding: .45rem .8rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); box-shadow: 0 6px 18px rgba(0, 0, 0, .18); font-size: var(--text-body); }
+
+.native-hold { z-index: 21; }
+
+.native-band, .native-batch { position: relative; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; padding: .35rem .8rem; background: var(--bg-elev); color: var(--fg); font-size: var(--text-body); pointer-events: auto; }
+.native-band { border-bottom: 1px solid var(--err); }
+.native-batch { border-top: 1px solid var(--border); }
+.native-band[hidden], .native-batch[hidden] { display: none; }
+.native-band p, .native-batch p { flex: 1 1 14rem; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.native-band :is(button, a), .native-batch button { flex: none; padding: .1rem .55rem; border-radius: 3px; font-size: var(--text-fine); }
+.layout:not(.native-edit) .native-batch { display: none; }
+.layout:not(.native-edit) #artifact-pane.has-native-band :is(.artifact-frame, #thumbs-pane) { top: var(--native-band-height, 0px); height: calc(100% - var(--native-band-height, 0px)); }
+
+/* What works on the artifact's page has nothing to work on in the editor, which has its own. */
+.native-edit :is(#thumbs-btn, #area-btn, #search-btn, #scripts-btn, #zoom-reset-btn, #fit-column-btn, #thumbs-pane, .search-bar, #selection-menu, .build-band) { display: none !important; }
+
+#native-versions h3 { margin: 0 0 .5rem; font-size: 1rem; }
+.native-versions-note { margin: 0 0 .4rem; color: var(--err); font-size: var(--text-body); overflow-wrap: anywhere; }
+.native-versions-note:empty { display: none; }
+#native-versions-list, #native-copies-list { max-height: 50vh; margin: 0 0 .8rem; padding: 0; overflow-y: auto; list-style: none; font-size: var(--text-body); }
+#native-copies h4 { margin: 0 0 .2rem; font-size: var(--text-body); }
+#native-copies-list { max-height: 25vh; }
+#native-versions-list li, #native-copies-list li { display: flex; align-items: center; gap: .6rem; min-height: 2rem; padding: .15rem .2rem; border-bottom: 1px solid var(--border); }
+.native-version { flex: 1 1 auto; min-width: 0; }
+#native-versions-list time { flex: none; color: var(--fg-dim); font-size: var(--text-fine); }
+#native-versions-list button, #native-copies-list :is(button, a) { flex: none; padding: .1rem .55rem; border-radius: 3px; font-size: var(--text-fine); }
+.native-version-now { flex: none; padding: 0 .55rem; color: var(--fg-dim); font-size: var(--text-fine); }
+@media (pointer: coarse) {
+  /* A finger's menu stands in a corner of the pane (style.css), here the one the editor's own
+     buttons leave free. */
+  #native-selection { top: auto !important; bottom: 36px !important; }
+  #native-versions-list li, #native-copies-list li { min-height: 44px; }
+}
+/* On a phone the page's view tabs stand in the bar beside the switch. */
+@media (pointer: coarse) and (max-width: 480px) {
+  .workspace-toolbar:has(#native-switch:not([hidden])) { gap: .2rem; padding: 0 .3rem; }
+  .workspace-toolbar:has(#native-switch:not([hidden])) :is(.view-tab, .native-view) { min-width: 0; padding: .1rem .22rem; }
+  .workspace-toolbar:has(#native-switch:not([hidden])) #fit-column-btn { padding: .1rem .3rem; }
+  .native-switch { gap: .4rem; }
+  .native-status:empty { display: none; }
+}

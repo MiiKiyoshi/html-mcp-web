@@ -2,16 +2,19 @@
 
 The editor on the page and the agent's tools reach the artifact's Coordinator (session.py) here; the
 server's page token guards them as it guards every route. Answers are JSON but the file itself:
-409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name,
-"message"} for a late save kept as a conflict copy, 409 {"stale": revision} for an agent batch made
+409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name, "at",
+"message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
+the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
 (nothing was), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
-artifact that is not edited in place. A body is at most the app's client_max_size (64 MiB).
+artifact that is not edited in place. A save answered 400 or 503 names in "kept" the copy of it that
+was kept. A body is at most the app's client_max_size (64 MiB).
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import tempfile
 from dataclasses import asdict
@@ -44,15 +47,21 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
         except Stale as stale:
             return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
         except Conflict as conflict:
-            return web.json_response({"conflict": conflict.path.name, "message": str(conflict),
-                                      "error": str(conflict)}, status=409)
+            return web.json_response({"conflict": conflict.path.name, "at": conflict.at, "message": str(conflict),
+                                      "replaced": conflict.replaced, "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
-            return web.json_response({"refused": str(error), "error": str(error)}, status=400)
+            return web.json_response({"refused": str(error), "error": str(error), **_copy(error)}, status=400)
         except web.HTTPException:
             raise
         except Exception as error:  # noqa: BLE001 - the worker, the host or Node failed; nothing was written
-            return web.json_response({"error": str(error) or type(error).__name__}, status=503)
+            return web.json_response({"error": str(error) or type(error).__name__, **_copy(error)}, status=503)
     return answer
+
+
+def _copy(error: Exception) -> dict[str, str]:
+    """The copy kept of the save that failed as *error*, as its answer names it."""
+    kept = getattr(error, "kept", None)
+    return {} if kept is None else {"kept": kept}
 
 
 class NativeRoutes:
@@ -72,7 +81,9 @@ class NativeRoutes:
         app.router.add_get(f"{base}/revisions", self.revisions)
         app.router.add_post(f"{base}/undo", self.undo)
         app.router.add_post(f"{base}/restore", self.restore)
+        app.router.add_get(f"{base}/conflicts", self.conflicts)
         app.router.add_get(f"{base}/conflicts/{{name}}", self.conflict)
+        app.router.add_delete(f"{base}/conflicts/{{name}}", self.delete_conflict)
         app.router.add_post(f"{base}/project", self.project)
         app.router.add_post(f"{base}/convert", self.convert)
 
@@ -103,13 +114,24 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text=f"{name} must be a revision number")
         return number
 
+    @staticmethod
+    def sha256(value: Any) -> str | None:
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)):
+            raise web.HTTPBadRequest(text="sha256 must be a revision's, in 64 hexadecimal digits")
+        return value
+
     @_answered
     async def file(self, request: web.Request) -> web.Response:
+        """The file as it is now; with ?editor, as its editor on the page opens it."""
         coordinator = self.coordinator(request)
-        current = coordinator.revisions.current()
-        data = coordinator.revisions.bytes(current.number)
+        if "editor" in request.query:
+            current, data = await asyncio.get_running_loop().run_in_executor(None, coordinator.for_editor)
+        else:
+            current = coordinator.revisions.current()
+            data = coordinator.revisions.bytes(current.number)
         return web.Response(body=data, content_type=TYPES[coordinator.fmt],
-                            headers={"X-Revision": str(current.number), "Cache-Control": "no-store"})
+                            headers={"X-Revision": str(current.number), "X-Sha256": current.sha256,
+                                     "Cache-Control": "no-store"})
 
     @_answered
     async def state(self, request: web.Request) -> web.Response:
@@ -125,8 +147,17 @@ class NativeRoutes:
         coordinator = self.coordinator(request)
         base = self.number(request.query.get("base"), "base")
         token = request.query.get("token") or None
+        sha256, save_id = self.sha256(request.query.get("sha256")), request.query.get("id", "")
+        if sha256 is None:
+            raise web.HTTPBadRequest(text="sha256 must be the base revision's")
+        if not re.fullmatch(r"[0-9a-f]{32}", save_id):
+            raise web.HTTPBadRequest(text="id must name the save, in 32 hexadecimal digits")
+        session = request.query.get("session")
+        if session is not None and not re.fullmatch(r"[0-9a-f]{32}", session):
+            raise web.HTTPBadRequest(text="session must name the page's opening of the file, in 32 hexadecimal digits")
         data = await request.read()
-        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token))
+        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token,
+                                                        save_id=save_id, sha256=sha256, session=session))
 
     @_answered
     async def read(self, request: web.Request) -> web.Response:
@@ -146,7 +177,8 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text="ops must be a list of operations")
         if len(ops) > MOST_OPS:
             raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
-        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops))
+        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops,
+                                                              self.sha256(data.get("sha256"))))
 
     @_answered
     async def locate(self, request: web.Request) -> web.Response:
@@ -175,20 +207,37 @@ class NativeRoutes:
     @_answered
     async def restore(self, request: web.Request) -> web.Response:
         coordinator = self.coordinator(request)
-        number = self.number((await self.body(request)).get("revision"), "revision")
-        return web.json_response(await coordinator.restore(number))
+        data = await self.body(request)
+        return web.json_response(await coordinator.restore(self.number(data.get("revision"), "revision"),
+                                                           self.sha256(data.get("sha256"))))
+
+    def copy(self, request: web.Request) -> Path:
+        path = self.coordinator(request).conflict_file(request.match_info["name"])
+        if path is None:
+            raise web.HTTPNotFound(text="no such conflict copy of this artifact")
+        return path
+
+    @_answered
+    async def conflicts(self, request: web.Request) -> web.Response:
+        return web.json_response({"copies": self.coordinator(request).kept()})
 
     @_answered
     async def conflict(self, request: web.Request) -> web.StreamResponse:
-        coordinator = self.coordinator(request)
-        name = request.match_info["name"]
-        path = coordinator.conflict_file(name)
-        if path is None:
-            raise web.HTTPNotFound(text="no such conflict copy of this artifact")
         from html_mcp_web.server import _attachment
 
-        return web.Response(body=path.read_bytes(), content_type=TYPES[coordinator.fmt],
-                            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+        path = self.copy(request)
+        return web.Response(body=path.read_bytes(), content_type=TYPES[path.suffix[1:]],
+                            headers={"Content-Disposition": _attachment(path.name), "Cache-Control": "no-store"})
+
+    @_answered
+    async def delete_conflict(self, request: web.Request) -> web.Response:
+        from html_mcp_web.shared import accounts
+
+        if not accounts.is_owner(request):
+            raise web.HTTPForbidden(text="Only the page's owner can delete a kept version")
+        path = self.copy(request)
+        path.unlink()
+        return web.json_response({"deleted": path.name})
 
     @_answered
     async def project(self, request: web.Request) -> web.Response:
@@ -201,7 +250,7 @@ class NativeRoutes:
         """An artifact imported as HTML (PR 3) made a received file edited in place, once: its
         content's pending edits written into the file by PR 3's export, which becomes revision 1 of
         document.<ext>. There is no way back."""
-        from html_mcp_web.native.session import convert
+        from html_mcp_web.native.session import convert, converted
         from html_mcp_web.received.record import read_record
         from html_mcp_web.shared import accounts
 
@@ -211,11 +260,15 @@ class NativeRoutes:
             raise web.HTTPForbidden(text="Only the page's owner can make a file edited in place")
         if runtime.config.received is None or runtime.content_file is None:
             raise web.HTTPBadRequest(text=f"{runtime.alias} is not an imported document")
+        editors = self.server.native_editors()
+        if editors["editors"] is None:
+            raise web.HTTPBadRequest(text=f"{runtime.alias} could not be edited as a file here: {editors['reason']}")
         async with self.converting:
             folder = runtime.content_file.parent
             record = read_record(folder)
             if record.mode == "native" or runtime.alias in self.server.natives:
                 raise web.HTTPBadRequest(text=f"{runtime.alias} is already edited in place")
+            content = runtime.content_file.read_bytes()
             scratch = Path(tempfile.mkdtemp(prefix="html_mcp_convert_"))
             try:
                 out = scratch / f"document.{record.format}"
@@ -230,6 +283,14 @@ class NativeRoutes:
                 shutil.rmtree(scratch, ignore_errors=True)
             await asyncio.get_running_loop().run_in_executor(
                 None, convert, self.server.project_dir, runtime.alias, folder, record, data)
+            # From here to the artifact counting as native nothing else runs on this loop, where the
+            # page's edits of the HTML are written: an edit is in the file, or refused.
+            if runtime.content_file.read_bytes() != content:
+                (folder / f"document.{record.format}").unlink(missing_ok=True)
+                raise web.HTTPBadRequest(text=f"{runtime.alias} was changed while it was written into the file; "
+                                              "nothing was done, so try again")
+            converted(folder, record)
+            self.server.native_records.add(runtime.alias)
             coordinator = self.server.add_native(runtime.alias)
             self.server.watch_natives()
         if coordinator is None:
@@ -237,4 +298,6 @@ class NativeRoutes:
         await coordinator.start()
         await self.server.broadcast({"type": "native-revision", "alias": runtime.alias, "revision": 1,
                                      "by": "import", "batch": None, "blocks": []})
+        # A page open on the artifact shows its HTML, which is made from the file from now on.
+        await self.server.broadcast({"type": "state", **self.server.project_state()})
         return web.json_response({"revision": 1, "format": record.format, "notes": answer["result"].get("notes", [])})

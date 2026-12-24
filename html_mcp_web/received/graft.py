@@ -25,6 +25,9 @@ element n0 to n1 changes is a conflict: SpliceConflict names the block and nothi
 Where the schema gives an element's children an order and lets each stand once (a property list, a
 cell), a child added beside one the file gained since goes where the order has it; two of one kind
 are merged when they are property lists themselves, and are a conflict when they differ.
+The height of a Hangul table is no such change where it was only counted: rhwp raises it to what the
+text takes, and says in hp:cellSz when a person drags a row. One set so wins, on either side; of two
+counted ones the file's stays, and two set ones are a conflict.
 With *pristine* (the file as received), a written element that a reader cannot tell from the
 received element at the same path takes the received bytes, climbing to the outermost such
 ancestor, so typing a word and undoing it gives the received bytes back.
@@ -60,6 +63,7 @@ _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = 
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
 _W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
 _HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
+_HP_SZ, _HP_CELL_SZ = f"{{{HP}}}sz", f"{{{HP}}}cellSz"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
@@ -85,6 +89,8 @@ _DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyl
 #: The ids a new drawing carries that must not be another's in the part: a Word picture's
 #: wp:docPr id, and a Hangul object's id and instid (every Hangul object has a zOrder).
 _WP_DOC_PR = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+_W_TR, _W_TC, _W_TCPR = f"{{{W}}}tr", f"{{{W}}}tc", f"{{{W}}}tcPr"
+_W_MERGES = frozenset((f"{{{W}}}gridSpan", f"{{{W}}}vMerge"))
 _W_HYPERLINK, _W_ANCHOR = f"{{{W}}}hyperlink", f"{{{W}}}anchor"
 #: Word's limit on w14:paraId and w14:textId.
 _WORD_ID_LIMIT = 0x80000000
@@ -170,6 +176,35 @@ def _row_key(row: etree._Element) -> bytes:
     bare = copy.deepcopy(row)
     for address in bare.iterfind(f"{_HP_TC}/{_HP_CELL_ADDR}"):
         address.attrib.pop("rowAddr", None)
+    return canonical(bare, "hwpx")
+
+
+def _heights_set(before: etree._Element, after: etree._Element) -> bool:
+    """Whether somebody set a row's height between two versions of a Hangul table: a cell has a height
+    that none had (a new row takes its neighbour's), as many cells share out the old ones anew, or, with
+    rows come or gone, a row that stayed, known by its cells and text, has other heights."""
+    old, new = ([size.get("height") for size in table.iterfind(f"{_HP_TR}/{_HP_TC}/{_HP_CELL_SZ}")]
+                for table in (before, after))
+    if not set(new) <= set(old) or len(new) == len(old):
+        return Counter(new) != Counter(old)
+    was, now = (_row_heights(table) for table in (before, after))
+    return any((was[shape] - now[shape]) and (now[shape] - was[shape]) for shape in was.keys() & now.keys())
+
+
+def _row_heights(table: etree._Element) -> dict[tuple, Counter]:
+    """How often each row of cells' heights stands in a Hangul table, by the row's shape."""
+    rows: dict[tuple, Counter] = {}
+    for row in table.iterfind(_HP_TR):
+        heights = tuple(size.get("height") for size in row.iterfind(f"{_HP_TC}/{_HP_CELL_SZ}"))
+        rows.setdefault(_row_shape(row), Counter())[heights] += 1
+    return rows
+
+
+def _uncounted(element: etree._Element) -> bytes:
+    """A Hangul element's canonical form without the heights of the tables in it, which are counted."""
+    bare = copy.deepcopy(element)
+    for size in bare.iterfind(f".//{_HP_TBL}/{_HP_SZ}"):
+        size.attrib.pop("height", None)
     return canonical(bare, "hwpx")
 
 
@@ -330,7 +365,8 @@ def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int, look
     deleted and inserted. With *looks*, elements of the same shape (a paragraph by what it holds
     besides its text) pair first, and the rest by tag: so Enter pressed before a field pairs the
     field's paragraph with the part holding it, and typing in the next paragraph in the same save
-    leaves that one paired with itself, not with the new paragraph."""
+    leaves that one paired with itself, not with the new paragraph; and a row put in above one with
+    a merged cell is not taken for it."""
     a, b = tags_a[i1:i2], tags_b[j1:j2]
     if a == b:
         return [(i1 + k, j1 + k) for k in range(len(a))]
@@ -390,6 +426,9 @@ class _Graft:
         # The renumbered attributes this part's elements carry: (element tag or None, attribute).
         self.renumbered = [(tag or None, attribute) for tag, _, attribute in
                            (name.rpartition("@") for name in RENUMBERED.get(fmt, ()))]
+        #: The Hangul tables of o whose rows somebody gave another height since n0, as read before
+        #: anything is written into them.
+        self.heights_set: set[etree._Element] = set()
         self.used: dict[tuple[str | None, str], set[int]] = {name: set() for name in self.renumbered}
         self.cursor = dict.fromkeys(self.renumbered, 1)  # no id below it is free
         for element in edit.root.iter(etree.Element):
@@ -435,12 +474,16 @@ class _Graft:
 
     def look(self, element: etree._Element) -> tuple:
         """An element of n0 or n1 by its shape alone: a paragraph by the tags of the items it holds
-        besides its text (a field, a note, a check box, a picture; not their text or look),
-        anything else by its tag."""
+        besides its text (a field, a note, a check box, a picture; not their text or look), a Word
+        row by its cells' widths in columns and vertical merges, anything else by its tag."""
         if element not in self.looks:
-            self.looks[element] = ((element.tag, *(item.tag for _, item in items(element, self.fmt)
-                                                  if item.tag not in _TEXTS and not _blank(item)))
-                                   if element.tag in _PARAGRAPHS else (element.tag,))
+            held: list = []
+            if element.tag in _PARAGRAPHS:
+                held = [item.tag for _, item in items(element, self.fmt) if item.tag not in _TEXTS and not _blank(item)]
+            elif element.tag == _W_TR:
+                held = [tuple((found.tag, found.get(_W_VAL)) for found in cell.iterfind(_W_TCPR + "/*") if found.tag in _W_MERGES)
+                        for cell in element.iterfind(_W_TC)]
+            self.looks[element] = (element.tag, *held)
         return self.looks[element]
 
     def paragraph_key(self, p: etree._Element) -> bytes:
@@ -479,6 +522,8 @@ class _Graft:
         if not listed and (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
             self.whole(o, n0, n1)
             return
+        if o.tag == _HP_TBL and _heights_set(n0, o):
+            self.heights_set.add(o)
         kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
         keys_o, keys_0, keys_1 = ([self.o_key(kid) for kid in kids_o], [self.key(kid) for kid in kids_0],
                                   [self.key(kid) for kid in kids_1])
@@ -491,7 +536,7 @@ class _Graft:
         for k, i in _align(keys_o, keys_0, tags_o, tags_0):
             if k is not None and i is not None:
                 o_of[i] = kids_o[k]
-                if keys_o[k] == keys_0[i]:
+                if keys_o[k] == keys_0[i] or self.only_counted(kids_o[k], kids_0[i]):
                     exact.add(i)
             elif k is not None:
                 gained.append(kids_o[k])
@@ -509,7 +554,7 @@ class _Graft:
             if not self.allowed(o, n0, n1):
                 return
             self.retag(o, *merged)
-        wrote = merged is not None
+        wrote = merged is not None or o.tag == _HP_SZ  # all attributes: the file's height may stay
         # Where an insert goes. In editor mode: after the last of o's children placed so far. In
         # file mode: beside the o child standing for the n0 child before it or after it, whichever
         # is the same as n0's (unchanged since); next to the previous when both are and are
@@ -637,6 +682,11 @@ class _Graft:
         """The canonical form of o's element, to align o's children with n0's; o's tree changes as
         the walk writes, so it is not kept."""
         return _row_key(element) if element.tag == _HP_TR else canonical(element, self.fmt)
+
+    def only_counted(self, o: etree._Element, n0: etree._Element) -> bool:
+        """Whether *o* is *n0* but for the height of a Hangul table in it (see _uncounted)."""
+        return (self.mode == "file" and self.fmt == "hwpx" and o.find(f".//{_HP_TBL}") is not None
+                and _uncounted(o) == _uncounted(n0))
 
     # Paragraphs
 
@@ -800,7 +850,14 @@ class _Graft:
             before, after = n0.get(name), n1.get(name)
             if before == after or name in renumbered:
                 continue
-            if self.mode == "file" and o.get(name) != before:
+            if self.mode == "file" and name == "height" and o.tag == _HP_SZ and o.getparent().tag == _HP_TBL:
+                since = o.getparent() in self.heights_set
+                if not _heights_set(n0.getparent(), n1.getparent()):
+                    if since or o.get(name) != before:
+                        continue
+                elif since:
+                    raise self.conflict(o)
+            elif self.mode == "file" and o.get(name) != before:
                 raise self.conflict(o)
             if after is None:
                 attributes.pop(name, None)

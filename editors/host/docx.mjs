@@ -8,14 +8,13 @@
 // one has gone through, so a batch is still all or nothing.
 import { createServerAutomationHost } from '@docx-editor.dev/core/automation';
 import { XMLParser } from 'fast-xml-parser';
+import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf as wordsOf } from './blocks-docx.mjs';
 import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
 import { readParts } from './zip.mjs';
 
 const ATOM = '￼';
-const MODEL = 'model';
 const TICKED = /[☒☑✓✔✗✘]/;
-const VARIANTS = ['default', 'first', 'even'];
 
 export async function open(bytes) {
   return new Word(bytes);
@@ -135,29 +134,12 @@ class Word {
     const opened = createServerAutomationHost(new Uint8Array(bytes));
     if (!opened.ok) throw new Refusal(`the Word editor cannot open the file: ${String(opened.error?.message ?? opened.reason ?? 'refused').slice(0, 200)}`);
     this.host = opened.host;
+    Object.assign(this, asking(this.host)); // this.ask and this.each
     ({ paragraphs: this.xml, controls: this.known } = wordForms(bytes));
     this.xmlOf = new Map();
     this.legacy = this.xml.flatMap((record) => [...record.forms, ...record.inputs.map((input) => ({ ...input, kind: 'textInput' }))]);
     this.document = this.ask({ op: 'getDocument' }).handle;
     this.body = this.ask({ op: 'getBody', document: this.document }).handle;
-  }
-
-  /** One operation's answer; an operation eigenpal refuses, as an error. */
-  ask(operation) {
-    const answer = this.host.execute({ operations: [operation] });
-    const result = answer.results?.[0];
-    if (!result || result.status !== 'ok') {
-      const error = result?.error ?? answer.error ?? {};
-      throw new Error(`${operation.op}: ${error.message ?? error.code ?? 'refused'}`);
-    }
-    return result.value;
-  }
-
-  /** The answers to several reads at once, each null where eigenpal refused it. */
-  each(operations) {
-    if (!operations.length) return [];
-    const answer = this.host.execute({ operations });
-    return operations.map((_, index) => (answer.results?.[index]?.status === 'ok' ? answer.results[index].value : null));
   }
 
   export() {
@@ -171,7 +153,7 @@ class Word {
   }
 
   text(paragraph) {
-    return this.ask({ op: 'getText', target: paragraph, projection: MODEL }).text;
+    return wordsOf(this, paragraph);
   }
 
   span(paragraph, start, end) {
@@ -205,28 +187,14 @@ class Word {
   /** What each atom of a paragraph is, as markup: {offset: shown}. A legacy check box or drop-down
    * takes its name and state from the paragraph's XML (wordForms), the nth form field of the
    * paragraph for the nth there; where the two do not count alike, it reads unnamed. */
-  atomsIn(paragraph, text) {
-    const places = [...text].reduce((found, ch, index) => (ch === ATOM ? [...found, index] : found), []);
+  atomsIn(paragraph, objects) {
     const shown = new Map();
-    const answers = this.each(places.flatMap((at) => [
-      { op: 'getInlinePictures', span: this.span(paragraph, at, at + 1) },
-      { op: 'getFields', span: this.span(paragraph, at, at + 1) }]));
-    const fields = places.map((_, index) => answers[2 * index + 1]?.handles?.[0] ?? null);
-    const facts = this.each(fields.filter(Boolean).flatMap((handle) => [{ op: 'getField', field: handle },
-      { op: 'getFieldResult', field: handle }]));
-    let fact = 0;
-    const read = fields.map((handle) => {
-      if (!handle) return null;
-      const [code, result] = [facts[fact], facts[fact + 1]];
-      fact += 2;
-      return { code: (code?.field?.code ?? '').trim(), result: result?.text ?? '' };
-    });
+    const read = objects.map((object) => object.field);
     const forms = read.filter((found) => found && /^(FORMCHECKBOX|FORMDROPDOWN)\b/.test(found.code));
     const record = this.xmlOf.get(paragraph.ref);
     const named = record && record.forms.length === forms.length ? record.forms : null;
-    places.forEach((at, index) => {
-      const found = read[index];
-      if (answers[2 * index]?.handles?.length) shown.set(at, '{picture}');
+    objects.forEach(({ at, picture, field: found }) => {
+      if (picture) shown.set(at, '{picture}');
       else if (!found) shown.set(at, '{drawing}');
       else if (named && forms.includes(found)) {
         const legacy = named[forms.indexOf(found)];
@@ -249,11 +217,12 @@ class Word {
       .map((found) => ({ start: text.indexOf(found.result), end: text.indexOf(found.result) + found.result.length, ...found }));
   }
 
-  /** A paragraph as markup, and its model text. */
+  /** A paragraph as markup, its model text, and the words its fields show there. */
   markup(paragraph) {
     const text = this.text(paragraph);
     const controls = this.controlsIn(paragraph, text.length);
-    const atoms = this.atomsIn(paragraph, text);
+    const objects = objectsOf(this, paragraph, text);
+    const atoms = this.atomsIn(paragraph, objects);
     const marks = [...controls.map(({ start, end, shown }) => ({ at: start, end, shown })),
       ...this.textFieldsIn(paragraph, text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result) })),
       ...[...atoms].map(([at, shown]) => ({ at, end: at + 1, shown }))];
@@ -265,90 +234,34 @@ class Word {
       return [index, { bold: font.bold === true, italic: font.italic === true, underline: !!font.underline && font.underline !== 'None' }];
     }));
     const none = { bold: false, italic: false, underline: false };
-    return { text, markup: inline(text, (index) => looks.get(index) ?? none, marks) };
+    return { text, atoms: atomsOf(objects), markup: inline(text, (index) => looks.get(index) ?? none, marks) };
   }
 
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
-    const bodyParagraphs = this.paragraphsOf(this.body);
-    if (bodyParagraphs.length === this.xml.length) bodyParagraphs.forEach((paragraph, index) => this.xmlOf.set(paragraph.ref, this.xml[index]));
-    let tables;
-    try {
-      tables = this.ask({ op: 'getTables', scope: { body: this.body } }).handles;
-    } catch (error) {
-      if (/traversal limit/.test(String(error?.message))) {
-        throw new Refusal('the Word editor cannot walk a file this large (it stops at 100,000 table nodes)');
-      }
-      throw error;
-    }
-    const tableOf = new Map();
-    const shapes = tables.map((table, number) => {
-      const size = this.ask({ op: 'getTable', table }).table;
-      const rows = this.ask({ op: 'getTableRows', table }).handles.map((row) => {
-        const cells = this.ask({ op: 'getTableCells', row }).handles.map((cell) => {
-          const paragraphs = this.paragraphsOf(this.ask({ op: 'getTableCellBody', cell }).handle);
-          for (const paragraph of paragraphs) tableOf.set(paragraph.ref, number);
-          return paragraphs;
-        });
-        return { handle: row, cells };
-      });
-      return { table, size, rows, number };
-    });
-
-    const blocks = [];
+    const found = blocksOf(this);
+    if (found.body.length === this.xml.length) found.body.forEach((paragraph, index) => this.xmlOf.set(paragraph.ref, this.xml[index]));
+    const read = new Map(paragraphsOf(found).map(({ ref, para, handle }) => [ref, { ref, sec: 0, para, ...this.markup(handle) }]));
+    const words = (ref) => read.get(ref).text.replaceAll(ATOM, '');
     const lines = [];
-    const paragraphs = [];
-    const placed = new Set();
-    for (const paragraph of bodyParagraphs) {
-      const number = tableOf.get(paragraph.ref);
-      if (number === undefined) {
-        const index = blocks.length;
-        const ref = `b${index}`;
-        const style = this.ask({ op: 'getStyle', span: { paragraph } }).name ?? '';
-        const { text, markup } = this.markup(paragraph);
-        blocks.push({ kind: 'p', handle: paragraph });
-        lines.push({ ref, line: paragraphLine(ref, style, markup), text: text.replaceAll(ATOM, ''), top: index });
-        paragraphs.push({ ref, sec: 0, para: index, text });
-      } else if (!placed.has(number)) {
-        placed.add(number);
-        const index = blocks.length;
-        const ref = `t${index}`;
-        const shape = shapes[number];
-        blocks.push({ kind: 't', handle: shape.table, rows: new Rows(shape.rows.length) });
-        blocks.at(-1).rows.read.forEach((row, at) => { row.handle = shape.rows[at].handle; });
-        lines.push({ ref, line: tableLine(ref, shape.size.rowCount, shape.size.columnCount), text: null, top: index });
-        shape.rows.forEach((row, r) => row.cells.forEach((cellParagraphs, c) => cellParagraphs.forEach((cellParagraph, p) => {
-          const cellRef = `${ref}.r${r}.c${c}.p${p}`;
-          const { text, markup } = this.markup(cellParagraph);
-          lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, markup), text: text.replaceAll(ATOM, ''), top: index });
-          paragraphs.push({ ref: cellRef, sec: 0, para: index, text });
-        })));
+    const blocks = found.blocks.map(({ ref, handle, table }, index) => {
+      if (table === null) {
+        const style = this.ask({ op: 'getStyle', span: { paragraph: handle } }).name ?? '';
+        lines.push({ ref, line: paragraphLine(ref, style, read.get(ref).markup), text: words(ref), top: index });
+        return { kind: 'p', handle };
       }
-    }
-
-    const top = [];
-    const bottom = [];
-    this.lines = new Map();
-    const seen = new Set();
-    this.ask({ op: 'getSections', document: this.document }).handles.forEach((section, number) => {
-      for (const kind of ['header', 'footer']) {
-        let count = 0;
-        for (const variant of VARIANTS) {
-          let story;
-          try { story = this.ask({ op: 'getFurniture', section, kind, variant }).handle; } catch { continue; }
-          for (const paragraph of this.paragraphsOf(story)) {
-            if (seen.has(paragraph.ref)) continue;
-            seen.add(paragraph.ref);
-            const ref = `${kind === 'header' ? 'h' : 'f'}${number}.p${count}`;
-            count += 1;
-            const { text, markup } = this.markup(paragraph);
-            this.lines.set(ref, paragraph);
-            (kind === 'header' ? top : bottom).push({ ref, line: paragraphLine(ref, null, markup), text: text.replaceAll(ATOM, ''), top: null });
-          }
-        }
+      const rows = new Rows(table.rows.length);
+      rows.read.forEach((row, at) => { row.handle = table.rows[at].handle; });
+      lines.push({ ref, line: tableLine(ref, table.size.rowCount, table.size.columnCount), text: null, top: index });
+      for (const cellRef of [...read.keys()].filter((one) => one.startsWith(`${ref}.`))) {
+        lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, read.get(cellRef).markup), text: words(cellRef), top: index });
       }
+      return { kind: 't', handle, rows };
     });
-    return { blocks, lines: [...top, ...lines, ...bottom], paragraphs, refs: blocks.length };
+    this.lines = new Map(found.lines.map(({ ref, handle }) => [ref, handle]));
+    const edge = (header) => found.lines.filter((one) => one.header === header).map(({ ref }) => ({ ref,
+      line: paragraphLine(ref, null, read.get(ref).markup), text: words(ref), top: null }));
+    return { blocks, lines: [...edge(true), ...lines, ...edge(false)], paragraphs: [...read.values()], refs: blocks.length };
   }
 
   /** The paragraph *ref* names for a text operation: in the body, in a cell, or a header line. */

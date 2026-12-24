@@ -6,7 +6,9 @@
 // createAnchors takes digest(), the digest of the artifact shown. It gives
 // captureTextAnchor(range); resolveAnchor(anchor), the range of an anchor's words, or null when
 // they are gone; lastKnownPlace(anchor), the element the words were in, as deep as the page still
-// has it; and rangeFromShown(shown), the words the server says a stretch of the source shows.
+// has it; rangeFromShown(shown), the words the server says a stretch of the source shows; and, for
+// a received file's editor (native-comments.js), anchorFromQuote(words, format), the anchor of words
+// chosen there, or null, and wordsOf(anchor), an anchor's words as the file has them.
 
 import { frameDocument } from "./deck-dom.js";
 
@@ -262,6 +264,138 @@ export function createAnchors({ digest }) {
     return rangeFromAbsolute(doc, snapshot, rawStart, rawEnd);
   }
   
+  // The pages' text without spacing, of the text nodes *kept* leaves, and where each character
+  // stands in the snapshot.
+  function squeezed(snapshot, kept) {
+    const raw = [];
+    let text = "";
+    snapshot.nodes.forEach((node, index) => {
+      if (!kept(node.parentElement)) return;
+      for (let offset = 0; offset < node.nodeValue.length; offset += 1) {
+        if (/\s/.test(node.nodeValue[offset])) continue;
+        raw.push(snapshot.starts[index] + offset);
+        text += node.nodeValue[offset];
+      }
+    });
+    return { raw, text };
+  }
+
+  // How much of *text* around the *length* characters at *at* is the end of *before* and the start
+  // of *after*, in characters.
+  function around(text, at, length, before, after) {
+    let matched = 0;
+    while (matched < before.length && at - matched - 1 >= 0
+      && text[at - matched - 1] === before[before.length - matched - 1]) matched += 1;
+    let ahead = 0;
+    while (ahead < after.length && at + length + ahead < text.length
+      && text[at + length + ahead] === after[ahead]) ahead += 1;
+    return matched + ahead;
+  }
+
+  // The words a received file's editor names are the file's: without the list numbers the page
+  // writes, and without the header and footer each page repeats between the lines of the body.
+  const FURNITURE = ".page-header, .page-footer";
+  const fileText = (furniture) => (parent) => !parent.closest("[data-label]")
+    && (parent.closest(FURNITURE) !== null) === furniture;
+
+  // The cell of a received table a block's *ref* such as t5.r2.c1.p0 names, and the paragraph in it, or
+  // nulls. Its column is Hangul's own; in Word (*format* "docx") it is the place among the row's cells,
+  // where a cell merged into the one above it, which the page leaves out, counts too.
+  function cellOf(doc, ref, format) {
+    const [, number, row, wanted, paragraph] = (/^t(\d+)\.r(\d+)\.c(\d+)\.p(\d+)$/.exec(ref) ?? []).map(Number);
+    const rows = doc.querySelector(`table[data-block="${number}"]`)?.rows ?? [];
+    const above = [];
+    for (let at = 0; at <= row && at < rows.length; at += 1) {
+      const cells = [...rows[at].cells];
+      for (let column = 0, place = 0; ; place += 1) {
+        let one = above[column];
+        if (!(one?.until > at)) {
+          const cell = cells.shift();
+          if (cell === undefined) break;
+          one = above[column] = { until: at + cell.rowSpan, width: cell.colSpan };
+          // The room Word leaves before a row's first cell is none.
+          if (cell.dataset.src === undefined) place -= 1;
+          else if (at === row && (format === "docx" ? place : column) === wanted) {
+            const own = [...cell.querySelectorAll("p")].filter((one) => one.closest("td") === cell);
+            return { cell, line: own[paragraph] ?? null };
+          }
+        }
+        column += one.width;
+      }
+    }
+    return { cell: null, line: null };
+  }
+
+  // Words chosen in a received file's editor: *quote* between *prefix* and *suffix*, starting in
+  // the block *block* (b3, or t5.r2.c1.p0 in a table; h0.p0 and f0.p0 are a header's and a
+  // footer's). Where they stand more than once, their own cell is looked in first, then the text
+  // around them tells, then the block nearest; where two places are left, they are not told apart.
+  // The page draws a checkbox or a field's hint where the editor has a character: of such words,
+  // as many from the first on as their own block shows. The anchor keeps the block. Where the editor
+  // cannot name the words (*exact* false), or the page has none of them or cannot tell which, it is on
+  // the block (in a table the cell) as a whole, quotes how that starts, and says so by `exact`.
+  function anchorFromQuote({ quote, prefix, suffix, block, exact }, format) {
+    const plain = (words) => (words ?? "").replace(/[\s\ufffc]+/gu, "");
+    const wanted = plain(quote);
+    if (!wanted) return null;
+    const [before, after] = [plain(prefix), plain(suffix)];
+    const doc = frameDocument();
+    const snapshot = textSnapshot(doc);
+    const kept = fileText(/^[hf]/.test(block ?? ""));
+    const number = Number(/^[bt](\d+)/.exec(block ?? "")?.[1] ?? NaN);
+    const { cell, line } = cellOf(doc, block ?? "", format);
+    const best = ({ raw, text }, words) => {
+      const found = allOccurrences(text, words).map((at) => {
+        const range = rangeFromAbsolute(doc, snapshot, raw[at], raw[at + words.length - 1] + 1);
+        const parent = range.startContainer.parentElement;
+        const own = parent.closest("[data-block]")?.dataset.block;
+        return { range, score: around(text, at, words.length, before, after),
+          inside: Number(cell?.contains(parent) ?? false) + Number(line?.contains(parent) ?? false),
+          far: Number.isNaN(number) || own === undefined ? 0 : Math.abs(own - number) };
+      });
+      // A cell with nothing of the text around the words, which others have, is not the one meant.
+      const some = found.some((one) => one.score > 0);
+      const rank = (one) => (some && one.score === 0 ? 0 : one.inside);
+      const order = (a, b) => rank(b) - rank(a) || b.score - a.score || a.far - b.far;
+      const [first, second] = found.sort(order);
+      // Of a header's words, which each page repeats, any will do.
+      return second !== undefined && !Number.isNaN(number) && order(first, second) === 0 ? undefined : first?.range;
+    };
+    let range = best(squeezed(snapshot, kept), wanted);
+    if (range === undefined && !Number.isNaN(number)) {
+      const own = squeezed(snapshot, (parent) => kept(parent)
+        && (cell === null ? parent.closest(`[data-block="${number}"]`) !== null : cell.contains(parent)));
+      for (let length = wanted.length - 1; length > 1 && range === undefined; length -= 1) {
+        range = best(own, wanted.slice(0, length));
+      }
+    }
+    let whole = exact === false;
+    if (range === undefined && !Number.isNaN(number)) {
+      const { raw } = squeezed(snapshot, (parent) => kept(parent)
+        && ((line ?? cell)?.contains(parent) ?? parent.closest(`[data-block="${number}"]`) !== null));
+      if (raw.length > 0) range = rangeFromAbsolute(doc, snapshot, raw[0], raw[Math.min(raw.length, 80) - 1] + 1);
+      whole = true;
+    }
+    if (range === undefined) return null;
+    return { ...captureTextAnchor(range), ...(block ? { block } : {}), ...(whole ? { exact: false } : {}) };
+  }
+
+  // The words are read off the page while it has them, with all of the text around them: a form's
+  // like lines are told apart by what stands far off.
+  function wordsOf(anchor) {
+    const range = resolveAnchor(anchor);
+    const { quote, prefix, suffix } = anchor;
+    if (range === null) return { quote, prefix, suffix };
+    const snapshot = textSnapshot(frameDocument());
+    const { raw, text } = squeezed(snapshot, fileText(range.startContainer.parentElement.closest(FURNITURE) !== null));
+    const after = (at) => (at < 0 ? raw.length : at);
+    const first = absoluteTextOffset(snapshot, range.startContainer, range.startOffset);
+    const last = absoluteTextOffset(snapshot, range.endContainer, range.endOffset);
+    const start = after(raw.findIndex((at) => at >= first));
+    const end = after(raw.findIndex((at) => at >= last));
+    return { quote: text.slice(start, end) || quote, prefix: text.slice(0, start), suffix: text.slice(end) };
+  }
+
   // The words a stretch of the source shows, found on the pages without spacing, as the
   // server gives them. The words around them pick among repeats. Words the page shows
   // another way, such as math the source writes as TeX, give the place the words before
@@ -272,26 +406,9 @@ export function createAnchors({ digest }) {
     const snapshot = textSnapshot(doc);
     // A formula is read as the source writes it, by the TeX in its annotation alone: the
     // glyphs KaTeX draws for it would stand between the words around it and their match.
-    const raw = [];
-    let text = "";
-    snapshot.nodes.forEach((node, index) => {
-      const parent = node.parentElement;
-      if (parent?.closest(".katex") && !parent.closest('annotation[encoding="application/x-tex"]')) return;
-      for (let offset = 0; offset < node.nodeValue.length; offset += 1) {
-        if (/\s/.test(node.nodeValue[offset])) continue;
-        raw.push(snapshot.starts[index] + offset);
-        text += node.nodeValue[offset];
-      }
-    });
-    const score = (at, length) => {
-      let matched = 0;
-      while (matched < shown.before.length && at - matched - 1 >= 0
-        && text[at - matched - 1] === shown.before[shown.before.length - matched - 1]) matched += 1;
-      let ahead = 0;
-      while (ahead < shown.after.length && at + length + ahead < text.length
-        && text[at + length + ahead] === shown.after[ahead]) ahead += 1;
-      return matched + ahead;
-    };
+    const { raw, text } = squeezed(snapshot, (parent) => !parent?.closest(".katex")
+      || Boolean(parent.closest('annotation[encoding="application/x-tex"]')));
+    const score = (at, length) => around(text, at, length, shown.before, shown.after);
     const best = (wanted) => {
       if (!wanted) return null;
       const found = allOccurrences(text, wanted);
@@ -340,5 +457,5 @@ export function createAnchors({ digest }) {
     return null;
   }
 
-  return { captureTextAnchor, resolveAnchor, lastKnownPlace, rangeFromShown };
+  return { captureTextAnchor, resolveAnchor, lastKnownPlace, rangeFromShown, anchorFromQuote, wordsOf };
 }

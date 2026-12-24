@@ -16,7 +16,7 @@ export const SAMPLES = {
   'hard.docx': 'hard_docx',
 };
 
-function python() {
+export function python() {
   if (process.env.HTML_MCP_PYTHON) return process.env.HTML_MCP_PYTHON;
   for (const venv of [['.venv', 'bin', 'python'], ['.venv', 'Scripts', 'python.exe']]) {
     const candidate = path.join(ROOT, ...venv);

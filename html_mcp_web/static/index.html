@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="/static/shared/files.css">
   <link rel="stylesheet" href="/static/shared/share.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/page/native-editor.css">
   <script src="/static/shared/look-early.js" data-prefix="htmlMcp"></script>
   <!-- Inside a host's frame, as labdeck's, the page draws its artifacts as the host's second row
        of tabs (page/embedded.js). Set before the page is drawn. -->
@@ -64,6 +65,8 @@
               <button id="download-docx-btn" class="download-btn" type="button" role="menuitem" data-label="Export DOCX" title="Export the document as an editable docx">Export DOCX</button>
               <button id="download-hwpx-btn" class="download-btn" type="button" role="menuitem" data-label="Export HWPX" title="Export the document as an editable Hangul hwpx">Export HWPX</button>
               <button id="import-btn" class="download-btn" type="button" role="menuitem" data-label="Import DOCX, HWPX or HWP" title="Make a document artifact from a received Word or Hangul file">Import DOCX, HWPX or HWP</button>
+              <button id="edit-as-file-btn" class="download-btn" type="button" role="menuitem" data-label="Edit as file" title="Edit the imported Word or Hangul file itself from now on" hidden>Edit as file</button>
+              <button id="native-versions-btn" type="button" role="menuitem" hidden>Versions…</button>
               <button id="artifact-comment-btn" type="button" role="menuitem">Add a note on the whole artifact…</button>
               <button id="help-btn" type="button" role="menuitem">Help (?)</button>
               <button id="settings-menu-btn" type="button" role="menuitem">Settings…</button>
@@ -109,6 +112,17 @@
               <rect x="7.8" y="1.5" width="6.7" height="13" rx=".8" fill="none" stroke="currentColor" stroke-width="1.2"/>
             </svg>
           </button>
+          <!-- A received Word or Hangul file: its editor or the page made from it, and whether the
+               file holds what was typed (page/native-view.js). -->
+          <div id="native-switch" class="native-switch" hidden>
+            <nav aria-label="View of the file">
+              <button class="native-view" type="button" data-native-view="edit" aria-pressed="false"
+                      title="Edit the file in its editor">Edit</button>
+              <button class="native-view" type="button" data-native-view="read" aria-pressed="false"
+                      title="Read the file as a page">Read</button>
+            </nav>
+            <span id="native-status" class="native-status" role="status"></span>
+          </div>
           <button id="area-btn" type="button" title="Draw a box on a page to comment on it"
                   aria-label="Draw a box on a page to comment on it" aria-pressed="false">
             <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
@@ -140,6 +154,20 @@
             <iframe id="thumbs-frame" title="Slide previews" tabindex="-1"></iframe>
           </aside>
           <iframe id="artifact-frame" class="artifact-frame active" title="Agent-generated HTML artifact" tabindex="-1"></iframe>
+          <!-- A received file in its editor: what the reader has to know of its saves over it, the
+               cover while the agent edits or the file is opened, and the agent's last edit under it
+               (page/native-view.js, page/native-editor.js). -->
+          <div id="native-pane" class="native-pane">
+            <div id="native-band" class="native-band" role="alert" hidden></div>
+            <div class="native-holder">
+              <iframe id="native-frame" title="Editor of the received file" inert></iframe>
+              <div id="native-selection" class="selection-menu hidden" role="toolbar" aria-label="Selected words">
+                <button id="native-comment-btn" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 11v.01M8 11v.01M16 11v.01"/><path d="M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3z"/></svg>Comment</button>
+              </div>
+              <div id="native-hold" class="native-hold" role="status" hidden><p id="native-hold-words"></p></div>
+            </div>
+            <div id="native-batch" class="native-batch" hidden></div>
+          </div>
           <!-- A save that did not build: the page keeps showing the last build, and says so over it. -->
           <div id="build-band" class="build-band" role="alert" hidden>
             <p><b>The last save did not build.</b> The page shows the last version that built. Ask the agent to fix
@@ -232,6 +260,20 @@
       <div class="dialog-actions">
         <button value="close" autofocus>Close</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- The versions of a received file edited in place (page/native-view.js). -->
+  <dialog id="native-versions" aria-labelledby="native-versions-title">
+    <form method="dialog">
+      <h3 id="native-versions-title">Versions</h3>
+      <p id="native-versions-note" class="native-versions-note" role="status"></p>
+      <ul id="native-versions-list"></ul>
+      <section id="native-copies" hidden>
+        <h4>Kept, but not in the file</h4>
+        <ul id="native-copies-list"></ul>
+      </section>
+      <div class="dialog-actions"><button value="close" autofocus>Close</button></div>
     </form>
   </dialog>
 

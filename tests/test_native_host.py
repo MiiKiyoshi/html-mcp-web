@@ -294,6 +294,26 @@ async def test_rows_named_in_one_batch_are_the_rows_as_read(runner, tmp_path):
 
 
 @needs_editors
+@pytest.mark.parametrize("cell", ["t11.r1.c1", "t11.r2.c1"])
+@pytest.mark.parametrize("turned", [False, True])
+async def test_a_row_put_in_beside_a_merged_cell_and_a_cell_set(runner, tmp_path, cell, turned):
+    """Catches: a batch refused for w:vMerge, the row it put in taken for the row whose cell it set."""
+    ops = [{"op": "set_cell", "cell": cell, "text": "Set"},
+           {"op": "insert_row", "table": "t11", "after": 0, "cells": ["New A", "New B"]}]
+    o = word_sample()
+    answer, out = await edited(runner, tmp_path, o, "docx", ops[::-1] if turned else ops)
+    lines = (await text_of(runner, tmp_path, out, "docx")).splitlines()
+    rows = [line.split(" ¶", 1)[1].strip() for line in lines if line.startswith("t11.r")]
+    assert rows == ["A", "B", "New A", "New B", "C", *(["Set", "", "F"] if cell == "t11.r1.c1" else ["D", "", "Set"])]
+    # The rows that stayed are the received ones, their merge with them.
+    table = entries(out)[MAIN["docx"]][1].decode("utf-8").split("<w:tbl>")[1].split("</w:tbl>")[0]
+    was = entries(o)[MAIN["docx"]][1].decode("utf-8").split("<w:tbl>")[1].split("</w:tbl>")[0]
+    texts = [re.sub(r"<w:t>[^<]*</w:t>|<w:t/>", "", row) for row in table.split("<w:tr")]
+    assert [row for number, row in enumerate(texts) if number != 2] == [
+        re.sub(r"<w:t>[^<]*</w:t>|<w:t/>", "", row) for row in was.split("<w:tr")]
+
+
+@needs_editors
 @pytest.mark.parametrize("fmt", ["hwpx", "docx"])
 async def test_a_header_line_is_edited_in_place(runner, tmp_path, fmt):
     o = SAMPLE[fmt]()

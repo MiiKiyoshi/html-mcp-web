@@ -183,34 +183,3 @@ export class Rows {
     entry.deletedBy = opNumber;
   }
 }
-
-/**
- * Where *quote* stands among *paragraphs* ([{ref, sec, para, text}] in reading order), judged
- * by how much of *prefix* ends before it and of *suffix* begins after it, white space ignored;
- * null when no paragraph holds it.
- */
-export function locate(paragraphs, quote, prefix, suffix) {
-  if (!quote) return null;
-  const squeeze = (text) => text.replace(/\s+/g, '');
-  const whole = paragraphs.map((paragraph) => paragraph.text).join('\n');
-  const starts = [];
-  paragraphs.reduce((at, paragraph) => { starts.push(at); return at + paragraph.text.length + 1; }, 0);
-  const wantBefore = squeeze(prefix ?? '');
-  const wantAfter = squeeze(suffix ?? '');
-  let best = null;
-  for (let at = whole.indexOf(quote); at >= 0; at = whole.indexOf(quote, at + 1)) {
-    const before = squeeze(whole.slice(Math.max(0, at - 4 * wantBefore.length - 40), at));
-    const after = squeeze(whole.slice(at + quote.length, at + quote.length + 4 * wantAfter.length + 40));
-    let score = 0;
-    while (score < wantBefore.length && score < before.length
-      && wantBefore[wantBefore.length - 1 - score] === before[before.length - 1 - score]) score += 1;
-    let tail = 0;
-    while (tail < wantAfter.length && tail < after.length && wantAfter[tail] === after[tail]) tail += 1;
-    if (best === null || score + tail > best.score) best = { at, score: score + tail };
-  }
-  if (best === null) return null;
-  let index = starts.length - 1;
-  while (starts[index] > best.at) index -= 1;
-  const { ref, sec, para } = paragraphs[index];
-  return { ref, sec, para, offset: best.at - starts[index] };
-}

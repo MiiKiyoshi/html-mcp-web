@@ -5,9 +5,16 @@
 // export's notes go.
 // attachImport({ project }) wires the button and its file input; the page it opens is read afresh,
 // so the project shown now is not asked.
+//
+// Edit as file, the owner's too and once the reviewer confirms, is for a file imported to be edited
+// as HTML: its edits are written into the file, which is edited in place from then on
+// (native-view.js). attachConvert({ project, mayLeave }) wires it; mayLeave() asks about source not
+// saved, which the file would lack.
 
 import { $, h } from "../shared/dom.js";
 import { viewer } from "../shared/share.js";
+import { fetchJson } from "./fetch-json.js";
+import { refusal } from "./native-view.js";
 
 export function attachImport({ project }) {
   const button = $("#import-btn");
@@ -66,4 +73,39 @@ export function attachImport({ project }) {
     input.value = "";
     if (file) take(file);
   });
+}
+
+export function attachConvert({ project, mayLeave }) {
+  const button = $("#edit-as-file-btn");
+  const label = button.dataset.label;
+  const artifact = () => project.project().artifacts[project.alias()];
+
+  async function convert() {
+    const alias = project.alias();
+    const kind = artifact().received === "docx" ? "Word" : "Hangul";
+    if (!mayLeave() || !confirm(`Edit ${alias} as the ${kind} file it was imported from? What was edited here so far is `
+      + "written into the file, and from then on the file itself is edited. This cannot be undone.")) return;
+    const notice = $("#export-notes");
+    notice.replaceChildren();
+    button.disabled = true;
+    button.classList.add("busy");
+    button.textContent = `${label}…`;
+    try {
+      await fetchJson(`${project.base()}/native/convert`, { method: "POST" });
+      // The server has told every page by now, and this one opens the editor. A click closes the menu.
+      document.body.click();
+    } catch (error) {
+      notice.replaceChildren(h("span", {}, refusal(error)));
+    } finally {
+      button.disabled = false;
+      button.classList.remove("busy");
+      button.textContent = label;
+    }
+  }
+
+  $("#more-btn").addEventListener("click", () => {
+    const { received, native } = artifact() ?? {};
+    button.hidden = !viewer.ownerView || !received || native !== undefined;
+  }, true);
+  button.addEventListener("click", convert);
 }

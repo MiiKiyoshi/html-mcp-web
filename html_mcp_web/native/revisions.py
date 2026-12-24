@@ -3,10 +3,10 @@
 Every write to an artifact's working file (document.<ext>) is a revision: its bytes are kept as
 <number>.<ext> in .html-mcp-web/revisions/<alias_folder(alias)>/, and a line in log.jsonl beside them says who
 made it (the owner, the agent, a file copied over it on disk, the import, a restore or an undo),
-the agent's batch, the blocks it changed, and the bytes' sha256 and size. The log line is the
-revision: the bytes are written and synced first, so a crash at any step leaves either the
-revision whole or no line naming it, and a torn last line is ignored. The last KEEP revisions
-are kept, fewer when they pass MAX_BYTES together, and never the first, the file as imported.
+the agent's batch or the owner's save, by its id, the blocks it changed, and the bytes' sha256 and
+size. The log line is the revision: the bytes are written and synced first, so a crash at any step
+leaves either the revision whole or no line naming it, and a torn last line is ignored. The last
+KEEP revisions are kept, fewer when they pass MAX_BYTES together, and never the first, the file as imported.
 
 Every file here, and the working file, is written by write_atomically: a temporary file in the
 same folder, synced, renamed over the target, and the folder synced. Its steps, and the log's,
@@ -150,11 +150,19 @@ class Revisions:
     def find(self, number: int) -> Revision | None:
         return next((revision for revision in self._all() if revision.number == number), None)
 
+    def saved(self, save_id: str | None) -> Revision | None:
+        """The revision the owner's save *save_id* made, or None."""
+        return next((revision for revision in self._all()
+                     if save_id is not None and revision.by == "owner" and revision.batch == save_id), None)
+
+    def last(self) -> Revision | None:
+        return (self._all() or [None])[-1]
+
     def current(self) -> Revision:
-        revisions = self._all()
-        if not revisions:
+        revision = self.last()
+        if revision is None:
             raise ReceivedFileError(f"the revisions of the file in {self.folder} are missing; import it again")
-        return revisions[-1]
+        return revision
 
     def bytes(self, number: int) -> bytes:
         """The bytes of revision *number*, once their sha256 is the one its log line holds."""

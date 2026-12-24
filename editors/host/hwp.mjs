@@ -8,6 +8,7 @@
 // html-mcp's own writer after the splice (a Rewrite), as PR 3 sets one.
 import fs from 'node:fs';
 import init, { HwpDocument } from '@rhwp/core';
+import { blocksOf, paragraphsOf, path } from './blocks-hwp.mjs';
 import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
 import { attribute, readParts, unescape } from './zip.mjs';
@@ -42,7 +43,6 @@ function answered(value, what) {
 }
 
 const json = (value) => JSON.parse(value);
-const path = (control, cell, para = 0) => JSON.stringify([{ controlIndex: control, cellIndex: cell, cellParaIndex: para }]);
 const OBJECTS = { picture: '{picture}', chart: '{chart}', equation: '{equation}' };
 // What getControlCodes lists inside a cell or a header line (Hangul's names for its controls),
 // and how the markup shows each; a 누름틀 there is shown from the field list.
@@ -154,13 +154,7 @@ class Hangul {
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
     const doc = this.doc;
-    const starts = json(doc.getSectionStarts());
-    const controls = new Map();
-    for (const control of json(doc.getControls())) {
-      if (control.list !== 0) continue;
-      if (!controls.has(control.para)) controls.set(control.para, []);
-      controls.get(control.para).push(control);
-    }
+    const found = blocksOf(doc);
     const objects = new Map(json(doc.getObjects()).map((object) => [`${object.para}:${object.controlIndex}`, object.kind]));
     const fields = this.fieldsByKey();
     const codes = this.codesByKey();
@@ -168,94 +162,60 @@ class Hangul {
       ...(fields.get(key) ?? [])];
     const blocks = [];
     const lines = [];
-    const paragraphs = [];
     const forms = [];
     const top = [];
     const bottom = [];
-    this.lines = new Map();
-
-    for (const item of json(doc.getHeaderFooterList(0, true, 0)).items ?? []) {
-      const kind = item.isHeader ? 'h' : 'f';
-      const found = json(doc.getHeaderFooter(item.sectionIdx, item.isHeader, item.applyTo));
-      for (let para = 0; para < (found.paraCount ?? 0); para += 1) {
-        const numbered = [...this.lines.keys()].filter((ref) => ref.startsWith(`${kind}${item.sectionIdx}.`)).length;
-        const ref = `${kind}${item.sectionIdx}.p${numbered}`;
-        const text = json(doc.getHeaderFooterParaInfo(item.sectionIdx, item.isHeader, item.applyTo, para)).text ?? '';
-        this.lines.set(ref, { sec: item.sectionIdx, header: item.isHeader, applyTo: item.applyTo, para });
-        const markup = inline(text, PLAIN, marksAt(`h:${item.sectionIdx}:${item.isHeader}:${item.applyTo}:${para}`));
-        (kind === 'h' ? top : bottom).push({ ref, line: paragraphLine(ref, null, markup), text, top: null });
-      }
+    this.lines = new Map(found.lines.map(({ ref, sec, header, applyTo, para }) => [ref, { sec, header, applyTo, para }]));
+    for (const { ref, sec, header, applyTo, para, text } of found.lines) {
+      const markup = inline(text, PLAIN, marksAt(`h:${sec}:${header}:${applyTo}:${para}`));
+      (header ? top : bottom).push({ ref, line: paragraphLine(ref, null, markup), text, top: null });
     }
 
-    for (let sec = 0; sec < doc.getSectionCount(); sec += 1) {
-      for (let para = 0; para < doc.getParagraphCount(sec); para += 1) {
-        const index = blocks.length;
-        const global = starts[sec] + para;
-        const own = controls.get(global) ?? [];
-        const tables = own.filter((control) => control.ctrlId === 'tbl');
-        const entry = { kind: tables.length ? 't' : 'p', sec, settings: own.some((control) => control.ctrlId === 'secd') };
-        const text = this.text(sec, para);
-        const marks = [];
-        const positions = own.length ? json(doc.getControlTextPositions(sec, para)) : [];
-        for (const control of own) {
-          const at = positions[control.controlIndex] ?? 0;
-          let shown = null;
-          if (control.ctrlId === 'tbl' && control !== tables[0]) shown = '{table}';
-          else if (control.ctrlId === 'fn' || control.ctrlId === 'en') shown = '{footnote}';
-          else if (control.ctrlId === 'eqed') shown = '{equation}';
-          else if (control.ctrlId === 'gso') shown = OBJECTS[objects.get(`${global}:${control.controlIndex}`)] ?? '{drawing}';
-          else if (control.ctrlId === 'form') {
-            const form = json(doc.getFormValue(sec, para, control.controlIndex));
-            const name = form.caption || form.name || '';
-            if (form.formType === 'CheckBox' || form.formType === 'RadioButton') {
-              shown = checkbox(name, Number(form.value) === 1);
-              forms.push({ entry, names: [form.caption, form.name].filter(Boolean) });
-            } else {
-              shown = field(name, form.text ?? '');
-            }
+    found.blocks.forEach(({ ref, sec, para, global, controls: own, text, table }, index) => {
+      const entry = { kind: table ? 't' : 'p', sec, settings: own.some((control) => control.ctrlId === 'secd') };
+      const marks = [];
+      const positions = own.length ? json(doc.getControlTextPositions(sec, para)) : [];
+      for (const control of own) {
+        const at = positions[control.controlIndex] ?? 0;
+        let shown = null;
+        if (control.ctrlId === 'tbl' && control !== table.tables[0]) shown = '{table}';
+        else if (control.ctrlId === 'fn' || control.ctrlId === 'en') shown = '{footnote}';
+        else if (control.ctrlId === 'eqed') shown = '{equation}';
+        else if (control.ctrlId === 'gso') shown = OBJECTS[objects.get(`${global}:${control.controlIndex}`)] ?? '{drawing}';
+        else if (control.ctrlId === 'form') {
+          const form = json(doc.getFormValue(sec, para, control.controlIndex));
+          const name = form.caption || form.name || '';
+          if (form.formType === 'CheckBox' || form.formType === 'RadioButton') {
+            shown = checkbox(name, Number(form.value) === 1);
+            forms.push({ entry, names: [form.caption, form.name].filter(Boolean) });
+          } else {
+            shown = field(name, form.text ?? '');
           }
-          if (shown !== null) marks.push({ at, end: at, shown });
         }
-        marks.push(...(fields.get(`b:${sec}:${para}`) ?? []));
-        const style = json(doc.getStyleAt(sec, para)).name ?? '';
-        const looks = this.looks(json(doc.getCharShapeRuns(sec, para, 0, text.length)), (at) => doc.getCharPropertiesAt(sec, para, at));
-        const markup = inline(text, looks, marks);
-        if (entry.kind === 't') {
-          const control = tables[0].controlIndex;
-          const size = json(doc.getTableDimensions(sec, para, control));
-          const ref = `t${index}`;
-          entry.control = control;
-          entry.rows = new Rows(size.rowCount);
-          lines.push({ ref, line: tableLine(ref, size.rowCount, size.colCount, style, markup), text: markup.trim() ? text : null,
-            top: index });
-          if (text.trim()) paragraphs.push({ ref, sec, para, text });
-          const cells = [];
-          for (let cell = 0; cell < size.cellCount; cell += 1) {
-            const where = json(doc.getCellInfoByPath(sec, para, path(control, cell)));
-            const count = doc.getCellParagraphCountByPath(sec, para, path(control, cell));
-            for (let inner = 0; inner < count; inner += 1) cells.push({ ...where, cell, inner });
-          }
-          cells.sort((a, b) => a.row - b.row || a.col - b.col || a.inner - b.inner);
-          for (const { row, col, cell, inner } of cells) {
-            const at = path(control, cell, inner);
-            const length = doc.getCellParagraphLengthByPath(sec, para, at);
-            const words = doc.getTextInCellByPath(sec, para, at, 0, length);
-            const cellLooks = this.looks(json(doc.getCharShapeRunsInCellByPath(sec, para, at, 0, length)),
-              (offset) => doc.getCellCharPropertiesAtByPath(sec, para, at, offset));
-            const cellRef = `${ref}.r${row}.c${col}.p${inner}`;
-            const cellMarks = marksAt(`c:${sec}:${para}:${control}:${cell}:${inner}`);
-            lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, inline(words, cellLooks, cellMarks)), text: words, top: index });
-            paragraphs.push({ ref: cellRef, sec, para, text: words });
-          }
-        } else {
-          const ref = `b${index}`;
-          lines.push({ ref, line: paragraphLine(ref, style, markup), text, top: index });
-          paragraphs.push({ ref, sec, para, text });
-        }
-        blocks.push(entry);
+        if (shown !== null) marks.push({ at, end: at, shown });
       }
-    }
-    return { blocks, lines: [...top, ...lines, ...bottom], paragraphs, forms, refs: blocks.length };
+      marks.push(...(fields.get(`b:${sec}:${para}`) ?? []));
+      const style = json(doc.getStyleAt(sec, para)).name ?? '';
+      const looks = this.looks(json(doc.getCharShapeRuns(sec, para, 0, text.length)), (at) => doc.getCharPropertiesAt(sec, para, at));
+      const markup = inline(text, looks, marks);
+      if (table) {
+        const { control } = table;
+        entry.control = control;
+        entry.rows = new Rows(table.rows);
+        lines.push({ ref, line: tableLine(ref, table.rows, table.cols, style, markup), text: markup.trim() ? text : null, top: index });
+        for (const { ref: cellRef, cell, inner, text: words } of table.cells) {
+          const at = path(control, cell, inner);
+          const cellLooks = this.looks(json(doc.getCharShapeRunsInCellByPath(sec, para, at, 0, [...words].length)),
+            (offset) => doc.getCellCharPropertiesAtByPath(sec, para, at, offset));
+          const cellMarks = marksAt(`c:${sec}:${para}:${control}:${cell}:${inner}`);
+          lines.push({ ref: cellRef, line: paragraphLine(cellRef, null, inline(words, cellLooks, cellMarks)), text: words, top: index });
+        }
+      } else {
+        lines.push({ ref, line: paragraphLine(ref, style, markup), text, top: index });
+      }
+      blocks.push(entry);
+    });
+    return { blocks, lines: [...top, ...lines, ...bottom], paragraphs: paragraphsOf(found), forms, refs: blocks.length };
   }
 
   /** Where *entry* stands now in its section. */

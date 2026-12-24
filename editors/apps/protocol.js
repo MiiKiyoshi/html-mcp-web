@@ -12,9 +12,13 @@ export const TO_EDITOR = {
   flush: [], // answer with `save` and the bytes now
   lock: [], // read only while the agent edits
   unlock: [],
-  find: ['quote', 'prefix', 'suffix', 'block'], // select and show it
-  highlight: ['blocks'], // mark what an agent batch changed
-  view: ['block', 'offset'], // scroll to it
+  // `block` is a ref as the agent's read_document gives them (b3, t5.r2.c1.p0, h0.p0).
+  find: ['quote', 'prefix', 'suffix', 'block'], // select and show it, in `block` when it is not null
+  highlight: ['blocks'], // mark what an agent batch changed, for 4 seconds
+  // Scroll to `block`, to `offset` (UTF-16 units of its text) in it. With the fields of a `viewing`
+  // the reader is put back there: the line `top` pixels below the top of the view, and the caret.
+  // Answered by `viewed`.
+  view: ['block', 'offset', 'text', 'top', 'caret'],
 };
 
 /** Editor to page, with each message's fields. */
@@ -23,13 +27,22 @@ export const TO_PAGE = {
   loaded: ['revision', 'baseline'], // `baseline` is the editor's export right after the load
   dirty: [], // the owner changed the document since the last save
   save: ['bytes', 'base'], // the editor's export, made from revision `base`
-  selection: ['quote', 'prefix', 'suffix', 'block'],
+  // The words the owner selected; `quote` is '' once nothing is. `exact` is false where the editor
+  // selects what read_document does not show (a note, a text box) and `quote` is the text beside it.
+  selection: ['quote', 'prefix', 'suffix', 'block', 'exact'],
+  // Where the reader is, once a scroll has ended and right before each `save`: the topmost block in
+  // view, its text, and the offset in it of a line `top` pixels below the top of the view (negative
+  // for a line cut by it); `caret` is {block, text, offset, before, after}, the last two what tells its
+  // paragraph from others alike (host/words.mjs), or null where it is in no block's text.
+  viewing: ['block', 'offset', 'text', 'top', 'caret'],
+  viewed: ['caret'], // whether the caret stands again where the `caret` of a `view` was
   failed: ['message'],
 };
 
-/** The message `type` with `fields`, refusing a type the protocol does not name. The fields
- * listed above are the ones every editor sends; an editor may add its own (the Hangul editor
- * names a paragraph by `section` and `paragraph`, as rhwp does). */
+/** What `failed` says when `flush` finds a document in the editor that no `load` put there. */
+export const ANOTHER = 'the editor holds another document than the one opened here, so it was not saved; reload the page';
+
+/** The message `type` with `fields`, refusing a type the protocol does not name. */
 export function message(type, fields = {}, names = TO_PAGE) {
   if (!Object.hasOwn(names, type)) throw new Error(`no such message: ${type}`);
   for (const key of Object.keys(fields)) {
@@ -57,6 +70,14 @@ export function listen(handlers) {
   };
   window.addEventListener('message', receive);
   return () => window.removeEventListener('message', receive);
+}
+
+/** Keep the browser from opening a file, saving this page as one, or printing the editor's frame, on
+ * the keys that do so in a document of one's own. The page around the frame saves by itself. */
+export function keepKeys() {
+  window.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ['KeyO', 'KeyP', 'KeyS'].includes(event.code)) event.preventDefault();
+  });
 }
 
 /** Send `save` with the bytes `exportBytes()` gives, made from revision `base`. `version()` names

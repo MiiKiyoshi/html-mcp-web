@@ -1285,3 +1285,89 @@ def test_another_part_the_editor_took_is_still_refused():
           if name != "word/comments.xml"}
     with pytest.raises(ReceivedFileError, match="^the editor took word/comments.xml out of the file, "):
         saved(o, n0, n1)
+
+
+# A Hangul table's height, which the editor counts anew
+
+
+def hangul_table(height: int, rows: tuple[int, ...] = (1000, 1000, 1000), added: int = 0, **words: str) -> bytes:
+    """The Hangul sample with its table *height* high and its rows' cells as high as *rows*, *added* copies of
+    the last row after it, and each of *words* (a cell's text) replaced, as rhwp writes them: typing raises
+    hp:sz's height to what the text takes and leaves hp:cellSz; a dragged row changes hp:cellSz, and with it
+    or with a new row the table's height is the sum of its rows."""
+    data = hangul_sample()
+    text = parts_of(data)[SECTION].decode("utf-8")
+    start, end = text.index("<hp:tbl"), text.index("</hp:tbl>")
+    head, *lines = text[start:end].replace('height="2000"', f'height="{height}"', 1).split("<hp:tr>")
+    lines = [line.replace('<hp:cellSz width="1000" height="1000"/>', f'<hp:cellSz width="1000" height="{row}"/>')
+             for line, row in zip(lines, rows, strict=True)]
+    lines += [lines[-1].replace('rowAddr="2"', f'rowAddr="{3 + number}"') for number in range(added)]
+    table = "<hp:tr>".join([head.replace('rowCnt="3"', f'rowCnt="{3 + added}"'), *lines])
+    for old, new in words.items():
+        table = table.replace(f">{old}<", f">{new}<", 1)
+    return zipped({**parts_of(data), SECTION: (text[:start] + table + text[end:]).encode("utf-8")})
+
+
+def table_height(data: bytes) -> str:
+    return etree.fromstring(parts_of(data)[SECTION]).find(f".//{{{HP}}}tbl/{{{HP}}}sz").get("height")
+
+
+@pytest.mark.parametrize("now, then, step, height", [
+    # The reader typed, and the agent set a cell or added a row: each only counted.
+    (hangul_table(3846, 이름="성함"), hangul_table(3000), hangul_table(4128, 서울="부산"), "3846"),
+    (hangul_table(3846, 이름="성함"), hangul_table(3000), hangul_table(4000, added=1), "3846"),
+    (hangul_table(3846, 이름="성함"), hangul_table(0), hangul_table(3846, 서울="부산"), "3846"),
+    # The reader dragged a row, taller or lower, and the step only counted.
+    (hangul_table(8000, (6000, 1000, 1000)), hangul_table(3000), hangul_table(3846, 서울="부산"), "8000"),
+    (hangul_table(2000, (400, 1000, 600)), hangul_table(3000), hangul_table(3846, 서울="부산"), "2000"),
+    # Its rows shared out anew, their sum as before.
+    (hangul_table(3000, (400, 1000, 1600)), hangul_table(3000), hangul_table(3846, 서울="부산"), "3000"),
+    # A height given to the table alone.
+    (hangul_table(12000), hangul_table(3000), hangul_table(3846, 서울="부산"), "12000"),
+    # A save that added a row and dragged one, on a file that only counted.
+    (hangul_table(3846, 나이="연령"), hangul_table(3000), hangul_table(9000, (6000, 1000, 1000), added=1), "9000"),
+    # The same, to a height another row has already.
+    (hangul_table(5000, (1000, 2000, 1000), 나이="연령"), hangul_table(4000, (1000, 2000, 1000)),
+     hangul_table(6000, (2000, 2000, 1000), added=1), "6000"),
+    # A row added beside rows of unlike heights, none of them dragged.
+    (hangul_table(5000, (1000, 2000, 1000), 나이="연령"), hangul_table(4000, (1000, 2000, 1000)),
+     hangul_table(5500, (1000, 2000, 1000), added=1), "5000"),
+])
+def test_a_table_height_only_counted_gives_way_to_one_that_was_set(now, then, step, height):
+    """Catches: a save or a batch refused for a height nobody set; one counted put over one set."""
+    out = splice_package(now, then, step, mode="file").data
+    assert table_height(out) == height
+    texts = parts_of(out)[SECTION].decode("utf-8")
+    for version in (now, step):
+        given = parts_of(version)[SECTION].decode("utf-8")
+        assert all(word in texts for word in ("성함", "부산", "연령") if word in given)
+
+
+def test_two_heights_set_for_one_table_are_a_conflict():
+    now, then = hangul_table(8000, (6000, 1000, 1000)), hangul_table(3000)
+    with pytest.raises(SpliceConflict, match="changed since"):
+        splice_package(now, then, hangul_table(7000, (1000, 1000, 4000), added=1), mode="file")
+    now, then = hangul_table(5000, (1000, 2000, 2000)), hangul_table(4000, (1000, 2000, 1000))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        splice_package(now, then, hangul_table(6000, (2000, 2000, 1000), added=1), mode="file")
+
+
+def test_an_undo_gives_a_table_its_height_back():
+    before, after = hangul_table(3000), hangul_table(4000, added=1)
+    table = re.compile(rb"<hp:tbl.*</hp:tbl>", re.S)
+    out = splice_package(after, after, before, mode="file").data
+    assert table.search(parts_of(out)[SECTION])[0] == table.search(parts_of(before)[SECTION])[0]
+
+
+def test_a_table_only_counted_since_is_no_change_of_the_owners():
+    """rhwp keeps the height it counted when the words are taken back: nothing else tells the file from before."""
+    now, then = hangul_table(3846), hangul_table(3000)
+    section = parts_of(then)[SECTION].decode("utf-8")
+    start = section.rindex("<hp:p ", 0, section.index("<hp:tbl"))
+    end = section.index("</hp:p>", section.index("</hp:tbl>")) + len("</hp:p>")
+    gone = zipped({**parts_of(then), SECTION: (section[:start] + section[end:]).encode("utf-8")})
+    out = splice_package(now, then, gone, mode="file").data
+    assert "<hp:tbl" not in parts_of(out)[SECTION].decode("utf-8")
+    dragged = hangul_table(8000, (6000, 1000, 1000))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        splice_package(dragged, then, gone, mode="file")

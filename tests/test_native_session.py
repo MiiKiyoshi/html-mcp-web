@@ -22,12 +22,14 @@ pytest.importorskip("hwpx")
 
 from html_mcp_web.native import revisions as revisions_module  # noqa: E402
 from html_mcp_web.native.host import HostRefused  # noqa: E402
+from html_mcp_web.native.mark import MARK, stamped, unstamped  # noqa: E402
 from html_mcp_web.native.revisions import LOG_STEPS, PRUNE_STEP, WRITE_STEPS, Revisions  # noqa: E402
-from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale, compose  # noqa: E402
+from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.record import read_record  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 from tests.received import word_docx  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,6 +55,10 @@ def edit(data: bytes, old: str, new: str) -> bytes:
 def main_part(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         return archive.read(MAIN).decode("utf-8")
+
+
+def names(data: bytes) -> list[str]:
+    return zipfile.ZipFile(io.BytesIO(data)).namelist()
 
 
 def sha(data: bytes) -> str:
@@ -190,7 +196,7 @@ async def test_an_unknown_baseline_is_asked_for(tmp_path: Path) -> None:
 
 async def test_the_maps_of_a_save_stay_with_its_baseline_until_a_reload(tmp_path: Path) -> None:
     """Catches (Task 4 m11): the maps of a save stored under another baseline, kept after the
-    editor reloads (a fresh load starts the editor's ids afresh), or composed the wrong way."""
+    editor reloads (a fresh load starts the editor's ids afresh)."""
     coordinator, _, _ = made(tmp_path)
     maps = {"rId": {"rId11": "rId12"}}
     o = current_bytes(coordinator)
@@ -198,15 +204,13 @@ async def test_the_maps_of_a_save_stay_with_its_baseline_until_a_reload(tmp_path
     assert coordinator._baseline(sha(o)) == (o, maps)
     await coordinator.baseline(o)
     assert coordinator._baseline(sha(o)) == (o, {})
-    assert compose({"rId": {"rId11": "rId12"}, "charPr": {"7": "3"}}, {"rId": {"rId12": "rId14", "rId5": "rId6"}}) == {
-        "rId": {"rId11": "rId14", "rId12": "rId14", "rId5": "rId6"}, "charPr": {"7": "3"}}
 
 
 async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> None:
     """Review Focus. Catches: a save on an older revision written over the agent's batch (its
     change lost), or refused although it touches another paragraph; a clash written at all, or
     lost (no conflict copy)."""
-    coordinator, _, _ = made(tmp_path)
+    coordinator, events, _ = made(tmp_path)
     o = current_bytes(coordinator)
     baseline = await coordinator.baseline(o)
     agent = await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
@@ -227,12 +231,253 @@ async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> N
     assert kept.value.path.name.startswith("Letter-") and coordinator.conflict_file(kept.value.path.name) == kept.value.path
     assert "Alpha agent" in str(kept.value) or "b0" in str(kept.value), str(kept.value)
     assert (coordinator.folder / "document.docx").read_bytes() == before and coordinator.revisions.current().number == 3
-    # A second clash the same second is kept beside the first.
+    # A second clash the same second is kept beside the first; the same bytes are kept once.
+    other = edit(o, "Alpha one", "Alpha other")
     with pytest.raises(Conflict) as again:
+        await coordinator.save(other, 1, baseline)
+    assert again.value.path != kept.value.path and again.value.path.read_bytes() == other
+    os.utime(kept.value.path, (1000, 1000))
+    with pytest.raises(Conflict) as same:
         await coordinator.save(clash, 1, baseline)
-    assert again.value.path != kept.value.path and again.value.path.read_bytes() == clash
+    assert same.value.path == kept.value.path and len(list(coordinator.conflicts.iterdir())) == 2
+    # Newest first, by when each was last kept.
+    assert [copy["name"] for copy in coordinator.kept()] == [kept.value.path.name, again.value.path.name]
+    assert [event["type"] for event in events].count("native-conflict") == 3
     assert coordinator.conflict_file("../Letter-20260101-000000.docx") is None
     assert coordinator.conflict_file("Other-20260101-000000.docx") is None
+
+
+async def test_typing_after_a_rebased_save_goes_onto_what_the_editor_holds(tmp_path: Path) -> None:
+    """The editor still shows the file without the agent's batch while its next save comes, before
+    the page reloads it. Catches: that save spliced as if the editor held the batch, which wrote
+    the owner's paragraph over the agent's; one refused although it only goes on in the owner's
+    own paragraph; an answer that does not say the editor is behind the file."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
+    late = edit(o, "Gamma three", "Gamma owner")
+    first = await coordinator.save(late, 1, baseline)
+    assert first["revision"] == 3 and first["rebased"] is True
+    more = edit(late, "Gamma owner", "Gamma owner typed on")
+    second = await coordinator.save(more, first["revision"], first["baseline"])
+    assert second["revision"] == 4 and second["rebased"] is True
+    text = main_part(current_bytes(coordinator))
+    assert "Alpha agent" in text and "Gamma owner typed on" in text
+    over = edit(more, "Alpha one", "Alpha owner")
+    with pytest.raises(Conflict) as kept:
+        await coordinator.save(over, second["revision"], second["baseline"])
+    assert kept.value.path.read_bytes() == over
+    assert main_part(current_bytes(coordinator)) == text and coordinator.revisions.current().number == 4
+
+
+NEW_PARAGRAPH = "</w:p><w:p><w:r><w:t>New words</w:t></w:r></w:p>"
+
+
+def grown(data: bytes) -> bytes:
+    """*data* with a paragraph after the first, which nothing in the file tells from a second one."""
+    return edit(data, "Alpha one</w:t></w:r></w:p>", "Alpha one</w:t></w:r>" + NEW_PARAGRAPH)
+
+
+@pytest.mark.parametrize("change, once", [
+    (grown, "New words"), (lambda data: edit(data, "Alpha one", "Alpha one two"), "Alpha one two"),
+    (lambda data: edit(data, "<w:p><w:r><w:t>Beta two</w:t></w:r></w:p>", ""), "Alpha one")],
+    ids=["a paragraph added", "words typed", "a paragraph deleted"])
+async def test_a_rebased_save_sent_again_is_written_once(tmp_path: Path, change, once: str) -> None:
+    """Review of Task 10, 3a. The agent wrote, the owner's save went onto that, and its answer was
+    lost. Catches: the same save written a second time (a paragraph twice), or kept as a conflict
+    with itself; the page not told that the editor lacks the agent's words, or given a baseline
+    from which its next save is counted wrong."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    n1 = change(o)
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    text = main_part(current_bytes(coordinator))
+    again = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    assert again == {**first, "blocks": []} and first["revision"] == 3 and first["rebased"] is True
+    assert main_part(current_bytes(coordinator)) == text and text.count(once) == 1 and "Gamma agent" in text
+    assert not coordinator.conflicts.exists()
+
+
+async def test_the_same_edit_undone_elsewhere_is_written(tmp_path: Path) -> None:
+    """Review of Task 10, 5. Catches: a save taken for one sent again because another device once
+    wrote the same bytes, and undid them: nothing written, and the page told it was."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    typed = edit(o, "Alpha one", "Alpha yes")
+    other = await coordinator.save(typed, 1, baseline, save_id="a" * 32)
+    await coordinator.save(o, 2, other["baseline"], save_id="b" * 32)
+    assert (await coordinator.save(typed, 1, baseline, save_id="c" * 32))["revision"] == 4
+    assert "Alpha yes" in main_part(current_bytes(coordinator))
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["cache kept", "cache lost"])
+async def test_a_save_after_a_restart_goes_onto_what_the_editor_holds(tmp_path: Path, lost: bool) -> None:
+    """Review of Task 10, 3b and 6. The server restarts after a rebased save, before the page has
+    loaded the file again. Catches: the next save counted from before that one (its paragraph
+    twice); the editor's ids forgotten; with the cache lost too, the first save sent again by its
+    id from the output before it not giving the baseline back."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    n1 = grown(o)
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    maps = {"charPr": {"9": "12"}}
+    coordinator._keep_baseline(LETTER, maps)
+    coordinator.close()
+    if lost:
+        shutil.rmtree(coordinator.cache)
+    again, _, _ = made(tmp_path)
+    more = edit(n1, "Beta two", "Beta typed later")
+    if lost:
+        with pytest.raises(NeedBaseline):
+            await again.save(more, first["revision"], first["baseline"], save_id="b" * 32)
+        rebuilt = await again.save(n1, 1, await again.baseline(o), save_id="a" * 32)
+        assert rebuilt == {**first, "blocks": []}
+    else:
+        assert again._baseline(sha(LETTER)) == (LETTER, maps)
+    await again.save(more, first["revision"], first["baseline"], save_id="b" * 32)
+    text = main_part(current_bytes(again))
+    assert text.count("New words") == 1 and "Beta typed later" in text and "Gamma agent" in text
+    assert [revision.batch for revision in again.revisions.list() if revision.by == "owner"] == ["b" * 32, "a" * 32]
+
+
+CONTRACT = word_docx("<w:p><w:r><w:t>Contract title</w:t></w:r></w:p><w:p><w:r><w:t>Clause 1: pay 100</w:t></w:r></w:p>"
+                     "<w:p><w:r><w:t>Clause 2: sign</w:t></w:r></w:p>")
+
+
+@pytest.mark.parametrize("base", [1, 2], ids=["a revision both have", "a revision it has not"])
+async def test_a_save_never_goes_into_another_file_of_the_same_name(tmp_path: Path, base: int) -> None:
+    """Review of Task 10, 1. The page holds a file that was removed, and another was imported under
+    its name, whose revisions start at 1 as well. Catches: the old file's words written into the
+    new one; the owner's version dropped; the page asked for a baseline of the old file, from
+    which it would be."""
+    old = edit(LETTER, "Beta two", "Beta before") if base == 2 else LETTER
+    imported(tmp_path, CONTRACT)
+    coordinator, _, _ = made(tmp_path)
+    typed = edit(old, "Gamma three", "Gamma typed")
+    for baseline in (sha(old), await coordinator.baseline(old)):
+        with pytest.raises(Conflict) as kept:
+            await coordinator.save(typed, base, baseline, save_id="a" * 32, sha256=sha(old))
+        assert kept.value.path.read_bytes() == typed and "another file" in str(kept.value) and kept.value.replaced
+    assert current_bytes(coordinator) == CONTRACT and coordinator.revisions.current().number == 1
+    assert (coordinator.folder / "document.docx").read_bytes() == CONTRACT
+
+
+@pytest.mark.parametrize("write", ["save", "agent", "restore"])
+async def test_a_file_put_in_its_place_during_a_write_is_left_alone(tmp_path: Path, write: str) -> None:
+    """Catches: another file imported under the name while the splice of the one before ran, and
+    that splice's result written as the new file's next revision."""
+    project = tmp_path / "project"
+    coordinator, _, _ = made(project)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    if write == "restore":
+        await coordinator.save(edit(o, "Beta two", "Beta 2"), 1, baseline)
+    splice, check = coordinator.child, coordinator._take_disk
+
+    def replaced() -> None:
+        shutil.rmtree(project)
+        project.mkdir()
+        imported(project, CONTRACT)
+
+    async def child(job: dict) -> dict:
+        answer = await splice(job)
+        if job["do"] == "splice":
+            replaced()
+        return answer
+
+    async def taken() -> None:
+        await check()
+        replaced()
+    if write == "restore":
+        coordinator._take_disk = taken
+    else:
+        coordinator.child = child
+    with pytest.raises(ReceivedFileError if write != "save" else Conflict, match="another file"):
+        await {"save": lambda: coordinator.save(edit(o, "Beta two", "Beta typed"), 1, baseline, sha256=sha(o)),
+               "agent": lambda: coordinator.agent_edit(1, [{"find": "Beta two", "with": "Beta agent", "block": "b1"}]),
+               "restore": lambda: coordinator.restore(1, sha256=sha(o))}[write]()
+    assert current_bytes(coordinator) == CONTRACT and coordinator.revisions.current().number == 1
+    assert coordinator.document.read_bytes() == CONTRACT
+
+
+async def test_an_edit_or_a_restore_of_the_file_before_is_refused(tmp_path: Path) -> None:
+    """Catches: the agent's refs, or the version chosen in a list, taken for those of another file
+    that has the name now."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta 2"), 1, await coordinator.baseline(o))
+    other = sha(CONTRACT)
+    with pytest.raises(Stale, match="read it again"):
+        await coordinator.agent_edit(2, [{"find": "Beta 2", "with": "x", "block": "b1"}], sha256=other)
+    with pytest.raises(ReceivedFileError, match="another file"):
+        await coordinator.restore(1, sha256=other)
+    assert coordinator.revisions.current().number == 2
+    assert (await coordinator.agent_edit(2, [{"find": "Beta 2", "with": "Beta x", "block": "b1"}],
+                                         sha256=coordinator.revisions.current().sha256))["revision"] == 3
+    assert (await coordinator.restore(1, sha256=sha(o)))["revision"] == 4
+
+
+async def test_a_document_opened_in_its_place_in_the_editor_is_not_saved(tmp_path: Path) -> None:
+    """Review of Task 10, 2. The file is marked for the load the editor has of it. Catches: a
+    document opened in the editor in the place of this one saved over it, whether it has no mark
+    or the mark of another load; a mark that reaches the working file, a revision or a conflict
+    copy, by a save, a save again, a rebased one or a copy over document.docx."""
+    coordinator, _, _ = made(tmp_path)
+    o = stamped(LETTER)
+    assert o != stamped(LETTER) and unstamped(o)[0] != o
+    assert unstamped(stamped(o))[1] != unstamped(o)[1] and MARK not in names(unstamped(stamped(o))[0])
+    baseline = await coordinator.baseline(o)
+    for other in (CONTRACT, stamped(CONTRACT), edit(LETTER, "Beta two", "Beta x")):
+        with pytest.raises(ReceivedFileError, match="another document"):
+            await coordinator.save(other, 1, baseline)
+    assert coordinator.revisions.current().number == 1 and not coordinator.conflicts.exists()
+
+    n1 = edit(o, "Beta two", "Beta 2")
+    first = await coordinator.save(n1, 1, baseline)
+    n2 = edit(n1, "Beta 2", "Beta 3")
+    assert (await coordinator.save(n2, 2, first["baseline"]))["revision"] == 3
+    await coordinator.agent_edit(3, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    late = await coordinator.save(edit(o, "Alpha one", "Alpha late"), 1, baseline)
+    assert late["revision"] == 5 and late["rebased"]
+    clash = edit(o, "Gamma three", "Gamma late")
+    with pytest.raises(Conflict) as kept:
+        await coordinator.save(clash, 1, baseline)
+    assert main_part(kept.value.path.read_bytes()) == main_part(clash)
+    coordinator.document.write_bytes(stamped(edit(current_bytes(coordinator), "Beta 3", "Beta 4")))
+    await coordinator.disk_changed()
+    assert "Beta 4" in main_part(current_bytes(coordinator)) and coordinator.revisions.current().by == "disk"
+    await coordinator.restore(5)
+    again = coordinator.for_editor()[1]
+    await coordinator.save(edit(again, "Beta 3", "Beta 5"), 7, await coordinator.baseline(again))
+    everywhere = [coordinator.document, kept.value.path, *coordinator.revisions.folder.glob("*.docx")]
+    assert len(everywhere) == 10
+    for path in everywhere:
+        assert MARK not in names(path.read_bytes()) and MARK.encode() not in path.read_bytes(), path
+
+
+async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:
+    """A page whose save was written but whose answer was lost sends the same bytes again. Catches:
+    the second one kept as a conflict with the first, or made a revision of its own; the page told
+    the editor is behind when it is not, or not told when the agent wrote since."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    n1 = edit(o, "Gamma three", "Gamma owner")
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    assert first["revision"] == 2 and first["rebased"] is False and first["baseline"] == sha(n1)
+    again = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    assert again["revision"] == 2 and again["rebased"] is False and again["baseline"] == sha(n1)
+    await coordinator.agent_edit(2, [{"find": "Gamma owner", "with": "Gamma agent", "block": "b2"}])
+    behind = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    assert behind["revision"] == 3 and behind["rebased"] is True and behind["blocks"] == []
+    assert "Gamma agent" in main_part(current_bytes(coordinator))
+    assert not coordinator.conflicts.exists()
 
 
 async def test_an_agent_batch_flushes_locks_and_unlocks(tmp_path: Path) -> None:
@@ -433,6 +678,40 @@ async def test_a_file_copied_over_document_becomes_a_revision(tmp_path: Path) ->
     assert document.read_bytes() == copied[:-40] and coordinator.state()["disk"] == events[-1]["message"]
 
 
+@needs_browser  # the build pours the pages in one
+@pytest.mark.parametrize("way", ["agent", "owner", "disk"])
+async def test_the_read_page_builds_once_struck_out_words_are_gone(tmp_path: Path, way: str) -> None:
+    """Catches: the page Read shows, made from the file as it is now, held against the file as it was
+    received, by which a tracked deletion that went for good stopped every build after it."""
+    from html_mcp_web.document.build import build
+
+    line = ('<w:p><w:r><w:t>Beta two</w:t></w:r><w:del w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">'
+            "<w:r><w:delText>struck out</w:delText></w:r></w:del></w:p>")
+    folder = imported(tmp_path, word_docx(f"<w:p><w:r><w:t>Alpha one</w:t></w:r></w:p>{line}"
+                                          "<w:p><w:r><w:t>Gamma three</w:t></w:r></w:p>"))
+    coordinator, _, _ = made(tmp_path)
+    content, page, skin = folder / "content.html", folder / "page.html", REPO / "templates" / "neutral-document"
+    await coordinator.project_now()
+    await asyncio.to_thread(build, content, page, skin)
+    assert "struck out" in page.read_text("utf-8")
+    o = current_bytes(coordinator)
+    if way == "agent":
+        await coordinator.agent_edit(1, [{"find": line, "with": "", "block": "b1"}])
+    elif way == "owner":
+        await coordinator.save(edit(o, line, ""), 1, await coordinator.baseline(o))
+    else:
+        coordinator.document.write_bytes(edit(o, line, ""))
+        await coordinator.disk_changed()
+    assert "struck out" not in main_part(current_bytes(coordinator))
+    await coordinator.project_now()
+    assert "struck out" not in content.read_text("utf-8")
+    await asyncio.to_thread(build, content, page, skin)
+    text = page.read_text("utf-8")
+    assert "struck out" not in text and "Gamma three" in text
+    # All of it is the file's own, which the checks of the page leave alone.
+    assert text.count('data-received=""') >= 2
+
+
 async def test_a_crash_between_the_log_and_the_working_file_is_finished_on_start(tmp_path: Path) -> None:
     """Catches: a working file a revision behind its log read on start as a file copied over it,
     which would write the old file back as a revision by disk."""
@@ -477,12 +756,163 @@ async def test_a_working_file_left_behind_is_brought_forward_not_taken_as_a_copy
     now = current_bytes(again)
     baseline = await again.baseline(now)
     answer = await again.save(edit(now, "Gamma three", "Gamma saved"), 3, baseline)
-    assert answer["revision"] == 4 and refused and events[-1]["revision"] == 4
+    assert answer["revision"] == 4 and refused and events[-2]["revision"] == 4
     assert "Gamma saved" not in main_part(again.document.read_bytes())
     # The watcher's word, or a later look, finds the file behind: it is brought forward, not taken.
     await again.disk_changed()
     assert again.revisions.current().number == 4 and "check" not in jobs
     assert again.document.read_bytes() == current_bytes(again)
+
+
+def held_open(monkeypatch, coordinator: Coordinator) -> list[bool]:
+    """Every write of the working file refused, as Windows does while Word holds it open, until the
+    list answered is emptied; its writes are tried again at once."""
+    from html_mcp_web.native import session
+
+    monkeypatch.setattr(session, "AGAIN_SECONDS", 0.05)
+    written, held = session.write_atomically, [True]
+
+    def write(path, data):
+        if path == coordinator.document and held:
+            raise PermissionError(13, "Permission denied", str(path))
+        written(path, data)
+
+    monkeypatch.setattr(session, "write_atomically", write)
+    return held
+
+
+async def until(test) -> None:
+    for _ in range(200):
+        if test():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("it did not come")
+
+
+@pytest.mark.parametrize("write", ["save", "agent", "undo", "restore"])
+async def test_a_working_file_that_cannot_be_written_is_told_and_written_later(tmp_path: Path, monkeypatch,
+                                                                              write: str) -> None:
+    """Review 1b, 2. Catches: a revision the page calls saved while document.docx lacks it, by any
+    write; one never told as over; one written only at the next revision."""
+    coordinator, events, _ = made(tmp_path)
+    batch = (await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}]))["batch"]
+    now, stood = current_bytes(coordinator), coordinator.document.read_bytes()
+    held = held_open(monkeypatch, coordinator)
+    baseline = await coordinator.baseline(now)
+    answer = await {
+        "save": lambda: coordinator.save(edit(now, "Beta two", "Beta saved"), 2, baseline),
+        "agent": lambda: coordinator.agent_edit(2, [{"find": "Beta two", "with": "Beta agent", "block": "b1"}]),
+        "undo": lambda: coordinator.undo(batch),
+        "restore": lambda: coordinator.restore(1)}[write]()
+    said = coordinator.state()["behind"]
+    assert answer["revision"] == 3 and coordinator.document.read_bytes() == stood != current_bytes(coordinator)
+    assert "Version 3" in said and "document.docx" in said and str(tmp_path) not in said
+    told = [event for event in events if event["type"] == "native-behind"]
+    assert told == [{"type": "native-behind", "alias": "Letter", "message": said}]
+    if write == "save":
+        assert answer["behind"] == said
+    if write == "agent":
+        assert said in answer["notes"]
+    await asyncio.sleep(0.3)
+    assert coordinator.state()["behind"] == said and len([1 for event in events if event["type"] == "native-behind"]) == 1
+    held.clear()
+    await until(lambda: events[-1].get("message", "") is None)
+    assert coordinator.state()["behind"] is None
+    assert coordinator.document.read_bytes() == current_bytes(coordinator) and coordinator.revisions.current().number == 3
+    assert events[-1] == {"type": "native-behind", "alias": "Letter", "message": None}
+    assert not coordinator.conflicts.exists()
+    coordinator.close()
+
+
+async def test_a_later_write_leaves_a_file_changed_by_somebody_else_alone(tmp_path: Path, monkeypatch) -> None:
+    """Review 1b, 2. Word holds the file open, and saves. Catches: the write tried again over that
+    save; the version it did not hold gone without a word; a file taken away not put back."""
+    coordinator, events, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    held = held_open(monkeypatch, coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta saved"), 1, await coordinator.baseline(o))
+    in_word = edit(o, "Gamma three", "Gamma in Word")
+    coordinator.document.write_bytes(in_word)
+    held.clear()
+    await until(lambda: events[-1]["type"] == "native-disk-refused")
+    assert coordinator.document.read_bytes() == in_word == current_bytes(coordinator)
+    assert [revision.by for revision in coordinator.revisions.list()] == ["disk", "owner", "import"]
+    assert [event["message"] for event in events if event["type"] == "native-behind"][-1] is None
+    assert "version 2" in events[-1]["message"] and events[-1]["type"] == "native-disk-refused"
+    assert coordinator.state()["disk"] == events[-1]["message"]
+
+    held.append(True)
+    await coordinator.restore(2)
+    coordinator.document.unlink()
+    held.clear()
+    await until(lambda: coordinator.state()["behind"] is None)
+    assert coordinator.document.read_bytes() == current_bytes(coordinator) and "Beta saved" in main_part(
+        current_bytes(coordinator))
+    coordinator.close()
+
+
+async def test_a_server_started_while_the_file_is_held_open_serves_it(tmp_path: Path, monkeypatch) -> None:
+    """Review 1b, 2. Catches: an artifact that cannot be edited at all because its working file, a
+    revision behind, could not be written as the server started."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    coordinator.revisions.append(edit(o, "Beta two", "Beta logged"), "owner", None, [])
+    held = held_open(monkeypatch, coordinator)
+    again, events, _ = made(tmp_path)
+    assert "Version 2" in again.state()["behind"]
+    await again.start()
+    held.clear()
+    await until(lambda: again.state()["behind"] is None)
+    assert "Beta logged" in main_part(again.document.read_bytes()) and again.revisions.current().number == 2
+    again.close()
+
+
+async def test_a_refused_save_keeps_its_bytes_until_the_session_saves(tmp_path: Path) -> None:
+    """Review 1b, 1. Catches: words whose save was refused in the page alone, which a tablet drops with
+    its tab; a copy for every try; one that outlives the save that holds its words, or that goes
+    with another editor's save; a clash's copy taken away with it."""
+    coordinator, events, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    mine, other = "a" * 32, "b" * 32
+    splice = coordinator.child
+
+    async def refusing(job: dict) -> dict:
+        return {"refused": "a drawing changed; nothing was saved"} if job["do"] == "splice" else await splice(job)
+
+    def copies() -> list[str]:
+        return sorted(main_part(coordinator.conflict_file(copy["name"]).read_bytes()) for copy in coordinator.kept())
+
+    coordinator.child = refusing
+    drafts = [edit(o, "Beta two", text) for text in ("Beta x", "Beta xy")]
+    for n1 in (*drafts, drafts[1]):
+        with pytest.raises(ReceivedFileError, match="a drawing") as refused:
+            await coordinator.save(n1, 1, baseline, session=mine)
+        assert coordinator.conflict_file(refused.value.kept).read_bytes() == n1
+    assert copies() == [main_part(drafts[1])] and not events
+    elsewhere = edit(o, "Gamma three", "Gamma x")
+    with pytest.raises(ReceivedFileError):
+        await coordinator.save(elsewhere, 1, baseline, session=other)
+    coordinator.child = splice
+    # A server started again knows whose copy is whose.
+    again, events, _ = made(tmp_path)
+    assert len(again.kept()) == 2
+    await again.save(drafts[1], 1, baseline, session=mine)
+    assert [main_part(again.conflict_file(copy["name"]).read_bytes()) for copy in again.kept()] == [main_part(elsewhere)]
+    assert events[-1] == {"type": "native-conflict", "alias": "Letter", "conflict": None}
+
+    # A clash keeps a copy of its own, which no later save takes away.
+    again.child = refusing
+    clash = edit(o, "Beta two", "Beta clash")
+    with pytest.raises(ReceivedFileError):
+        await again.save(clash, 1, baseline, session=mine)
+    again.child = splice
+    with pytest.raises(Conflict) as kept:
+        await again.save(clash, 1, baseline, session=mine)
+    now = current_bytes(again)
+    await again.save(edit(now, "Alpha one", "Alpha 1"), 2, await again.baseline(now), session=mine)
+    assert {copy["name"] for copy in again.kept()} > {kept.value.path.name} and len(again.kept()) == 2
+    again.close()
 
 
 async def test_a_refused_copy_is_kept_before_any_write_replaces_it(tmp_path: Path) -> None:
@@ -618,7 +1048,7 @@ import asyncio, os, sys
 from pathlib import Path
 from html_mcp_web.native import revisions
 from html_mcp_web.native.revisions import Revisions
-from html_mcp_web.native.session import Conflict, Coordinator, convert
+from html_mcp_web.native.session import Conflict, Coordinator, convert, converted
 from html_mcp_web.received import worker
 from html_mcp_web.received.record import read_record
 
@@ -642,7 +1072,8 @@ async def main():
     if action == "convert":
         out = project / "export.docx"
         worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"), "out": str(out)})
-        convert(project, "Letter", folder, read_record(folder), out.read_bytes())
+        convert(project, "Letter", folder, record := read_record(folder), out.read_bytes())
+        converted(folder, record)
         return
     coordinator = Coordinator("Letter", folder, "docx", Revisions(project, "Letter", "docx"), None, child, broadcast)
     if action == "save":
@@ -743,12 +1174,13 @@ async def test_a_process_killed_at_any_step_of_a_write_keeps_the_received_file_a
         assert sha((folder / "received.docx").read_bytes()) == record.sha256 == sha(LETTER)
         if action == "convert":
             if record.mode == "html":
-                from html_mcp_web.native.session import convert
+                from html_mcp_web.native.session import convert, converted
 
                 out = project / "again.docx"
                 assert worker.run({"do": "export", "folder": str(folder), "content": str(folder / "content.html"),
                                    "out": str(out)})["result"]
                 convert(project, "Letter", folder, record, out.read_bytes())
+                converted(folder, record)
             revisions = Revisions(project, "Letter", "docx")
             assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
             assert revisions.bytes(1) == (folder / "document.docx").read_bytes()
