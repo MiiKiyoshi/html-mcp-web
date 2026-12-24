@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import re
+import shutil
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -837,3 +838,72 @@ def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> 
         assert not marked & plain
         time.sleep(1)
         assert seen() & plain
+
+
+# From the review of Task 10: ways to a wrong file with "Saved" showing.
+
+def unheard(page: Page):
+    """The server's word to the pages stopped, until the function returned is called."""
+    coordinator = page.coordinator()
+    tell = coordinator.broadcast
+
+    async def nobody(message: dict) -> None:
+        pass
+    coordinator.broadcast = nobody
+
+    def hear() -> None:
+        coordinator.broadcast = tell
+    return hear
+
+
+#: The paragraph a new one is typed after: its words and its line, as click() takes them.
+LAST = {"docx": ("Closing paragraph", 1), "hwpx": (None, 19)}
+#: The agent's words elsewhere, away from that paragraph.
+FIRST = {"docx": OTHER["docx"], "hwpx": ("예산", "b2")}
+
+
+def new_paragraph(page: Page, fmt: str, words: str) -> None:
+    page.click(fmt, *LAST[fmt])
+    keys = page.browser.actions("key", "keyboard")
+    for key in ("\ue010", "\ue007"):  # End, Enter
+        keys.key_down(key).key_up(key).pause(30)
+    keys.perform()
+    page.type(words)
+
+
+def test_a_rebased_save_sent_again_writes_its_paragraph_once(tmp_path: Path, fmt: str) -> None:
+    """Catches: a save written onto the agent's edit, its answer lost, written once more when it is
+    sent again; or told as a conflict with itself; the editor left without the agent's words."""
+    with received(tmp_path, letter(fmt)) as page:
+        unheard(page)
+        agent(page, fmt, *FIRST[fmt], "새낱말")
+        page.run("window.stop = {path: 'native/save', how: 'fail'}")
+        new_paragraph(page, fmt, "귤")
+        wait_until(lambda: page.status() == "Not saved", 20)
+        assert page.text().count("귤") == 1
+        with page.reloading():
+            page.run("window.stop = null")
+        time.sleep(2)
+        assert page.text().count("귤") == 1 and "새낱말" in page.text()
+        assert (page.status(), page.run(BAND)) == ("Saved", "")
+        assert not page.coordinator().conflicts.exists()
+
+
+def test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once(tmp_path: Path, fmt: str) -> None:
+    """Catches: the save after a rebased one counted from the output before that one, once the
+    server lost what the rebased one stood on: its paragraph twice in the file."""
+    with received(tmp_path, letter(fmt)) as page:
+        unheard(page)
+        agent(page, fmt, *FIRST[fmt], "새낱말")
+        # The file is not loaded again after the rebased save: its answer waits while more is typed.
+        page.run("window.stop = {path: 'native/save', how: 'hold'}")
+        new_paragraph(page, fmt, "귤")
+        wait_until(lambda: "귤" in page.text() and page.run("return window.waiting.length") == 1, 20)
+        page.type("햔")
+        time.sleep(1)
+        shutil.rmtree(page.coordinator().cache)
+        with page.reloading():
+            page.run("window.release()")
+        assert page.text().count("귤") == 1 and page.text().count("귤햔") == 1 and "새낱말" in page.text()
+        assert (page.status(), page.run(BAND)) == ("Saved", "")
+        assert not page.coordinator().conflicts.exists()

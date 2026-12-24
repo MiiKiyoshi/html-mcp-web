@@ -95,7 +95,8 @@ def test_a_stale_edit_says_read_again(native) -> None:
             return json.loads(reply.read())
 
     baseline = post("baseline", LETTER)["baseline"]
-    assert post(f"save?base=1&baseline={baseline}", edit(LETTER, "Beta two", "Beta saved"))["revision"] == 2
+    saved = f"save?base=1&sha256={baseline}&baseline={baseline}&id={'a' * 32}"
+    assert post(saved, edit(LETTER, "Beta two", "Beta saved"))["revision"] == 2
     with pytest.raises(Exception, match=r"edit_document: the file changed since revision 1 \(now 2\); read it again$"):
         tool(mcp, "edit_document", artifact="Letter", revision=1,
              ops=[{"op": "replace_text", "block": "b1", "find": "two", "with": "2"}])

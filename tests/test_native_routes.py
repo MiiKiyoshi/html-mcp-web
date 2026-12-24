@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,12 @@ from tests.test_browser import available_port  # noqa: E402
 from tests.test_native_session import LETTER, edit, main_part  # noqa: E402
 
 BASE = "/artifacts/Letter"
+
+
+def save_at(base: int, stood: bytes, baseline: str) -> str:
+    """The address the page posts a save to: made on revision *base*, whose bytes are *stood*."""
+    return (f"{BASE}/native/save?base={base}&sha256={hashlib.sha256(stood).hexdigest()}"
+            f"&baseline={baseline}&id={uuid.uuid4().hex}")
 
 
 async def serve(tmp_path: Path, native: bool = True):
@@ -59,11 +66,11 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     assert reply.status == 200 and o == LETTER and reply.headers["X-Revision"] == "1"
     n1 = edit(o, "Beta two", "Beta 2")
     baseline = hashlib.sha256(o).hexdigest()
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)
+    reply = await client.post(save_at(1, LETTER, baseline), data=n1)
     assert reply.status == 409 and (await reply.json())["need"] == "baseline"
     reply = await client.post(f"{BASE}/native/baseline", data=o)
     assert await reply.json() == {"baseline": baseline}
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)
+    reply = await client.post(save_at(1, LETTER, baseline), data=n1)
     answer = await reply.json()
     assert reply.status == 200 and answer["revision"] == 2 and answer["blocks"] == ["b1"], answer
     reply = await client.get(f"{BASE}/native/file")
@@ -78,9 +85,11 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     listed = await (await client.get(f"{BASE}/native/revisions")).json()
     assert listed["current"] == 2 and [revision["by"] for revision in listed["revisions"]] == ["owner", "import"]
 
-    for query in ("base=x&baseline=" + baseline, "baseline=" + baseline, "base=0&baseline=" + baseline):
-        assert (await client.post(f"{BASE}/native/save?{query}", data=n1)).status == 400
-    reply = await client.post(f"{BASE}/native/save?base=9&baseline={hashlib.sha256(n1).hexdigest()}", data=n1)
+    whole = save_at(1, LETTER, baseline)
+    for cut in (whole.replace("base=1", "base=x"), whole.replace("base=1&", ""), whole.replace("base=1", "base=0"),
+                whole.split("&id=")[0], whole[:-1]):
+        assert (await client.post(cut, data=n1)).status == 400, cut
+    reply = await client.post(save_at(9, n1, hashlib.sha256(n1).hexdigest()), data=n1)
     assert reply.status == 400 and "no revision 9" in (await reply.json())["refused"]
 
     # The projection runs at once when the page asks.
@@ -96,9 +105,9 @@ async def test_a_late_clash_is_kept_and_offered(served, tmp_path: Path) -> None:
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     first = edit(o, "Alpha one", "Alpha first")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=first)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=first)).status == 200
     clash = edit(o, "Alpha one", "Alpha late")
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=clash)
+    reply = await client.post(save_at(1, LETTER, baseline), data=clash)
     answer = await reply.json()
     assert reply.status == 409 and answer["conflict"].startswith("Letter-") and answer["message"]
     kept = await client.get(f"{BASE}/native/conflicts/{answer['conflict']}")
@@ -131,7 +140,7 @@ async def test_a_native_artifact_exports_its_working_file_and_refuses_html_write
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     saved = edit(o, "Gamma three", "Gamma saved")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=saved)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=saved)).status == 200
     current = coordinator.revisions.bytes(2)
     reply = await client.get(f"{BASE}/download/docx")
     assert reply.status == 200 and await reply.read() == current
@@ -187,7 +196,7 @@ async def test_a_file_copied_over_document_becomes_a_revision(served, tmp_path: 
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     saved = edit(o, "Beta two", "Beta saved")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=saved)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=saved)).status == 200
     await server.on_project_change(str(document))
     await server.natives["Letter"]._disk_task
     assert server.natives["Letter"].revisions.current().number == 2

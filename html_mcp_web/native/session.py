@@ -6,15 +6,16 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
 
 - An owner's save sends the editor's new output N1, the revision it was made on (its base) and the
   sha256 of the editor's previous output N0 (its baseline), which the coordinator keeps by that hash
-  for the session in .html-mcp-web/native-cache/<alias folder>/ with the id maps the save that made it
-  returned (save.py's known): the editor keeps its own ids between saves. A save on the current
+  in .html-mcp-web/native-cache/<alias folder>/, over a restart too, with the id maps the save that made
+  it returned (save.py's known): the editor keeps its own ids between saves. A save on the current
   revision is spliced in editor mode onto it. A save on an older revision (a tab asleep during an
   agent batch) is spliced onto its base, then that result onto the current file in file mode; a
   place both changed keeps the editor's bytes as a conflict copy in .html-mcp-web/conflicts/ and
   writes nothing. The editor still lacks what the file changed at, so the file its output stands
   for (the first splice's result) is kept with that baseline: its next save, should it come before
   the page has reloaded it, is spliced onto that file and rebased again. The answer says it
-  ("rebased"). A save sent again, its answer lost on the way, is known by the revision it made.
+  ("rebased"). Each save has an id the page made, which its revision keeps as its batch: a save sent
+  again, its answer lost on the way, is known by that id alone, and is answered as it was.
 - An agent batch is fenced by the revision the agent read. The open editor is asked to flush and
   lock (at most FLUSH_SECONDS, without the lock, so its save goes first); the host edits that
   revision's bytes, so the agent's refs hold; the result is spliced in editor mode and, when the
@@ -68,7 +69,7 @@ logger = logging.getLogger(__name__)
 #: the projection is made.
 FLUSH_SECONDS = 3.0
 PROJECT_SECONDS = 30.0
-#: How many of an editor session's baselines are kept: one per open editor is used.
+#: How many of the editors' baselines are kept: one per open editor is used.
 BASELINES = 8
 _SHA = re.compile(r"[0-9a-f]{64}")
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -195,20 +196,16 @@ class Coordinator:
     # Start and stop
 
     def _recover(self) -> None:
-        """Clear the session's baselines, and finish a write a crash cut short: a working file that
-        is missing, or is the sha last written while the log has moved on, is written from the
+        """Finish a write a crash cut short: a working file that is missing, or is the sha last written while the log has moved on, is written from the
         current revision; any other is a file put there while the server was stopped, which start()
         takes as it takes one while it runs. A project from before the "written" sha takes the
         revision just before the current one for a crash's leftover."""
-        import shutil
-
         from html_mcp_web.received.record import check_received, read_record
 
-        shutil.rmtree(self.cache, ignore_errors=True)
         # The temporary files of writes a crash cut short.
         for left in [*self.folder.glob(f"{self.document.name}.*.tmp"), *self.folder.glob("content.html.*.tmp"),
                      *(self.folder / "media").glob("*.tmp"), *self.revisions.folder.glob("*.tmp"),
-                     *self.conflicts.glob("*.tmp")]:
+                     *self.conflicts.glob("*.tmp"), *self.cache.glob("*.tmp")]:
             left.unlink(missing_ok=True)
         if not self.revisions.list(limit=1):
             # A record with no revisions (removed by hand): the received file, as checked at import, is
@@ -273,13 +270,14 @@ class Coordinator:
         sha = _sha(onto + data)
         self.cache.mkdir(parents=True, exist_ok=True)
         path, maps_path = self._baseline_paths(sha)
+        # The output last: a baseline a crash cut short is not there, rather than without its maps.
         if onto:
             write_atomically(path.with_suffix(".onto"), onto)
-        write_atomically(path, data)
         if maps:
             write_atomically(maps_path, json.dumps(maps).encode("utf-8"))
         else:
             maps_path.unlink(missing_ok=True)
+        write_atomically(path, data)
         kept = sorted(self.cache.glob(f"*.{self.fmt}"), key=lambda found: found.stat().st_mtime_ns)
         for old in kept[:-BASELINES]:
             old.unlink(missing_ok=True)
@@ -454,17 +452,19 @@ class Coordinator:
 
     # The owner's saves
 
-    async def save(self, n1: bytes, base: int, baseline: str, token: str | None = None) -> dict:
+    async def save(self, n1: bytes, base: int, baseline: str, token: str | None = None, *,
+                   save_id: str | None = None) -> dict:
         """Write the editor's save *n1*, made on revision *base* from its previous output *baseline*
-        (a sha256), as the module says. *token* names the flush it answers, if any."""
+        (a sha256), as the module says. *token* names the flush it answers, if any; *save_id* is the
+        page's name for this save, the same when it is sent again."""
         try:
             async with self.lock:
-                return await self._save(n1, base, baseline)
+                return await self._save(n1, base, baseline, save_id)
         finally:
             if token is not None and token in self._flushes:
                 self._flushes[token].set()
 
-    async def _save(self, n1: bytes, base: int, baseline: str) -> dict:
+    async def _save(self, n1: bytes, base: int, baseline: str, save_id: str | None) -> dict:
         n0, known = self._baseline(baseline)
         onto = self._onto(baseline)
         await self._take_disk()
@@ -489,11 +489,10 @@ class Coordinator:
                 # The editor's known ids are its own, for the first step; the second is between html-mcp's files.
                 onto, result = await self._splice(work, "save", then, n0, n1, "editor", known=known)
                 maps = result.get("maps") or {}
-                made = next((revision for revision in self.revisions.list(limit=10**9)
-                             if revision.number > base and revision.sha256 == _sha(onto)), None)
+                made = self.revisions.saved(save_id)
                 if made is not None:
                     # This save was written already, as that revision; the page did not hear of it.
-                    data, rebased = now, made.number != current.number
+                    data, rebased = now, made.number != current.number or made.sha256 != _sha(onto)
                 else:
                     try:
                         data, result = await self._splice(work, "rebase", now, then, onto, "file")
@@ -502,7 +501,7 @@ class Coordinator:
         blocks = []
         if data != now:
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
-            current = await self._written(data, "owner", None, blocks)
+            current = await self._written(data, "owner", save_id, blocks)
         key = await self._next_baseline(n1, maps, onto if rebased else b"")
         return {"revision": current.number, "blocks": blocks, "notes": result.get("notes", []),
                 "baseline": key, "rebased": rebased}

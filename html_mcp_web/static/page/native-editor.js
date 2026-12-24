@@ -10,7 +10,8 @@
 //
 // - A change made while a save is on its way sets `dirty` again, and the next save takes it.
 // - A save whose answer did not come (the network, a server that stopped) may have been written:
-//   the same bytes are sent again first (`unsure`), which the server knows if it wrote them.
+//   the same bytes are sent again first (`unsure`), under the id the save had, by which the server
+//   knows if it wrote them.
 // - When the file has moved on (a save answered `rebased`, a revision by anyone else), the frame
 //   is held still, what was typed until then is saved, and the file is loaded again (`follow`).
 //   What cannot be saved keeps the editor as it is, and the bar says why.
@@ -46,6 +47,9 @@ const PROTOCOL = 1;
 const APPS = { docx: "docx", hwpx: "hwp" };
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
+// A save's name, 32 hexadecimal digits; crypto.randomUUID is not there over plain http.
+const saveId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
 const same = (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]);
 
 export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
@@ -58,7 +62,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let hung = false;
   let awaited = null;
   // The editor's output the server knows, while a document is open: its bytes, the revision and the
-  // key it goes by there. After a rebased save, `before` is the last one that stood for a revision.
+  // key it goes by there, and the id of the save it was. After a rebased save, `before` is the last
+  // one that stood for a revision.
   let kept = null;
   // The last bytes written or kept as a conflict copy, and those sent whose fate is not known.
   let settled = null;
@@ -321,7 +326,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
     const { baseline } = await loaded;
-    kept = { bytes: baseline, revision, key: null, before: null };
+    kept = { bytes: baseline, revision, key: null, id: null, before: null };
     settled = baseline;
     unsure = null;
     clash = false;
@@ -347,25 +352,37 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     kept.key = said.baseline;
   }
 
+  // The server lost what a rebased save stood on. That save sent again, by its id and from the output
+  // before it, has the server make it anew: a change counted from before it would be written twice.
+  async function rebuild() {
+    const lost = kept;
+    kept = { ...lost.before, key: null };
+    try {
+      await write(lost.bytes, null, lost.id);
+    } catch (error) {
+      kept = lost;
+      throw error;
+    }
+  }
+
   // The editor's bytes now, as a save the server answers or a conflict copy it keeps.
-  async function write(bytes, token) {
-    unsure = bytes;
+  async function write(bytes, token, id = saveId()) {
     for (let asked = false; ; asked = true) {
+      unsure = { bytes, id };
       if (kept.key === null) await baselineKey();
-      const query = new URLSearchParams({ base: kept.revision, baseline: kept.key, ...(token ? { token } : {}) });
+      const query = new URLSearchParams({ base: kept.revision, baseline: kept.key, id, ...(token ? { token } : {}) });
       const { ok, said } = await post(`save?${query}`, bytes);
       if (ok) {
-        kept = { bytes, revision: said.revision, key: said.baseline, before: said.rebased ? kept.before ?? kept : null };
+        kept = { bytes, revision: said.revision, key: said.baseline, id, before: said.rebased ? kept.before ?? kept : null };
         latest = Math.max(latest, said.revision);
         if (said.rebased) behind = true;
         break;
       }
       if (said.need === "baseline" && !asked) {
         // The server lost it, and is given the output the change is counted from, never the one
-        // being saved. It cannot be given what a rebased save stood on: the change is then counted
-        // from the last output that stood for a revision.
-        kept = kept.before ?? kept;
-        kept.key = null;
+        // being saved.
+        if (kept.before === null) kept.key = null;
+        else await rebuild();
         continue;
       }
       if (said.conflict !== undefined) {
@@ -384,7 +401,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // Everything typed until now written. A flush the server asked for is answered though nothing
   // changed: its batch waits for the token.
   async function put(token = null) {
-    if (unsure !== null) await write(unsure, null);
+    if (unsure !== null) await write(unsure.bytes, null, unsure.id);
     const flushed = answer("save", FLUSH_MS, "the editor did not answer");
     send({ type: "flush" });
     const { bytes } = await flushed;

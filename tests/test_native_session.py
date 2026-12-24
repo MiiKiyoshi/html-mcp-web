@@ -257,6 +257,81 @@ async def test_typing_after_a_rebased_save_goes_onto_what_the_editor_holds(tmp_p
     assert main_part(current_bytes(coordinator)) == text and coordinator.revisions.current().number == 4
 
 
+NEW_PARAGRAPH = "</w:p><w:p><w:r><w:t>New words</w:t></w:r></w:p>"
+
+
+def grown(data: bytes) -> bytes:
+    """*data* with a paragraph after the first, which nothing in the file tells from a second one."""
+    return edit(data, "Alpha one</w:t></w:r></w:p>", "Alpha one</w:t></w:r>" + NEW_PARAGRAPH)
+
+
+@pytest.mark.parametrize("change, once", [
+    (grown, "New words"), (lambda data: edit(data, "Alpha one", "Alpha one two"), "Alpha one two"),
+    (lambda data: edit(data, "<w:p><w:r><w:t>Beta two</w:t></w:r></w:p>", ""), "Alpha one")],
+    ids=["a paragraph added", "words typed", "a paragraph deleted"])
+async def test_a_rebased_save_sent_again_is_written_once(tmp_path: Path, change, once: str) -> None:
+    """Review of Task 10, 3a. The agent wrote, the owner's save went onto that, and its answer was
+    lost. Catches: the same save written a second time (a paragraph twice), or kept as a conflict
+    with itself; the page not told that the editor lacks the agent's words, or given a baseline
+    from which its next save is counted wrong."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    n1 = change(o)
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    text = main_part(current_bytes(coordinator))
+    again = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    assert again == {**first, "blocks": []} and first["revision"] == 3 and first["rebased"] is True
+    assert main_part(current_bytes(coordinator)) == text and text.count(once) == 1 and "Gamma agent" in text
+    assert not coordinator.conflicts.exists()
+
+
+async def test_the_same_edit_undone_elsewhere_is_written(tmp_path: Path) -> None:
+    """Review of Task 10, 5. Catches: a save taken for one sent again because another device once
+    wrote the same bytes, and undid them: nothing written, and the page told it was."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    typed = edit(o, "Alpha one", "Alpha yes")
+    other = await coordinator.save(typed, 1, baseline, save_id="a" * 32)
+    await coordinator.save(o, 2, other["baseline"], save_id="b" * 32)
+    assert (await coordinator.save(typed, 1, baseline, save_id="c" * 32))["revision"] == 4
+    assert "Alpha yes" in main_part(current_bytes(coordinator))
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["cache kept", "cache lost"])
+async def test_a_save_after_a_restart_goes_onto_what_the_editor_holds(tmp_path: Path, lost: bool) -> None:
+    """Review of Task 10, 3b and 6. The server restarts after a rebased save, before the page has
+    loaded the file again. Catches: the next save counted from before that one (its paragraph
+    twice); the editor's ids forgotten; with the cache lost too, the first save sent again by its
+    id from the output before it not giving the baseline back."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Gamma three", "with": "Gamma agent", "block": "b2"}])
+    n1 = grown(o)
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
+    maps = {"charPr": {"9": "12"}}
+    coordinator._keep_baseline(LETTER, maps)
+    coordinator.close()
+    if lost:
+        shutil.rmtree(coordinator.cache)
+    again, _, _ = made(tmp_path)
+    more = edit(n1, "Beta two", "Beta typed later")
+    if lost:
+        with pytest.raises(NeedBaseline):
+            await again.save(more, first["revision"], first["baseline"], save_id="b" * 32)
+        rebuilt = await again.save(n1, 1, await again.baseline(o), save_id="a" * 32)
+        assert rebuilt == {**first, "blocks": []}
+    else:
+        assert again._baseline(sha(LETTER)) == (LETTER, maps)
+    await again.save(more, first["revision"], first["baseline"], save_id="b" * 32)
+    text = main_part(current_bytes(again))
+    assert text.count("New words") == 1 and "Beta typed later" in text and "Gamma agent" in text
+    assert [revision.batch for revision in again.revisions.list() if revision.by == "owner"] == ["b" * 32, "a" * 32]
+
+
 async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:
     """A page whose save was written but whose answer was lost sends the same bytes again. Catches:
     the second one kept as a conflict with the first, or made a revision of its own; the page told
@@ -265,12 +340,12 @@ async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:
     o = current_bytes(coordinator)
     baseline = await coordinator.baseline(o)
     n1 = edit(o, "Gamma three", "Gamma owner")
-    first = await coordinator.save(n1, 1, baseline)
+    first = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
     assert first["revision"] == 2 and first["rebased"] is False and first["baseline"] == sha(n1)
-    again = await coordinator.save(n1, 1, baseline)
+    again = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
     assert again["revision"] == 2 and again["rebased"] is False and again["baseline"] == sha(n1)
     await coordinator.agent_edit(2, [{"find": "Gamma owner", "with": "Gamma agent", "block": "b2"}])
-    behind = await coordinator.save(n1, 1, baseline)
+    behind = await coordinator.save(n1, 1, baseline, save_id="a" * 32)
     assert behind["revision"] == 3 and behind["rebased"] is True and behind["blocks"] == []
     assert "Gamma agent" in main_part(current_bytes(coordinator))
     assert not coordinator.conflicts.exists()

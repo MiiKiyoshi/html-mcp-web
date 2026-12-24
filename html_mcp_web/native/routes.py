@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import tempfile
 from dataclasses import asdict
@@ -125,8 +126,12 @@ class NativeRoutes:
         coordinator = self.coordinator(request)
         base = self.number(request.query.get("base"), "base")
         token = request.query.get("token") or None
+        save_id = request.query.get("id", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", save_id):
+            raise web.HTTPBadRequest(text="id must name the save, in 32 hexadecimal digits")
         data = await request.read()
-        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token))
+        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token,
+                                                        save_id=save_id))
 
     @_answered
     async def read(self, request: web.Request) -> web.Response:
