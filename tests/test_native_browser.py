@@ -20,7 +20,7 @@ import pytest
 pytest.importorskip("hwpx")
 
 from html_mcp_web import page_token  # noqa: E402
-from html_mcp_web.config import load_config  # noqa: E402
+from html_mcp_web.config import load_config, remove_artifact  # noqa: E402
 from html_mcp_web.native import editors  # noqa: E402
 from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
@@ -30,6 +30,7 @@ from tests.native import BUNDLE, needs_editors  # noqa: E402
 from tests.received import RELATIONSHIPS, changed_blocks, entries, hangul_sample, word_docx, word_sample  # noqa: E402
 from tests.received import zip_report  # noqa: E402
 from tests.test_comment_panel_browser import available_port, wait_until  # noqa: E402
+from tests.test_native_session import CONTRACT  # noqa: E402
 
 #: Whether the installed editors name the words chosen in them and mark blocks, as those of editors-1
 #: do not: only the later ones open the studio in its embed chrome.
@@ -907,3 +908,73 @@ def test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once(tmp_path: Pat
         assert page.text().count("귤") == 1 and page.text().count("귤햔") == 1 and "새낱말" in page.text()
         assert (page.status(), page.run(BAND)) == ("Saved", "")
         assert not page.coordinator().conflicts.exists()
+
+
+def replace_file(page: Page, data: bytes) -> None:
+    """Letter removed and another file imported under its name, within one look of the watcher."""
+    config = page.root / ".html-mcp-web.yaml"
+    remove_artifact(config, "Letter", page.root / "artifacts/Letter")
+    shutil.rmtree(page.root / "artifacts/Letter")
+    import_file(page.root, config, data, "Letter.docx")
+
+
+OLD = word_docx("".join(f"<w:p><w:r><w:t>{words}</w:t></w:r></w:p>" for words in ("Old title", "Dear old reader", "Bye")))
+OTHER_FILE = ("Other.docx", word_docx("<w:p><w:r><w:t>Other file</w:t></w:r></w:p>"))
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["told", "not told"])
+def test_another_file_of_the_same_name_is_never_written_into(tmp_path: Path, told: bool) -> None:
+    """Catches: the editor left on a file that was removed, since the new one's revisions start at
+    1 too; its words saved into the new file; and, when the page was not told, the owner's version
+    dropped in silence."""
+    with received(tmp_path, OTHER_FILE, ("Letter.docx", OLD), address="/?artifact=Letter") as page:
+        before = page.coordinator()
+        page.click("docx", "Dear old reader")
+        if not told:
+            # The page is asleep, and hears of nothing.
+            page.on_server(deafen(page.shared.review))
+        replace_file(page, CONTRACT)
+        wait_until(lambda: page.shared.review.natives.get("Letter") not in (None, before), 30)
+        if told:
+            wait_until(lambda: "Clause 1" in page.run(INNER + "return inner.document.body.innerText"), 30)
+            assert page.run(BAND) == ""
+        else:
+            page.type("zq")
+            wait_until(lambda: page.run(BAND).startswith("Not saved: this file was replaced by another"), 30)
+            wait_until(lambda: "Clause 1" in page.run(INNER + "return inner.document.body.innerText"), 30)
+            copies = list(page.coordinator().conflicts.iterdir())
+            assert len(copies) == 1 and "zq" in entries(copies[0].read_bytes())[MAIN["docx"]][1].decode("utf-8")
+        page.opened()
+        assert page.file() == CONTRACT
+        page.click("docx", "Clause 1")
+        page.type("9")
+        wait_until(lambda: "9" in page.text() and page.status() == "Saved", 30)
+        assert "Clause 2: sign" in page.text()
+
+
+def test_a_version_of_the_file_before_is_not_restored(tmp_path: Path) -> None:
+    """Catches: a version chosen in the list of a file that was replaced since, restored as the
+    new file's version of that number."""
+    with received(tmp_path, OTHER_FILE, ("Letter.docx", OLD), address="/?artifact=Letter") as page:
+        page.click("docx", "Dear old reader")
+        page.type("9")
+        page.saved("9")
+        page.press("#more-btn")
+        page.press("#native-versions-btn")
+        wait_until(lambda: page.run("return document.querySelectorAll('#native-versions-list button').length") == 1)
+        page.on_server(deafen(page.shared.review))
+        before = page.coordinator()
+        replace_file(page, CONTRACT)
+        wait_until(lambda: page.shared.review.natives.get("Letter") not in (None, before), 30)
+        page.run("document.querySelector('#native-versions-list button').click()")
+        wait_until(lambda: "another file" in page.run("return document.querySelector('#native-versions-note').textContent"), 30)
+        assert page.file() == CONTRACT and page.revision() == 1
+
+
+async def deafen(server) -> None:
+    """The server's messages to every page stopped."""
+    async def nobody(message: dict) -> None:
+        pass
+    server.broadcast = nobody
+    for coordinator in server.natives.values():
+        coordinator.broadcast = nobody

@@ -155,11 +155,14 @@ class Revisions:
         return next((revision for revision in self._all()
                      if save_id is not None and revision.by == "owner" and revision.batch == save_id), None)
 
+    def last(self) -> Revision | None:
+        return (self._all() or [None])[-1]
+
     def current(self) -> Revision:
-        revisions = self._all()
-        if not revisions:
+        revision = self.last()
+        if revision is None:
             raise ReceivedFileError(f"the revisions of the file in {self.folder} are missing; import it again")
-        return revisions[-1]
+        return revision
 
     def bytes(self, number: int) -> bytes:
         """The bytes of revision *number*, once their sha256 is the one its log line holds."""

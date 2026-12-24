@@ -3,7 +3,8 @@
 The editor on the page and the agent's tools reach the artifact's Coordinator (session.py) here; the
 server's page token guards them as it guards every route. Answers are JSON but the file itself:
 409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name,
-"message"} for a late save kept as a conflict copy, 409 {"stale": revision} for an agent batch made
+"message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
+the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
 (nothing was), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
 artifact that is not edited in place. A body is at most the app's client_max_size (64 MiB).
@@ -46,7 +47,7 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
             return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
         except Conflict as conflict:
             return web.json_response({"conflict": conflict.path.name, "message": str(conflict),
-                                      "error": str(conflict)}, status=409)
+                                      "replaced": conflict.replaced, "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
             return web.json_response({"refused": str(error), "error": str(error)}, status=400)
         except web.HTTPException:
@@ -104,13 +105,20 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text=f"{name} must be a revision number")
         return number
 
+    @staticmethod
+    def sha256(value: Any) -> str | None:
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)):
+            raise web.HTTPBadRequest(text="sha256 must be a revision's, in 64 hexadecimal digits")
+        return value
+
     @_answered
     async def file(self, request: web.Request) -> web.Response:
         coordinator = self.coordinator(request)
         current = coordinator.revisions.current()
         data = coordinator.revisions.bytes(current.number)
         return web.Response(body=data, content_type=TYPES[coordinator.fmt],
-                            headers={"X-Revision": str(current.number), "Cache-Control": "no-store"})
+                            headers={"X-Revision": str(current.number), "X-Sha256": current.sha256,
+                                     "Cache-Control": "no-store"})
 
     @_answered
     async def state(self, request: web.Request) -> web.Response:
@@ -126,12 +134,14 @@ class NativeRoutes:
         coordinator = self.coordinator(request)
         base = self.number(request.query.get("base"), "base")
         token = request.query.get("token") or None
-        save_id = request.query.get("id", "")
+        sha256, save_id = self.sha256(request.query.get("sha256")), request.query.get("id", "")
+        if sha256 is None:
+            raise web.HTTPBadRequest(text="sha256 must be the base revision's")
         if not re.fullmatch(r"[0-9a-f]{32}", save_id):
             raise web.HTTPBadRequest(text="id must name the save, in 32 hexadecimal digits")
         data = await request.read()
         return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token,
-                                                        save_id=save_id))
+                                                        save_id=save_id, sha256=sha256))
 
     @_answered
     async def read(self, request: web.Request) -> web.Response:
@@ -151,7 +161,8 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text="ops must be a list of operations")
         if len(ops) > MOST_OPS:
             raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
-        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops))
+        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops,
+                                                              self.sha256(data.get("sha256"))))
 
     @_answered
     async def locate(self, request: web.Request) -> web.Response:
@@ -180,8 +191,9 @@ class NativeRoutes:
     @_answered
     async def restore(self, request: web.Request) -> web.Response:
         coordinator = self.coordinator(request)
-        number = self.number((await self.body(request)).get("revision"), "revision")
-        return web.json_response(await coordinator.restore(number))
+        data = await self.body(request)
+        return web.json_response(await coordinator.restore(self.number(data.get("revision"), "revision"),
+                                                           self.sha256(data.get("sha256"))))
 
     @_answered
     async def conflict(self, request: web.Request) -> web.StreamResponse:

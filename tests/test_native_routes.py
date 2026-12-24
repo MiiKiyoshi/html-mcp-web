@@ -64,6 +64,7 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     reply = await client.get(f"{BASE}/native/file")
     o = await reply.read()
     assert reply.status == 200 and o == LETTER and reply.headers["X-Revision"] == "1"
+    assert reply.headers["X-Sha256"] == hashlib.sha256(LETTER).hexdigest()
     n1 = edit(o, "Beta two", "Beta 2")
     baseline = hashlib.sha256(o).hexdigest()
     reply = await client.post(save_at(1, LETTER, baseline), data=n1)
@@ -82,15 +83,17 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     assert (state["editors"] is None) == (state["reason"] is not None)
     native = server.project_state()["artifacts"]["Letter"]["native"]
     assert native["revision"] == 2 and native["editors"] == state["editors"]
+    assert native["sha256"] == state["sha256"] == answer["sha256"] == server.natives["Letter"].revisions.current().sha256
     listed = await (await client.get(f"{BASE}/native/revisions")).json()
     assert listed["current"] == 2 and [revision["by"] for revision in listed["revisions"]] == ["owner", "import"]
 
     whole = save_at(1, LETTER, baseline)
     for cut in (whole.replace("base=1", "base=x"), whole.replace("base=1&", ""), whole.replace("base=1", "base=0"),
-                whole.split("&id=")[0], whole[:-1]):
+                whole.split("&id=")[0], whole[:-1], whole.replace("sha256=", "sha="), whole.replace("sha256=", "sha256=g")):
         assert (await client.post(cut, data=n1)).status == 400, cut
     reply = await client.post(save_at(9, n1, hashlib.sha256(n1).hexdigest()), data=n1)
-    assert reply.status == 400 and "no revision 9" in (await reply.json())["refused"]
+    answer = await reply.json()
+    assert reply.status == 409 and answer["replaced"] and "another file" in answer["message"], answer
 
     # The projection runs at once when the page asks.
     assert "Beta 2" not in (folder / "content.html").read_text("utf-8")

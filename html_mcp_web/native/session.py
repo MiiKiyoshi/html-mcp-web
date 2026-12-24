@@ -43,6 +43,12 @@ looking at it first:
   failed write (Windows refuses to replace a file another program holds open), and is brought
   forward to the current revision.
 
+A revision's number alone does not say which file it is of: another file imported under the name
+starts again at 1. The page and the agent's tools therefore send the sha256 of the revision a save,
+an edit or a restore is made on; a save made on another file is kept in conflicts/, an edit or a
+restore is refused. And a write is made only while the current revision is the one it was spliced
+onto.
+
 The projection (content.html, which the page builds from) is made PROJECT_SECONDS after the last
 revision, a new revision restarting the wait, or at once when the page asks; never on the save path.
 """
@@ -92,12 +98,20 @@ class Stale(Exception):
 
 
 class Conflict(Exception):
-    """A late save changed a place the file changed at since its base: its bytes are kept at *path*,
-    and nothing was written."""
+    """A late save changed a place the file changed at since its base, or, *replaced*, was made on
+    another file that had the name: its bytes are kept at *path*, and nothing was written."""
 
-    def __init__(self, path: Path, message: str):
+    def __init__(self, path: Path, message: str, replaced: bool = False):
         super().__init__(message)
         self.path = path
+        self.replaced = replaced
+
+
+class Replaced(ReceivedFileError):
+    """Another file was imported under the artifact's name; nothing was written."""
+
+    def __init__(self):
+        super().__init__("another file was put in the place of this one meanwhile; nothing was written")
 
 
 class Failed(RuntimeError):
@@ -165,7 +179,7 @@ class Coordinator:
         self.document = self.folder / f"document.{fmt}"
         record = read_record(self.folder)
         self.received = self.folder / record.received
-        self.received_sha = record.sha256
+        self.imported = (record.sha256, record.imported_at)
         self.title = file_stem(record.source_name)
         self.media_dir = media_dir_for(self.folder.resolve().relative_to(self.project_dir.resolve()).as_posix())
         # The message of a file copied over document.<ext> that was refused, until the next revision.
@@ -354,7 +368,10 @@ class Coordinator:
 
     # Writing a revision
 
-    def _commit(self, data: bytes, by: str, batch: str | None, blocks: list[str]) -> tuple[Revision, Path | None]:
+    def _commit(self, data: bytes, by: str, batch: str | None, blocks: list[str],
+                after: Revision) -> tuple[Revision, Path | None]:
+        if self.revisions.last() != after:
+            raise Replaced
         revision = self.revisions.append(data, by, batch, blocks)
         return revision, self._write_document(data)
 
@@ -378,10 +395,11 @@ class Coordinator:
                            self.document, error)
         return kept
 
-    async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str],
+    async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str], after: Revision,
                        notes: list[str] | None = None) -> Revision:
+        """*data*, spliced onto the revision *after*, made the next one, and the page told."""
         revision, kept = await asyncio.get_running_loop().run_in_executor(
-            None, self._commit, data, by, batch, blocks)
+            None, self._commit, data, by, batch, blocks, after)
         self.disk_refused = None
         self.schedule_projection()
         await self.broadcast({"type": "native-revision", "alias": self.alias, "revision": revision.number,
@@ -453,21 +471,25 @@ class Coordinator:
     # The owner's saves
 
     async def save(self, n1: bytes, base: int, baseline: str, token: str | None = None, *,
-                   save_id: str | None = None) -> dict:
+                   save_id: str | None = None, sha256: str | None = None) -> dict:
         """Write the editor's save *n1*, made on revision *base* from its previous output *baseline*
         (a sha256), as the module says. *token* names the flush it answers, if any; *save_id* is the
-        page's name for this save, the same when it is sent again."""
+        page's name for this save, the same when it is sent again; *sha256* is the base's."""
         try:
             async with self.lock:
-                return await self._save(n1, base, baseline, save_id)
+                return await self._save(n1, base, baseline, save_id, sha256)
+        except Replaced as replaced:
+            raise Conflict(self._keep_conflict(n1), str(replaced), replaced=True) from None
         finally:
             if token is not None and token in self._flushes:
                 self._flushes[token].set()
 
-    async def _save(self, n1: bytes, base: int, baseline: str, save_id: str | None) -> dict:
+    async def _save(self, n1: bytes, base: int, baseline: str, save_id: str | None, sha256: str | None) -> dict:
+        await self._take_disk()
+        # Before a baseline is asked for: that of another file is none of this one's.
+        self._same_file(base, sha256)
         n0, known = self._baseline(baseline)
         onto = self._onto(baseline)
-        await self._take_disk()
         current = self.revisions.current()
         if not isinstance(base, int) or not 1 <= base <= current.number:
             raise ReceivedFileError(f"there is no revision {base} of this file (now {current.number}); reload it")
@@ -501,10 +523,18 @@ class Coordinator:
         blocks = []
         if data != now:
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
-            current = await self._written(data, "owner", save_id, blocks)
+            current = await self._written(data, "owner", save_id, blocks, current)
         key = await self._next_baseline(n1, maps, onto if rebased else b"")
-        return {"revision": current.number, "blocks": blocks, "notes": result.get("notes", []),
-                "baseline": key, "rebased": rebased}
+        return {"revision": current.number, "sha256": current.sha256, "blocks": blocks,
+                "notes": result.get("notes", []), "baseline": key, "rebased": rebased}
+
+    def _same_file(self, number: int, sha256: str | None) -> None:
+        """Raise Replaced unless revision *number* of this file is the one whose sha256 is given."""
+        if sha256 is None:
+            return
+        revision = self.revisions.find(number)
+        if revision is None or revision.sha256 != sha256:
+            raise Replaced
 
     async def _next_baseline(self, n1: bytes, maps: dict, onto: bytes) -> str:
         """Keep the save's output as the editor's next baseline, and return its key. The save is made
@@ -535,11 +565,11 @@ class Coordinator:
 
     # The agent
 
-    async def agent_edit(self, revision: int, ops: list[dict]) -> dict:
-        """Apply the agent's batch *ops*, made on *revision*, as the module says."""
-        current = self.revisions.current().number
-        if revision != current:
-            raise Stale(current, revision)
+    async def agent_edit(self, revision: int, ops: list[dict], sha256: str | None = None) -> dict:
+        """Apply the agent's batch *ops*, made on *revision*, whose sha256 is given, as the module says."""
+        current = self.revisions.current()
+        if revision != current.number or sha256 not in (None, current.sha256):
+            raise Stale(current.number, revision if revision != current.number else None)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
         token = uuid.uuid4().hex
@@ -552,7 +582,7 @@ class Coordinator:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(flushed.wait(), self.flush_seconds)
             async with self.lock:
-                return await self._agent_edit(revision, ops)
+                return await self._agent_edit(current, ops)
         finally:
             self._flushes.pop(token, None)
             self._locks -= 1
@@ -560,11 +590,11 @@ class Coordinator:
             if not self._locks:
                 await self.broadcast({"type": "native-unlock", "alias": self.alias})
 
-    async def _agent_edit(self, revision: int, ops: list[dict]) -> dict:
+    async def _agent_edit(self, base: Revision, ops: list[dict]) -> dict:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._checked)
         await self._take_disk()
-        then = self.revisions.bytes(revision)
+        then = self.revisions.bytes(base.number)
         batch = uuid.uuid4().hex[:12]
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             work = Path(folder)
@@ -573,9 +603,10 @@ class Coordinator:
             answer = await self.host.edit(file, self.fmt, ops, work)
             n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
             data, result = await self._splice(work, "agent", then, n0, n1, "editor", rewrites=answer.get("rewrites"))
+            self._same_file(base.number, base.sha256)
             current = self.revisions.current()
-            now = then if current.number == revision else self.revisions.bytes(current.number)
-            if current.number != revision:
+            now = then if current == base else self.revisions.bytes(current.number)
+            if current != base:
                 # The owner's flush or another save came first: the batch goes onto it as a late save does.
                 try:
                     data, result = await self._splice(work, "rebase", now, then, data, "file")
@@ -583,9 +614,10 @@ class Coordinator:
                     raise ReceivedFileError(f"{conflict}; the agent's batch was not written") from None
         blocks = [str(block) for block in answer.get("blocks") or []]
         if data == now:
-            return {"revision": current.number, "batch": None, "changed": [], "notes": result.get("notes", [])}
-        written = await self._written(data, "agent", batch, blocks, result.get("notes"))
-        return {"revision": written.number, "batch": batch, "changed": blocks, "notes": result.get("notes", [])}
+            return {"revision": current.number, "sha256": current.sha256, "batch": None, "changed": [],
+                    "notes": result.get("notes", [])}
+        written = await self._written(data, "agent", batch, blocks, current, result.get("notes"))
+        return {"revision": written.number, "sha256": written.sha256, "batch": batch, "changed": blocks, "notes": result.get("notes", [])}
 
     async def read(self, find: str | None, blocks: str | None) -> dict:
         """The current revision as the agent reads it: {"revision", "text"}."""
@@ -596,7 +628,7 @@ class Coordinator:
             file = Path(folder) / f"file.{self.fmt}"
             file.write_bytes(self.revisions.bytes(current.number))
             answer = await self.host.read(file, self.fmt, find, blocks)
-        return {"revision": current.number, "text": answer["text"]}
+        return {"revision": current.number, "sha256": current.sha256, "text": answer["text"]}
 
     async def locate(self, quote: str, prefix: str, suffix: str) -> dict:
         """Where *quote* stands in the current revision: {"revision", "at"} (None when not found)."""
@@ -614,13 +646,13 @@ class Coordinator:
     async def undo(self, batch: str) -> dict:
         """Take the agent's batch *batch* back, by a file-mode splice; a place changed since refuses."""
         async with self.lock:
+            await self._take_disk()
             history = self.revisions.list(limit=10**9)
             made = next((revision for revision in history if revision.by == "agent" and revision.batch == batch), None)
             if made is None:
                 raise ReceivedFileError(f"no batch {str(batch)[:40]!r} of the agent's is kept; nothing was undone")
             if any(revision.by == "undo" and revision.batch == batch for revision in history):
                 raise ReceivedFileError("that batch was undone already; nothing was undone")
-            await self._take_disk()
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self._checked)
             after = self.revisions.bytes(made.number)
@@ -638,18 +670,19 @@ class Coordinator:
             if data == now:
                 return {"revision": current.number, "blocks": [], "notes": result.get("notes", [])}
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
-            revision = await self._written(data, "undo", batch, blocks)
+            revision = await self._written(data, "undo", batch, blocks, current)
             return {"revision": revision.number, "blocks": blocks, "notes": result.get("notes", [])}
 
-    async def restore(self, number: int) -> dict:
-        """Write revision *number*'s bytes as a new revision."""
+    async def restore(self, number: int, sha256: str | None = None) -> dict:
+        """Write the bytes of revision *number*, whose sha256 is given, as a new revision."""
         async with self.lock:
-            data = self.revisions.bytes(number)
             await self._take_disk()
+            self._same_file(number, sha256)
+            data = self.revisions.bytes(number)
             current = self.revisions.current()
             if data == self.revisions.bytes(current.number):
                 return {"revision": current.number}
-            revision = await self._written(data, "restore", None, [])
+            revision = await self._written(data, "restore", None, [], current)
             return {"revision": revision.number}
 
     def disk_soon(self) -> None:
@@ -768,4 +801,5 @@ class Coordinator:
     # The page
 
     def state(self) -> dict:
-        return {"revision": self.revisions.current().number, "format": self.fmt, "disk": self.disk_refused}
+        current = self.revisions.current()
+        return {"revision": current.number, "sha256": current.sha256, "format": self.fmt, "disk": self.disk_refused}

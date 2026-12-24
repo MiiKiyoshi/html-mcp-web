@@ -91,7 +91,7 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
         button("Reload file", "Open the file as it is, without what is not saved", () => editor.reload()),
       ]);
     },
-    conflict: (name) => say("conflict", "Not saved: someone changed this paragraph meanwhile. Your version is kept",
+    conflict: (name, why) => say("conflict", `Not saved: ${why}. Your version is kept`,
       [download(name), dismiss("conflict")]),
     notice: (words, name) => say("notice", words, [...(name === null ? [] : [download(name)]), dismiss("notice")]),
     batch(message) {
@@ -173,14 +173,24 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
     $("#native-switch").hidden = !native;
     $("#native-versions-btn").hidden = !native;
     if (native && shown === project.alias()) {
-      editor.known(artifact.native.revision);
+      if (editor.format === artifact.received) {
+        editor.known(artifact.native.revision, artifact.native.sha256);
+        return;
+      }
+      // A file of the other kind has the name now, and wants the other editor.
+      const before = editor;
+      before.leave().then(() => {
+        if (editor !== before) return;
+        forget();
+        render();
+      });
       return;
     }
     forget();
     if (!native) return;
     shown = project.alias();
     editor = nativeEditor({ alias: shown, format: artifact.received, frame: $("#native-frame"), bar, socket, fetchJson });
-    editor.known(artifact.native.revision);
+    editor.known(artifact.native.revision, artifact.native.sha256);
     show(localStorage.getItem(chosen(shown)) ?? "edit")
       .catch((error) => say("notice", refusal(error), [dismiss("notice")]));
   }
@@ -196,7 +206,7 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
         : button("Restore", `Make version ${revision.number} the file as it is now`, async (event) => {
           event.target.disabled = true;
           try {
-            await editor.restore(revision.number);
+            await editor.restore(revision.number, revision.sha256);
             $("#native-versions").close();
           } catch (error) {
             $("#native-versions-note").textContent = `Not restored: ${refusal(error)}`;

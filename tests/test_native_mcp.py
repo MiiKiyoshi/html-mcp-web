@@ -8,6 +8,7 @@ import asyncio
 import base64
 import io
 import json
+import shutil
 import urllib.request
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, word_docx  # noqa: E402
 from tests.test_mcp_server import available_port  # noqa: E402
-from tests.test_native_session import edit  # noqa: E402
+from tests.test_native_session import CONTRACT, edit  # noqa: E402
 from tests.test_plugin_hooks import call, deck_project, read, reason, run  # noqa: E402,F401
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
@@ -83,6 +84,7 @@ def test_layout_and_suggestions_decline_a_native_artifact(native) -> None:
         tool(mcp, "image", artifact="Letter", save=True)
 
 
+@needs_editors
 def test_a_stale_edit_says_read_again(native) -> None:
     """Catches: a batch made on an older revision written over the file, or refused in words that
     do not say what to do."""
@@ -94,12 +96,36 @@ def test_a_stale_edit_says_read_again(native) -> None:
         with urllib.request.urlopen(urllib.request.Request(f"{base}/{path}", data=data, method="POST")) as reply:
             return json.loads(reply.read())
 
+    ops = [{"op": "replace_text", "block": "b1", "find": "two", "with": "2"}]
+    tool(mcp, "read_document", artifact="Letter")
     baseline = post("baseline", LETTER)["baseline"]
     saved = f"save?base=1&sha256={baseline}&baseline={baseline}&id={'a' * 32}"
     assert post(saved, edit(LETTER, "Beta two", "Beta saved"))["revision"] == 2
     with pytest.raises(Exception, match=r"edit_document: the file changed since revision 1 \(now 2\); read it again$"):
-        tool(mcp, "edit_document", artifact="Letter", revision=1,
-             ops=[{"op": "replace_text", "block": "b1", "find": "two", "with": "2"}])
+        tool(mcp, "edit_document", artifact="Letter", revision=1, ops=ops)
+
+
+@needs_editors
+def test_an_edit_goes_only_into_the_file_that_was_read(native, tmp_path: Path) -> None:
+    """Review of Task 10, 1. Catches: refs read in one file used in another imported under its name
+    since, whose revisions start at 1 as well; an edit on a revision never read here."""
+    from html_mcp_web.config import remove_artifact
+
+    mcp, _ = native
+    ops = [{"op": "replace_text", "block": "b1", "find": "Clause", "with": "x"}]
+    tool(mcp, "guide", artifact="Letter")
+    with pytest.raises(Exception, match="read it first"):
+        tool(mcp, "edit_document", artifact="Letter", revision=1, ops=ops)
+    tool(mcp, "read_document", artifact="Letter")
+    folder = tmp_path / "artifacts/Letter"
+    remove_artifact(tmp_path / ".html-mcp-web.yaml", "Letter", folder)
+    shutil.rmtree(folder)
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", CONTRACT, "Letter.docx")
+    with pytest.raises(Exception, match="read it again"):
+        tool(mcp, "edit_document", artifact="Letter", revision=1, ops=ops)
+    assert (folder / "document.docx").read_bytes() == CONTRACT
+    tool(mcp, "read_document", artifact="Letter")
+    assert answer(tool(mcp, "edit_document", artifact="Letter", revision=1, ops=ops))["revision"] == 2
 
 
 @needs_editors
@@ -241,7 +267,7 @@ def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     async def timed(self, method, path, body=None, timeout=10.0):
         if "/native/" in path:
             asked.append(timeout)
-            return {"revision": 1, "text": ""}
+            return {"revision": 1, "sha256": "", "text": ""}
         return await sent(self, method, path, body, timeout=timeout)
 
     monkeypatch.setattr(ProjectClient, "request_json", timed)

@@ -332,6 +332,83 @@ async def test_a_save_after_a_restart_goes_onto_what_the_editor_holds(tmp_path: 
     assert [revision.batch for revision in again.revisions.list() if revision.by == "owner"] == ["b" * 32, "a" * 32]
 
 
+CONTRACT = word_docx("<w:p><w:r><w:t>Contract title</w:t></w:r></w:p><w:p><w:r><w:t>Clause 1: pay 100</w:t></w:r></w:p>"
+                     "<w:p><w:r><w:t>Clause 2: sign</w:t></w:r></w:p>")
+
+
+@pytest.mark.parametrize("base", [1, 2], ids=["a revision both have", "a revision it has not"])
+async def test_a_save_never_goes_into_another_file_of_the_same_name(tmp_path: Path, base: int) -> None:
+    """Review of Task 10, 1. The page holds a file that was removed, and another was imported under
+    its name, whose revisions start at 1 as well. Catches: the old file's words written into the
+    new one; the owner's version dropped; the page asked for a baseline of the old file, from
+    which it would be."""
+    old = edit(LETTER, "Beta two", "Beta before") if base == 2 else LETTER
+    imported(tmp_path, CONTRACT)
+    coordinator, _, _ = made(tmp_path)
+    typed = edit(old, "Gamma three", "Gamma typed")
+    for baseline in (sha(old), await coordinator.baseline(old)):
+        with pytest.raises(Conflict) as kept:
+            await coordinator.save(typed, base, baseline, save_id="a" * 32, sha256=sha(old))
+        assert kept.value.path.read_bytes() == typed and "another file" in str(kept.value) and kept.value.replaced
+    assert current_bytes(coordinator) == CONTRACT and coordinator.revisions.current().number == 1
+    assert (coordinator.folder / "document.docx").read_bytes() == CONTRACT
+
+
+@pytest.mark.parametrize("write", ["save", "agent", "restore"])
+async def test_a_file_put_in_its_place_during_a_write_is_left_alone(tmp_path: Path, write: str) -> None:
+    """Catches: another file imported under the name while the splice of the one before ran, and
+    that splice's result written as the new file's next revision."""
+    project = tmp_path / "project"
+    coordinator, _, _ = made(project)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    if write == "restore":
+        await coordinator.save(edit(o, "Beta two", "Beta 2"), 1, baseline)
+    splice, check = coordinator.child, coordinator._take_disk
+
+    def replaced() -> None:
+        shutil.rmtree(project)
+        project.mkdir()
+        imported(project, CONTRACT)
+
+    async def child(job: dict) -> dict:
+        answer = await splice(job)
+        if job["do"] == "splice":
+            replaced()
+        return answer
+
+    async def taken() -> None:
+        await check()
+        replaced()
+    if write == "restore":
+        coordinator._take_disk = taken
+    else:
+        coordinator.child = child
+    with pytest.raises(ReceivedFileError if write != "save" else Conflict, match="another file"):
+        await {"save": lambda: coordinator.save(edit(o, "Beta two", "Beta typed"), 1, baseline, sha256=sha(o)),
+               "agent": lambda: coordinator.agent_edit(1, [{"find": "Beta two", "with": "Beta agent", "block": "b1"}]),
+               "restore": lambda: coordinator.restore(1, sha256=sha(o))}[write]()
+    assert current_bytes(coordinator) == CONTRACT and coordinator.revisions.current().number == 1
+    assert coordinator.document.read_bytes() == CONTRACT
+
+
+async def test_an_edit_or_a_restore_of_the_file_before_is_refused(tmp_path: Path) -> None:
+    """Catches: the agent's refs, or the version chosen in a list, taken for those of another file
+    that has the name now."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    await coordinator.save(edit(o, "Beta two", "Beta 2"), 1, await coordinator.baseline(o))
+    other = sha(CONTRACT)
+    with pytest.raises(Stale, match="read it again"):
+        await coordinator.agent_edit(2, [{"find": "Beta 2", "with": "x", "block": "b1"}], sha256=other)
+    with pytest.raises(ReceivedFileError, match="another file"):
+        await coordinator.restore(1, sha256=other)
+    assert coordinator.revisions.current().number == 2
+    assert (await coordinator.agent_edit(2, [{"find": "Beta 2", "with": "Beta x", "block": "b1"}],
+                                         sha256=coordinator.revisions.current().sha256))["revision"] == 3
+    assert (await coordinator.restore(1, sha256=sha(o)))["revision"] == 4
+
+
 async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:
     """A page whose save was written but whose answer was lost sends the same bytes again. Catches:
     the second one kept as a conflict with the first, or made a revision of its own; the page told

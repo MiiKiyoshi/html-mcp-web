@@ -4,9 +4,9 @@
 //
 // The editor is asked for its bytes (`flush`) 1.5 s after the last change, when the page is hidden
 // or the frame loses the focus, on Ctrl+S or Cmd+S, and when the server asks before an agent's
-// batch, whose token the save then carries. The bytes go to native/save with the revision and the
-// key of the editor's previous output (`kept`), from which the server finds what changed. Loads
-// and saves run one after another (`inTurn`), so none reads a document half loaded.
+// batch, whose token the save then carries. The bytes go to native/save with the revision, its
+// sha256 and the key of the editor's previous output (`kept`), from which the server finds what
+// changed. Loads and saves run one after another (`inTurn`), so none reads a document half loaded.
 //
 // - A change made while a save is on its way sets `dirty` again, and the next save takes it.
 // - A save whose answer did not come (the network, a server that stopped) may have been written:
@@ -15,20 +15,23 @@
 // - When the file has moved on (a save answered `rebased`, a revision by anyone else), the frame
 //   is held still, what was typed until then is saved, and the file is loaded again (`follow`).
 //   What cannot be saved keeps the editor as it is, and the bar says why.
+// - Another file imported under the name starts again at revision 1. It is told by the sha256, and
+//   loaded in the same way; the server keeps a save of the file before it as a conflict copy.
 //
 // nativeEditor takes alias and format ("docx" or "hwpx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null), problem(message) or problem(null),
-// conflict(name), batch(message) after an agent's batch or batch(null), notice(words, name),
+// conflict(name, why), batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
-// send(message)); and fetchJson. It gives alias;
+// send(message)); and fetchJson. It gives alias and format;
 // show("edit" or "read"); close(); settle(), everything typed saved, answering whether it is;
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
-// frame; heard(message), a native-* message of the server's; known(revision), a revision the file
-// is said to be at; connected() and lost(), the socket's; reload(), undoLast(), undo(batch) and
-// restore(revision); unsaved(); and point(block, offset), a paragraph shown and marked a moment.
+// frame; heard(message), a native-* message of the server's; known(revision, sha256), a revision the
+// file is said to be at; connected() and lost(), the socket's; reload(), undoLast(), undo(batch) and
+// restore(revision, sha256); unsaved(); and point(block, offset), a paragraph shown and marked a
+// moment.
 
 const PAUSE_MS = 1500;
 // How long until a save whose answer did not come is sent again, doubled each time up to a minute.
@@ -74,8 +77,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The newest revision heard of, and whether the editor lacks something the file has.
   let latest = 0;
   let behind = false;
-  // Whether what the editor holds was kept as a conflict copy instead of written.
-  let clash = false;
+  // Why what the editor holds was kept as a conflict copy instead of written, or null.
+  let clash = null;
   // The agent's lock, numbered so that an unlock ends its own and none that came after it.
   let locked = false;
   let locks = 0;
@@ -317,6 +320,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const response = await reach("file", { cache: "no-store" });
     if (!response.ok) throw new Error(await response.text());
     const revision = Number(response.headers.get("X-Revision"));
+    const sha256 = response.headers.get("X-Sha256");
     const bytes = new Uint8Array(await response.arrayBuffer().catch(unreached));
     const top = kept === null ? 0 : scroller()?.scrollTop ?? 0;
     kept = null;
@@ -326,10 +330,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
     const { baseline } = await loaded;
-    kept = { bytes: baseline, revision, key: null, id: null, before: null };
+    kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null };
     settled = baseline;
     unsure = null;
-    clash = false;
+    clash = null;
     dirty = false;
     behind = false;
     problem = null;
@@ -370,10 +374,12 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     for (let asked = false; ; asked = true) {
       unsure = { bytes, id };
       if (kept.key === null) await baselineKey();
-      const query = new URLSearchParams({ base: kept.revision, baseline: kept.key, id, ...(token ? { token } : {}) });
+      const query = new URLSearchParams({
+        base: kept.revision, sha256: kept.sha256, baseline: kept.key, id, ...(token ? { token } : {}) });
       const { ok, said } = await post(`save?${query}`, bytes);
       if (ok) {
-        kept = { bytes, revision: said.revision, key: said.baseline, id, before: said.rebased ? kept.before ?? kept : null };
+        kept = { bytes, revision: said.revision, sha256: said.sha256, key: said.baseline, id,
+          before: said.rebased ? kept.before ?? kept : null };
         latest = Math.max(latest, said.revision);
         if (said.rebased) behind = true;
         break;
@@ -386,8 +392,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         continue;
       }
       if (said.conflict !== undefined) {
-        bar.conflict(said.conflict);
-        clash = true;
+        clash = said.replaced ? "this file was replaced by another meanwhile" : "someone changed this paragraph meanwhile";
+        bar.conflict(said.conflict, clash);
         behind = true;
         break;
       }
@@ -521,10 +527,23 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     draw();
   }
 
-  function known(revision) {
-    if (!(revision > latest)) return;
-    latest = revision;
-    inTurn(follow);
+  // One no newer than the editor's, of other bytes, is late news, or of another file that has the
+  // name now: the server is asked which.
+  function known(revision, sha256) {
+    const other = (now) => now.revision !== null && now.revision <= kept.revision && now.sha256 !== kept.sha256;
+    const said = { revision, sha256: sha256 ?? kept?.sha256 };
+    if (!(revision > latest) && kept !== null && !other(said)) return;
+    latest = Math.max(latest, revision);
+    inTurn(async () => {
+      if (kept !== null && sha256 !== undefined && other(said)) {
+        const now = await fetchJson(`${base}/state`);
+        if (other(now)) {
+          latest = now.revision;
+          behind = true;
+        }
+      }
+      await follow();
+    });
   }
 
   function hidden() {
@@ -546,6 +565,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
 
   return {
     alias,
+    format,
     show(wanted) {
       view = wanted;
       freeze();
@@ -577,7 +597,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         hold("Saving…");
         await saveAll();
         const why = problem?.message
-          ?? (clash ? "someone changed this paragraph meanwhile; your version is kept as a file" : null);
+          ?? (clash === null ? null : `${clash}; your version is kept as a file`);
         if (why === null) return null;
         hold(null);
         await follow();
@@ -648,8 +668,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     undo: (batch) => settle().then(() => fetchJson(`${base}/undo`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ batch }),
     })),
-    restore: (revision) => settle().then(() => fetchJson(`${base}/restore`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision }),
+    restore: (revision, sha256) => settle().then(() => fetchJson(`${base}/restore`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision, sha256 }),
     })),
   };
 }
