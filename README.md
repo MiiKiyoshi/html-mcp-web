@@ -151,8 +151,9 @@ sha256, offline after). Without them the page shows the file read only and says 
   **Reject** decides a change, or all of them, and **Undo** takes a decision back. A change that only
   Word or Hangul can decide says so. **Reply** answers a comment in the file under your name, and in
   a Word file **Resolve** closes it.
-- Struck-out words are not shown in the editor, and typing over them removes them. Decide a
-  paragraph's changes before you type in it.
+- Struck-out words are not shown in the editor, so decide a paragraph's changes before you type in
+  it. In a Word file, typing across struck-out words removes them. In a Hangul file, what you type
+  in such a paragraph is not saved.
 - Ask the agent for suggestions and it proposes changes for you to decide in the same list. A Word
   file holds them as tracked changes at once. For a Hangul file they wait beside it until you accept
   them, and one whose surroundings have changed since can only be rejected.
