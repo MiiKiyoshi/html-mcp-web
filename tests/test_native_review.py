@@ -215,6 +215,24 @@ async def test_accept_all_in_hangul(opened, accept: bool) -> None:
 
 
 @needs_editors
+@pytest.mark.parametrize("data", [review_docx(), tracked_hwpx()], ids=["docx", "hwpx"])
+async def test_the_read_page_builds_once_changes_are_decided(opened, data: bytes) -> None:
+    """Catches: the page Read shows, made from the file as it is now, held against the file as it was
+    received, by which a struck-out word that went for good stopped every build after it."""
+    from html_mcp_web.document.build import _received_diff
+
+    file = await opened(data, "hwpx" if data[:200].find(b"hwp") >= 0 else "docx")
+    content = file.coordinator.folder / "content.html"
+    before = content.read_text("utf-8")
+    await file.decide("all")
+    await file.post("project")
+    assert content.read_text("utf-8") != before
+    diff = _received_diff(content)
+    # All of it is the file's own, which the checks of the page leave alone.
+    assert not diff.errors and not diff.locked_edited and len(diff.unchanged) > 8
+
+
+@needs_editors
 async def test_a_save_is_not_undone_as_a_batch(opened) -> None:
     """Catches: the owner's own save, whose batch is the page's name for it, undone as a decision is."""
     word = await opened(review_docx())
