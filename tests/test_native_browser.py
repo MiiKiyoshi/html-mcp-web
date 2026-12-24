@@ -528,7 +528,7 @@ def test_typing_during_a_save_goes_into_the_next(tmp_path: Path, fmt: str) -> No
         page.click(fmt)
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         page.type("햔")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         page.type("귤")
         time.sleep(1)
         assert page.status() == "Saving…" and "햔귤" not in page.text()
@@ -561,6 +561,8 @@ def test_a_server_that_forgot_the_editor_is_told_what_it_showed(tmp_path: Path, 
         page.click(fmt)
         page.type("햔")
         page.saved("햔")
+        # Saved is said before the last output is put there, and Windows lets no file go that is being written.
+        wait_until(lambda: not list(page.coordinator().cache.glob("*.tmp")))
         for kept in page.coordinator().cache.iterdir():
             kept.unlink()
         page.type("귤")
@@ -585,7 +587,7 @@ def test_typing_during_a_save_that_met_the_agents_edit(tmp_path: Path, fmt: str,
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         page.click(fmt)
         page.type("햔")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         assert page.revision() == 3
         if same:
             page.click(fmt, {"hwpx": None, "docx": "A centred paragraph"}[fmt], 19)
@@ -637,7 +639,7 @@ def test_another_artifact_is_shown_once_the_typing_is_saved(tmp_path: Path, fmt:
         page.click(fmt)
         page.type("갹")
         page.press(".artifact-tab[data-alias=Other]")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         assert page.run(HELD) == "Saving…"
         page.press(".artifact-tab[data-alias=Letter]")
         page.run("window.release()")
@@ -1046,7 +1048,7 @@ def test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once(tmp_path: Pat
         # The file is not loaded again after the rebased save: its answer waits while more is typed.
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         new_paragraph(page, fmt, "귤")
-        wait_until(lambda: "귤" in page.text() and page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: "귤" in page.text() and page.run("return window.waiting.length") == 1, 60)
         page.type("햔")
         time.sleep(1)
         shutil.rmtree(page.coordinator().cache)

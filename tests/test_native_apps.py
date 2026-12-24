@@ -623,13 +623,13 @@ def test_the_reader_is_put_back_where_they_were(held):
 
     def looked() -> tuple:
         held.flush()
-        return held.script(SCROLLED[held.kind]), held.said("viewing")[-1]
+        return held.script(SCROLLED[held.kind]), (held.said("viewing") or [None])[-1]
 
     # The words are scrolled to over a few frames, and a font that comes late moves the lines once more:
-    # on a slow machine either may still be to come.
+    # on a slow machine either may still be to come. No place is told until a page is drawn.
     held.until(lambda: held.script("return document.fonts.status") == "loaded")
     seen = None
-    while seen != (seen := looked()):
+    while seen != (seen := looked()) or seen[1] is None:
         time.sleep(.5)
     before, was = seen
     assert was["block"] and was["text"] and was["caret"]["block"], was
