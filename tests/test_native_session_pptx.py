@@ -19,8 +19,8 @@ from html_mcp_web.native.session import Conflict, Coordinator  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.record import ImportRecord, write_record  # noqa: E402
 from tests.received_pptx import (  # noqa: E402
-    added_slide, as_editor_writes, changed_parts, copied_slide, deleted_slide, element, korean_pptx, led_to, parts_of,
-    rels_of, shape, slides_of, tag, typed, zipped)
+    DECK, added_slide, as_editor_writes, changed_parts, commented, copied_slide, deleted_slide, element, korean_pptx,
+    led_to, parts_of, rels_of, shape, slides_of, tag, typed, zipped)
 from tests.test_native_session import current_bytes, sha, the_worker  # noqa: E402
 
 FIFTH, NEW = "ppt/slides/slide5.xml", "ppt/slides/slide13.xml"
@@ -472,3 +472,95 @@ async def test_a_slide_with_a_link_that_names_nothing_can_be_copied(tmp_path: Pa
     await deck.owner(on(NEW, typed("추진 계획", "사본")))
     with pytest.raises(ReceivedFileError, match="naming nothing"):
         await deck.owner(lambda parts: linked("#_ftn2")(copied_slide(parts, FIFTH)[0], "ppt/slides/slide14.xml"))
+
+
+# PowerPoint's comments. The editor moves a comment's mark with the words it is on.
+
+REMARKS = "ppt/comments/modernComment_101_1.xml"
+
+
+def marked(start: int, length: int, words: str | None = None):
+    """The mark of the comment on slide 2 put on *length* characters from *start*, as typing does it, which
+    also takes out PowerPoint's own check of the words; with *words* that check is put in."""
+    def change(root):
+        mark = next(root.iter("{*}txMk"))
+        mark.attrib.update({"cp": str(start), "len": str(length)})
+        for check in list(mark):
+            mark.remove(check)
+        if words:
+            etree.SubElement(mark, mark.tag.replace("txMk", "context"), len=str(len(words)), hash="1234")
+    return change
+
+
+def mark_in(data: bytes) -> tuple[str, str, int]:
+    mark = next(etree.fromstring(parts_of(data)[REMARKS]).iter("{*}txMk"))
+    return mark.get("cp"), mark.get("len"), len(mark)
+
+
+async def test_typing_in_words_with_a_comment_is_saved(tmp_path: Path) -> None:
+    """Catches: every save refused, for the owner and the agent, once a mark moved with the text."""
+    data = zipped(changed_parts(parts_of(commented(korean_pptx())), (REMARKS, marked(0, 4, "지역혁신"))))
+    deck = Deck(tmp_path, data)
+    before = deck.parts
+    await deck.owner(on(SECOND, typed("지역혁신 ", "지역의 혁신 ")), on(REMARKS, marked(0, 6)))
+    assert mark_in(current_bytes(deck.of)) == ("0", "6", 0)
+    old, new = parts_of(data)[REMARKS], parts_of(current_bytes(deck.of))[REMARKS]
+    assert new.partition(b"<ac:txMk ")[0] == old.partition(b"<ac:txMk ")[0]
+    assert new.partition(b"</ac:txMkLst>")[2] == old.partition(b"</ac:txMkLst>")[2]
+    await deck.owner(lambda _: before)  # Ctrl+Z
+    assert mark_in(current_bytes(deck.of)) == ("0", "4", 1)
+    batch = await deck.agent(on(SECOND, typed("지역혁신 ", "혁신 ")), on(REMARKS, marked(0, 2)))
+    assert mark_in(current_bytes(deck.of)) == ("0", "2", 0)
+    await deck.of.undo(batch)
+    assert mark_in(current_bytes(deck.of)) == ("0", "4", 1)
+    deck.load()
+    with pytest.raises(ReceivedFileError, match="modernComment"):  # what else a comment says is not the editor's
+        await deck.owner(lambda parts: {**parts, REMARKS: parts[REMARKS].replace("이 말이".encode(), "그 말이".encode())})
+
+
+async def test_a_mark_moved_on_both_sides_is_a_conflict(tmp_path: Path) -> None:
+    """Catches: a mark that counts the characters of one side only."""
+    deck = Deck(tmp_path, commented(korean_pptx()))
+    asleep = deck.parts, deck.base, deck.key
+    await deck.agent(on(SECOND, typed("지역혁신 ", "우리 지역혁신 ")), on(REMARKS, marked(3, 4)))
+    deck.parts, deck.base, deck.key = asleep
+    now = current_bytes(deck.of)
+    with pytest.raises(Conflict, match="s2"):
+        await deck.owner(on(REMARKS, marked(0, 5)))
+    assert current_bytes(deck.of) == now
+
+
+async def test_the_comments_of_a_copy_name_the_number_the_copy_gets(tmp_path: Path) -> None:
+    """The agent's new slide took the number the copy has in the owner's editor. Catches: the comments
+    of the copy that name the agent's slide."""
+    deck = Deck(tmp_path, commented(korean_pptx()))
+    asleep = deck.parts, deck.base, deck.key
+
+    def number(parts: dict[str, bytes], slide: str) -> str:
+        ids = {entry.get("Id"): entry.get("Target") for entry in etree.fromstring(parts[rels_of(DECK)])}
+        return next(entry.get("id") for entry in etree.fromstring(parts[DECK]).find(tag("p:sldIdLst"))
+                    if ids[entry.get(tag("r:id"))].endswith(slide.rpartition("/")[2]))
+
+    def remarks(parts: dict[str, bytes], slide: str) -> str:
+        return next(name for name in led_to(parts, slide).values() if "omment" in name)
+
+    def copied(parts: dict[str, bytes]) -> dict[str, bytes]:
+        parts, slide = copied_slide(parts, SECOND)
+        return {**parts, remarks(parts, slide): parts[remarks(parts, slide)].replace(
+            b'sldId="257"', f'sldId="{number(parts, slide)}"'.encode())}
+
+    taken = "ppt/slides/slide20.xml"
+    await deck.agent(lambda parts: renamed(added_slide(parts, 4)[0], NEW, taken))
+    deck.parts, deck.base, deck.key = asleep
+    await deck.owner(copied)
+    parts = parts_of(current_bytes(deck.of))
+    assert number(parts, NEW) != number(parts, taken)
+    assert f'sldId="{number(parts, NEW)}"'.encode() in parts[remarks(parts, NEW)]
+    assert b'sldId="257"' in parts[REMARKS]
+
+
+def renamed(parts: dict[str, bytes], old: str, new: str) -> dict[str, bytes]:
+    out = {new if name == old else rels_of(new) if name == rels_of(old) else name: data for name, data in parts.items()}
+    for name in (rels_of(DECK), "[Content_Types].xml"):
+        out[name] = out[name].replace(old.rpartition("/")[2].encode(), new.rpartition("/")[2].encode())
+    return out

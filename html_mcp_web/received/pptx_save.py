@@ -17,8 +17,10 @@ after it (n1) differ:
   the editor gives again. A new slide brings the parts only it reaches (its notes, a copied chart
   or SmartArt). A deleted one takes the parts nothing else in the file reaches, which reachable
   decides on the file, whatever the editor took.
+- PowerPoint's comments take one change, the mark of a comment on words, which the editor moves
+  with the words. A copied slide's name the number the copy gets.
 - Any other part the editor changed, took away or added refuses the save, by its name: a master,
-  a layout, the theme, the presentation's settings (slide size), a chart, a comment.
+  a layout, the theme, the presentation's settings (slide size), a chart, what a comment says.
 
 In file mode the version n0 is mostly the file itself (the last save undone): then the result is
 n1 as it is. Spliced.notes says what a save left out or took along.
@@ -66,6 +68,11 @@ _MEDIA = "ppt/media/"
 _XML = (".xml", ".rels")
 _SLIDE = f"{_OFFICE}/slide"
 _AUTHORS = "ppt/commentAuthors.xml"
+# PowerPoint's comments of today: a comment, the words it is on, and the slide.
+_MODERN = "http://schemas.microsoft.com/office/2018/10/relationships/comments"
+_COMMENT = "{http://schemas.microsoft.com/office/powerpoint/2018/8/main}cm"
+_MARK = "{http://schemas.microsoft.com/office/drawing/2013/main/command}txMk"
+_COMMAND = "http://schemas.microsoft.com/office/powerpoint/2013/main/command"
 _P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
 #: A part a new slide may bring: under ppt/, in a folder, with a plain name.
 _PLAIN_PART = re.compile(r"ppt/(?:[\w-]+/)+[\w-][\w .-]*", re.ASCII)
@@ -178,6 +185,11 @@ def _silent(parts: Mapping[str, bytes], name: str, root: etree._Element | None =
     used = {node.get(key) for node, key in _references(root)}
     return {meaning for rid, entry in _links(parts, name).items()
             if (meaning := _meaning(parts, name, entry))[0] not in (_IMAGE, _HYPERLINK) and rid not in used}
+
+
+def _marks(root: etree._Element) -> dict[str | None, etree._Element]:
+    """The mark of each of PowerPoint's comments that is on words, by the comment's id."""
+    return {comment.get("id"): mark for comment in root.iter(_COMMENT) for mark in comment.iter(_MARK)}
 
 
 def _names(sections) -> list[tuple[str, str]] | None:
@@ -362,7 +374,7 @@ class _PptxSave:
                 if self.named_elsewhere(name):
                     raise ReceivedFileError(say("part changed", part=shown(name)))
                 continue
-            if not name.lower().endswith(_XML) or not self.same(name, before, after):
+            if not name.lower().endswith(_XML) or not (self.same(name, before, after) or self.marks(name)):
                 raise ReceivedFileError(say("part changed" if name in self.o_parts else "part not in file",
                                             part=shown(name)))
 
@@ -370,6 +382,31 @@ class _PptxSave:
     def same(name: str, a: bytes, b: bytes) -> bool:
         return a == b or name.lower().endswith(_XML) and (
             canonical(parse_xml(a, name), "opc") == canonical(parse_xml(b, name), "opc"))
+
+    def marks(self, name: str) -> bool:
+        """Write the marks of PowerPoint's comments that the editor moved with the words they are on, when
+        nothing else of the part *name* changed. One that is elsewhere in the file by now is a conflict."""
+        before, after = (parse_xml(parts[name], name) for parts in (self.n0_parts, self.n1_parts))
+        was, now = _marks(before), _marks(after)
+        moved = {id: (canonical(was[id], "opc"), copy.deepcopy(mark)) for id, mark in now.items()
+                 if id in was and canonical(was[id], "opc") != canonical(mark, "opc")}
+        for mark in (*was.values(), *now.values()):
+            mark.attrib.clear()
+            mark[:] = []
+        if name not in self.o_parts or canonical(before, "opc") != canonical(after, "opc"):
+            return False
+        edit = PartEdit(self.o_parts[name], name)
+        mine = _marks(edit.root)
+        for id, (old, new) in moved.items():
+            if id not in mine or canonical(mine[id], "opc") != old:
+                raise self.conflict(next(slide for slide in self.n0_slides if name in (
+                    _target(slide, entry) for entry in _links(self.n0_parts, slide).values())))
+            mine[id].attrib.clear()
+            mine[id].attrib.update(new.attrib)
+            mine[id][:] = list(new)
+            edit.changed(mine[id])
+        self.written[name] = edit.to_bytes()
+        return True
 
     def named_elsewhere(self, picture: str) -> bool:
         """Whether a part that is no slide and no notes page names *picture*."""
@@ -572,7 +609,9 @@ class _PptxSave:
             if rid in ids:
                 rid = _free(ids)
             if entry.get("id") in numbers:
-                entry.set("id", str(max(int(number) for number in numbers) + 1))
+                given, number = entry.get("id"), str(max(int(number) for number in numbers) + 1)
+                entry.set("id", number)
+                self.renumber(slide, given, number)
             link.set("Id", rid)
             entry.set(f"{{{_OFFICE}}}id", rid)
             numbers.add(entry.get("id"))
@@ -585,6 +624,18 @@ class _PptxSave:
         if self.new:
             self.shows_again(deck, file, before, after, ids)
         self.written[PPTX_MAIN], self.written[rels] = deck.to_bytes(), links.to_bytes()
+
+    def renumber(self, slide: str, given: str, number: str) -> None:
+        """Have the comments of the new *slide* name it by *number*, which it got in place of *given*."""
+        for entry in _links(self.n1_parts, slide).values():
+            part = _target(slide, entry)
+            if entry.get("Type") == _MODERN and part in self.added:
+                edit = PartEdit(self.added[part], part)
+                for named in edit.root.iter(f"{{{_COMMAND}}}sldMk"):
+                    if named.get("sldId") == given:
+                        named.set("sldId", number)
+                        edit.changed(named)
+                self.added[part] = edit.to_bytes()
 
     def shows_again(self, deck: PartEdit, file: _Deck, before: _Deck, after: _Deck, ids: dict) -> None:
         """Put a slide that comes back into the custom shows it was in."""
