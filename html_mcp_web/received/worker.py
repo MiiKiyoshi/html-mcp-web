@@ -12,7 +12,10 @@ projection reads the working file from "file" and writes the content file of "fo
 "file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
 "pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
 given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
-line; or null), and writes the file to "out". The process is given no input, as every process the
+line; or null), and writes the file to "out". Four more read the working file "file" for its review
+(html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
+as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
+changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). The process is given no input, as every process the
 package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
 true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
 place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
@@ -53,9 +56,62 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
                              known=loaded("known"))
     write_bytes_atomically(out, spliced.data)
-    return {"parts": spliced.parts, "added": spliced.added, "notes": spliced.notes, "maps": spliced.maps,
+    notes = spliced.notes
+    if out.suffix == ".hwpx" and job["mode"] == "editor":
+        from html_mcp_web.received.review import memos_gone
+
+        notes = [*notes, *memos_gone(read("o"), spliced.data)]
+    return {"parts": spliced.parts, "added": spliced.added, "notes": notes, "maps": spliced.maps,
             "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}
+
+
+def tracking(job: dict[str, Any]) -> dict[str, Any]:
+    """The tracked changes of a Hangul file, each with the host's ref of its block; or of a Word file
+    those its editor does not name ("every" one when it names none)."""
+    from dataclasses import asdict
+
+    from html_mcp_web.received.hwpx_import import HP
+
+    data = Path(job["file"]).read_bytes()
+    if job["format"] == "docx":
+        from html_mcp_web.received.review import unnamed
+
+        return {"unnamed": unnamed(data, job["every"])}
+    from html_mcp_web.received.hwpx_tracking import changes
+
+    refs = {(part, index): f"{'t' if block.find(f'{{{HP}}}run/{{{HP}}}tbl') is not None else 'b'}{number}"
+            for number, (part, index, block) in enumerate(_blocks(data))}
+    return {"changes": [{**asdict(change), "block": refs[change.part, change.paragraph]} for change in changes(data)]}
+
+
+def _blocks(data: bytes) -> list[tuple[str, int, Any]]:
+    """The top-level blocks of a Hangul file as the host numbers them: (part, place in it, element)."""
+    from html_mcp_web.received.package import Package
+
+    file = Package.open(data)
+    return [(part, index, block) for part in file.sections for index, block in enumerate(file.xml(part).iterchildren("{*}*"))]
+
+
+def rewrite(job: dict[str, Any]) -> dict[str, Any]:
+    """The Hangul file "file" as the job "display", "decide" or "propose" leaves it, written to "out"."""
+    from html_mcp_web.config import write_bytes_atomically
+    from html_mcp_web.received import hwpx_tracking
+    from html_mcp_web.received.review import memos_gone
+
+    data, notes = Path(job["file"]).read_bytes(), []
+    if job["do"] == "display":
+        out = hwpx_tracking.display(data)
+    elif job["do"] == "decide":
+        out = hwpx_tracking.decide(data, json.loads(Path(job["ids"]).read_text("utf-8")), job["accept"])
+        notes = memos_gone(data, out)
+    else:
+        # Each names its block by the host's number.
+        edits, blocks = json.loads(Path(job["edits"]).read_text("utf-8")), _blocks(data)
+        out = hwpx_tracking.propose(data, [{"part": blocks[edit["block"]][0], "paragraph": blocks[edit["block"]][1],
+                                            "old": edit["old"], "new": edit["new"]} for edit in edits], job["author"])
+    write_bytes_atomically(Path(job["out"]), out)
+    return {"notes": notes}
 
 
 def check(job: dict[str, Any]) -> dict[str, Any]:
@@ -86,6 +142,10 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 return {"result": splice(job)}
             except SpliceConflict as conflict:
                 return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
+        if job["do"] == "tracking":
+            return {"result": tracking(job)}
+        if job["do"] in ("display", "decide", "propose"):
+            return {"result": rewrite(job)}
         if job["do"] == "check":
             return {"result": check(job)}
         if job["do"] == "project":

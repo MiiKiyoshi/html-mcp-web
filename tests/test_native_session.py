@@ -72,7 +72,7 @@ class StubHost:
         self.refuse: str | None = None
         self.edited: list[bytes] = []
 
-    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path) -> dict:
+    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path, author: str = "Agent") -> dict:
         data = Path(path).read_bytes()
         self.edited.append(data)
         if self.refuse:

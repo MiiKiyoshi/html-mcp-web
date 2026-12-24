@@ -6,7 +6,7 @@ server's page token guards them as it guards every route. Answers are JSON but t
 "message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
 the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
-(nothing was), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
+(nothing was; a decision that takes other changes along names them in "together"), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
 artifact that is not edited in place. A body is at most the app's client_max_size (64 MiB).
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import web
 
+from html_mcp_web.native.review import Review, Together
 from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -49,7 +50,8 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
             return web.json_response({"conflict": conflict.path.name, "at": conflict.at, "message": str(conflict),
                                       "replaced": conflict.replaced, "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
-            return web.json_response({"refused": str(error), "error": str(error)}, status=400)
+            return web.json_response({"refused": str(error), "error": str(error),
+                                      **({"together": error.ids} if isinstance(error, Together) else {})}, status=400)
         except web.HTTPException:
             raise
         except Exception as error:  # noqa: BLE001 - the worker, the host or Node failed; nothing was written
@@ -61,6 +63,7 @@ class NativeRoutes:
     def __init__(self, server: HtmlReviewServer):
         self.server = server
         self.converting = asyncio.Lock()
+        self.reviews: dict[str, Review] = {}
 
     def add_routes(self, app: web.Application) -> None:
         base = "/artifacts/{alias}/native"
@@ -71,6 +74,9 @@ class NativeRoutes:
         app.router.add_post(f"{base}/read", self.read)
         app.router.add_post(f"{base}/edit", self.edit)
         app.router.add_post(f"{base}/locate", self.locate)
+        app.router.add_get(f"{base}/review", self.reviewed)
+        app.router.add_post(f"{base}/review/decide", self.decide)
+        app.router.add_post(f"{base}/review/copy", self.send_copy)
         app.router.add_get(f"{base}/revisions", self.revisions)
         app.router.add_post(f"{base}/undo", self.undo)
         app.router.add_post(f"{base}/restore", self.restore)
@@ -86,6 +92,16 @@ class NativeRoutes:
         if coordinator is None:
             raise web.HTTPNotFound(text=f"{runtime.alias} is not a received file edited in place")
         return coordinator
+
+    def review(self, request: web.Request) -> Review:
+        from html_mcp_web.shared import accounts
+
+        coordinator, runtime = self.coordinator(request), self.server.runtime(request)
+        review = self.reviews.get(runtime.alias)
+        if review is None or review.coordinator is not coordinator:
+            review = self.reviews[runtime.alias] = Review(coordinator, lambda: runtime.store.list(status="open"),
+                                                          accounts.name_of(accounts.owner()))
+        return review
 
     @staticmethod
     async def body(request: web.Request) -> dict[str, Any]:
@@ -115,10 +131,11 @@ class NativeRoutes:
 
     @_answered
     async def file(self, request: web.Request) -> web.Response:
-        """The file as it is now; with ?editor, as its editor on the page opens it."""
+        """The file as it is now; with ?editor or ?for=editor, as its editor on the page opens it."""
         coordinator = self.coordinator(request)
-        if "editor" in request.query:
+        if "editor" in request.query or request.query.get("for") == "editor":
             current, data = await asyncio.get_running_loop().run_in_executor(None, coordinator.for_editor)
+            data = await coordinator.shown(data)
         else:
             current = coordinator.revisions.current()
             data = coordinator.revisions.bytes(current.number)
@@ -156,19 +173,65 @@ class NativeRoutes:
         find, blocks = data.get("find"), data.get("blocks")
         if not (find is None or isinstance(find, str)) or not (blocks is None or isinstance(blocks, str)):
             raise web.HTTPBadRequest(text="find and blocks must be strings")
-        return web.json_response(await coordinator.read(find, blocks))
+        listed = await self.review(request).list() if data.get("review") else {}
+        answer = await coordinator.read(find, blocks)
+        if listed and listed["revision"] != answer["revision"]:
+            raise Stale(answer["revision"], listed["revision"])
+        return web.json_response({**listed, **answer})
 
     @_answered
     async def edit(self, request: web.Request) -> web.Response:
-        coordinator = self.coordinator(request)
+        """A batch of the agent's; with by "owner", comments in the file by whoever asks, in their name."""
+        from html_mcp_web.shared import accounts
+
+        review = self.review(request)
         data = await self.body(request)
-        ops = data.get("ops")
+        ops, by = data.get("ops"), data.get("by")
+        if by not in (None, "owner"):
+            raise web.HTTPBadRequest(text='by is "owner" or absent')
         if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
             raise web.HTTPBadRequest(text="ops must be a list of operations")
         if len(ops) > MOST_OPS:
             raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
-        return web.json_response(await coordinator.agent_edit(self.number(data.get("revision"), "revision"), ops,
-                                                              self.sha256(data.get("sha256"))))
+        owner = None if by is None else request.get("account") or accounts.name_of(accounts.owner())
+        return web.json_response(await review.edit(self.number(data.get("revision"), "revision"), ops,
+                                                   self.sha256(data.get("sha256")), owner))
+
+    @_answered
+    async def reviewed(self, request: web.Request) -> web.Response:
+        return web.json_response(await self.review(request).list())
+
+    @_answered
+    async def decide(self, request: web.Request) -> web.Response:
+        from html_mcp_web.shared import accounts
+
+        review = self.review(request)
+        if not accounts.is_owner(request):
+            raise web.HTTPForbidden(text="Only the page's owner can accept or reject changes")
+        data = await self.body(request)
+        ids, accept = data.get("ids"), data.get("accept")
+        if ids != "all" and (not isinstance(ids, list) or not ids or any(not isinstance(id, str) for id in ids)):
+            raise web.HTTPBadRequest(text='ids must be a list of changes, or "all"')
+        if not isinstance(accept, bool):
+            raise web.HTTPBadRequest(text="accept must be true or false")
+        return web.json_response(await review.decide(self.number(data.get("revision"), "revision"), ids, accept,
+                                                     self.sha256(data.get("sha256"))))
+
+    @_answered
+    async def send_copy(self, request: web.Request) -> web.Response:
+        """The file with the chosen threads and proposals in it, as a download; X-Left-Out says what is not
+        in it: a JSON list of [id, why], percent-encoded."""
+        from urllib.parse import quote
+
+        from html_mcp_web.config import alias_file_name
+        from html_mcp_web.server import _attachment
+
+        review, data = self.review(request), await self.body(request)
+        copy, left = await review.send_copy(data.get("threads") is True, data.get("proposals") is True)
+        fmt, alias = review.coordinator.fmt, review.coordinator.alias
+        return web.Response(body=copy, content_type=TYPES[fmt], headers={
+            "Content-Disposition": _attachment(f"{alias_file_name(alias)}.{fmt}"), "Cache-Control": "no-store",
+            "X-Left-Out": quote(json.dumps([[id, why[:200]] for id, why in left], ensure_ascii=False), safe="")})
 
     @_answered
     async def locate(self, request: web.Request) -> web.Response:

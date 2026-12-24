@@ -59,6 +59,7 @@ PHRASES: dict[str, str] = {
     "gone: rPrChange": "the format change of '{text}' by {author}",
     "gone: pPrChange": "the format change of '{text}' by {author}",
     "gone: comment": "the comment '{text}' by {author}",
+    "gone: memo": "the memo '{text}' by {author}",
     "gone: bookmark": "the bookmark '{name}'",
     "gone: more": "and {count} more",
     "comment": "comment {id}",

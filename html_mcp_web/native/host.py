@@ -145,13 +145,19 @@ class HostRunner:
         return await self._result({"do": "read", "file": str(path), "format": fmt, "find": find, "blocks": blocks,
                                    "limit": limit})
 
-    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path) -> dict:
+    async def review(self, path: Path, fmt: str) -> dict:
+        """The file's review: {"changes": its tracked changes, "comments", "tracking": whether it asks
+        for changes to be tracked}, the ids good for these bytes."""
+        return await self._result({"do": "review", "file": str(path), "format": fmt})
+
+    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path, author: str = "Agent") -> dict:
         """*ops* applied to the file, all or nothing: the answer ({"applied", "rewrites",
         "blocks"}) with "n0" and "n1", the paths in *workdir* of the export without the edit and of
-        the edited one. A refused batch raises HostRefused and writes neither."""
+        the edited one; *author* signs its comments and proposals. A refused batch raises HostRefused
+        and writes neither."""
         n0, n1 = Path(workdir) / f"n0.{fmt}", Path(workdir) / f"n1.{fmt}"
         result = await self._result({"do": "edit", "file": str(path), "format": fmt, "ops": ops,
-                                     "n0": str(n0), "n1": str(n1)})
+                                     "author": author, "n0": str(n0), "n1": str(n1)})
         return {**result, "n0": n0, "n1": n1}
 
     async def baseline(self, path: Path, fmt: str, out: Path) -> Path:

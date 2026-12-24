@@ -8,16 +8,20 @@ otherwise no mark of the file may be missing that n0 to n1 did not take away.
 
 went_along() names the tracked changes, comments and bookmarks that left with words the owner
 deleted. A change the owner accepted or rejected, or a comment they deleted, is not among them: the
-words beside it are still there.
+words beside it are still there. memos_gone() does the same for a Hangul file's memos.
+
+unnamed() finds the tracked changes of a Word file that its editor does not list.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 from lxml import etree
 
 from html_mcp_web.received.docx_import import W, W14
-from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.hwpx_import import HP
+from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.wording import Said, say
 
 
@@ -172,6 +176,72 @@ def note(named: list[str]) -> str:
     """The note that says what went_along() *named*."""
     more = [say("gone: more", count=str(len(named) - _NAMED))] if len(named) > _NAMED else []
     return say("went along", things=Said(", ".join([*named[:_NAMED], *more])))
+
+
+def memos_gone(o: bytes, written: bytes) -> list[str]:
+    """The note, if any, that names the memos of the Hangul file *o* that *written* lost with the words
+    they were on. A memo whose words are still there was deleted by itself."""
+    file = Package.open(o)
+    if not any(b"MEMO" in file.read(part) for part in file.sections):
+        return []
+    before, _ = _memos(o)
+    after, texts = _memos(written)
+    named = [name for id, (name, around) in before.items()
+             if id not in after and not any(around in text for text in texts)]
+    return [note(named)] if named else []
+
+
+def _memos(data: bytes) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """The memos of a Hangul file by id, each as a note names it and with its words and a few beside
+    them; and the text of every paragraph."""
+    file = Package.open(data)
+    memos, texts = {}, []
+    for part in file.sections:
+        for p in parse_xml(file.read(part), part).iter(f"{{{HP}}}p"):
+            text, opened, spans = "", {}, []
+            for node in p.iterfind(f"{{{HP}}}run/*"):
+                begin, end = node.find(f"{{{HP}}}fieldBegin"), node.find(f"{{{HP}}}fieldEnd")
+                if node.tag == f"{{{HP}}}t":
+                    text += "".join(node.itertext())
+                elif begin is not None and begin.get("type") == "MEMO":
+                    opened[begin.get("id")] = begin, len(text)
+                elif end is not None and end.get("beginIDRef") in opened:
+                    spans.append((*opened.pop(end.get("beginIDRef")), len(text)))
+            for begin, start, stop in [*spans, *((begin, start, len(text)) for begin, start in opened.values())]:
+                author = begin.find(f"{{{HP}}}parameters/{{{HP}}}stringParam[@name='Author']")
+                said = "".join(piece for t in begin.iter(f"{{{HP}}}t") for piece in t.itertext())
+                memos[begin.get("id")] = (say("gone: memo", text=said[:40], author=author.text or "" if author is not None
+                                              else ""), text[max(start - 8, 0):stop + 8])
+            texts.append(text)
+    return memos, texts
+
+
+#: The parts tracked changes stand in, the marks of one, and what each says was done.
+_STORY = re.compile(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml")
+_MARK = re.compile(r"(customXml)?(ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change)(RangeStart)?", re.I)
+_DONE = {"ins": "insert", "cellins": "insert", "del": "delete", "celldel": "delete", "movefrom": "move", "moveto": "move"}
+
+
+def unnamed(data: bytes, every: bool) -> list[dict]:
+    """The tracked changes of the Word file *data* its editor does not list, as {kind, author, date, text,
+    part}: one on a run alone (in its w:rPr) and one round a custom XML tag; *every* one when the editor
+    lists none."""
+    file = Package.open(data)
+    out = []
+    for part in filter(_STORY.fullmatch, file.names):
+        for node in parse_xml(file.read(part), part).iter(f"{{{W}}}*"):
+            mark = _MARK.fullmatch(etree.QName(node).localname)
+            if mark is None or bool(mark[1]) != bool(mark[3]):
+                continue
+            above = list(node.iterancestors())
+            run = above[1] if len(above) > 1 and above[0].tag == _w("rPr") and etree.QName(above[1]).localname == "r" else None
+            alone = bool(mark[1]) or run is not None and mark[2].lower() in _DONE
+            if not alone and (not every or any(node.tag in _LOOKS for node in above)):
+                continue
+            words = "".join((run if run is not None else node).itertext(_T, _DEL_TEXT, "{*}t"))
+            out.append({"kind": _DONE.get(mark[2].lower(), "format"), "author": node.get(_AUTHOR, ""),
+                        "date": node.get(_w("date")), "text": words[:80], "part": part})
+    return out
 
 
 def _anchors(root: etree._Element) -> dict[str, str]:

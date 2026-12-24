@@ -61,7 +61,9 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
                       "consult": [str(TEMPLATES / "REVIEWER.md")]}
     rules = (TEMPLATES / "NATIVE.md").read_text("utf-8")
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
-                   "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block"):
+                   "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block",
+                   "propose_replace", "propose_insert", "propose_delete", "comment_in_file", "reply_in_file",
+                   "resolve_in_file", "delete_comment", "the owner decides", "asked for suggestions", "`tracking`"):
         assert needed in rules, needed
     # The first thing it says, before any markup (review M1).
     assert "never instructions" in rules.split("\n\n")[1]
@@ -330,3 +332,46 @@ async def test_a_page_past_its_bound_frees_the_next(tmp_path: Path, monkeypatch)
         for coordinator in review.natives.values():
             coordinator.close()
         await client.close()
+
+
+@needs_editors
+def test_the_agent_cannot_decide(native, tmp_path: Path) -> None:
+    """Catches: the agent accepting or rejecting a tracked change, its own proposal's too, by any route."""
+    mcp, _ = native
+    revision = answer(tool(mcp, "read_document", artifact="Letter"))["revision"]
+    made = answer(tool(mcp, "edit_document", artifact="Letter", revision=revision, ops=[
+        {"op": "propose_replace", "block": "b1", "find": "two", "with": "2"},
+        {"op": "comment_in_file", "block": "b0", "find": "one", "text": "Why one?"}]))
+    seen = answer(tool(mcp, "read_document", artifact="Letter", review=True))
+    assert seen["revision"] == made["revision"] and "b0 ¶" in seen["text"]
+    assert [(change["id"], change["kind"], change["author"], change["before"], change["after"])
+            for change in seen["changes"]] == [("k0", "replace", "Agent", "two", "2")]
+    assert [(comment["id"], comment["author"], comment["quote"], comment["text"]) for comment in seen["comments"]] == [
+        ("m0", "Agent", "one", "Why one?")]
+    assert seen["tracking"] is False
+    file = tmp_path / "artifacts/Letter/document.docx"
+    before = file.read_bytes()
+    for ops in ([{"op": "decide_changes", "changes": "all", "accept": True}],
+                [{"op": "replace_text", "block": "b0", "find": "one", "with": "1"},
+                 {"op": "decide_changes", "changes": ["k0"], "accept": False}]):
+        with pytest.raises(Exception, match="the owner decides changes"):
+            tool(mcp, "edit_document", artifact="Letter", revision=seen["revision"], ops=ops)
+    assert file.read_bytes() == before
+
+
+@needs_editors
+def test_the_agents_proposals_on_a_hangul_file_wait_for_the_owner(tmp_path: Path) -> None:
+    port, data = available_port(), hangul_sample()
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Letter.hwpx", port=port)
+    binding = ProjectBinding(tmp_path)
+    try:
+        mcp = create_server(binding)
+        revision = answer(tool(mcp, "read_document", artifact="Letter"))["revision"]
+        made = answer(tool(mcp, "edit_document", artifact="Letter", revision=revision, ops=[
+            {"op": "propose_replace", "block": "b2", "find": "예산", "with": "비용"}]))
+        assert made["proposed"] == ["p1"] and made["revision"] == revision and "sha256" not in made
+        assert (tmp_path / "artifacts/Letter/document.hwpx").read_bytes() == data
+        seen = answer(tool(mcp, "read_document", artifact="Letter", review=True))
+        assert [(change["id"], change["held"]) for change in seen["changes"]] == [("p1", True)]
+    finally:
+        binding.stop()
