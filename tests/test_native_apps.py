@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.by import By
@@ -266,8 +267,14 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held):
     driver = held.driver
     driver.switch_to.frame("editor-frame")
     if held.kind == "docx":
-        word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
-        ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
+        def chosen() -> bool:
+            word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
+            try:
+                ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
+            except StaleElementReferenceException:  # the page was drawn once more meanwhile
+                return False
+            return True
+        held.until(chosen)
         told = {"quote": "budget", "prefix": "A centred paragraph about the ", "suffix": ".", "block": "b2"}
     else:
         driver.switch_to.default_content()
@@ -623,7 +630,8 @@ def test_the_reader_is_put_back_where_they_were(held):
     # Each save is preceded by the place the reader is at.
     assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
     now = held.said("viewing")[seen]
-    assert now["caret"] == was["caret"] and now["block"] == was["block"] and abs(now["top"] - was["top"]) <= 2, (now, was)
+    assert now["caret"] == was["caret"] and now["block"] == was["block"], (now, was)
+    assert abs(now["top"] - was["top"]) <= 2, (now["top"], was["top"], held.script(SCROLLED[held.kind]), before)
 
 
 @needs_editors
