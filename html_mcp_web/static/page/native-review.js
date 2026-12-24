@@ -441,7 +441,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
       if (open?.alias === (format === null ? undefined : alias) && open?.format === (format ?? undefined)) return;
       clearTimeout(timer);
       open = format === null ? null
-        : { alias, format, base: `${project.base()}/native`, list: null, failed: null, done: [], wanted: false, reading: null };
+        : { alias, format, base: `${project.base()}/native`, list: null, failed: null, done: [], typed: null, wanted: false, reading: null };
       said.replaceChildren();
       for (const list of [changes, comments]) {
         list.replaceChildren();

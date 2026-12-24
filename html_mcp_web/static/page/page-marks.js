@@ -153,7 +153,13 @@ export function createPageMarks({ marked, anchors }) {
     const shownFrame = shown === null ? null : frameOf(shown.startContainer);
     if (shownFrame !== null) {
       const marks = layer(shownFrame.page);
-      for (const rect of shown.collapsed ? [shown.getBoundingClientRect()] : selectionRects(shown)) {
+      // A range over whole elements gives the box of each and of the words in it: marked over and over,
+      // the words could not be read.
+      const boxes = shown.collapsed ? [shown.getBoundingClientRect()] : selectionRects(shown);
+      const within = (one, other) => one.left >= other.left - 1 && one.right <= other.right + 1
+        && one.top >= other.top - 1 && one.bottom <= other.bottom + 1;
+      for (const rect of boxes.filter((one, at) => !boxes.some((other, by) => by !== at && within(one, other)
+        && (by < at || !within(other, one))))) {
         const box = local(shownFrame, rect);
         const mark = frameDocument().createElement("div");
         // The editor's selection blue, apart from the comments' yellow.

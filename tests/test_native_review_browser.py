@@ -193,6 +193,11 @@ def test_a_comment_in_the_file_is_answered(tmp_path: Path, fmt: str) -> None:
         [comment] = [one for one in review(page)["comments"] if one["text"] == "지표를 숫자로 써 주세요"]
         assert (comment["replies"][-1]["author"], comment["replies"][-1]["text"]) == (OWNER, "고쳤어요")
         assert page.run("return document.querySelectorAll('#tab-changes textarea').length") == 0
+        wait_until(lambda: page.run(IDLE) and "Answered." in page.run(SAID), 30)
+        page.button("#native-review-said", "Undo")
+        wait_until(lambda: page.run(IDLE) and "Taken back." in page.run(SAID), 60)
+        assert not any("고쳤어요" in said for row in page.run(COMMENTS) for said in row["said"])
+        assert len(page.run(COMMENTS)) == (3 if fmt == "docx" else 2)
 
 
 def test_a_comment_in_a_word_file_is_resolved(tmp_path: Path) -> None:
@@ -459,6 +464,12 @@ def test_on_a_touch_device_the_panel_needs_no_editor(tmp_path: Path, fmt: str, w
         wait_until(lambda: words in page.run(read), 30)
         page.run("""[...document.querySelectorAll('.native-change')].find((row) => row.textContent.includes(arguments[0]))
           .querySelector('.native-change-words').click()""", words)
+        # Its paragraph is marked, once, so that its words can still be read.
+        wait_until(lambda: page.run("""const inner = document.querySelector('#artifact-frame').contentDocument;
+          const [block] = [...inner.querySelectorAll('[data-block="1"]')].map((part) => part.getBoundingClientRect());
+          const marks = [...inner.querySelectorAll('.html-mcp-shown')].map((mark) => mark.getBoundingClientRect());
+          return inner.querySelector('[data-block="1"]').textContent.includes(arguments[0]) && marks.length === 1
+            && Math.abs(marks[0].top - block.top) < 3 && Math.abs(marks[0].bottom - block.bottom) < 3""", words))
         page.run("""const row = [...document.querySelectorAll('.native-change')].find((row) => row.textContent.includes(arguments[0]));
           [...row.querySelectorAll('button')].find((button) => button.textContent === 'Reject').click();""", words)
         decided(page, count - 1)
