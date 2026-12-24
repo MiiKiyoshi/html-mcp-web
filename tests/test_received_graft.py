@@ -639,8 +639,8 @@ TRACKED = '<w:%s w:id="7" w:author="Kim" w:date="2026-12-24T09:00:00Z"/>'
 @pytest.mark.parametrize("holder, before, theirs, ours, written", [
     ("sdtPr", '<w:id w:val="5"/>%s', '<w:lock w:val="sdtLocked"/>', "<w:showingPlcHdr/>", "id lock showingPlcHdr"),
     ("sdtPr", '<w:id w:val="5"/>%s', "<w:showingPlcHdr/>", '<w:lock w:val="sdtLocked"/>', "id lock showingPlcHdr"),
-    ("sdtPr", '%s<w:id w:val="5"/>', "<w:rPr><w:sz w:val=\"20\"/></w:rPr>", "<w:rPr><w:b/><w:u w:val=\"single\"/></w:rPr>",
-     "rPr id b sz u"),
+    ("sdtPr", '%s<w:id w:val="5"/>', '<w:rPr><w:sz w:val="20"/></w:rPr>',
+     '<w:rPr><w:b/><w:u w:val="single"/></w:rPr>', "rPr id b sz u"),
     ("sdtPr", '%s<w:id w:val="5"/>', "<w:rPr><w:b/></w:rPr>", "<w:rPr><w:b/></w:rPr>", "rPr id b"),
     ("sdtPr", '%s<w:id w:val="5"/>', '<w:rPr><w:b w:val="0"/></w:rPr>', "<w:rPr><w:b/></w:rPr>", None),
     ("sdtPr", '%s<w:id w:val="5"/>', "<w:rPr><w:i/></w:rPr>", "<w:rPr/>", "rPr id i"),
@@ -673,6 +673,13 @@ def test_a_property_list_both_sides_made_is_one(holder):
     look = "<w:rPr>%s</w:rPr>" if holder == "sdtPr" else "%s"
     out = graft(part(look % "<w:hidden/>"), part(""), part(look % "<w:hidden/>"), "word/document.xml", "docx", "file")
     assert len(list(tree(out.data).iter(f"{{{W}}}{holder}"))) == 1
+
+
+@pytest.mark.parametrize("holder", ["trPr", "tcPr"])
+def test_an_undo_to_an_empty_property_list_gives_its_bytes_back(holder):
+    after = held_by(holder, "<w:hidden/>")
+    before = after.replace(f"<w:{holder}><w:hidden/></w:{holder}>".encode(), f"<w:{holder}/>".encode())
+    assert graft(after, after, before, "word/document.xml", "docx", "file").data == before
 
 
 def test_a_hangul_cell_gets_no_second_margin():
