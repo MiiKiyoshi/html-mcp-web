@@ -94,9 +94,9 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
         if job["do"] == "project":
             from html_mcp_web.native.projection import write_projection
 
-            write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
-                             media_dir=job.get("media_dir") or "media")
-            return {"result": {}}
+            drawn_by = write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
+                                        media_dir=job.get("media_dir") or "media")
+            return {"result": {"drawn_by": drawn_by} if drawn_by else {}}
         if job["do"] != "import":
             return {"failed": f"no job {job['do']!r}"}
         from html_mcp_web.received.importer import NeedsConfirmation, import_file

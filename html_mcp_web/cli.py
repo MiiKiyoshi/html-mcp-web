@@ -334,7 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.set_defaults(handler=cmd_init)
 
     received = subcommands.add_parser(
-        "import", help="make a document artifact from a received .docx, .hwpx or .hwp, which exports back "
+        "import", help="make a document artifact from a received .docx, .hwpx, .pptx or .hwp, which exports back "
                        "changing only what was edited")
     received.add_argument("file")
     received.add_argument("--name", help="the artifact's name; the file's name without its extension by default")
@@ -356,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     link.set_defaults(handler=cmd_link)
 
     editors = subcommands.add_parser(
-        "editors", help="install the editors received Word and Hangul files open in, or print where they are")
+        "editors", help="install the editors received Word, Hangul and PowerPoint files open in, or print where they are")
     editors.add_argument("action", choices=["fetch", "path"],
                          help="fetch downloads, checks and keeps the pinned bundle once; path prints its folder")
     editors.set_defaults(handler=cmd_editors)

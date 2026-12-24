@@ -17,7 +17,6 @@ pytest.importorskip("pptx")
 from lxml import etree  # noqa: E402
 
 from html_mcp_web.received.graft import SpliceConflict  # noqa: E402
-from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import NOT_RECEIVABLE, Package, ReceivedFileError, sniff  # noqa: E402
 from html_mcp_web.received.pptx_save import check_written_pptx, splice_pptx  # noqa: E402
 from tests.received import hard_docx, hard_hwpx  # noqa: E402
@@ -959,7 +958,7 @@ def test_the_last_save_is_taken_back_whole():
 # The package
 
 
-def test_a_deck_is_known_by_its_content(tmp_path):
+def test_a_deck_is_known_by_its_content():
     assert sniff(korean_pptx()) == "pptx"
     assert (sniff(hard_docx()), sniff(hard_hwpx())) == ("docx", "hwpx")
     package = Package.open(korean_pptx())
@@ -971,12 +970,9 @@ def test_a_deck_is_known_by_its_content(tmp_path):
     book = {TYPES: b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override '
                    b'PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.'
                    b'spreadsheetml.sheet.main+xml"/></Types>', "xl/workbook.xml": b"<workbook/>"}
-    for data in (zipped(book), zipped({**parts, TYPES: macros})):
-        with pytest.raises(ReceivedFileError, match=NOT_RECEIVABLE):
+    for data, said in ((zipped(book), NOT_RECEIVABLE), (zipped({**parts, TYPES: macros}), "a .pptm file is not received")):
+        with pytest.raises(ReceivedFileError, match=said):
             sniff(data)
-    # The importer does not take a deck yet.
-    with pytest.raises(ReceivedFileError, match=NOT_RECEIVABLE):
-        import_file(tmp_path, tmp_path / "config.yaml", korean_pptx(), "deck.pptx")
 
 
 def test_a_strict_deck_is_refused_by_what_it_is():

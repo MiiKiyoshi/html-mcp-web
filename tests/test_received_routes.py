@@ -179,7 +179,7 @@ def test_the_page_imports_a_file(tmp_path: Path) -> None:
         assert wait_until(lambda: get_json(f"http://127.0.0.1:{port}/state")["artifacts"].get("양식"))["received"] == "hwpx"
 
         before = snapshot(tmp_path)
-        assert refused(upload, port, b"PK\x03\x04 not a zip", "bad.docx") == (400, "not a .docx, .hwpx or .hwp file")
+        assert refused(upload, port, b"PK\x03\x04 not a zip", "bad.docx") == (400, "not a .docx, .hwpx, .pptx or .hwp file")
         # The name as sent, percent-encoded: "...docx", whose stem is "..".
         status, message = refused(post_bytes, import_url(port), LETTER, {"X-File-Name": "..%2E.docx"})
         assert status == 400 and "cannot name an artifact" in message, message

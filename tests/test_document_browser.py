@@ -778,7 +778,7 @@ def test_the_import_button_is_in_the_menu(tmp_path: Path, monkeypatch) -> None:
             return browser.execute_script('return document.querySelector("#export-notes").textContent')
 
         pick(b"PK\x03\x04 not a zip", "bad.docx", True)
-        assert wait_until(notes) == "not a .docx, .hwpx or .hwp file"
+        assert wait_until(notes) == "not a .docx, .hwpx, .pptx or .hwp file"
         assert "bad" not in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
 
         plain = hwpx.HwpxDocument.new().to_bytes(format="hwp")

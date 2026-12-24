@@ -56,6 +56,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from html_mcp_web.native.projection import is_current, marker
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, write_atomically
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -265,7 +266,7 @@ class Coordinator:
         if self._disk_pending:
             self._disk_pending = False
             await self.disk_changed()
-        if self._projected() != self.revisions.current().sha256:
+        if not is_current(self._projected(), self.revisions.current().sha256, self.fmt):
             self.schedule_projection()
 
     def close(self) -> None:
@@ -768,7 +769,7 @@ class Coordinator:
         """Write content.html from the current revision, unless it was made from it already."""
         async with self._projecting:
             current = self.revisions.current()
-            if self._projected() == current.sha256:
+            if is_current(self._projected(), current.sha256, self.fmt):
                 return
             with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
                 file = Path(folder) / f"project.{self.fmt}"
@@ -777,7 +778,8 @@ class Coordinator:
                                            "title": self.title, "media_dir": self.media_dir})
             if "result" not in answer:
                 raise Failed(f"the Read view could not be made: {answer.get('refused') or answer.get('failed')}")
-            write_atomically(self.revisions.folder / "projected", current.sha256.encode("utf-8"))
+            made = marker(current.sha256, answer["result"].get("drawn_by"))
+            write_atomically(self.revisions.folder / "projected", made.encode("utf-8"))
 
     # The page
 

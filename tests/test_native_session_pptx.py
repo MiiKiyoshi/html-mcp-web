@@ -16,7 +16,6 @@ from lxml import etree  # noqa: E402
 from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.native.session import Conflict, Coordinator  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
-from html_mcp_web.received import record  # noqa: E402
 from html_mcp_web.received.record import ImportRecord, write_record  # noqa: E402
 from tests.received_pptx import (  # noqa: E402
     added_slide, as_editor_writes, changed_parts, copied_slide, deleted_slide, element, korean_pptx, parts_of, shape,
@@ -24,12 +23,6 @@ from tests.received_pptx import (  # noqa: E402
 from tests.test_native_session import current_bytes, sha, the_worker  # noqa: E402
 
 FIFTH, NEW = "ppt/slides/slide5.xml", "ppt/slides/slide13.xml"
-
-
-@pytest.fixture(autouse=True)
-def received_decks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The importer takes no deck yet, so its record is made here."""
-    monkeypatch.setattr("html_mcp_web.received.record._FORMATS", (*record._FORMATS, "pptx"))
 
 
 class Host:

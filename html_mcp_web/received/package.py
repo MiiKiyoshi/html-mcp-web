@@ -44,10 +44,15 @@ DOCX_MAIN = "word/document.xml"
 PPTX_MAIN = "ppt/presentation.xml"
 #: The content type of a .pptx's main part. A .pptm, .potx or .ppsx has another and is not received.
 _PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+_DECK_KINDS = {"presentation.macroEnabled": ".pptm", "template": ".potx", "template.macroEnabled": ".potm",
+               "slideshow": ".ppsx", "slideshow.macroEnabled": ".ppsm"}
+_OTHER_DECKS = re.compile(rf"\.({'|'.join(map(re.escape, sorted(_DECK_KINDS, key=len, reverse=True)))})\.main\+xml$")
 _OFFICE_RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 CONTENT_TYPES = "[Content_Types].xml"
 HWPX_CONTENT = "Contents/content.hpf"
-NOT_RECEIVABLE = "not a .docx, .hwpx or .hwp file"
+NOT_RECEIVABLE = "not a .docx, .hwpx, .pptx or .hwp file"
+#: What the owner of a presentation of another kind is told: an old .ppt, one with macros, a template, a show.
+OTHER_DECK = "a {kind} file is not received; save it in PowerPoint as .pptx and import that"
 _DECLARED_ENCODING = re.compile(rb'<\?xml[^>]*?\sencoding\s*=\s*["\']([^"\']*)["\']')
 
 
@@ -118,6 +123,9 @@ def _refuse_other_encodings(data: bytes, part: str) -> None:
 def sniff(data: bytes) -> str:
     """"hwp", "hwpx", "docx" or "pptx": what the received bytes are."""
     if data[:8] == OLE_MAGIC:
+        # The stream a .ppt keeps its slides in, as the container's directory writes its name.
+        if "PowerPoint Document".encode("utf-16-le") in data and b"HWP Document File" not in data:
+            raise ReceivedFileError(OTHER_DECK.format(kind=".ppt"))
         return "hwp"
     return Package(data).format
 
@@ -165,6 +173,10 @@ class Package:
                 and item.get("ContentType") == _PPTX_TYPE for item in self.xml(CONTENT_TYPES)):
             self.format = "pptx"
         else:
+            for item in self.xml(CONTENT_TYPES) if CONTENT_TYPES in self.names else ():
+                other = _OTHER_DECKS.search(item.get("ContentType", "")) if item.get("PartName") == f"/{PPTX_MAIN}" else None
+                if other is not None:
+                    raise ReceivedFileError(OTHER_DECK.format(kind=_DECK_KINDS[other.group(1)]))
             raise ReceivedFileError(NOT_RECEIVABLE)
         self.main = ""
         self.sections: list[str] = []

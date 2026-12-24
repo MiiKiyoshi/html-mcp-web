@@ -164,7 +164,7 @@ class ChildFailed(Exception):
 
 # The files an import writes in its artifact's folder, and the build beside them.
 IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "content.html", "document.html",
-                 "document.docx", "document.hwpx")
+                 "document.docx", "document.hwpx", "received.pptx", "document.pptx")
 #: What /_editors/ answers each page of the editors with: nothing outside this server, scripts only
 #: from it (the editors' WebAssembly compiled), pictures, fonts and fetches of its own or the
 #: page's data: and blob: URLs, no plug-ins, and the pages framed only by the review page. Each

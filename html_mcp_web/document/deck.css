@@ -1,0 +1,12 @@
+/* A received deck: a page is a slide, its drawing the whole of it, and its notes stand under it as
+   a deck's speaker script does (slides/skeleton.css). */
+main.pages section.page > svg { display: block; width: 100%; height: 100%; }
+/* A slide that is not drawn: why, its title and its texts, as many as it holds. */
+.slide-words { box-sizing: border-box; height: 100%; padding: 8mm 12mm; overflow-y: auto; font-family: var(--sans); font-size: 14pt; line-height: 1.4; }
+.slide-words p { margin: 0 0 4pt; text-align: left; }
+.slide-words h2 { margin: 6mm 0 4mm; font-size: 24pt; }
+.slide-words .slide-undrawn { color: #6b6f73; font-size: 10pt; }
+.script-block { box-sizing: border-box; width: var(--html-mcp-page-width); height: 120px; padding: 10px 16px; overflow-y: auto; border: 1px solid #d9dcda; border-radius: 8px; background: #f8f9f8; }
+.script-text, .script-text p { margin: 0; color: #2c3439; font-family: var(--sans); font-size: 16px; line-height: 1.5; text-align: left; }
+.script-text .slide-hidden { color: #8a4b08; }
+@media print { .script-block { display: none; } main.pages section.page { break-after: page; } }
