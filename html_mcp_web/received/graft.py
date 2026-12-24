@@ -474,7 +474,8 @@ class _Graft:
             if not self.paragraph(o, n0, n1):
                 self.whole(o, n0, n1)
             return
-        listed = self.mode == "file" and _property_list(o)  # which holds no text, also when it is empty
+        # A property list holds no text, also when it is empty: one changed since is merged by its children.
+        listed = self.mode == "file" and _property_list(o) and self.o_key(o) != self.key(n0)
         if not listed and (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
             self.whole(o, n0, n1)
             return
@@ -601,9 +602,11 @@ class _Graft:
                 raise self.conflict(o)
             self.stack.append((twin, etree.Element(new.tag), new))
             return -1
-        known = [(index, order[kid.tag]) for index, kid in enumerate(o) if kid.tag in order] if order is not None else []
+        if order is None:
+            raise self.conflict(o)
+        known = [(index, order[kid.tag]) for index, kid in enumerate(o) if kid.tag in order]
         ranks = [rank for _, rank in known]
-        if order is None or ranks != sorted(ranks):
+        if ranks != sorted(ranks):
             raise self.conflict(o)
         rank = order.get(new.tag, len(order))  # a later version's own property comes last
         return max((index + 1 for index, other in known if other <= rank), default=0)
