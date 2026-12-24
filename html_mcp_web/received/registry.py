@@ -5,7 +5,8 @@ An editor that gives text a look the file has not defined (a new character shape
 style in Word) or adds a picture writes a new entry into a table of its own output. merge_header
 and merge_docx_tables append each entry n1 has and n0 had not to the received file's table, under
 an id the file does not use, and keep every other byte as received; an entry n0 had that n1
-changes is refused. merge_comments writes Word's comments and their threads by their ids. new_parts gives the parts n1 adds; remap() rewrites the ids the editor's
+changes is refused. merge_comments writes Word's comments and their threads by their ids, merge_memos the threads of a
+Hangul file's memos. new_parts gives the parts n1 adds; remap() rewrites the ids the editor's
 elements refer by into the file's; unresolved() lists the references that name nothing.
 
 The maps run from the editor's id to the file's, by kind: "charPr", "paraPr", "borderFill" and
@@ -84,6 +85,9 @@ _PICTURE_EXTENSIONS = {"png": ("png",), "jpeg": ("jpg", "jpeg"), "gif": ("gif",)
 MAX_PICTURE_BYTES = 32 * 1024 * 1024
 #: Where a Hangul picture's bytes are, and the list of the package's parts that must name it.
 _BIN_DATA = "BinData/"
+#: The threads of a Hangul file's memos: he:memo entries, each a memo's field id and its parent's.
+MEMO_THREADS = "Contents/memoExtended.xml"
+_HE = "http://www.hancom.co.kr/hwpml/2021/extended"
 HWPX_CONTENT = "Contents/content.hpf"
 _OPF = "http://www.idpf.org/2007/opf/"
 
@@ -895,12 +899,12 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
     program (vbaProject.bin, vbaData.xml, or a .bin, .exe, .dll, .js, .vbs, ... part), a part of
     more than MAX_PICTURE_BYTES, and any part but an XML one (.xml, .rels) that is not a PNG, JPEG
     or GIF by its bytes under a name of that kind. A Hangul file (*fmt* "hwpx") takes only such a
-    picture, under BinData/."""
+    picture, under BinData/, and its memos' threads."""
     before, file = set(n0_names), {name.lower() for name in o_names}
     out = {}
     for name, data in n1.items():
-        if name in before or name in _NEVER_TAKEN or fmt == "docx" and name in COMMENT_PARTS and name in o_names:
-            continue  # (a comments part the file kept when its last comment went: merge_comments's)
+        if name in before or name in _NEVER_TAKEN or name in (*COMMENT_PARTS, MEMO_THREADS) and name in o_names:
+            continue  # (a part the file kept when its last comment or memo went: merge_comments, merge_memos)
         lowered = name.lower()
         base = lowered.rpartition("/")[2]
         extension = base.rpartition(".")[2] if "." in base else ""
@@ -913,6 +917,10 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
             why = say("why: content types")
         elif base in _MACROS or extension in _PROGRAMS:
             why = say("why: program")
+        elif fmt == "hwpx" and name == MEMO_THREADS:
+            _threads(parse_xml(data, name))
+            out[name] = data
+            continue
         elif fmt == "hwpx" and not (name.startswith(_BIN_DATA) and name.count("/") == 1):
             why = say("why: hangul part")
         elif len(data) > MAX_PICTURE_BYTES:
@@ -936,6 +944,45 @@ def _picture_refused(extension: str, data: bytes) -> str | None:
     if extension not in _PICTURE_EXTENSIONS.get(sniffed(data) or "", ()):
         return say("why: not a picture")
     return None
+
+
+def _threads(root: etree._Element) -> dict[str, etree._Element]:
+    """The entries of a memoExtended.xml by memo id; refused when it holds anything else."""
+    entries = [kid for kid in root if isinstance(kid.tag, str)]
+    if root.tag != f"{{{_HE}}}memosEx" or any(
+            kid.tag != f"{{{_HE}}}memo" or set(kid.attrib) != {"id", "parentId"} or len(kid)
+            or _integer(kid.get("id")) is None or _integer(kid.get("parentId")) is None for kid in entries):
+        raise ReceivedFileError(say("part changed", part=MEMO_THREADS))
+    return {kid.get("id"): kid for kid in entries}
+
+
+def merge_memos(o: bytes, n0: bytes | None, n1: bytes | None, had: set[str], has: set[str]) -> bytes:
+    """Hangul's memoExtended.xml *o* with n0 to n1's threads. The entries of a memo that went, which the
+    sections *had* and have (*has*) no more, go with it: the editor gives a freed id out again, and
+    the entry left behind would make the next memo an answer. The part stays, empty at last, where
+    the editor drops it (*n1* None)."""
+    before, after = (_threads(parse_xml(data, MEMO_THREADS)) if data is not None else {} for data in (n0, n1))
+    edit = PartEdit(o, MEMO_THREADS)
+    wrote = False
+    mine = _threads(edit.root)
+    for id, entry in list(mine.items()):
+        if (id in had and id not in has) or (entry.get("parentId") in had and entry.get("parentId") not in has):
+            edit.remove(mine.pop(id))
+            wrote = True
+    for id, entry in after.items():
+        parent = entry.get("parentId")
+        if id in before and before[id].get("parentId") == parent or id in mine and mine[id].get("parentId") == parent:
+            continue
+        if id in mine:
+            mine[id].set("parentId", parent)
+            edit.retagged(mine[id])
+        else:
+            mine[id] = copy.deepcopy(entry)
+            mine[id].tail = None
+            edit.root.append(mine[id])
+            edit.added(mine[id])
+        wrote = True
+    return edit.to_bytes() if wrote else o
 
 
 def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes], dropped: frozenset[str] = frozenset()) \
@@ -971,10 +1018,14 @@ def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes], drop
     edit = PartEdit(o, HWPX_CONTENT)
     manifest = next(edit.root.iter(f"{{{_OPF}}}manifest"), None)
     ids = {kid.get("id") for kid in edit.root.iter(item)}
+    wrote = False
     for kid in new:
         name = kid.get("href") or ""
+        if name == MEMO_THREADS and any(have.get("href") == name for have in edit.root.iter(item)):
+            continue  # the editor dropped the part with its last memo; the file's stayed, and its item
+        kind = "application/xml" if name == MEMO_THREADS else _PICTURE_TYPES.get(sniffed(added.get(name, b"")) or "")
         if (name not in added or kid.get("id") in ids or not kid.get("id") or manifest is None
-                or kid.get("media-type") != _PICTURE_TYPES.get(sniffed(added.get(name, b"")) or "")
+                or kid.get("media-type") != kind
                 or kid.get("isEmbeded", "1") != "1"
                 or set(kid.attrib) - {"id", "href", "media-type", "isEmbeded"} or len(kid)):
             raise _refused(HWPX_CONTENT, say("the picture list"))
@@ -987,7 +1038,8 @@ def merge_manifest(o: bytes, n0: bytes, n1: bytes, added: dict[str, bytes], drop
             manifest.append(copied)
         edit.added(copied)
         ids.add(kid.get("id"))
-    return edit.to_bytes()
+        wrote = True
+    return edit.to_bytes() if wrote else o
 
 
 # The check

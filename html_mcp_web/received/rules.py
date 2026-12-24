@@ -26,7 +26,8 @@ not touch (rhwp adds hp:effects and hp:outMargin to every hp:pic).
 The review marks (a Word file's tracked insertions, deletions, moves and format changes, and its
 comments' marks) are copied like text: made, changed or taken away by the owner's proposal,
 decision or comment. The last comparison holds for them too: one the editor did not show, or made
-on its own, is not lost or gained by a paragraph written whole.
+on its own, is not lost or gained by a paragraph written whole. So is a Hangul memo, a field of type
+MEMO whose begin holds its text, with its end; every other Hangul field stays guarded.
 
 A new picture (an inline Word picture whose one link is its image; a Hangul hp:pic of an image
 the package holds), a new Word table and a Word hyperlink (to an outside address or a bookmark)
@@ -229,6 +230,10 @@ class _Rules:
         """The elements of *tags* under *root*, in document order, those inside another included."""
         return [node for node in root.iter(*tags) if node is not root]
 
+    def free(self, element: etree._Element) -> bool:
+        """Whether the guarded *element* of n0 or n1 may come, change and go (a Hangul memo)."""
+        return False
+
     def compared(self, element: etree._Element) -> dict[str, str]:
         """The attributes a guarded element is compared by."""
         return dict(element.attrib)
@@ -273,6 +278,8 @@ class _Rules:
         for node in self.every(n1, self.guarded):
             found = next((entry for entry in left if entry[0] == self.key(node)), None)
             if found is None:
+                if self.free(node):
+                    continue
                 return None
             left.remove(found)
             taken.append((node, found))
@@ -349,6 +356,8 @@ class _Rules:
             else:
                 mine, before = self.without_departed(n0, mine, before)
             differing = _differing(mine, before, lambda element: element.tag)
+            if tags is self.guarded:
+                before, after = ([node for node in side if not self.free(node)] for side in (before, after))
             if differing is None:
                 differing = _differing(before, after, lambda element: (element.tag, key(element)))
             if differing is not None:
@@ -749,6 +758,15 @@ def _new_picture(pic: etree._Element) -> bool:
     return len(images) == 1 and bool(images[0].get("binaryItemIDRef"))
 
 
+def is_memo(element: etree._Element) -> bool:
+    """Whether *element* is a memo's hp:fieldBegin, or the hp:fieldEnd of one of its tree."""
+    if element.tag == _FIELD_BEGIN:
+        return element.get("type") == "MEMO"
+    return element.tag == _hp("fieldEnd") and any(
+        begin.get("type") == "MEMO" and begin.get("id") == element.get("beginIDRef")
+        for begin in element.getroottree().getroot().iter(_FIELD_BEGIN))
+
+
 class HwpxRules(_Rules):
     """The edit classes of a Hangul part (spec "What the splicer accepts")."""
 
@@ -768,6 +786,9 @@ class HwpxRules(_Rules):
 
     def new_object(self, element):
         return _new_picture(element)
+
+    def free(self, element):
+        return is_memo(element)
 
     def picture(self, element):
         images = element.findall(f"{{{HC}}}img") if element.tag == _hp("pic") else []
@@ -791,6 +812,9 @@ class HwpxRules(_Rules):
 
     def special(self, o, n0, n1, element, chain):
         both = o is not None and n1 is not None
+        if self.memo(o, n0, n1):
+            inside = self.refused_inside(o, n0, n1)
+            return ("refuse", inside) if inside else ("copy", "")
         if element.tag == _CHECK_BTN:
             if (both and _changed_attributes(n0, n1) <= {"value"} and n1.get("value") is not None
                     and same_children(n0, n1, self.fmt)):
@@ -830,6 +854,19 @@ class HwpxRules(_Rules):
         # more row) is written from n1.
         inside = self.refused_inside(o, n0, n1)
         return ("refuse", inside) if inside else ("copy", "")
+
+    @staticmethod
+    def memo(o, n0, n1) -> bool:
+        """Whether the write point is a memo's begin or end, its control, or in what a memo says of
+        itself (its text is a paragraph's), on each side that has it."""
+        def of_memo(node) -> bool:
+            if node.tag == _hp("ctrl"):
+                kids = [kid for kid in node if isinstance(kid.tag, str)]
+                return len(kids) == 1 and is_memo(kids[0])
+            if is_memo(node):
+                return True
+            return any(above.tag == _hp("parameters") and is_memo(above.getparent()) for above in _chain(node))
+        return all(of_memo(node) for node in (n0, n1) if node is not None) if n0 is not None or o is None else False
 
     def rewrite(self, edit, o, n1) -> None:
         if o.tag == _SZ:

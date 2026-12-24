@@ -21,8 +21,10 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   added a part (Word's numbering) keeps it, as the merged tables keep the entries and relationships
   a save appended, unused but resolving.
 
-A new Hangul part is taken only when it is a picture under BinData/ that Contents/content.hpf
-lists (registry.merge_manifest appends its item). A table change that cannot be written names the
+Word's comments and their threads are merged by their ids (registry.merge_comments), and so are the
+threads of a Hangul file's memos (registry.merge_memos), whose texts stand in the sections. A new
+Hangul part is taken only when it is those threads or a picture under BinData/, and
+Contents/content.hpf lists it (registry.merge_manifest appends its item). A table change that cannot be written names the
 block the edit was made in. Every XML part of each version
 is read under the received file's XML budgets (package.MAX_PACKAGE_XML_BYTES and
 MAX_PACKAGE_XML_TAGS, counted per version before anything is parsed), so a part of tens of MiB
@@ -32,7 +34,9 @@ Parts n1 adds (registry.new_parts) are appended after the received entries, in n
 agent's rewrites (operations the editor cannot make: a check box set in the file's own form, a Word
 table row deleted) are applied. A written Hangul section must hold every tracked change of the
 received one (marks_kept): rhwp drops their marks when it opens a file, so its outputs have none.
-Nor may a text lose anything else rhwp does not keep (texts_kept). The written file must leave no
+It must hold every field, memo, note, bookmark and picture the owner did not take away
+(fields_kept), and a written Word part must read as the editor's does (review.kept). Nor may a
+Hangul text lose anything else rhwp does not keep (texts_kept). The written file must leave no
 reference naming nothing that the received file did not already leave so, must give every
 relationship a written element names the target the editor meant, and must pass check_written and
 python-hwpx's mutation report that every untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
@@ -66,6 +70,7 @@ if TYPE_CHECKING:
 _HEADER = "Contents/header.xml"
 _SECTION = "Contents/section0.xml"
 _MANIFEST = "Contents/content.hpf"
+_MEMO_THREADS = "Contents/memoExtended.xml"
 _CONTENT_TYPES = "[Content_Types].xml"
 _WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
 _WORD_COMMENTS = ("word/comments.xml", "word/commentsExtended.xml")
@@ -78,6 +83,8 @@ _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _ON = ("1", "true", "on")
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 _HP_P, _HP_RUN, _HP_T = (f"{{{_HP}}}{name}" for name in ("p", "run", "t"))
+#: What fields_kept counts: a field's begin and end (a memo is one), notes, bookmarks and pictures.
+_FIELDS = tuple(f"{{{_HP}}}{name}" for name in ("fieldBegin", "fieldEnd", "footNote", "endNote", "bookmark", "pic"))
 #: The marks of a Hangul tracked change: what it does, and whether the mark opens it.
 _MARKS = {f"{{{_HP}}}{kind}{end}": (kind, end == "Begin") for kind in ("insert", "delete") for end in ("Begin", "End")}
 
@@ -96,7 +103,7 @@ _XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 
 def _reference(name: str, fmt: str) -> bool:
     if fmt == "hwpx":
-        return name in (_HEADER, _MANIFEST)
+        return name in (_HEADER, _MANIFEST, _MEMO_THREADS)
     return name == _CONTENT_TYPES or name in (*_WORD_TABLES, *_WORD_COMMENTS) or name.lower().endswith(".rels")
 
 
@@ -193,12 +200,16 @@ class _Save:
         maps = self.merge(maps, added)
         for name in self.content:
             self.graft(name, maps)
+        if self.fmt == "hwpx":
+            self.merge_memos(added)
         done = self.rewrite(rewrites)
         self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
         for name in self.written if self.fmt == "hwpx" else ():
             if name in self.content:
                 undone = (self.n0_parts[name], self.n1_parts[name]) if self.mode == "file" else None
                 marks_kept(self.o_parts[name], self.written[name], name, undone)
+                fields_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
+                            self.n1_parts.get(name), name)
                 texts_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
                            self.n1_parts.get(name), name)
         if self.gone:
@@ -232,11 +243,13 @@ class _Save:
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
             if after is None:
-                if self.mode == "file" or name in self.dropped_pictures() or name in _WORD_COMMENTS:
+                if self.mode == "file" or name in self.dropped_pictures() \
+                        or name in (*_WORD_COMMENTS, _MEMO_THREADS):
                     # a part the save being undone added: its relationships stay, so it does too; a
                     # picture the editor dropped with the picture deleted: its item (Hangul) or its
                     # relationship (Word) stays, so it does too;
-                    # the comments' parts, which the editor drops with the last comment, stay empty
+                    # the comments' parts and the memos' threads, which the editor drops with the last
+                    # comment or answer, stay empty
                     continue
                 raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
@@ -374,9 +387,22 @@ class _Save:
                                                "".join(entry.itertext(f"{{{_W}}}t")))
                 for entry in parse_xml(parts[name], name).iter(f"{{{_W}}}comment")}
 
+    def merge_memos(self, added: dict[str, bytes]) -> None:
+        """The threads of a Hangul file's memos, after its sections are written."""
+        from html_mcp_web.received.registry import merge_memos
+
+        mine = self.o_parts.get(_MEMO_THREADS)
+        if mine is None or not any(name in self.written for name in self.content) \
+                and self.n0_parts.get(_MEMO_THREADS) == self.n1_parts.get(_MEMO_THREADS):
+            return
+        had, has = (set().union(*(memo_ids(parse_xml(parts[name], name)) for name in self.content))
+                    for parts in (self.o_parts, {**self.o_parts, **self.written}))
+        self.written[_MEMO_THREADS] = self.as_received(_MEMO_THREADS, merge_memos(
+            mine, self.n0_parts.get(_MEMO_THREADS), self.n1_parts.get(_MEMO_THREADS), had, has))
+
     def dropped_pictures(self) -> frozenset[str]:
-        """The picture parts the editor's output had before the edit and not after."""
-        folder = "BinData/" if self.fmt == "hwpx" else "word/media/"
+        """The picture parts, and the memos' threads, the editor's output had before the edit and not after."""
+        folder = ("BinData/", _MEMO_THREADS) if self.fmt == "hwpx" else "word/media/"
         return frozenset(name for name in self.n0_parts if name.startswith(folder) and name not in self.n1_parts)
 
     def media(self, name: str, maps: Maps):
@@ -737,6 +763,34 @@ def texts_kept(o: bytes, written: bytes, n0: bytes | None, n1: bytes | None, par
         elements = [kid for kid in held if kid.tag in lost]
         raise ReceivedFileError(say("text lost", where=_lost_from(elements, parse_xml(written, part), part),
                                     what=thing(elements[0])))
+
+
+def memo_ids(section: etree._Element) -> list[str]:
+    return [begin.get("id", "") for begin in section.iter(f"{{{_HP}}}fieldBegin") if begin.get("type") == "MEMO"]
+
+
+def fields_kept(o: bytes, written: bytes, n0: bytes | None, n1: bytes | None, part: str) -> None:
+    """Refuse the Hangul section *written* when it lost a field, memo, note, bookmark or picture n0 to n1
+    did not take away, when a field in it has no end, or an end no field, that had one in *o*, and
+    when a new memo has the id of another field."""
+    def count(data: bytes | None) -> Counter:
+        found: Counter = Counter()
+        for node in parse_xml(data, part).iter(*_FIELDS) if data is not None else ():
+            found[node.tag, node.get("type"), node.get("name")] += 1
+        return found
+
+    def broken(data: bytes) -> Counter:
+        """The fields without one end and the ends without a field, and the ids two fields have."""
+        root = parse_xml(data, part)
+        begins = Counter(node.get("id") for node in root.iter(_FIELDS[0]))
+        ends = Counter(node.get("beginIDRef") for node in root.iter(_FIELDS[1]))
+        return (begins - ends) + (ends - begins) + Counter({id: times for id, times in begins.items() if times > 1})
+
+    lost = count(o) - count(written) - (count(n0) - count(n1))
+    if lost:
+        raise ReceivedFileError(say("fields lost", part=shown(part)))
+    if broken(written) - broken(o):
+        raise ReceivedFileError(say("fields broken", part=shown(part)))
 
 
 def _lost_from(lost: list[etree._Element], written: etree._Element, part: str) -> str:

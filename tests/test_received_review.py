@@ -387,3 +387,117 @@ def test_a_mark_the_editor_does_not_show_is_not_lost():
         saved(o, n0, edited(n0, DOCUMENT, "삼억 원", "사억 원"))
     out = saved(o, n0, edited(n0, DOCUMENT, "마지막 문단", "맨 끝 문단"))
     assert b'<w:ins w:id="103"' in parts_of(out.data)[DOCUMENT]
+
+
+# Hangul memos
+
+SECTION, HEADER, MANIFEST = "Contents/section0.xml", "Contents/header.xml", "Contents/content.hpf"
+THREADS = "Contents/memoExtended.xml"
+HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+MEMO_EDITS = [name for name, (start, _) in EDITS.items()
+              if "memo" in start or start == "hangul_sample"]
+
+
+def memos(data: bytes) -> list:
+    """The memos of a Hangul section in order: id, author, text, the words each is on, and the memo it answers."""
+    parts = parts_of(data)
+    root = etree.fromstring(parts[SECTION])
+    above = {memo.get("id"): memo.get("parentId") for memo in etree.fromstring(parts[THREADS])} if THREADS in parts else {}
+    out = []
+    for begin in root.iter(f"{{{HP}}}fieldBegin"):
+        if begin.get("type") != "MEMO":
+            continue
+        ends = [end for end in root.iter(f"{{{HP}}}fieldEnd") if end.get("beginIDRef") == begin.get("id")]
+        assert len(ends) == 1
+        block = next(node for node in begin.iterancestors() if node.tag == f"{{{HP}}}p")
+        words, inside = "", False
+        for node in block.iter():
+            if node in (begin, ends[0]):
+                inside = node is begin
+            elif inside and node.tag == f"{{{HP}}}t" and not any(
+                    up.tag == f"{{{HP}}}fieldBegin" for up in node.iterancestors()):
+                words += "".join(node.itertext())
+        author = next(kid.text for kid in begin.iter(f"{{{HP}}}stringParam") if kid.get("name") == "Author")
+        text = "".join("".join(t.itertext()) for t in begin.iter(f"{{{HP}}}t"))
+        out.append((begin.get("id"), author, text, words, above.get(begin.get("id"))))
+    return out
+
+
+@pytest.mark.parametrize("name", MEMO_EDITS)
+def test_memos_are_added_answered_changed_and_removed(name):
+    o, n0, n1 = outputs(name)
+    out = splice_package(o, n0, n1, mode="editor")
+    assert memos(o) == memos(n0) and memos(out.data) == memos(n1)
+    assert (memos(out.data) != memos(o)) == (name != "type_beside_memo")
+    report = zip_report(o, out.data)
+    assert set(report["changed"]) <= {SECTION, THREADS, MANIFEST} and report["removed"] == [] and report["order_kept"]
+    assert report["added"] == ([THREADS] if name == "answer_memo" else [])
+    # The 누름틀 of another paragraph and everything else keep their bytes.
+    field = re.compile(rb'<hp:p [^>]*>(?:(?!</hp:p>).)*type="CLICK_HERE".*?</hp:p>', re.DOTALL)
+    assert field.search(parts_of(out.data)[SECTION]).group(0) == field.search(parts_of(o)[SECTION]).group(0)
+    blocks = changed_blocks(o, out.data, SECTION, "hwpx")
+    assert blocks == ([1, 8] if name == "memo_after_removed" else [2])
+
+
+def test_a_memos_thread_part_is_listed_once_and_forgets_removed_memos():
+    answered, removed, again = (parts_of(spliced(name).data) for name in ("answer_memo", "remove_memo", "memo_after_removed"))
+    for parts in (answered, removed, again):
+        assert parts[MANIFEST].count(b"Contents/memoExtended.xml") == 1
+    assert answered[THREADS].count(b"<he:memo ") == 1 and removed[THREADS].count(b"<he:memo ") == 0
+    # The editor gives the freed ids out again: the two new memos are no thread.
+    ids = {memo[0] for memo in memos(spliced("memo_after_removed").data)}
+    assert ids == {memo[0] for memo in memos(spliced("answer_memo").data)}
+    assert [memo[4] for memo in memos(spliced("memo_after_removed").data)] == [None, None]
+
+
+@pytest.mark.parametrize("name", MEMO_EDITS)
+def test_undoing_a_memo_edit_in_file_mode(name):
+    o, after = file_of(EDITS[name][0]), spliced(name).data
+    undone = splice_package(after, after, o, mode="file", pristine=o).data
+    assert memos(undone) == memos(o) and parts_of(undone)[SECTION] == parts_of(o)[SECTION]
+    if name != "answer_memo":  # whose part stays
+        assert undone == o
+
+
+def test_a_removed_memo_gives_the_received_bytes_back():
+    o = file_of("hangul_sample")
+    after, n0, n1 = outputs("remove_memo")
+    out = splice_package(after, n0, n1, mode="editor", pristine=o)
+    assert parts_of(out.data)[SECTION] == parts_of(o)[SECTION]
+
+
+def test_every_other_hangul_field_stays_guarded():
+    o, n0, n1 = outputs("add_memo")
+    parts = parts_of(n1)
+    for old, new in (('type="CLICK_HERE" name="성명"', 'type="CLICK_HERE" name="이름"'),
+                     ('type="MEMO"', 'type="HYPERLINK"')):
+        with pytest.raises(ReceivedFileError, match="a field"):
+            splice_package(o, n0, zipped(edited(parts, SECTION, old, new)), mode="editor")
+
+
+def test_a_memo_that_would_break_the_file_is_refused():
+    o, n0, n1 = outputs("add_memo")
+    parts = parts_of(n1)
+    id = memos(n1)[0][0]
+    text = parts[SECTION].decode()
+    end = re.search(rf'<hp:ctrl><hp:fieldEnd beginIDRef="{id}"[^>]*/></hp:ctrl>', text).group(0)
+    with pytest.raises(ReceivedFileError, match="memo"):  # a memo with no end
+        splice_package(o, n0, zipped(edited(parts, SECTION, end, "")), mode="editor")
+    with pytest.raises(ReceivedFileError, match="a field, "):  # made on an older revision: the file has the id since
+        splice_package(spliced("add_memo").data, n0, zipped(edited(
+            parts, SECTION, "금액을 확인", "다른 메모")), mode="editor")
+    begin = re.search(r'<hp:ctrl><hp:fieldBegin [^>]*type="MEMO".*?</hp:fieldBegin></hp:ctrl>', text).group(0)
+    elsewhere = text.replace(begin, "").replace(end, "")  # the same, on words of another paragraph
+    place = elsewhere.index("<hp:t>", elsewhere.index("셋째") - 40) if "셋째" in elsewhere else elsewhere.rindex("<hp:t>")
+    n1 = zipped({**parts, SECTION: (elsewhere[:place] + begin + end + elsewhere[place:]).encode()})
+    with pytest.raises(ReceivedFileError, match="two under one number"):
+        splice_package(spliced("add_memo").data, n0, n1, mode="editor")
+
+
+@pytest.mark.parametrize("thread", ['<he:memo id="x" parentId="1"/>', '<he:other id="1"/>', '<he:memo id="1" parentId="2" a="3"/>'])
+def test_a_memo_thread_part_holds_memos_alone(thread):
+    o, n0, n1 = outputs("answer_memo")
+    parts = parts_of(n1)
+    parts[THREADS] = re.sub(rb"<he:memo [^>]*/>", thread.encode(), parts[THREADS])
+    with pytest.raises(ReceivedFileError, match="memoExtended"):
+        splice_package(o, n0, zipped(parts), mode="editor")

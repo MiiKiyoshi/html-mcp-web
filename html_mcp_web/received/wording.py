@@ -27,6 +27,10 @@ PHRASES: dict[str, str] = {
                      "yet; nothing was saved",
     "tracked change lost": "{where}: the save would lose or change a tracked change there, which the editor does not "
                            "show; accept or reject it in Hangul first; nothing was saved",
+    "fields lost": "{part}: the save would lose a field, memo, note, bookmark or picture the editor does not show; "
+                   "nothing was saved",
+    "fields broken": "{part}: the save would leave a field or memo without its end, or two under one number; nothing "
+                     "was saved",
     "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
     "review differs": "{part}: the save would write other words, tracked changes or comments than the editor shows; "
                       "nothing was saved",
