@@ -108,10 +108,11 @@ function tableOf(frame, number) {
     })) };
 }
 
-/** A shape of the drawing: {id, kind, engine, ...}, *id* its element's in the engine's tree; *engine*
- * false where the engine gives it no handle. */
+/** A shape of the drawing: {id, number, kind, engine, ...}, *id* its element's in the engine's tree, *number*
+ * the one the file gives it; *engine* false where the engine gives it no handle. */
 function shapeOf(element, root, number, engine) {
-  return { id: element.id, ...kindOf(element, root, number, engine) };
+  const named = elements(element).map((kid) => child(kid, 'p:cNvPr')).find(Boolean);
+  return { id: element.id, number: named && attr(named, 'id'), ...kindOf(element, root, number, engine) };
 }
 
 function kindOf(element, root, number, engine) {

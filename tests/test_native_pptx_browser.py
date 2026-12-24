@@ -1,0 +1,345 @@
+"""A received PowerPoint file in its editor on the review page, in a browser: the owner's typing and
+dragging and the agent's batches in one file, a save the server refuses, comments on a slide's words
+and in the file, a slide deleted and brought back, and a deck of tens of megabytes."""
+from __future__ import annotations
+
+import io
+import random
+import re
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+pytest.importorskip("pptx")
+
+from lxml import etree  # noqa: E402
+
+from tests.chrome import MOD  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
+from tests.native import needs_editors  # noqa: E402
+from tests.received_pptx import commented, korean_pptx, parts_of, shape, tag  # noqa: E402
+from tests.test_comment_panel_browser import wait_until  # noqa: E402
+from tests.test_native_browser import BAND, HELD, INNER, Page, batch, received  # noqa: E402
+from tests.test_native_comments_browser import SELECTED, keys  # noqa: E402
+
+pytestmark = [needs_browser, needs_editors]
+END = "\ue010"
+SLIDE = "ppt/slides/slide{}.xml".format
+SHOWN = INNER + "return inner.document.querySelector('.pptx-surface__slide')?.textContent ?? ''"
+# The middle of the smallest piece of the slide's text holding the words, on the page's screen.
+WORDS = INNER + """const [words] = arguments;
+  const piece = [...inner.document.querySelectorAll('.pptx-surface__slide :is(text, tspan)')]
+    .filter((one) => one.textContent.includes(words)).at(-1);
+  if (!piece) return null;
+  const [box, frame] = [piece, inner.frameElement].map((one) => one.getBoundingClientRect());
+  return {x: frame.left + box.left + box.width / 2, y: frame.top + box.top + box.height / 2};"""
+# The same of what a selector finds on the slide.
+PART = INNER + """const part = inner.document.querySelector(arguments[0]);
+  if (!part) return null;
+  part.scrollIntoView({block: 'nearest'});
+  const [box, frame] = [part, inner.frameElement].map((one) => one.getBoundingClientRect());
+  return {x: frame.left + box.left + box.width / 2, y: frame.top + box.top + box.height / 2};"""
+
+
+class Deck:
+    """The page with the deck open in its editor."""
+
+    def __init__(self, page: Page):
+        self.page = page
+
+    def press_at(self, place: dict, times: int = 1) -> None:
+        pointer = self.page.browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(place["x"], place["y"])
+        for _ in range(times):
+            pointer = pointer.pause(40).pointer_down().pause(40).pointer_up()
+        pointer.perform()
+        time.sleep(0.3)
+
+    def slides(self) -> int:
+        return self.page.run(INNER + "return inner.document.querySelectorAll('.pptx-rail__item').length")
+
+    def turn_to(self, number: int, words: str) -> None:
+        def turned() -> bool:
+            # The list moves under the pointer while its small slides are still being drawn.
+            place = self.page.run(PART, f".pptx-rail__item[data-index='{number - 1}']")
+            if place is not None:
+                self.press_at(place)
+            return words in self.page.run(SHOWN)
+        wait_until(turned)
+
+    def write_after(self, words: str) -> None:
+        """The caret at the end of the line that holds *words*."""
+        self.press_at(wait_until(lambda: self.page.run(WORDS, words)), 2)
+        keys(self.page, END)
+
+    def parts(self) -> dict[str, bytes]:
+        return parts_of(self.page.file("Deck"))
+
+    def saved(self, revision: int) -> None:
+        wait_until(lambda: self.page.revision("Deck") >= revision and self.page.status() == "Saved" and not self.page.run(HELD), 40)
+
+
+def differing(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+
+
+def words_of(part: bytes) -> str:
+    return "".join(etree.fromstring(part).itertext(tag("a:t")))
+
+
+def test_a_deck_is_edited_by_both(tmp_path: Path) -> None:
+    """Catches: a deck its own editor never gets; the agent's batch without what was just typed, or not
+    shown; keys after it that go nowhere, though the caret's text box is as it was."""
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        assert "지역혁신 연구사업 보고" in page.run(SHOWN) and page.revision("Deck") == 1
+        deck.write_after("지역혁신")
+        page.type(" 햔귤")
+        with page.reloading():
+            answer = batch(page, [{"op": "set_cell", "cell": "s4.sh1.r3.c0", "text": "장비"}], "Deck")
+        assert answer["revision"] == 3, answer  # the typed words went first
+        assert page.run("return document.querySelector('#native-batch p').textContent") == "The agent changed slide 4."
+        after = deck.parts()
+        assert differing(parts_of(data), after) == {SLIDE(1), SLIDE(4)}
+        assert "지역혁신 연구사업 보고 햔귤" in words_of(after[SLIDE(1)]) and "장비" in words_of(after[SLIDE(4)])
+        assert "햔귤" in page.run(SHOWN)
+        # The owner goes on where they were, without a click.
+        wait_until(lambda: page.run(INNER + "return inner.document.hasFocus() && inner.document.activeElement !== inner.document.body"), 5)
+        page.type("갹")
+        deck.saved(4)
+        assert "지역혁신 연구사업 보고 햔귤갹" in words_of(deck.parts()[SLIDE(1)])
+        deck.turn_to(4, "예산 표")
+        assert "장비비" not in page.run(SHOWN) and "장비" in page.run(SHOWN)
+        assert page.run(BAND) == ""
+        page.browser.assert_quiet_console()
+
+
+def test_keys_after_the_agents_edit_go_only_where_they_were_meant(tmp_path: Path) -> None:
+    """Catches: letters typed on in a text box the agent has rewritten, or in a reply beside the editor,
+    written into the deck where the opened file put the focus."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        deck.write_after("지역혁신")
+        with page.reloading():
+            batch(page, [{"op": "set_text", "block": "s1.sh0.p0", "text": "새 제목"}], "Deck")
+        page.type("가")
+        time.sleep(3)
+        assert page.revision("Deck") == 2 and page.status() == "Saved"
+        deck.write_after("연구개발팀")
+        page.run("""const box = document.createElement('textarea'); box.id = 'reply';
+          box.style.cssText = 'position:fixed;right:20px;bottom:60px;z-index:99';
+          document.body.append(box)""")
+        page.press("#reply")
+        page.type("on")
+        with page.reloading():
+            batch(page, [{"op": "set_cell", "cell": "s4.sh1.r3.c0", "text": "장비"}], "Deck")
+        page.browser.actions("key", "keyboard").key_down("e").key_up("e").perform()
+        time.sleep(3)
+        assert page.run("return [document.activeElement.id, document.querySelector('#reply').value]") == ["reply", "one"]
+        assert page.revision("Deck") == 3
+
+
+def test_a_dragged_box_is_saved(tmp_path: Path) -> None:
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.turn_to(7, "현장 사진")
+        start = wait_until(lambda: page.run(PART, ".pptx-surface__slide [data-kind=picture]"))
+        pointer = page.browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(start["x"], start["y"]).pointer_down()
+        for step in (10, 30, 60, 80):
+            pointer = pointer.pause(40).pointer_move(start["x"] + step, start["y"] + step // 2)
+        pointer.pause(100).pointer_up().perform()
+        deck.saved(2)
+        before, after = parts_of(data), deck.parts()
+        assert differing(before, after) == {SLIDE(7)}
+
+        def places(part: bytes) -> dict:
+            root = etree.fromstring(part)
+            return {one.get("id"): etree.tostring(shape(root, int(one.get("id"))).find(f".//{tag('a:off')}"))
+                    for one in root.iter(tag("p:cNvPr"))
+                    if one.get("id") != "1" and shape(root, int(one.get("id"))).find(f".//{tag('a:off')}") is not None}
+        was, now = places(before[SLIDE(7)]), places(after[SLIDE(7)])
+        # The picture stood where its layout puts it, and has a place of its own now.
+        assert sum(was.get(number) != now[number] for number in now) == 1
+
+
+def test_a_refused_edit_says_why(tmp_path: Path) -> None:
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.turn_to(12, "넓이는")
+        deck.write_after("넓이는")
+        page.type("가")
+        wait_until(lambda: page.status() == "Not saved", 30)
+        assert re.match(r"Not saved: .*slide 12 \('수식 상자'\)", page.run(BAND)), page.run(BAND)
+        assert page.file("Deck") == data and page.revision("Deck") == 1
+        with page.reloading():
+            page.button("#native-band", "Reload file")
+        assert page.run(BAND).startswith("A version of this file with changes that are not in it is kept")
+        page.button("#native-band", "Dismiss")
+        assert page.file("Deck") == data
+        deck.write_after("삼각형")
+        page.type("나")
+        deck.saved(2)
+        assert differing(parts_of(data), deck.parts()) == {SLIDE(12)}
+
+
+def test_a_chart_put_back_by_the_clipboard_is_said_and_undone(tmp_path: Path) -> None:
+    """The server writes no new chart, so every save after one is refused until it is undone. Undo last
+    change needs no field with the caret in it: the chart was chosen as a whole. It takes back the paste
+    alone. Catches: a Ctrl+Z after it, for the cut, that goes nowhere, as the bar's button had the focus."""
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.turn_to(6, "분기별 매출")
+        deck.press_at(wait_until(lambda: page.run(PART, ".pptx-surface__slide [data-kind=chart]")))
+        for key in "xv":
+            keys(page, key, held=MOD)
+            time.sleep(0.4)
+        wait_until(lambda: page.status() == "Not saved", 30)
+        assert page.run(BAND).startswith("Not saved: the editor holds a chart pasted into the deck"), page.run(BAND)
+        assert "Undo the paste, and the cut if there was one" in page.run(BAND)
+        page.press("#native-band button:nth-of-type(1)")
+        deck.saved(2)
+        assert not page.run(PART, ".pptx-surface__slide [data-kind=chart]")
+        keys(page, "z", held=MOD)
+        wait_until(lambda: not differing(parts_of(data), deck.parts()), 20)
+        deck.saved(3)
+        assert page.run(BAND) == "" and page.run(PART, ".pptx-surface__slide [data-kind=chart]")
+
+
+def test_a_comment_on_a_slide_opens_at_its_slide(tmp_path: Path) -> None:
+    """The word stands on slide 2 as well. Catches: the comment kept on the first of the two."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        with page.reloading():
+            batch(page, [{"op": "set_text", "block": "s2.sh1.p2", "text": "개발"}], "Deck")
+        deck.turn_to(5, "묶음 도형")
+        deck.press_at(wait_until(lambda: page.run(WORDS, "개발")), 2)
+        if not page.run(SELECTED):  # the first double click chose the group
+            deck.press_at(wait_until(lambda: page.run(WORDS, "개발")), 2)
+        wait_until(lambda: page.run(SELECTED))
+        made = comment_on(page, "맞나요?")
+        assert made["anchor"]["quote"] == "개발" and made["anchor"]["block"].startswith("s5.sh1.1")
+        assert "기획" in made["anchor"]["prefix"] and "exact" not in made["anchor"]
+        deck.turn_to(1, "연구개발팀")
+        page.run("document.querySelector('#comments-list .cmt .cmt-head').click()")
+        wait_until(lambda: "묶음 도형" in page.run(SHOWN), 40)
+        assert page.run(BAND) == ""
+
+
+def comment_on(page: Page, text: str) -> dict:
+    """The comment made by the button beside the words now chosen."""
+    page.press("#native-comment-btn")
+    wait_until(lambda: page.run("return document.querySelector('#compose-dialog')?.open === true"), 40)
+    page.run("""const box = document.querySelector('#compose-text'); box.value = arguments[0];
+      box.dispatchEvent(new Event('input', {bubbles: true}));
+      document.querySelector('#compose-form').requestSubmit()""", text)
+    stored = "const {comments} = await (await fetch('/artifacts/Deck/comments')).json(); return comments[0] ?? null"
+    return wait_until(lambda: page.run(f"return (async () => {{ {stored} }})()"))
+
+
+def test_the_comments_in_a_deck_are_listed_to_be_read(tmp_path: Path) -> None:
+    """PowerPoint tracks no changes, and nothing here writes its comments: the panel offers neither."""
+    with received(tmp_path, ("Deck.pptx", commented(korean_pptx()))) as page:
+        count = "const bar = document.querySelector('#native-review-btn'); return bar.hidden ? '' : bar.innerText"
+        wait_until(lambda: page.run(count).split() == ["File", "comments", "1"], 40)
+        page.press("#native-review-btn")
+        said = page.run("return document.querySelector('#tab-changes').innerText")
+        for words in ("Slide 2: 지역혁신", "이 말이 맞나요?", "네, 맞습니다", "Slide 5", "장 전체", "김 검토"):
+            assert words in said, words
+        assert page.run("""return [...document.querySelectorAll('#tab-changes button')]
+          .filter((one) => one.checkVisibility()).map((one) => one.textContent)""") == []
+        page.run("[...document.querySelectorAll('#tab-changes .clickable')].find((one) => one.textContent === 'Slide 5').click()")
+        wait_until(lambda: "묶음 도형" in page.run(SHOWN))
+        page.press("#native-switch [data-native-view=read]")
+        wait_until(lambda: page.run("return document.querySelector('.native-view.active').textContent") == "Read")
+        page.run("document.querySelector('#tab-changes .clickable').click()")
+        wait_until(lambda: page.run("""const frame = document.querySelector('#artifact-frame');
+          const box = frame.contentDocument.querySelector('[data-slide="2"]')?.getBoundingClientRect();
+          return Boolean(box) && box.top < frame.clientHeight / 2 && box.bottom > frame.clientHeight / 2"""), 20)
+        # A copy for sending takes the page's comments along, which a deck cannot hold; Export PPTX is there.
+        page.press("#more-btn")
+        assert page.run("""return ['#native-copy-btn', '#download-pptx-btn', '#download-docx-btn', '#native-versions-btn']
+          .map((one) => document.querySelector(one).checkVisibility())""") == [False, True, False, True]
+
+
+def test_deleting_a_slide_and_undoing_it(tmp_path: Path) -> None:
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.turn_to(7, "현장 사진")
+        assert deck.slides() == 12
+        with page.reloading():
+            batch(page, [{"op": "delete_slide", "slide": "s6"}], "Deck")
+        wait_until(lambda: deck.slides() == 11)
+        # The reader stays on the slide they were on, which has another number now.
+        assert "현장 사진" in page.run(SHOWN)
+        said = page.run("return document.querySelector('#native-batch p').textContent")
+        assert said == "The agent changed the file. slide 6 ('분기별 매출'): deleted, and with it a chart"
+        with page.reloading():
+            page.button("#native-batch", "Undo")
+        wait_until(lambda: deck.slides() == 12)
+        assert page.file("Deck") == data and "현장 사진" in page.run(SHOWN)
+
+
+def test_two_pages_of_a_deck_keep_what_both_wrote(tmp_path: Path) -> None:
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck, driver = Deck(page), page.browser.driver
+        first = driver.current_window_handle
+        driver.switch_to.new_window("tab")
+        page.browser.navigate(page.base + "/")
+        page.opened()
+        deck.turn_to(4, "예산 표")
+        deck.write_after("장비비")
+        page.type("둘")
+        deck.saved(2)
+        driver.switch_to.window(first)
+        deck.saved(2)
+        deck.write_after("지역혁신")
+        page.type("하나")
+        deck.saved(3)
+        after = deck.parts()
+        assert "장비비둘" in words_of(after[SLIDE(4)]) and "보고하나" in words_of(after[SLIDE(1)])
+        assert page.run(BAND) == ""
+
+
+def big_deck() -> bytes:
+    """60 slides, 45 of them with a picture of its own, 27 MB in all."""
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    made, noise = Presentation(), random.Random(7)
+    for number in range(1, 61):
+        slide = made.slides.add_slide(made.slide_layouts[5])
+        slide.shapes.title.text = f"장면 {number}"
+        if number % 4:
+            picture = io.BytesIO()
+            Image.frombytes("RGB", (500, 400), noise.randbytes(600_000)).save(picture, "PNG", compress_level=0)
+            slide.shapes.add_picture(picture, Inches(1), Inches(2), Inches(5))
+    out = io.BytesIO()
+    made.save(out)
+    return out.getvalue()
+
+
+def test_a_big_deck_saves_whole(tmp_path: Path) -> None:
+    """Catches: a deck past a limit on the way; each word sent at once, all of the file with it; versions
+    gone without a word, as 500 MB hold few of them."""
+    data = big_deck()
+    assert len(data) > 25_000_000
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.write_after("장면")
+        page.type("햔")
+        wait_until(lambda: page.status() == "Saving…", 10)
+        started = time.monotonic()
+        deck.saved(2)
+        print(f"saved {time.monotonic() - started:.1f} s after the word")
+        assert differing(parts_of(data), deck.parts()) == {SLIDE(1)}
+        page.press("#more-btn")
+        page.press("#native-versions-btn")
+        words = wait_until(lambda: page.run("return document.querySelector('#native-versions-room').innerText"))
+        assert words == f"The last {500 * 2**20 // len(page.file('Deck'))} or so versions of a file this size are kept, 500 MB in all."

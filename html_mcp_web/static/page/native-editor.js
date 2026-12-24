@@ -1,8 +1,9 @@
-// One received Word or Hangul file open in its own editor: the editor's page in a frame, its
+// One received Word, Hangul or PowerPoint file open in its own editor: the editor's page in a frame, its
 // messages (editors/apps/protocol.js), and every save. The file is the owner's: what is typed is
 // written, kept as a conflict copy, or said to be unsaved, and never dropped in silence.
 //
-// The editor is asked for its bytes (`flush`) 1.5 s after the last change, 12 s after the first one
+// The editor is asked for its bytes (`flush`) 1.5 s after the last change (5 s in a file of more than
+// 10 MB, as each save sends all of it), 12 s after the first one
 // not saved where the typing goes on without a pause (once no syllable is being composed), when the
 // page is hidden or the frame loses the focus, on Ctrl+S or Cmd+S, and when the server asks before an agent's
 // batch, whose token the save then carries. The bytes go to native/save with the revision, its
@@ -23,7 +24,7 @@
 // - Another file imported under the name starts again at revision 1. It is told by the sha256, and
 //   loaded in the same way; the server keeps a save of the file before it as a conflict copy.
 //
-// nativeEditor takes alias and format ("docx" or "hwpx"); frame, the iframe the editor runs in,
+// nativeEditor takes alias and format ("docx", "hwpx" or "pptx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null), problem(message) or problem(null),
 // disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
@@ -48,6 +49,8 @@
 export const loadingKey = (alias) => `html-mcp-native-loading:${alias}`;
 
 const PAUSE_MS = 1500;
+const BIG_BYTES = 10e6;
+const BIG_PAUSE_MS = 5000;
 // The longest a change waits for that pause.
 const MOST_MS = 12000;
 // How long until a save whose answer did not come is sent again, doubled each time up to a minute.
@@ -65,7 +68,9 @@ const SILENT_MS = 20000;
 // not said yet.
 const UNSEEN_MS = 700;
 const PROTOCOL = 1;
-const APPS = { docx: "docx", hwpx: "hwp" };
+const APPS = { docx: "docx", hwpx: "hwp", pptx: "pptx" };
+// What takes the keys in an editor made anew with each file; the studio's stays.
+const KEYS = { docx: '.docx-pages[contenteditable="true"]', pptx: ".pptx-surface__input" };
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // The name of a save, or of an opening of the file, 32 hexadecimal digits; crypto.randomUUID is not there over plain http.
@@ -236,7 +241,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   function changed() {
     if (kept === null) return;
     dirty = true;
-    later(PAUSE_MS);
+    later(pause());
     limit ??= setTimeout(due, MOST_MS);
     draw();
   }
@@ -251,6 +256,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     composing = false;
     if (overdue) setTimeout(() => { if (overdue && !composing) settle(); });
   }
+
+  const pause = () => (kept?.bytes.length > BIG_BYTES ? BIG_PAUSE_MS : PAUSE_MS);
 
   function later(wait) {
     clearTimeout(timer);
@@ -287,7 +294,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       });
       win.addEventListener("compositionstart", () => { composing = true; }, true);
       // Word's editor tells of a syllable once it is done: until then its letters are no pause.
-      win.addEventListener("compositionupdate", () => { if (dirty && !saving) later(PAUSE_MS); }, true);
+      win.addEventListener("compositionupdate", () => { if (dirty && !saving) later(pause()); }, true);
       win.addEventListener("compositionend", composed, true);
       win.addEventListener("blur", () => { if (dirty) settle(); });
       // The studio asks the reader to stay for a document it did not save itself, which this page
@@ -336,16 +343,18 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     bar.hold(words);
   }
 
+  const typingField = () => (KEYS[format] === undefined ? null : frame.contentDocument.querySelector(KEYS[format]));
+
   // The focus given back to the field typed in, which an editor just unlocked takes a moment to
-  // let have it, unless it has gone elsewhere in the page. Word's is made anew with each file.
-  function refocus(tries = 20) {
+  // let have it, unless it has gone elsewhere in the page.
+  function refocus(tries = 100) {
     if (closed || frame.inert || ![document.body, frame].includes(document.activeElement)) return;
-    if (!caret?.isConnected) caret = frame.contentDocument.querySelector('.docx-pages[contenteditable="true"]');
+    if (!caret?.isConnected) caret = typingField();
     if (caret === null) return;
     away = false;
     frame.contentWindow.focus();
     caret.focus();
-    if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 50);
+    if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 10);
   }
 
   function elsewhere(event) {
@@ -532,7 +541,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         continue;
       }
       if (said.conflict !== undefined) {
-        clash = said.replaced ? "this file was replaced by another meanwhile" : "someone changed this paragraph meanwhile";
+        clash = said.replaced ? "this file was replaced by another meanwhile" : `someone changed this ${format === "pptx" ? "slide" : "paragraph"} meanwhile`;
         bar.conflict(said.conflict, said.at, clash);
         behind = true;
         if (mine) copied = false;
@@ -892,13 +901,16 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     },
     // The file as it is, without what the editor holds unsaved.
     reload: () => inTurn(() => open(true)),
-    // The editor's own undo, by its key, then a save.
+    // The editor's own undo, by its key, then a save. The bar's button gives the focus back, so that
+    // the next Ctrl+Z reaches the editor.
     undoLast() {
-      const target = caret?.isConnected ? caret : null;
+      const target = caret?.isConnected ? caret : typingField();
       const win = target?.ownerDocument.defaultView;
       target?.dispatchEvent(new win.KeyboardEvent("keydown", {
         key: "z", code: "KeyZ", keyCode: 90, which: 90, ctrlKey: !MAC, metaKey: MAC, bubbles: true, cancelable: true,
       }));
+      frame.contentWindow.focus();
+      target?.focus();
       return settle();
     },
     undo: (batch) => settle().then(() => fetchJson(`${base}/undo`, {

@@ -244,6 +244,10 @@ class Review:
             listed = {**listed, "changes": [*listed["changes"], *map(now.told, held)]}
         return listed
 
+    def _not_a_deck(self, what: str) -> None:
+        if self.coordinator.fmt == "pptx":
+            raise ReceivedFileError(f"{what}; nothing was written")
+
     def _host(self) -> Any:
         if self.coordinator.host is None:
             raise Failed("the editors are not installed here, so the file's review cannot be read")
@@ -260,6 +264,8 @@ class Review:
     async def _read_review(self, data: bytes) -> dict:
         fmt = self.coordinator.fmt
         listed = await self._asked(data, lambda host, file: host.review(file, fmt))
+        if fmt == "pptx":
+            return {**listed, "unnamed": []}
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"file.{fmt}"
             file.write_bytes(data)
@@ -468,6 +474,7 @@ class Review:
 
     async def decide(self, revision: int, ids: list[str] | str, accept: bool, sha256: str | None = None) -> dict:
         """Accept or reject the changes *ids*, or "all", as listed at *revision*: all of them or none."""
+        self._not_a_deck("a PowerPoint file has no tracked changes to decide")
         self._host()
         async with self._turn:
             current = self.coordinator.fresh(revision, sha256)
@@ -577,6 +584,7 @@ class Review:
         said in the page's open threads as comments in it, everybody's *answers* too, and the held proposals as
         tracked changes, as chosen; what it leaves out: (the thread's or proposal's id, why); and what stays in
         it unseen."""
+        self._not_a_deck("a PowerPoint file takes no comments from this page; Export PPTX gives the file as it is")
         current = self.coordinator.revisions.current()
         data = self.coordinator.revisions.bytes(current.number)
         left: list[tuple[str, str]] = []

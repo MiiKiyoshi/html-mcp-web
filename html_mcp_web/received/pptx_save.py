@@ -326,6 +326,9 @@ class _PptxSave:
             if name not in self.n0_parts and not name.startswith(_MEDIA) and name not in self.added:
                 if name in self.o_parts and self.same(name, self.o_parts[name], self.n1_parts[name]):
                     continue  # a part the file kept
+                pasted = {"ppt/charts": "a chart", "ppt/diagrams": "a SmartArt drawing"}.get(posixpath.dirname(name))
+                if pasted is not None:
+                    raise ReceivedFileError(say("drawing pasted", what=pasted))
                 raise ReceivedFileError(say("part added", part=shown(name), why=say("why: powerpoint part")))
         with_slides = reachable(self.n0_parts, set(self.gone))
         for name, before in self.n0_parts.items():

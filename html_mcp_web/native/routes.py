@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from aiohttp import web
 
 from html_mcp_web.native.review import COMMENTS, Review, Together
+from html_mcp_web.native.revisions import KEEP, MAX_BYTES
 from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -34,7 +35,8 @@ if TYPE_CHECKING:
 #: How many operations one agent batch holds (spec "The agent"; the host's own cap).
 MOST_OPS = 200
 TYPES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-         "hwpx": "application/hwp+zip"}
+         "hwpx": "application/hwp+zip",
+         "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
 
 
 def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse]]):
@@ -275,8 +277,10 @@ class NativeRoutes:
     @_answered
     async def revisions(self, request: web.Request) -> web.Response:
         coordinator = self.coordinator(request)
-        listed = coordinator.revisions.list(limit=500)
-        return web.json_response({"current": coordinator.revisions.current().number,
+        listed, current = coordinator.revisions.list(limit=500), coordinator.revisions.current()
+        # How many of a file as big as this one the revisions' folder holds, where its size is the limit.
+        room = MAX_BYTES // max(current.size, 1)
+        return web.json_response({"current": current.number, "room": room if room < KEEP else None,
                                   "revisions": [asdict(revision) for revision in listed]})
 
     @_answered

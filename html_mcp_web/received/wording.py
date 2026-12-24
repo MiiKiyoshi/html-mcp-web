@@ -181,6 +181,8 @@ PHRASES: dict[str, str] = {
                       "nothing was saved",
     "powerpoint reopen": "the written PowerPoint file does not reopen in python-pptx ({why}); nothing was saved",
     "slide count": "the written PowerPoint file has {found} slides, not {expected}; nothing was saved",
+    "drawing pasted": "the editor holds {what} pasted into the deck, which a save cannot write into the file yet. Undo "
+                      "the paste, and the cut if there was one: until then nothing else is saved either",
     "why: powerpoint part": "a part a save cannot add to a PowerPoint file yet",
     "the slide's settings": "the slide's settings",
     "the slide's background": "the slide's background",

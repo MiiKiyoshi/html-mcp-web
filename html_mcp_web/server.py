@@ -109,7 +109,7 @@ STATUSES = ("open", "resolved", "archived")
 def _attachment(name: str) -> str:
     """A Content-Disposition for *name*: the plain filename when it is ASCII, its quotes and
     backslashes as underscores, else "document" with the name's extension (document.docx,
-    document.hwpx), and the UTF-8 name in filename* for a browser that reads it."""
+    document.hwpx, document.pptx), and the UTF-8 name in filename* for a browser that reads it."""
     plain = re.sub(r'["\\]', "_", name) if name.isascii() else f"document{Path(name).suffix}"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
@@ -156,6 +156,9 @@ def _written_whole(write: Callable[[str, Path, Path], dict[str, Any]]) -> Callab
             raise
         return {**report, "path": str(out)}
     return written
+
+
+PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
 class ChildFailed(Exception):
@@ -1489,7 +1492,8 @@ class HtmlReviewServer:
             if other is runtime or other.config.received is None or other.content_file is None:
                 continue
             folder = other.content_file.parent
-            kept = {Path(other.config.received).name, "received.json", "document.docx", "document.hwpx"}
+            kept = {Path(other.config.received).name, "received.json", "document.docx", "document.hwpx",
+                    "document.pptx"}
             if (nfc(str(out.parent)).casefold() == nfc(str(folder)).casefold()
                     and nfc(out.name).casefold() in {nfc(name).casefold() for name in kept}):
                 raise web.HTTPBadRequest(text=f"out must not overwrite {other.alias}'s received, record or "
@@ -1497,6 +1501,8 @@ class HtmlReviewServer:
 
     async def export_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
+        if runtime.config.received is not None:
+            return await self._export_document_to(request, "pptx", None)
         data = await request.json()
         try:
             out = (resolve_on_disk(self.project_dir, data["out"]).resolve()
@@ -1510,13 +1516,15 @@ class HtmlReviewServer:
 
     async def download_pptx(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
+        if runtime.config.received is not None:
+            return await self._download_document(request, "pptx", None, PPTX_TYPE)
         # Built in a folder removed once it is read, so a download leaves no copy in the project.
         with tempfile.TemporaryDirectory(prefix="html_mcp_pptx_") as folder:
             out = Path(folder) / f"{alias_file_name(runtime.alias)}.pptx"
             await self._export_pptx(runtime, out)
             body = out.read_bytes()
         return web.Response(
-            body=body, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            body=body, content_type=PPTX_TYPE,
             headers={"Content-Disposition": f'attachment; filename="{out.name}"', "Cache-Control": "no-store"})
 
     async def _received_child(self, job: dict[str, Any]) -> dict[str, Any]:
@@ -1930,11 +1938,13 @@ class HtmlReviewServer:
     async def _native_page(self, runtime: ArtifactRuntime, page: int, dpi: int, gray: bool) -> bytes:
         """Page *page* of a received file edited in place as its editor draws it: the editor's
         page opened in a headless browser on this server, the file loaded into it, the page found
-        and shot."""
+        and shot. A deck's slide is printed from the page Read shows, which the editor's painter drew."""
         coordinator = self.natives.get(runtime.alias)
         editors = self.native_editors()
         if coordinator is None or editors["editors"] is None:
             raise web.HTTPServiceUnavailable(text=editors["reason"] or f"{runtime.alias}'s file cannot be read")
+        if coordinator.fmt == "pptx":
+            return await self._slide(runtime, coordinator, page, dpi, gray)
         app = "hwp" if coordinator.fmt == "hwpx" else "docx"
         url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
         address = f"{artifact_address(runtime.alias)}/native/file?for=editor"
@@ -1956,6 +1966,16 @@ class HtmlReviewServer:
         if isinstance(answer, int):
             raise web.HTTPBadRequest(text=f"page must be in 1..{answer}")
         return answer
+
+    async def _slide(self, runtime: ArtifactRuntime, coordinator: Any, page: int, dpi: int, gray: bool) -> bytes:
+        """Slide *page* of a deck, its page made from the file as it is now."""
+        try:
+            await coordinator.project_now()
+        except Exception as error:  # noqa: BLE001 - the worker or the painter failed; nothing was drawn
+            raise web.HTTPServiceUnavailable(text=f"the slide could not be drawn: {error}") from error
+        await self.catch_up()
+        for _, png in page_pngs(await self._printed(runtime), str(page), dpi, gray):
+            return png
 
     async def render_figure(self, request: web.Request) -> web.Response:
         """One figure of a report or a document as a vector PDF of the drawing's own size,

@@ -75,7 +75,9 @@ import os
 import re
 import tempfile
 import uuid
+import zipfile
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -723,6 +725,8 @@ class Coordinator:
         stem = f"{alias_folder(self.alias)}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         # A save of the file that had the name before this one may be of the other kind.
         kind = "docx" if b"[Content_Types].xml" in data else "hwpx" if HWPX_MIMETYPE in data else self.fmt
+        if kind == "docx" and self._holds(data, "ppt/presentation.xml"):
+            kind = "pptx"
         mine = f"-r{session[:16]}" if session else ""
         path, number = self.conflicts / f"{stem}{mine}.{kind}", 1
         while path.exists():
@@ -731,11 +735,17 @@ class Coordinator:
         write_atomically(path, data)
         return path
 
+    @staticmethod
+    def _holds(data: bytes, part: str) -> bool:
+        with contextlib.suppress(zipfile.BadZipFile), zipfile.ZipFile(BytesIO(data)) as archive:
+            return part in archive.namelist()
+        return False
+
     def _copies(self, session: str | None = None) -> list[Path]:
         """This artifact's conflict copies, those of another file that had the name included; with
         *session*, that session's refused save alone, or for "" all that are no refused save's."""
         mine = r"(-r[0-9a-f]{16})?" if session is None else f"-r{session[:16]}" if session else ""
-        pattern = re.compile(re.escape(alias_folder(self.alias)) + rf"-\d{{8}}-\d{{6}}(-\d+)?{mine}\.(docx|hwpx)")
+        pattern = re.compile(re.escape(alias_folder(self.alias)) + rf"-\d{{8}}-\d{{6}}(-\d+)?{mine}\.(docx|hwpx|pptx)")
         return [path for path in self.conflicts.glob("*") if pattern.fullmatch(path.name) and path.is_file()]
 
     def conflict_file(self, name: str) -> Path | None:

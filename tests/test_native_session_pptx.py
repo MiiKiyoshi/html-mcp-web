@@ -213,6 +213,7 @@ async def test_a_late_save_does_not_write_on_another_slide(tmp_path: Path) -> No
     with pytest.raises(Conflict) as conflict:
         await deck.owner(on(NEW, at(LINE, 111)))
     assert conflict.value.path.read_bytes() == own and current_bytes(deck.of) == now
+    assert conflict.value.path.suffix == ".pptx" and deck.of.conflict_file(conflict.value.path.name)
     # On a slide that stayed the same one it is written.
     await deck.owner(on(FIFTH, at(LINE, 111)))
     assert where(current_bytes(deck.of), FIFTH, LINE) == "111"

@@ -1,4 +1,4 @@
-// Import DOCX, HWPX or HWP in the ⋯ menu, the owner's alone: the received file the reviewer picks
+// Import DOCX, HWPX, HWP or PPTX in the ⋯ menu, the owner's alone: the received file the reviewer picks
 // is posted to /import, which makes a document artifact of it; the page then opens it. An .hwp is
 // imported only once the reviewer accepts, in confirm(), what its conversion to .hwpx loses; a file
 // or name the server refuses, and an import that did not build, is named under the menu, where an

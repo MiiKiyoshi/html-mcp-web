@@ -1,4 +1,4 @@
-// The Edit | Read switch of a received Word or Hangul file, and what the page shows around its
+// The Edit | Read switch of a received Word, Hangul or PowerPoint file, and what the page shows around its
 // editor (native-editor.js): the save's state in the artifact's bar, a band over the file for what
 // is not saved and what else the reader has to know, a cover while the frame is held, and a bar
 // under the editor after an agent's batch, with its Undo. The ⋯ menu lists the file's versions, and
@@ -42,8 +42,15 @@ const button = (text, title, onclick) => h("button", { type: "button", text, tit
 const ROUTINE = ", every other part kept as received";
 const toldNotes = (notes) => (notes ?? []).filter((note) => !note.endsWith(ROUTINE));
 
-// What an agent's batch changed, by the blocks it names: b12 a paragraph, t3 or t3.r2.c1 a table.
+// What an agent's batch changed, by the blocks it names: b12 a paragraph, t3 or t3.r2.c1 a table, and
+// s4 or s4.sh1.p0 a slide or something on it.
 function changedWords(blocks) {
+  const slides = [...new Set(blocks.flatMap((block) => /^s(\d+)/.exec(block)?.[1] ?? []))];
+  if (slides.length > 6) return `The agent changed ${slides.length} slides.`;
+  if (slides.length > 0) {
+    const last = slides.pop();
+    return `The agent changed slide${slides.length > 0 ? `s ${slides.join(", ")} and` : ""} ${last}.`;
+  }
   const tables = new Set(blocks.filter((block) => block.startsWith("t")).map((block) => block.split(".")[0])).size;
   const paragraphs = blocks.filter((block) => !block.startsWith("t")).length;
   const count = (number, word) => (number === 0 ? [] : [`${number} ${word}${number === 1 ? "" : "s"}`]);
@@ -199,8 +206,9 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
       editor.point(block, 0);
       return;
     }
-    const [, number, row] = /^[bt](\d+)(?:\.r(\d+))?/.exec(block) ?? [];
-    const parts = number === undefined ? [] : [...frameDocument().querySelectorAll(`[data-block="${number}"]`)];
+    const [, kind, number, row] = /^([bts])(\d+)(?:\.r(\d+))?/.exec(block) ?? [];
+    const parts = number === undefined ? []
+      : [...frameDocument().querySelectorAll(`[data-${kind === "s" ? "slide" : "block"}="${number}"]`)];
     if (parts.length === 0) return;
     // A table cut by a page's end repeats its head there, so its rows cannot be counted.
     const place = (parts.length === 1 && row !== undefined && parts[0].querySelectorAll("tr")[row]) || parts[0];
@@ -296,7 +304,8 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     const native = artifact?.native !== undefined;
     $("#native-switch").hidden = !native;
     $("#native-versions-btn").hidden = !native;
-    $("#native-copy-btn").hidden = !native;
+    // A deck takes none of the page's comments along: Export PPTX gives the file.
+    $("#native-copy-btn").hidden = !native || artifact.received === "pptx";
     if (native && shown === project.alias()) {
       if (editor.format === artifact.received) {
         editor.known(artifact.native.revision, artifact.native.sha256);
@@ -335,7 +344,9 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
   // ----- Versions -----
 
   async function drawVersions() {
-    const { current, revisions } = await fetchJson(file("revisions"));
+    const { current, revisions, room } = await fetchJson(file("revisions"));
+    $("#native-versions-room").hidden = room === null;
+    $("#native-versions-room").textContent = `The last ${room} or so versions of a file this size are kept, 500 MB in all.`;
     $("#native-versions-list").replaceChildren(...revisions.map((revision) => h("li", {},
       h("span", { class: "native-version", text: `${revision.number}. ${BY[revision.by] ?? revision.by}` }),
       h("time", { datetime: revision.at, text: time(revision.at) }),

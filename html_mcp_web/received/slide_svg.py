@@ -140,6 +140,9 @@ def _write(node: etree._Element, out: list[str], faces: dict[str, set[str]], fac
         if to is None or not to.group(1).startswith(prefix):
             return
         attributes.append(("href", to.group(0)))
+    # A list's mark is no word of the file's, as in a received document (labels.py).
+    if name == "text" and node.get("data-run") == "bullet":
+        attributes.append(("data-label", ""))
     out.append(f"<{name}{''.join(f' {key}=' + chr(34) + html.escape(value) + chr(34) for key, value in attributes)}>")
     words = name in ("text", "tspan")
     if words:

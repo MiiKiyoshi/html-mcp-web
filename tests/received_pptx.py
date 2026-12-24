@@ -552,3 +552,41 @@ def added_slide(parts: dict[str, bytes], at: int, text: str = "") -> tuple[dict[
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
         f'Type="{OFFICE}/slideLayout" Target="{layout}"/></Relationships>').encode()}
     return _listed_slide(changed_parts(out, (TYPES, _typed({first: slide}))), slide, at), slide
+
+
+def commented(data: bytes) -> bytes:
+    """*data* with comments as PowerPoint writes them today: one on the first four characters of slide 2's
+    text, with an answer, and a resolved one on slide 5 as a whole."""
+    main, commands = "http://schemas.microsoft.com/office/powerpoint/2018/8/main", "http://schemas.microsoft.com/office/"
+    names = (f'xmlns:p188="{main}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+             f'xmlns:pc="{commands}powerpoint/2013/main/command" xmlns:ac="{commands}drawing/2013/main/command"')
+    said = "<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{}</a:t></a:r></a:p></p188:txBody>".format
+    who, answers = "{29CE71F8-0284-434F-94EF-1244F92D0D15}", "{8BBF459F-EB4B-4FD3-99A7-97DABC1298B7}"
+    parts = {
+        "ppt/authors.xml": f'<p188:authorLst {names}>' + "".join(
+            f'<p188:author id="{id}" initials="A" name="{name}" providerId="None" userId="{name}"/>'
+            for id, name in ((who, "김 검토"), (answers, "이 담당"))) + "</p188:authorLst>",
+        "ppt/comments/modernComment_101_1.xml":
+            f'<p188:cmLst {names}><p188:cm authorId="{who}" created="2026-12-01T09:00:00.000" '
+            'id="{092519D0-81D1-4B4C-9DA3-A3FD7FD8D42E}"><ac:txMkLst><pc:docMk/><pc:sldMk cId="1" sldId="257"/>'
+            '<ac:spMk id="3"/><ac:txMk cp="0" len="4"/></ac:txMkLst><p188:replyLst>'
+            f'<p188:reply authorId="{answers}" created="2026-12-02T09:00:00.000" '
+            f'id="{{0C319E80-807C-44F8-BF72-622C33062C1A}}">{said("네, 맞습니다")}</p188:reply></p188:replyLst>'
+            f'{said("이 말이 맞나요?")}</p188:cm></p188:cmLst>',
+        "ppt/comments/modernComment_104_2.xml":
+            f'<p188:cmLst {names}><p188:cm authorId="{who}" created="2026-12-03T09:00:00.000" status="resolved" '
+            'id="{3D3A1BAE-F487-4070-BD70-F9FA93AF6326}"><pc:sldMkLst><pc:docMk/><pc:sldMk cId="2" sldId="260"/>'
+            f'</pc:sldMkLst>{said("장 전체")}</p188:cm></p188:cmLst>'}
+    kind, office = "application/vnd.ms-powerpoint.{}+xml".format, "http://schemas.microsoft.com/office/2018/10/relationships/"
+    tail = {TYPES: "".join(f'<Override PartName="/{name}" ContentType="{kind("comments" if "comments" in name else "authors")}"/>'
+                           for name in parts) + "</Types>"}
+    for rels, link, target in ((DECK_RELS, "authors", "authors.xml"),
+                               (rels_of("ppt/slides/slide2.xml"), "comments", "../comments/modernComment_101_1.xml"),
+                               (rels_of("ppt/slides/slide5.xml"), "comments", "../comments/modernComment_104_2.xml")):
+        tail[rels] = f'<Relationship Id="rId99" Type="{office}{link}" Target="{target}"/></Relationships>'
+    held = parts_of(data)
+    for name, end in tail.items():
+        close = end[end.rindex("</"):].encode()
+        assert held[name].rstrip().endswith(close), name
+        held[name] = held[name].rstrip()[:-len(close)] + end.encode()
+    return zipped({**held, **{name: xml.encode() for name, xml in parts.items()}})

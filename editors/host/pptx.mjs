@@ -14,6 +14,7 @@ import { PptxDocumentStore, readPptx } from '@pptx-editor.dev/core/store';
 import { eachShape, paragraphText, parseRef, shapeAt, slideCount, slideOf } from './blocks-pptx.mjs';
 import { escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Refusal, Rows, checkBatch as checked, label, nthPlace, quote } from './ops.mjs';
+import { told } from './review.mjs';
 
 const TEXT = (value) => typeof value === 'string' && !/[\r\n]/.test(value);
 const REF = (value) => typeof value === 'string' && parseRef(value) !== null;
@@ -114,6 +115,23 @@ class Deck {
       if (slide.notes) words(`s${top}.n`, slide.notes);
     }
     return { lines, paragraphs, refs: count };
+  }
+
+  /** The comments in the deck, to be read only, as docx.mjs's review() gives a Word file's: by slide, on the
+   * shape or the slide *block* names and the words *quote* there. PowerPoint tracks no changes. */
+  review() {
+    let count = 0;
+    const said = ({ author, date, text }) => ({ id: `m${count++}`, author: author ?? '', date: date ?? '', text: told(text) });
+    const comments = this.ask({ op: 'listSlides' }).flatMap((slide, index) => {
+      const shapes = [...eachShape(slideOf(this.store.package, index).shapes, `s${index + 1}.sh`)];
+      return this.ask({ op: 'readComments', slide }).map((comment) => {
+        const { kind, shapeId, start, length } = comment.anchor;
+        const [ref, shape] = shapes.find(([, { number }]) => shapeId !== undefined && number === shapeId) ?? [`s${index + 1}`];
+        const words = kind === 'text' ? (shape?.paragraphs ?? []).map(({ text }) => text).join('\n').slice(start, start + length) : '';
+        return { ...said(comment), resolved: comment.resolved === true, block: ref, quote: told(words), replies: comment.replies.map(said) };
+      });
+    });
+    return { changes: [], comments, tracking: false };
   }
 
   /** Applies *ops*, all of them or none (a refusal leaves the deck unsaved). */

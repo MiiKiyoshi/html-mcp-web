@@ -314,8 +314,8 @@ def convert_hwp(data: bytes) -> tuple[bytes, dict[str, dict[str, int]]]:
             converted = document.to_bytes()
     except (HwpxError, *_failures()) as error:
         raise ReceivedFileError(
-            f"not a readable HWP 5.0 file: {shown(str(error), 300)}. A password-protected Word file is an OLE file too; "
-            "remove its password in Word") from error
+            f"not a readable HWP 5.0 file: {shown(str(error), 300)}. A password-protected Word or PowerPoint file is an "
+            "OLE file too; remove its password in the program that made it") from error
     report = document.conversion_report
     return converted, {"unconverted": dict(report.unconverted), "dropped": dict(report.dropped),
                        "damaged": dict(report.damaged)}

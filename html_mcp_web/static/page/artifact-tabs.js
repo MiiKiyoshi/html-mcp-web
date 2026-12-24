@@ -231,9 +231,9 @@ export function createArtifactTabs({ project, select }) {
     // The browser's tab names the artifact shown, so several open at once stay apart in the
     // browser's tab strip.
     document.title = project.alias();
-    $("#download-pptx-btn").hidden = artifact.layout !== "slides";
     // An imported document exports only to the format it was received in.
     const received = artifact.received ?? null;
+    $("#download-pptx-btn").hidden = artifact.layout !== "slides" && received !== "pptx";
     $("#download-docx-btn").hidden = artifact.layout !== "document" || ![null, "docx"].includes(received);
     $("#download-hwpx-btn").hidden = artifact.layout !== "document" || ![null, "hwpx"].includes(received);
   }

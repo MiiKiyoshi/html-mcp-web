@@ -26,7 +26,7 @@ from html_mcp_web.native.host import HostRefused, HostRunner  # noqa: E402
 from html_mcp_web.received.save import splice_package  # noqa: E402
 from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
 from tests.received_pptx import (  # noqa: E402
-    DECK, DECK_RELS, TYPES, korean_pptx, led_to, libreoffice_form, parts_of, rels_of, shape, slides_of, tag, zipped)
+    DECK, DECK_RELS, TYPES, commented, korean_pptx, led_to, libreoffice_form, parts_of, rels_of, shape, slides_of, tag, zipped)
 
 CORE = "@pptx-editor.dev/core"
 SLIDE = "ppt/slides/slide{}.xml".format
@@ -256,6 +256,18 @@ async def test_a_quote_is_located_and_a_baseline_changes_nothing(runner, tmp_pat
     base = (await runner.baseline(path, "pptx", tmp_path / "base.pptx")).read_bytes()
     assert await lines_of(runner, tmp_path, base) == await lines_of(runner, tmp_path, korean_pptx())
     assert splice_package(korean_pptx(), base, base, mode="editor").data == korean_pptx()
+
+
+async def test_the_comments_in_a_deck_are_listed(runner, tmp_path):
+    listed = await runner.review(received(tmp_path, commented(korean_pptx())), "pptx")
+    first, whole = listed["comments"]
+    assert listed["changes"] == [] and listed["tracking"] is False
+    assert {**first, "replies": len(first["replies"])} == {
+        "id": "m0", "author": "김 검토", "date": "2026-12-01T09:00:00.000", "text": "이 말이 맞나요?", "resolved": False,
+        "block": "s2.sh1", "quote": "지역혁신", "replies": 1}
+    assert first["replies"][0] == {"id": "m1", "author": "이 담당", "date": "2026-12-02T09:00:00.000", "text": "네, 맞습니다"}
+    assert (whole["id"], whole["block"], whole["quote"], whole["resolved"], whole["replies"]) == ("m2", "s5", "", True, [])
+    assert (await runner.review(received(tmp_path, korean_pptx()), "pptx"))["comments"] == []
 
 
 async def test_the_only_slide_and_the_only_row_stay(runner, tmp_path):
