@@ -6,18 +6,19 @@ import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf } from '../.
 import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
-// A place is held until it has stood still for STILL_MS: on a slow machine the page is drawn, or a
-// font moves its lines, long after the scroll.
-const STILL_MS = 400;
-const HOLD_MS = 5000;
+// A place is held until every font has come and it has stood still for STILL_MS: the text is laid out
+// anew a second or so after its fonts came, long after the scroll.
+const STILL_MS = 3000;
+const HOLD_MS = 30000;
 const HANDS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'beforeinput'];
 const MARKS = 'html-mcp-changed';
 const APART = /^[hf]/; // the refs of headers and footers
 const SCROLLER = '.docx-editor__scroll-container';
 const ATOM = '￼';
 
-/** The words in *editor* (a DocxEditor, ready), read anew once *edits()* has moved. */
-export function wordsOf(editor, edits) {
+/** The words in *editor* (a DocxEditor, ready), read anew once *edits()* has moved; *awaited()* is
+ * whether a font is still to come. */
+export function wordsOf(editor, edits, awaited) {
   let model = null;
   let timer = null;
   let letGo = () => {};
@@ -92,7 +93,7 @@ export function wordsOf(editor, edits) {
         const [row, view] = [line.getBoundingClientRect(), scroller.getBoundingClientRect()];
         const [before, off] = [scroller.scrollTop, row.top - view.top - (below ?? view.height / 2)];
         if (Math.abs(off) >= 1) scroller.scrollTop += off;
-        if (scroller.scrollTop !== before) moved = now;
+        if (scroller.scrollTop !== before || awaited()) moved = now;
       } else {
         moved = now;
       }

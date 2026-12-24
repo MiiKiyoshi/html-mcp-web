@@ -787,7 +787,7 @@ def test_edit_as_file_converts_a_pr3_artifact(tmp_path: Path, fmt: str) -> None:
         content.write_text(content.read_text("utf-8").replace(old, "새낱말"), "utf-8")
         assert "새낱말" in content.read_text("utf-8")
         offered = "return !document.querySelector('#edit-as-file-btn').hidden"
-        wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"), 30)
+        wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"), 60)
         page.press("#more-btn")
         assert page.run(offered) and page.run("return document.querySelector('#native-switch').hidden")
         page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; }")
