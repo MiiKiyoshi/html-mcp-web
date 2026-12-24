@@ -1121,6 +1121,21 @@ def test_the_reader_is_put_back_where_they_were(tmp_path: Path, fmt: str) -> Non
         assert now["text"] == last["text"] and abs(now["top"] - last["top"]) <= 3, (last, now)
 
 
+def test_an_edit_the_editor_tells_of_late_is_saved_before_the_file_is_opened_again(tmp_path: Path) -> None:
+    """Catches: the agent's version put over words the editor had taken, but told of only once the
+    page had asked for that version."""
+    with received(tmp_path, letter("hwpx")) as page:
+        page.run("window.stop = {path: 'native/file', how: 'hold'}")
+        agent(page, "hwpx", *OTHER["hwpx"], "새낱말")
+        wait_until(lambda: page.run("return window.waiting.length"), 30)
+        page.run(HANDLES["hwpx"] + "deps.wasm.insertText(0, 1, 0, '햔'); deps.eventBus.emit('document-changed')")
+        time.sleep(1)  # the studio is looked at every 300 ms
+        page.run("window.stop = null; release()")
+        page.saved("햔")
+        page.opened()
+        assert "새낱말" in page.text() and page.run(BAND) == ""
+
+
 def test_an_editor_with_another_document_in_it_saves_nothing(tmp_path: Path, fmt: str) -> None:
     """Catches: the editor's word that it holds another document taken for a passing fault: the
     message gone at the next key, or that document saved; no way back to the file."""

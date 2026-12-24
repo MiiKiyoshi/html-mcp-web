@@ -206,6 +206,8 @@ def test_typing_in_a_cell_survives_an_agent_batch_on_the_table(tmp_path: Path, f
     with received(tmp_path, letter(fmt)) as page:
         page.click(fmt, *place)
         page.type("햔귤")
+        if fmt == "docx":  # the studio draws on a canvas
+            wait_until(lambda: "햔귤" in page.run(INNER + "return inner.document.body.innerText"), 5)
         with page.reloading():
             batch(page, [{"op": "set_cell", "cell": cell, "text": "새낱말"}])
         assert "햔귤" in page.text() and "새낱말" in page.text()
