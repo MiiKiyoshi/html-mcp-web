@@ -994,6 +994,96 @@ def test_a_document_opened_inside_the_editor_is_never_saved_over_the_file(tmp_pa
         assert "Old title" in page.text() and "Clause" not in page.text() and page.run(BAND) == ""
 
 
+CLASH = "Not saved: someone changed this paragraph meanwhile. Your version is kept"
+KEPT = "return [...document.querySelectorAll('#native-copies-list li')].map((line) => line.textContent)"
+
+
+def clash(page: Page, fmt: str, words: str, find: str | None = None, put: str = "새낱말") -> None:
+    """*words* typed into the agent's paragraph, of whose edit the page has not heard."""
+    hear = unheard(page)
+    agent(page, fmt, find or OTHER[fmt][0], OTHER[fmt][1], put)
+    page.click(fmt, {"hwpx": None, "docx": "A centred paragraph"}[fmt], 19)
+    page.type(words)
+    hear()
+
+
+def copies_open(page: Page) -> None:
+    page.press("#more-btn")
+    page.press("#native-versions-btn")
+    wait_until(lambda: page.run("return document.querySelector('#native-versions').open"))
+
+
+def test_a_conflict_copy_is_announced_until_it_is_seen_to(tmp_path: Path, fmt: str) -> None:
+    """Review of Task 10, 4. Catches: the only copy of someone's words, made by a save just before
+    the page loaded itself again, never told of; one told of in a tab alone, or forgotten when
+    another artifact is shown; one that is dismissed told of again; one with no way to it later."""
+    with received(tmp_path, OTHER_FILE, letter(fmt), address="/?artifact=Letter") as page:
+        clash(page, fmt, "귤")
+        # A newer server's description: the page saves, meets the agent's edit, and loads itself again.
+        page.on_server(page.shared.review.broadcast(
+            {"type": "state", **page.shared.review.project_state(), "static": "newer"}))
+        wait_until(lambda: page.run("return window.calls === undefined"), 30)
+        page.opened()
+        assert "귤" not in page.text() and "새낱말" in page.text()
+        told = wait_until(lambda: page.run(BAND))
+        assert told.startswith("A version of this file with changes that are not in it is kept"), told
+
+        # In another tab too, until it is dismissed in either.
+        first = page.browser.driver.current_window_handle
+        page.browser.driver.switch_to.new_window("tab")
+        page.browser.navigate(page.base + "/?artifact=Letter")
+        second = page.browser.driver.current_window_handle
+        wait_until(lambda: page.run(BAND) == told, 60)
+        page.press(".artifact-tab[data-alias=Other]")
+        wait_until(lambda: page.run(BAND) == "", 30)
+        page.press(".artifact-tab[data-alias=Letter]")
+        wait_until(lambda: page.run(BAND) == told, 30)
+        page.button("#native-band", "Dismiss")
+        wait_until(lambda: page.run(BAND) == "")
+        page.browser.driver.switch_to.window(first)
+        wait_until(lambda: page.run(BAND) == "")
+        page.browser.driver.switch_to.window(second)
+        page.browser.driver.close()
+        page.browser.driver.switch_to.window(first)
+        page.browser.navigate(page.base + "/?artifact=Letter")
+        page.opened()
+        time.sleep(1)
+        assert page.run(BAND) == ""
+
+        # It is still among the versions, and goes only when the reader says so.
+        copies_open(page)
+        assert len(wait_until(lambda: page.run(KEPT))) == 1
+        name = next(page.coordinator().conflicts.iterdir()).name
+        href = page.run("return document.querySelector('#native-copies-list a').getAttribute('href')")
+        with urllib.request.urlopen(page.base + href) as reply:
+            assert "귤" in entries(reply.read())[MAIN[fmt]][1].decode("utf-8")
+        page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return window.asked.length > 1; };")
+        page.button("#native-copies-list", "Delete")
+        assert name in page.run("return window.asked[0]") and len(page.run(KEPT)) == 1
+        page.button("#native-copies-list", "Delete")
+        wait_until(lambda: page.run(KEPT) == [])
+        assert list(page.coordinator().conflicts.iterdir()) == []
+
+
+def test_two_conflict_copies_are_told_of_one_after_the_other(tmp_path: Path) -> None:
+    """Catches: a second copy hidden behind the first; a downloaded one told of again; the words of
+    the clash itself, as it happens, lost to the general ones."""
+    with received(tmp_path, letter("docx")) as page:
+        for number, edit in enumerate((("귤",), ("닭", "새낱말", "outlay")), 1):
+            with page.reloading():
+                clash(page, "docx", *edit)
+            assert len(page.coordinator().kept()) == number and page.run(BAND) == CLASH
+        offered = "return document.querySelector('#native-band a')?.download"
+        newest, first = (copy["name"] for copy in page.coordinator().kept())
+        wait_until(lambda: page.run(offered) == newest)
+        page.run("document.querySelector('#native-band a').click()")
+        wait_until(lambda: page.run(offered) == first)
+        page.button("#native-band", "Dismiss")
+        wait_until(lambda: page.run(BAND) == "")
+        copies_open(page)
+        assert len(wait_until(lambda: page.run(KEPT))) == 2
+
+
 async def deafen(server) -> None:
     """The server's messages to every page stopped."""
     async def nobody(message: dict) -> None:

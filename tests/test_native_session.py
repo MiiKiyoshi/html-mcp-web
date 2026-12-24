@@ -209,7 +209,7 @@ async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> N
     """Review Focus. Catches: a save on an older revision written over the agent's batch (its
     change lost), or refused although it touches another paragraph; a clash written at all, or
     lost (no conflict copy)."""
-    coordinator, _, _ = made(tmp_path)
+    coordinator, events, _ = made(tmp_path)
     o = current_bytes(coordinator)
     baseline = await coordinator.baseline(o)
     agent = await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
@@ -230,10 +230,18 @@ async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> N
     assert kept.value.path.name.startswith("Letter-") and coordinator.conflict_file(kept.value.path.name) == kept.value.path
     assert "Alpha agent" in str(kept.value) or "b0" in str(kept.value), str(kept.value)
     assert (coordinator.folder / "document.docx").read_bytes() == before and coordinator.revisions.current().number == 3
-    # A second clash the same second is kept beside the first.
+    # A second clash the same second is kept beside the first; the same bytes are kept once.
+    other = edit(o, "Alpha one", "Alpha other")
     with pytest.raises(Conflict) as again:
+        await coordinator.save(other, 1, baseline)
+    assert again.value.path != kept.value.path and again.value.path.read_bytes() == other
+    os.utime(kept.value.path, (1000, 1000))
+    with pytest.raises(Conflict) as same:
         await coordinator.save(clash, 1, baseline)
-    assert again.value.path != kept.value.path and again.value.path.read_bytes() == clash
+    assert same.value.path == kept.value.path and len(list(coordinator.conflicts.iterdir())) == 2
+    # Newest first, by when each was last kept.
+    assert [copy["name"] for copy in coordinator.kept()] == [kept.value.path.name, again.value.path.name]
+    assert [event["type"] for event in events].count("native-conflict") == 3
     assert coordinator.conflict_file("../Letter-20260101-000000.docx") is None
     assert coordinator.conflict_file("Other-20260101-000000.docx") is None
 

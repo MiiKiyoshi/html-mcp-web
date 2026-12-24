@@ -21,7 +21,7 @@
 // nativeEditor takes alias and format ("docx" or "hwpx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null), problem(message) or problem(null),
-// conflict(name, why), batch(message) after an agent's batch or batch(null), notice(words, name),
+// conflict(name, at, why), a version kept as a copy just now, batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
 // send(message)); and fetchJson. It gives alias and format;
@@ -393,7 +393,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       }
       if (said.conflict !== undefined) {
         clash = said.replaced ? "this file was replaced by another meanwhile" : "someone changed this paragraph meanwhile";
-        bar.conflict(said.conflict, clash);
+        bar.conflict(said.conflict, said.at, clash);
         behind = true;
         break;
       }

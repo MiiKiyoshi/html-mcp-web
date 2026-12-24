@@ -116,8 +116,15 @@ async def test_a_late_clash_is_kept_and_offered(served, tmp_path: Path) -> None:
     kept = await client.get(f"{BASE}/native/conflicts/{answer['conflict']}")
     assert kept.status == 200 and await kept.read() == clash
     assert "attachment" in kept.headers["Content-Disposition"]
+    listed = await (await client.get(f"{BASE}/native/conflicts")).json()
+    assert [(copy["name"], copy["size"]) for copy in listed["copies"]] == [(answer["conflict"], len(clash))]
+    assert listed["copies"][0]["at"].endswith("Z")
     for name in ("Other-20260101-000000.docx", "..%2Freceived.docx", "Letter-1.docx"):
         assert (await client.get(f"{BASE}/native/conflicts/{name}")).status == 404
+        assert (await client.delete(f"{BASE}/native/conflicts/{name}")).status == 404
+    assert (await client.delete(f"{BASE}/native/conflicts/{answer['conflict']}")).status == 200
+    assert (await (await client.get(f"{BASE}/native/conflicts")).json())["copies"] == []
+    assert (tmp_path / "artifacts/Letter/received.docx").exists()
     assert (await client.get(f"{BASE}/native/file")).headers["X-Revision"] == "2"
     # Without the editors the agent's routes answer why, and write nothing.
     reply = await client.post(f"{BASE}/native/edit", json={"revision": 2, "ops": []})

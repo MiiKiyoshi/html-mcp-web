@@ -50,6 +50,9 @@ restore is refused. And a write is made only while the current revision is the o
 onto. A Word file is given to its editor with a mark (mark.py), by which a save of another document
 opened in the editor is refused.
 
+A copy in conflicts/ may be the only place of someone's words: the page is told of each and lists
+them all, none is removed but by the owner, and the same bytes are kept once.
+
 The projection (content.html, which the page builds from) is made PROJECT_SECONDS after the last
 revision, a new revision restarting the wait, or at once when the page asks; never on the save path.
 """
@@ -60,16 +63,17 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import tempfile
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, write_atomically
-from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.package import HWPX_MIMETYPE, ReceivedFileError
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +87,15 @@ _SHA = re.compile(r"[0-9a-f]{64}")
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 _SECTION = re.compile(r"Contents/section\d+\.xml")
+
+
+def _utc(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _kept_at(path: Path) -> str:
+    """When the conflict copy *path* was last kept."""
+    return _utc(path.stat().st_mtime)
 
 
 class NeedBaseline(Exception):
@@ -106,6 +119,7 @@ class Conflict(Exception):
     def __init__(self, path: Path, message: str, replaced: bool = False):
         super().__init__(message)
         self.path = path
+        self.at = _kept_at(path)
         self.replaced = replaced
 
 
@@ -496,9 +510,14 @@ class Coordinator:
         page's name for this save, the same when it is sent again; *sha256* is the base's."""
         try:
             async with self.lock:
-                return await self._save(n1, base, baseline, save_id, sha256)
-        except Replaced as replaced:
-            raise Conflict(self._keep_conflict(n1), str(replaced), replaced=True) from None
+                try:
+                    return await self._save(n1, base, baseline, save_id, sha256)
+                except Replaced as replaced:
+                    raise Conflict(self._keep_conflict(n1), str(replaced), replaced=True) from None
+        except Conflict as conflict:
+            # The page that sent it may be gone by now.
+            await self.broadcast({"type": "native-conflict", "alias": self.alias, "conflict": conflict.path.name})
+            raise
         finally:
             if token is not None and token in self._flushes:
                 self._flushes[token].set()
@@ -571,22 +590,34 @@ class Coordinator:
             # One that cannot be read is kept as it is.
             with contextlib.suppress(ReceivedFileError):
                 data = unstamped(data)[0]
+        for path in self._copies():
+            if path.stat().st_size == len(data) and path.read_bytes() == data:
+                os.utime(path)
+                return path
         self.conflicts.mkdir(parents=True, exist_ok=True)
         stem = f"{alias_folder(self.alias)}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-        path, number = self.conflicts / f"{stem}.{self.fmt}", 1
+        # A save of the file that had the name before this one may be of the other kind.
+        kind = "docx" if b"[Content_Types].xml" in data else "hwpx" if HWPX_MIMETYPE in data else self.fmt
+        path, number = self.conflicts / f"{stem}.{kind}", 1
         while path.exists():
             number += 1
-            path = self.conflicts / f"{stem}-{number}.{self.fmt}"
+            path = self.conflicts / f"{stem}-{number}.{kind}"
         write_atomically(path, data)
         return path
 
+    def _copies(self) -> list[Path]:
+        """This artifact's conflict copies, those of another file that had the name included."""
+        pattern = re.compile(re.escape(alias_folder(self.alias)) + r"-\d{8}-\d{6}(-\d+)?\.(docx|hwpx)")
+        return [path for path in self.conflicts.glob("*") if pattern.fullmatch(path.name) and path.is_file()]
+
     def conflict_file(self, name: str) -> Path | None:
         """The conflict copy *name* of this artifact, or None for any other name."""
-        pattern = re.escape(alias_folder(self.alias)) + r"-\d{8}-\d{6}(-\d+)?\." + re.escape(self.fmt)
-        if not re.fullmatch(pattern, name):
-            return None
-        path = self.conflicts / name
-        return path if path.is_file() else None
+        return next((path for path in self._copies() if path.name == name), None)
+
+    def kept(self) -> list[dict]:
+        """The conflict copies as the page lists them, the one kept last first."""
+        return sorted(({"name": path.name, "at": _kept_at(path), "size": path.stat().st_size}
+                       for path in self._copies()), key=lambda copy: copy["at"], reverse=True)
 
     # The agent
 

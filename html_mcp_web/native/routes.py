@@ -2,7 +2,7 @@
 
 The editor on the page and the agent's tools reach the artifact's Coordinator (session.py) here; the
 server's page token guards them as it guards every route. Answers are JSON but the file itself:
-409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name,
+409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name, "at",
 "message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
 the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
@@ -46,7 +46,7 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
         except Stale as stale:
             return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
         except Conflict as conflict:
-            return web.json_response({"conflict": conflict.path.name, "message": str(conflict),
+            return web.json_response({"conflict": conflict.path.name, "at": conflict.at, "message": str(conflict),
                                       "replaced": conflict.replaced, "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
             return web.json_response({"refused": str(error), "error": str(error)}, status=400)
@@ -74,7 +74,9 @@ class NativeRoutes:
         app.router.add_get(f"{base}/revisions", self.revisions)
         app.router.add_post(f"{base}/undo", self.undo)
         app.router.add_post(f"{base}/restore", self.restore)
+        app.router.add_get(f"{base}/conflicts", self.conflicts)
         app.router.add_get(f"{base}/conflicts/{{name}}", self.conflict)
+        app.router.add_delete(f"{base}/conflicts/{{name}}", self.delete_conflict)
         app.router.add_post(f"{base}/project", self.project)
         app.router.add_post(f"{base}/convert", self.convert)
 
@@ -199,17 +201,33 @@ class NativeRoutes:
         return web.json_response(await coordinator.restore(self.number(data.get("revision"), "revision"),
                                                            self.sha256(data.get("sha256"))))
 
-    @_answered
-    async def conflict(self, request: web.Request) -> web.StreamResponse:
-        coordinator = self.coordinator(request)
-        name = request.match_info["name"]
-        path = coordinator.conflict_file(name)
+    def copy(self, request: web.Request) -> Path:
+        path = self.coordinator(request).conflict_file(request.match_info["name"])
         if path is None:
             raise web.HTTPNotFound(text="no such conflict copy of this artifact")
+        return path
+
+    @_answered
+    async def conflicts(self, request: web.Request) -> web.Response:
+        return web.json_response({"copies": self.coordinator(request).kept()})
+
+    @_answered
+    async def conflict(self, request: web.Request) -> web.StreamResponse:
         from html_mcp_web.server import _attachment
 
-        return web.Response(body=path.read_bytes(), content_type=TYPES[coordinator.fmt],
-                            headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+        path = self.copy(request)
+        return web.Response(body=path.read_bytes(), content_type=TYPES[path.suffix[1:]],
+                            headers={"Content-Disposition": _attachment(path.name), "Cache-Control": "no-store"})
+
+    @_answered
+    async def delete_conflict(self, request: web.Request) -> web.Response:
+        from html_mcp_web.shared import accounts
+
+        if not accounts.is_owner(request):
+            raise web.HTTPForbidden(text="Only the page's owner can delete a kept version")
+        path = self.copy(request)
+        path.unlink()
+        return web.json_response({"deleted": path.name})
 
     @_answered
     async def project(self, request: web.Request) -> web.Response:
