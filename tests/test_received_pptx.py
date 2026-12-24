@@ -872,15 +872,24 @@ def test_a_shape_changed_where_a_save_does_not_copy_is_still_refused():
     assert "a shape's settings" in refusal(korean_pptx(), (slide(2), unlocked))
 
 
-def test_what_the_editor_does_not_show_does_not_pass_to_a_new_shape():
-    deck = saved(parts_of(korean_pptx()), (slide(2), lambda root: shape(root, 3).find(tag("p:spPr")).append(
-        element('<a:extLst><a:ext uri="{HIDDEN}"/></a:extLst>'))))
-    parts = as_editor_writes(deck)
-    n0 = saved(parts, (slide(2), lambda root: [found.getparent().remove(found) for found in
-                                              shape(root, 3).find(tag("p:spPr")).findall(tag("a:extLst"))]))
+@pytest.mark.parametrize("within, kept", [("p:spPr", False), ("p:sp", True)])
+def test_what_the_editor_does_not_show_does_not_pass_to_a_new_shape(within, kept):
+    """It goes with the deleted shape, or the save is refused; it is never found on the new one."""
+    def holder(root):
+        found = shape(root, 3)
+        return found if within == "p:sp" else found.find(tag(within))
+    hidden = "p:extLst" if within == "p:sp" else "a:extLst"
+    deck = saved(parts_of(korean_pptx()), (slide(2), lambda root: holder(root).append(
+        element(f'<{hidden}><{hidden[0]}:ext uri="{{HIDDEN}}"/></{hidden}>'))))
+    n0 = saved(as_editor_writes(deck), (slide(2), lambda root: holder(root).remove(holder(root).find(tag(hidden)))))
     n1 = saved(parts_of(n0), (slide(2), drawn(3)))
-    with pytest.raises(ReceivedFileError, match="slide 2"):
-        splice_pptx(deck, n0, n1, mode="editor")
+    if kept:  # the graft leaves it where it was, on the shape of that number
+        with pytest.raises(ReceivedFileError, match="slide 2.*would not hold the edit"):
+            splice_pptx(deck, n0, n1, mode="editor")
+        return
+    out = splice_pptx(deck, n0, n1, mode="editor")
+    assert b"HIDDEN" not in parts_of(out.data)[slide(2)]
+    assert "deleted, and with it something the editor does not show (a:extLst)" in out.notes[1]
 
 
 def test_a_picture_that_another_slide_shows_is_not_said_to_be_unseen():
