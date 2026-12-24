@@ -549,7 +549,7 @@ class PptxRules:
             named = next((element for element in elements if element is not None and key is not None), None)
             file, before, after, out = counts
             lost = (file - out) - (before - after)
-            if lost:
+            if lost and key not in replaced:  # what the deleted shape held goes with it
                 raise ReceivedFileError(say("would lose", where=self.at(named), tag=_said(next(iter(lost)))))
             if (out - file) - (after - before):
                 raise ReceivedFileError(say("would differ", where=self.at(named)))
