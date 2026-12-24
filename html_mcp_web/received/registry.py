@@ -324,6 +324,31 @@ def _merge_fonts(edit: PartEdit, before: etree._Element, after: etree._Element, 
     return wrote
 
 
+def merge_changes(o: bytes, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
+    """Hangul's header *o* with the lists of tracked changes and their authors, and whether changes show,
+    taken from *n0* to *n1* where a decision or a proposal is undone; and *n0* with them. A list the
+    file has changed since is a conflict."""
+    from html_mcp_web.received.graft import graft
+
+    before, after = parse_xml(n0, HEADER), parse_xml(n1, HEADER)
+    for tag in (f"{{{_HH}}}{name}" for name in ("trackChanges", "trackChangeAuthors", "trackchageConfig")):
+        old, new = next(before.iter(tag), None), next(after.iter(tag), None)
+        if old is not None and new is not None:
+            old.getparent().replace(old, copy.deepcopy(new))
+        elif old is not None:
+            old.getparent().remove(old)
+        elif new is not None:
+            previous = new.getprevious()
+            beside = next(before.iter(previous.tag), None) if previous is not None else None
+            if beside is None:
+                raise _refused(HEADER, say("the document's settings"))
+            beside.addnext(copy.deepcopy(new))
+    since = etree.tostring(before, xml_declaration=True, encoding="UTF-8", standalone=True)
+    if canonical(before, "hwpx") == canonical(parse_xml(n0, HEADER), "hwpx"):
+        return o, n0
+    return graft(o, n0, since, HEADER, "hwpx", "file").data, since
+
+
 def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> tuple[bytes, Maps]:
     """Hangul's Contents/header.xml *o* with the character shapes, paragraph shapes, border fills
     and numberings new in *n1* appended, and the maps from the editor's references to the file's.

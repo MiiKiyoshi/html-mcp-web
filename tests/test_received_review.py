@@ -501,3 +501,210 @@ def test_a_memo_thread_part_holds_memos_alone(thread):
     parts[THREADS] = re.sub(rb"<he:memo [^>]*/>", thread.encode(), parts[THREADS])
     with pytest.raises(ReceivedFileError, match="memoExtended"):
         splice_package(o, n0, zipped(parts), mode="editor")
+
+
+# Hangul's own tracked changes (hwpx_tracking)
+
+
+def tracking():
+    from html_mcp_web.received import hwpx_tracking
+
+    return hwpx_tracking
+
+
+def listed(data: bytes) -> list:
+    return [(change.id, change.kind, change.author, change.text, change.paragraph) for change in tracking().changes(data)]
+
+
+def line(data: bytes, index: int = 1) -> str:
+    """The text of a top-level paragraph, struck-out words included."""
+    p = etree.fromstring(parts_of(data)[SECTION])[index]
+    return "".join("".join(t.itertext()) for t in p.iter(f"{{{HP}}}t"))
+
+
+STRUCK = (1, "delete", "김검토", "지운말", 1)
+PUT_IN, ADDED_WORDS = (2, "insert", "김검토", "넣은말", 1), (3, "insert", "김검토", " 덧붙인 말", 1)
+
+
+def test_the_tracked_changes_of_a_hangul_file_are_listed():
+    module = tracking()
+    assert listed(received.tracked_hwpx()) == [STRUCK, PUT_IN, ADDED_WORDS]
+    first = module.changes(received.tracked_hwpx())[0]
+    assert (first.part, first.date, first.decidable) == (SECTION, "2026-12-20T09:01:00Z", True)
+    assert module.changes(received.hangul_sample()) == []
+
+
+@pytest.mark.parametrize("ids, accept, left, words", [
+    ([1], True, [PUT_IN, ADDED_WORDS], "본문 넣은말첫째"),
+    ([1], False, [PUT_IN, ADDED_WORDS], "본문 지운말넣은말첫째"),
+    ([2], True, [STRUCK, ADDED_WORDS], "본문 지운말넣은말첫째"),
+    ([2], False, [STRUCK, ADDED_WORDS], "본문 지운말첫째"),
+    ([3, 1, 2], True, [], "본문 넣은말첫째"),
+    ([1, 2, 3], False, [], "본문 지운말첫째"),
+])
+def test_deciding_a_hangul_change_moves_only_its_paragraph(ids, accept, left, words):
+    import hwpx
+
+    o = received.tracked_hwpx()
+    out = tracking().decide(o, ids, accept)
+    assert listed(out) == left and line(out).startswith(words)
+    assert ("덧붙인" in line(out)) == (accept or 3 not in ids)
+    report = zip_report(o, out)
+    assert sorted(report["changed"]) == [HEADER, SECTION]
+    assert report["added"] == report["removed"] == [] and report["order_kept"]
+    assert changed_blocks(o, out, SECTION, "hwpx") == [1]
+    assert hwpx.validate_editor_open_safety(out).ok
+    # Only the header's two lists changed.
+    bare = [re.sub(rb"<hh:trackChange(s|Authors)\b.*?</hh:trackChange\1>|<hh:trackChange(s|Authors)\b[^>]*/>", b"",
+                   parts_of(data)[HEADER], flags=re.DOTALL) for data in (o, out)]
+    assert bare[0] == bare[1]
+
+
+@pytest.mark.parametrize("ids, accept", [([1, 2, 3], True), ([1], False), ([2, 3], False)])
+def test_a_decision_is_undone_in_file_mode_and_its_paragraph_takes_typing_after(ids, accept):
+    o = received.tracked_hwpx()
+    decided = tracking().decide(o, ids, accept)
+    back = splice_package(decided, decided, o, mode="file", pristine=o).data
+    assert parts_of(back) == parts_of(o)
+    assert listed(splice_package(decided, decided, o, mode="file").data) == listed(o)
+    again = splice_package(back, o, decided, mode="file", pristine=o).data  # done once more
+    assert listed(again) == listed(decided)
+    if len(ids) == 3:
+        typed = with_section(decided, ("넣은말", "바꾼말"))
+        assert "바꾼말" in line(splice_package(decided, decided, typed, mode="editor").data)
+
+
+@pytest.mark.parametrize("sample", [received.hangul_sample, received.tracked_hwpx])
+def test_a_proposal_is_undone_in_file_mode(sample):
+    o = sample()
+    proposed = tracking().propose(o, [{"part": SECTION, "paragraph": 2, "old": "예산", "new": "비용"}], "Agent")
+    assert parts_of(splice_package(proposed, proposed, o, mode="file", pristine=o).data) == parts_of(o)
+    since = with_section(proposed, ("마지막 문단", "맨 끝 문단"))
+    undone = splice_package(since, proposed, o, mode="file").data
+    assert listed(undone) == listed(o) and "맨 끝 문단" in line(undone, -1)
+
+
+def with_section(data: bytes, *changes: tuple[str, str]) -> bytes:
+    parts = parts_of(data)
+    for old, new in changes:
+        parts = edited(parts, SECTION, old, new)
+    return zipped(parts)
+
+
+@pytest.mark.parametrize("changes, id", [
+    ([('<hp:deleteEnd Id="1" TcId="1"/>', "")], 1),  # no end: python-hwpx would keep the struck-out words
+    ([('<hp:deleteEnd Id="1" TcId="1"/>', '<hp:deleteEnd Id="9" TcId="1"/>')], 1),
+    ([('<hp:insertBegin Id="3" TcId="3"/>', '<hp:insertBegin Id="3" TcId="1"/>')], 1),  # two kinds under one number
+])
+def test_a_change_that_cannot_be_decided_is_refused(changes, id):
+    o = with_section(received.tracked_hwpx(), *changes)
+    assert [change.decidable for change in tracking().changes(o) if change.id == id] == [False]
+    for accept in (True, False):
+        with pytest.raises(ReceivedFileError, match=f"change {id} "):
+            tracking().decide(o, [id], accept)
+    with pytest.raises(ReceivedFileError, match="change 77;"):
+        tracking().decide(o, [77], True)
+
+
+def test_a_format_change_is_listed_and_not_decided():
+    parts = edited(parts_of(received.tracked_hwpx()), HEADER, '<hh:trackChange type="Insert" date="2026-12-20T09:03:00Z"',
+                   '<hh:trackChange type="CharShape" date="2026-12-20T09:03:00Z" authorID="1" hide="0" id="8"/>'
+                   '<hh:trackChange type="Insert" date="2026-12-20T09:03:00Z"')
+    text = parts[SECTION].decode()
+    at = text.index("둘째 문단")
+    run = text.rindex("<hp:run ", 0, at)
+    o = zipped({**parts, SECTION: (text[:run] + '<hp:run charTcId="8" ' + text[run + len("<hp:run "):]).encode()})
+    found = [change for change in tracking().changes(o) if change.kind == "other"]
+    assert [(change.id, change.author, change.paragraph, change.decidable) for change in found] == [(8, "김검토", 2, False)]
+    with pytest.raises(ReceivedFileError, match="change 8 "):
+        tracking().decide(o, [8], True)
+
+
+def test_a_change_inside_another_is_not_lost_with_it():
+    o = with_section(received.tracked_hwpx(), (
+        "넣은말", '넣<hp:deleteBegin Id="5" TcId="1"/>은<hp:deleteEnd Id="5" TcId="1"/>말'))
+    with pytest.raises(ReceivedFileError, match="another tracked change"):
+        tracking().decide(o, [2], False)
+    assert line(tracking().decide(o, [1, 2, 3], False)).startswith("본문 지운말첫째")
+
+
+def test_a_deletion_that_would_take_half_a_field_is_refused():
+    begin = '<hp:ctrl><hp:fieldBegin id="77" type="HYPERLINK" name="" editable="0" dirty="0" fieldid="77"/></hp:ctrl>'
+    end = '<hp:ctrl><hp:fieldEnd beginIDRef="77" fieldid="77"/></hp:ctrl>'
+    inside = f'지운</hp:t>{begin}<hp:t>말'
+    whole = with_section(received.tracked_hwpx(), ("지운말", f"지운</hp:t>{begin}<hp:t>링크</hp:t>{end}<hp:t>말"))
+    assert line(tracking().decide(whole, [1], True)).startswith("본문 넣은말첫째")
+    half = with_section(received.tracked_hwpx(), ("지운말", inside), ("넣은말", f"넣은말</hp:t>{end}<hp:t>"))
+    with pytest.raises(ReceivedFileError, match="field"):
+        tracking().decide(half, [1], True)
+    assert "지운말" in line(tracking().decide(half, [1], False))
+
+
+def test_a_deleted_paragraph_break_joins_the_next_paragraph():
+    o = with_section(received.tracked_hwpx(), ('<hp:deleteEnd Id="1" TcId="1"/>', '<hp:deleteEnd Id="1" TcId="1" paraend="1"/>'))
+    out = tracking().decide(o, [1], True)
+    assert "둘째 문단" in line(out) and listed(out) == [PUT_IN, ADDED_WORDS]
+    assert len(etree.fromstring(parts_of(out)[SECTION])) == len(etree.fromstring(parts_of(o)[SECTION])) - 1
+    before, after = (etree.fromstring(parts_of(data)[SECTION]) for data in (o, out))
+    assert [etree.tostring(kid) for kid in before[3:]] == [etree.tostring(kid) for kid in after[2:]]
+    assert parts_of(splice_package(out, out, o, mode="file", pristine=o).data) == parts_of(o)
+
+
+@pytest.mark.parametrize("edit, changes, words", [
+    ({"old": "예산", "new": "비용"}, [("delete", "예산"), ("insert", "비용")], "둘째 문단: 예산비용 검토"),
+    ({"old": "예산 ", "new": ""}, [("delete", "예산 ")], "둘째 문단: 예산 검토"),
+    ({"old": "", "new": " 끝."}, [("insert", " 끝.")], "둘째 문단: 예산 검토 끝."),
+])
+def test_a_proposal_in_a_hangul_file_marks_one_paragraph(edit, changes, words):
+    o = received.hangul_sample()
+    out = tracking().propose(o, [{"part": SECTION, "paragraph": 2, **edit}], "Agent")
+    assert [(change.kind, change.text) for change in tracking().changes(out)] == changes
+    assert {change.author for change in tracking().changes(out)} == {"Agent"} and line(out, 2) == words
+    report = zip_report(o, out)
+    assert sorted(report["changed"]) == [HEADER, SECTION] and changed_blocks(o, out, SECTION, "hwpx") == [2]
+    rejected = tracking().decide(out, [change.id for change in tracking().changes(out)], False)
+    assert line(rejected, 2) == line(o, 2) and tracking().changes(rejected) == []
+    # A save from an editor that shows no marks keeps the proposal.
+    assert len(tracking().changes(splice_package(out, o, with_section(o, ("마지막 문단", "맨 끝 문단")),
+                                                 mode="editor").data)) == len(changes)
+
+
+def test_a_proposal_shows_in_a_file_that_hides_its_changes():
+    parts = parts_of(received.tracked_hwpx())
+    config = re.search(r"<hh:trackchageConfig [^>]*>", parts[HEADER].decode()).group(0)
+    o = zipped(edited(parts, HEADER, config, '<hh:trackchageConfig flags="0"/>'))
+    out = tracking().propose(o, [{"part": SECTION, "paragraph": 2, "old": "예산", "new": "비용"}], "Agent")
+    assert b'<hh:trackchageConfig flags="0"/>' not in parts_of(out)[HEADER]
+    assert b'<hh:trackchageConfig flags="0"/>' in parts_of(tracking().decide(o, [1], True))[HEADER]
+    assert parts_of(splice_package(out, out, o, mode="file", pristine=o).data) == parts_of(o)
+
+
+def test_proposals_beside_a_senders_changes_keep_them():
+    o = received.tracked_hwpx()
+    out = tracking().propose(o, [{"part": SECTION, "paragraph": 1, "old": "섞여", "new": "들어"},
+                                 {"part": SECTION, "paragraph": 2, "old": "예산", "new": "비용"}], "Agent")
+    assert [entry for entry in listed(out) if entry[2] == "김검토"] == [STRUCK, PUT_IN, ADDED_WORDS]
+    assert len(listed(out)) == 7 and changed_blocks(o, out, SECTION, "hwpx") == [1, 2]
+
+
+@pytest.mark.parametrize("edit, why", [
+    ({"paragraph": 1, "old": "넣은말", "new": "x"}, "tracked change"), ({"paragraph": 1, "old": "지운말", "new": "x"}, "not"),
+    ({"paragraph": 2, "old": "없는 말", "new": "x"}, "not"), ({"paragraph": 2, "old": "", "new": ""}, "nothing"),
+    ({"paragraph": 1, "old": "글자가 섞여", "new": "x\ny"}, "line"), ({"paragraph": 99, "old": "a", "new": "b"}, "no paragraph"),
+    ({"paragraph": 2, "old": "문", "new": "x", "part": "Contents/section9.xml"}, "no paragraph"),
+])
+def test_a_proposal_that_names_no_one_place_is_refused(edit, why):
+    with pytest.raises(ReceivedFileError, match=why):
+        tracking().propose(received.tracked_hwpx(), [{"part": SECTION, **edit}], "Agent")
+
+
+def test_the_display_copy_hides_struck_out_words_and_changes_nothing_else():
+    o = received.tracked_hwpx()
+    shown = tracking().display(o)
+    assert list(zip_report(o, shown)["changed"]) == [HEADER]
+    before, after = parts_of(o)[HEADER], parts_of(shown)[HEADER]
+    assert after != before
+    entry = re.compile(rb'(<hh:trackChange type="Delete"[^>]*hide=")\d"')
+    assert after == entry.sub(rb'\g<1>1"', before)
+    for untouched in (received.hangul_sample(), received.tracked_hwpx(hide=1)):
+        assert tracking().display(untouched) is untouched

@@ -19,7 +19,8 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   them yet. Only a change on EDITOR_HABITS, a change an editor was seen to make on its own, is kept
   out of the file instead, with a note. In file mode a part n1 lacks is kept: an undo of a save that
   added a part (Word's numbering) keeps it, as the merged tables keep the entries and relationships
-  a save appended, unused but resolving.
+  a save appended, unused but resolving; but Hangul's lists of tracked changes and their authors go
+  back with the marks (registry.merge_changes).
 
 Word's comments and their threads are merged by their ids (registry.merge_comments), and so are the
 threads of a Hangul file's memos (registry.merge_memos), whose texts stand in the sections. A new
@@ -286,16 +287,18 @@ class _Save:
     def merge(self, maps: Maps, added: dict[str, bytes]) -> Maps:
         """The reference tables merged; the maps from the editor's ids to the file's. A change to
         a table that cannot be written is refused naming the block the edit was made in."""
-        from html_mcp_web.received.registry import (TableRefused, merge_comments, merge_docx_tables, merge_header,
-                                                    merge_manifest)
+        from html_mcp_web.received.registry import (TableRefused, merge_changes, merge_comments, merge_docx_tables,
+                                                    merge_header, merge_manifest)
 
         try:
             if self.fmt == "hwpx":
                 if all(_HEADER in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
-                    header, maps = merge_header(self.o_parts[_HEADER], self.n0_parts[_HEADER],
-                                                self.n1_parts[_HEADER], maps)
+                    header, before = self.o_parts[_HEADER], self.n0_parts[_HEADER]
+                    if self.mode == "file":
+                        header, before = merge_changes(header, before, self.n1_parts[_HEADER])
+                    header, maps = merge_header(header, before, self.n1_parts[_HEADER], maps)
                     if header is not self.o_parts[_HEADER]:
-                        self.written[_HEADER] = header
+                        self.written[_HEADER] = self.as_received(_HEADER, header)
                 if all(_MANIFEST in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
                     manifest = merge_manifest(self.o_parts[_MANIFEST], self.n0_parts[_MANIFEST],
                                               self.n1_parts[_MANIFEST], added, self.dropped_pictures())

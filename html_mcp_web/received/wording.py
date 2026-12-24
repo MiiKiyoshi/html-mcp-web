@@ -31,6 +31,19 @@ PHRASES: dict[str, str] = {
                    "nothing was saved",
     "fields broken": "{part}: the save would leave a field or memo without its end, or two under one number; nothing "
                      "was saved",
+    # A Hangul file's own tracked changes.
+    "no change": "the file has no tracked change {id}; nothing was saved",
+    "change undecidable": "change {id} ('{text}') cannot be accepted or rejected here, only in Hangul; nothing was saved",
+    "change inside": "another tracked change stands in the words that would go; decide it first; nothing was saved",
+    "tracking refused": "the tracked change could not be written ({why}); nothing was saved",
+    "tracking differs": "the tracked change would be written as something else than was asked for; nothing was saved",
+    "proposal": "paragraph {paragraph} of {part}",
+    "proposal nowhere": "{where}: the file has no paragraph there; nothing was saved",
+    "proposal empty": "{where}: the proposal changes nothing; nothing was saved",
+    "proposal lines": "{where}: a proposal stays in one line; nothing was saved",
+    "proposal table": "{where} is a table, which has no one end to add words at; nothing was saved",
+    "proposal not once": "{where}: '{old}' is not there once ({count} times); nothing was saved",
+    "proposal in change": "{where}: '{old}' stands in a tracked change; decide it first; nothing was saved",
     "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
     "review differs": "{part}: the save would write other words, tracked changes or comments than the editor shows; "
                       "nothing was saved",
