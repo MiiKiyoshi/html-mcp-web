@@ -29,6 +29,8 @@ const FEW = 3;
 const TYPED_MS = 5000;
 const NOT_TRACKED = "This file asks for tracked changes. What you type here is not tracked.";
 const NOT_SHOWN = "Struck-out words are not shown here. Decide a paragraph's changes before typing in it.";
+// The changes of a Word file with struck-out words in them, which typing over or deleting around takes along.
+const STRIKING = ["delete", "replace", "move"];
 
 const many = (count) => (count === 1 ? "1 change" : `${count.toLocaleString("en")} changes`);
 
@@ -253,8 +255,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     const marks = (list?.unnamed ?? []).map((mark) => ({ ...mark, decidable: false, block: null }));
     const total = listed.length + marks.length;
     const asked = (list?.comments ?? []).filter(({ resolved }) => !resolved).length;
-    const words = list === null ? null : list.tracking ? NOT_TRACKED
-      : format === "hwpx" && listed.some(({ held }) => !held) ? NOT_SHOWN : null;
+    const struck = listed.some(({ held, kind }) => !held && (format === "hwpx" || STRIKING.includes(kind)));
+    const words = [...(list?.tracking ? [NOT_TRACKED] : []), ...(struck ? [NOT_SHOWN] : [])].join(" ") || null;
 
     const count = total || asked;
     bar.hidden = count === 0 && failed === null;

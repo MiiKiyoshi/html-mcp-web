@@ -9,6 +9,7 @@ import re
 import time
 import urllib.request
 import zipfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -22,11 +23,13 @@ from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, review_docx, tracked_hwpx, word_docx  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402
-    BAND, EDIT, HELD, INNER, SHOWN, Page, batch, received, refuse)
+    BAND, COPY, EDIT, HELD, INNER, SHOWN, STRUCK, Page, batch, refuse)
+from tests.test_native_browser import received as opened_as_told  # noqa: E402
 from tests.test_native_review import KIM, LEE, with_part  # noqa: E402
 from tests.test_received_save import parts_of as received_parts  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
+received = partial(opened_as_told, told=False)
 OWNER = accounts.name_of(accounts.owner())
 REVIEWED = {"docx": review_docx, "hwpx": tracked_hwpx}
 #: A paragraph without a change: words to click it by in Word, its line in the Hangul sample.
@@ -134,7 +137,7 @@ def test_typing_then_accepting_keeps_both(tmp_path: Path, fmt: str) -> None:
             assert "햔귤" in in_editor(page, fmt)
         assert "햔귤" in page.text() and words in page.text()
         assert not any(words in (change["after"]) for change in review(page)["changes"])
-        assert page.run(BAND).startswith("Struck-out") if fmt == "hwpx" else page.run(BAND) == ""
+        assert page.run(BAND) == STRUCK
 
 
 def test_the_same_panel_for_hangul(tmp_path: Path) -> None:
@@ -231,25 +234,35 @@ def test_document_text_is_never_markup(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("asks_for", [True, False])
 def test_the_tracking_notice(tmp_path: Path, asks_for: bool) -> None:
-    """Catches: the notice on every file, or on none; one that comes back after its reader closed it."""
+    """Catches: the notice on every file, or on none; one that comes back after its reader closed it;
+    struck-out words, which the editor leaves out, taken along by what is typed with nothing said."""
     data = review_docx()
     if asks_for:
         data = with_settings(data, "<w:trackRevisions/>")
-    words = "This file asks for tracked changes. What you type here is not tracked."
+    words = STRUCK
+    if asks_for:
+        words = f"This file asks for tracked changes. What you type here is not tracked. {words}"
     with received(tmp_path, ("Letter.docx", data)) as page:
         listed(page, 7)
-        assert page.run(BAND) == (words if asks_for else "")
-        assert (words in page.run("return document.querySelector('#tab-changes').textContent")) is asks_for
-        if asks_for:
-            page.press("#native-switch [data-native-view=read]")
-            wait_until(lambda: page.run(BAND) == "")  # nothing is typed there
-            page.press(EDIT)
-            wait_until(lambda: page.run(BAND) == words)
-            page.button("#native-band", "Dismiss")
-            page.browser.navigate(page.base)
-            listed(page, 7)
-            time.sleep(.5)
-            assert page.run(BAND) == ""
+        assert page.run(BAND) == words
+        assert words in page.run("return document.querySelector('#tab-changes').textContent")
+        page.press("#native-switch [data-native-view=read]")
+        wait_until(lambda: page.run(BAND) == "")  # nothing is typed there
+        page.press(EDIT)
+        wait_until(lambda: page.run(BAND) == words)
+        page.button("#native-band", "Dismiss")
+        page.browser.navigate(page.base)
+        listed(page, 7)
+        time.sleep(.5)
+        assert page.run(BAND) == ""
+
+
+def test_no_notice_where_nothing_is_struck_out(tmp_path: Path) -> None:
+    line = ('<w:p><w:r><w:t>Alpha </w:t></w:r><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">'
+            "<w:r><w:t>put in</w:t></w:r></w:ins></w:p>")
+    with received(tmp_path, ("Letter.docx", word_docx(line))) as page:
+        listed(page, 1)
+        assert page.run(BAND) == ""
 
 
 def with_settings(data: bytes, setting: str) -> bytes:
@@ -322,7 +335,7 @@ def test_typing_that_cannot_be_saved_decides_nothing(tmp_path: Path, fmt: str) -
         page.click(fmt, *FREE[fmt])
         page.type("햔")
         on_row(page, "산학 연구" if fmt == "docx" else "넣은말", "Accept")
-        wait_until(lambda: page.run(BAND) == "Not saved: b1: the editor changed a drawing; nothing was saved", 30)
+        wait_until(lambda: page.run(BAND) == f"Not saved: b1: the editor changed a drawing; nothing was saved{COPY}", 30)
         wait_until(lambda: "Nothing was done" in page.run(SAID) and page.run(IDLE), 30)
         assert page.file() == data and len(page.run(ROWS)) == count and page.run(HELD) == ""
         allow()

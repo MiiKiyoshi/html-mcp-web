@@ -82,6 +82,8 @@ LEAVES = """const windows = (win) => [win, ...Array.from({length: win.frames.len
     event.initEvent('beforeunload', false, true);
     return win.dispatchEvent(event); });"""
 #: What the band says besides of a refused save.
+#: What the page says before its reader types in a file with struck-out words.
+STRUCK = "Struck-out words are not shown here. Decide a paragraph's changes before typing in it."
 COPY = ". A copy of the file with your changes is kept under Versions"
 LOADS = "return window.calls.filter((call) => call === 'file').length"
 # The page's own fetch, wrapped so a test can stop what it names: 'hold' keeps the answer back until
@@ -190,7 +192,9 @@ class Page:
 
 @contextmanager
 def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address: str = "/", config=None,
-             native: bool = True, **browser):
+             native: bool = True, told: bool = True, **browser):
+    """The project's page with *files* in it; unless *told* is false, its reader has closed the notice of
+    struck-out words, which the Word sample has."""
     port = available_port()
     config_path = root / ".html-mcp-web.yaml"
     for name, data in files:
@@ -204,6 +208,12 @@ def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address
         window = launch(**browser)
         window.set_window_rect(width=1500, height=1000)
         page = Page(window, f"http://127.0.0.1:{port}", shared, root)
+        if told:
+            window.navigate(page.base + "/static/shared/look-early.js")
+            for name, _ in files:
+                page.run("localStorage.setItem(arguments[0], arguments[1])", f"htmlMcpNativeTold:{Path(name).stem}", STRUCK)
+            if KIND == "chrome":
+                window.console_errors()  # that address has no icon
         window.navigate(page.base + address)
         if opened:
             page.opened()
