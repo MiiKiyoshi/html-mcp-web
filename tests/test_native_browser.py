@@ -710,7 +710,8 @@ LOADING = "return sessionStorage.getItem('html-mcp-native-loading:Letter')"
 @not_in_safari("its driver plays no finger")
 def test_a_touch_device_starts_in_read(tmp_path: Path, fmt: str) -> None:
     """Catches: the editors' many megabytes loaded on a tablet before they are asked for, even when
-    its reader chose Edit there before."""
+    its reader chose Edit there before; the project told again, while the editor loads or once it is
+    open, taken for a new start or for a crash."""
     started = "return document.querySelector('#native-frame').hasAttribute('src')"
     with received(tmp_path, letter(fmt), opened=False, touch=True) as page:
         for _ in range(2):
@@ -719,8 +720,12 @@ def test_a_touch_device_starts_in_read(tmp_path: Path, fmt: str) -> None:
             wait_until(lambda: SECOND[fmt][1] in page.run(words), 30)
             assert not page.run(started) and page.run(BAND) == ""
             page.press(EDIT)
-            page.opened()
-            assert page.run(SHOWN) == "Edit" and page.run(started)
+            wait_until(lambda: page.run(LOADING) is not None)
+            for _ in range(2):
+                page.on_server(page.shared.review.broadcast({"type": "state", **page.shared.review.project_state()}))
+                page.opened()
+                time.sleep(.5)
+                assert page.run(SHOWN) == "Edit" and page.run(started) and page.run(BAND) == ""
             page.browser.navigate(page.base)
 
 
@@ -775,7 +780,7 @@ def test_edit_as_file_converts_a_pr3_artifact(tmp_path: Path, fmt: str) -> None:
         page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; }")
         page.press("#edit-as-file-btn")
         [asked] = page.run("return window.asked")
-        assert "cannot be undone" in asked
+        assert "cannot be undone" in asked and f"the {'Word' if fmt == 'docx' else 'Hangul'} file" in asked
         time.sleep(1)
         assert not (page.root / f"artifacts/Letter/document.{fmt}").exists()
 

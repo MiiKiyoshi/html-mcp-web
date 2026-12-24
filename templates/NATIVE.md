@@ -40,4 +40,4 @@ A text holds no line break: a new paragraph is `insert_paragraph`. Each change g
 
 The reviewer may be typing in the file: that is saved before your batch, and a block they changed since your revision is refused.
 
-`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the reviewer chose what the text lacks, such as a footnote, and `quote` is how the paragraph beside it starts.
+`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the comment is on that whole paragraph, the chosen words not found (a footnote's, say); `quote` is only how it starts.
