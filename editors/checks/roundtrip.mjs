@@ -1,7 +1,7 @@
 // Types into received files in their editors, saves, undoes it and saves again, and prints what each
 // save changed in the file (tests/received.py's zip_report). Exits 0 only when a save changed no
-// part but the document's own, and the undo brought the file back to its words and its bytes (in a
-// Hangul table to its words: see backToBytes in editor.mjs).
+// part but the document's own, and the undo brought the file back to its bytes (in a Hangul
+// table, once rhwp has written the table's height: settle() in editor.mjs).
 // usage: node editors/checks/roundtrip.mjs <server-url> <alias>...
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { backToBytes, openEditor } from './editor.mjs';
+import { openEditor } from './editor.mjs';
 import { python } from './samples.mjs';
 
 const [url, ...aliases] = process.argv.slice(2);
@@ -43,7 +43,11 @@ try {
     console.log(`${alias} (${editor.onPage ? 'on the review page' : 'in a frame of its own'}), loaded in ${editor.loaded} ms`);
     const { body, cell } = await editor.places();
     for (const place of [body, cell].filter(Boolean)) {
-      const [start, words] = [await editor.file(), await editor.text()];
+      const received = await editor.file();
+      if (await editor.settle(place)) {
+        console.log(`  first edit in ${place.block}, undone: ${line(report(received.bytes, (await editor.file()).bytes))} (rhwp's own height of the table)`);
+      }
+      const start = await editor.file();
       await editor.caret(place);
       await page.keyboard.type('ab');
       await editor.save();
@@ -60,8 +64,7 @@ try {
       await editor.save();
       const undone = await editor.file();
       console.log(`  undone: revision ${undone.revision}, ${line(report(start.bytes, undone.bytes))}`);
-      check(await editor.text() === words, 'the undo did not bring the words back');
-      backToBytes(undone.bytes.equals(start.bytes), (ok, what) => { if (!ok) check(ok, `not so: ${what}`); }, editor, place);
+      check(undone.bytes.equals(start.bytes), 'the undo did not bring the file back to its bytes');
     }
     await context.close();
   }

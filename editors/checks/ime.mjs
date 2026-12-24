@@ -3,7 +3,7 @@
 // is back to its bytes.
 // usage: node editors/checks/ime.mjs <server-url> <alias>
 import { chromium } from 'playwright';
-import { backToBytes, openEditor } from './editor.mjs';
+import { openEditor } from './editor.mjs';
 
 const [url, alias] = process.argv.slice(2);
 if (!alias) {
@@ -23,6 +23,7 @@ try {
   for (const [where, place] of [['a body paragraph', body], ['a table cell', cell]]) {
     console.log(`${alias}: ${where}, ${place?.block ?? 'none'}`);
     if (!place) continue;
+    if (await editor.settle(place)) console.log("  rhwp wrote the table's height as it measures it");
     const [start, words] = [await editor.file(), await editor.text()];
     await editor.caret(place);
     for (const steps of SYLLABLES) {
@@ -43,7 +44,7 @@ try {
     await editor.save();
     const undone = await editor.file();
     check(await editor.text() === words, `after Ctrl+Z twice the file reads as before (${await read(place.block)})`);
-    backToBytes(undone.bytes.equals(start.bytes), check, editor, place);
+    check(undone.bytes.equals(start.bytes), 'and is back to its bytes');
   }
 } finally {
   await browser.close();

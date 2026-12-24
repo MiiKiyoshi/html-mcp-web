@@ -72,6 +72,27 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
     const answer = await fetch(`${base}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     return (await answer.json()).text;
   };
+  /** Puts the caret at the end of *words* in *block*. */
+  const caret = async ({ block, words }) => {
+    await send({ type: 'find', quote: words, prefix: '', suffix: '', block });
+    await page.waitForTimeout(700);
+    if (app === 'docx') { // its find leaves the keyboard where it was: a click in the words takes it
+      const inner = page.frameLocator('#native-frame');
+      await inner.locator('.layout-run-text', { hasText: words.split(' ')[0] }).first().click();
+      await send({ type: 'find', quote: words, prefix: '', suffix: '', block });
+      await page.waitForTimeout(700);
+    }
+    // The studio's ArrowRight goes one further than the end of what is selected.
+    await page.keyboard.press(app === 'hwp' ? 'End' : 'ArrowRight');
+    await page.waitForTimeout(200);
+  };
+  /** Saves what was typed: the page does by itself after a pause. */
+  const save = async () => {
+    if (!onPage) return page.evaluate(() => window.saveNow());
+    await page.waitForTimeout(2500);
+    return saved();
+  };
+
   return {
     app, format: state.format, onPage, loaded, file,
 
@@ -88,37 +109,22 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
       return { body: first(/^(b\d+) ¶ (?:\[[^\]]*\] )?([^*{}\n]{8,})$/m), cell: first(/^(t\d+\.r\d+\.c\d+\.p0) ¶ ([^*{}\n]+)$/m) };
     },
 
-    /** Puts the caret at the end of *words* in *block*. */
-    async caret({ block, words }) {
-      await send({ type: 'find', quote: words, prefix: '', suffix: '', block });
-      await page.waitForTimeout(700);
-      if (app === 'docx') { // its find leaves the keyboard where it was: a click in the words takes it
-        const inner = page.frameLocator('#native-frame');
-        await inner.locator('.layout-run-text', { hasText: words.split(' ')[0] }).first().click();
-        await send({ type: 'find', quote: words, prefix: '', suffix: '', block });
-        await page.waitForTimeout(700);
-      }
-      // The studio's ArrowRight goes one further than the end of what is selected.
-      await page.keyboard.press(app === 'hwp' ? 'End' : 'ArrowRight');
-      await page.waitForTimeout(200);
-    },
+    caret,
+    save,
 
-    /** Saves what was typed: the page does by itself after a pause. */
-    async save() {
-      if (!onPage) return page.evaluate(() => window.saveNow());
-      await page.waitForTimeout(2500);
-      return saved();
+    /** A letter typed in a Hangul table's cell and undone, so that what follows starts from a file that
+     * holds the table's height as rhwp measures it: rhwp writes that with the first edit in the table,
+     * and its undo keeps it. Answers whether that changed the file. */
+    async settle(place) {
+      if (app !== 'hwp' || !place.block.startsWith('t')) return false;
+      const before = await file();
+      await caret(place);
+      await page.keyboard.type('a');
+      await save();
+      await page.keyboard.press('Control+z');
+      await page.waitForTimeout(300);
+      await save();
+      return !(await file()).bytes.equals(before.bytes);
     },
   };
-}
-
-/** Checks that an undone edit left the file's bytes as they were (*back*). After an edit in a table's
- * cell rhwp writes the table's height as it measures it, and its undo keeps that height: where the
- * file gave another one, the words come back and those attributes do not, which is said only. */
-export function backToBytes(back, check, editor, place) {
-  if (!back && editor.app === 'hwp' && place.block.startsWith('t')) {
-    console.log("  note: rhwp keeps the table's height as it measured it, so the bytes differ after the undo");
-    return;
-  }
-  check(back, 'after the undo the file is back to its bytes');
 }
