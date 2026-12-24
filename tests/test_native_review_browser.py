@@ -596,7 +596,8 @@ def test_two_tabs_decide_one_file(tmp_path: Path) -> None:
         driver.switch_to.window(other)
         on_row(page, "산학 연구", "Accept")
         decided(page, 6)
-        assert "햔" in page.text() and "산학 연구" in page.text()
+        # What is typed in the one tab reaches the other once it is saved, which may be after the decision.
+        wait_until(lambda: "햔" in page.text() and "산학 연구" in page.text(), 60)
         driver.switch_to.window(one)
         decided(page, 6)
         assert not any("산학" in row["text"] for row in page.run(ROWS))
