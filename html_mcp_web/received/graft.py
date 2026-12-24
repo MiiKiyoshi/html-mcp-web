@@ -179,10 +179,23 @@ def _row_key(row: etree._Element) -> bytes:
 
 def _heights_set(before: etree._Element, after: etree._Element) -> bool:
     """Whether somebody set a row's height between two versions of a Hangul table: a cell has a height
-    that none had (a new row takes its neighbour's), or as many cells share out the old ones anew."""
+    that none had (a new row takes its neighbour's), as many cells share out the old ones anew, or, with
+    rows come or gone, a row that stayed, known by its cells and text, has other heights."""
     old, new = ([size.get("height") for size in table.iterfind(f"{_HP_TR}/{_HP_TC}/{_HP_CELL_SZ}")]
                 for table in (before, after))
-    return not set(new) <= set(old) or len(new) == len(old) and Counter(new) != Counter(old)
+    if not set(new) <= set(old) or len(new) == len(old):
+        return Counter(new) != Counter(old)
+    was, now = (_row_heights(table) for table in (before, after))
+    return any((was[shape] - now[shape]) and (now[shape] - was[shape]) for shape in was.keys() & now.keys())
+
+
+def _row_heights(table: etree._Element) -> dict[tuple, Counter]:
+    """How often each row of cells' heights stands in a Hangul table, by the row's shape."""
+    rows: dict[tuple, Counter] = {}
+    for row in table.iterfind(_HP_TR):
+        heights = tuple(size.get("height") for size in row.iterfind(f"{_HP_TC}/{_HP_CELL_SZ}"))
+        rows.setdefault(_row_shape(row), Counter())[heights] += 1
+    return rows
 
 
 def _uncounted(element: etree._Element) -> bytes:

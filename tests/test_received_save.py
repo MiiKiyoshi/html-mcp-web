@@ -1326,6 +1326,12 @@ def table_height(data: bytes) -> str:
     (hangul_table(12000), hangul_table(3000), hangul_table(3846, 서울="부산"), "12000"),
     # A save that added a row and dragged one, on a file that only counted.
     (hangul_table(3846, 나이="연령"), hangul_table(3000), hangul_table(9000, (6000, 1000, 1000), added=1), "9000"),
+    # The same, to a height another row has already.
+    (hangul_table(5000, (1000, 2000, 1000), 나이="연령"), hangul_table(4000, (1000, 2000, 1000)),
+     hangul_table(6000, (2000, 2000, 1000), added=1), "6000"),
+    # A row added beside rows of unlike heights, none of them dragged.
+    (hangul_table(5000, (1000, 2000, 1000), 나이="연령"), hangul_table(4000, (1000, 2000, 1000)),
+     hangul_table(5500, (1000, 2000, 1000), added=1), "5000"),
 ])
 def test_a_table_height_only_counted_gives_way_to_one_that_was_set(now, then, step, height):
     """Catches: a save or a batch refused for a height nobody set; one counted put over one set."""
@@ -1341,6 +1347,9 @@ def test_two_heights_set_for_one_table_are_a_conflict():
     now, then = hangul_table(8000, (6000, 1000, 1000)), hangul_table(3000)
     with pytest.raises(SpliceConflict, match="changed since"):
         splice_package(now, then, hangul_table(7000, (1000, 1000, 4000), added=1), mode="file")
+    now, then = hangul_table(5000, (1000, 2000, 2000)), hangul_table(4000, (1000, 2000, 1000))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        splice_package(now, then, hangul_table(6000, (2000, 2000, 1000), added=1), mode="file")
 
 
 def test_an_undo_gives_a_table_its_height_back():
