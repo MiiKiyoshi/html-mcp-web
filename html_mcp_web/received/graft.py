@@ -50,7 +50,7 @@ from html_mcp_web.received.address import element_children
 from html_mcp_web.received.canon import RENUMBERED, canonical, items, settled
 from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.docx_patch import RPR_ORDER
-from html_mcp_web.received.hwpx_import import HP
+from html_mcp_web.received.hwpx_import import HC, HP
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit, element_spans
 from html_mcp_web.received.wording import say
@@ -65,6 +65,7 @@ _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = 
 _W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
 _HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
 _PARA_ID = f"{{{W14}}}paraId"
+_HP_PIC, _HC_IMG = f"{{{HP}}}pic", f"{{{HC}}}img"
 _HP_SZ, _HP_CELL_SZ = f"{{{HP}}}sz", f"{{{HP}}}cellSz"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
@@ -716,13 +717,18 @@ class _Graft:
         if [self.item_match(item) for item in items_o] != [self.item_match(item) for item in items_0]:
             return False
         # Inside a replaced range an item pairs with one of its own tag and look, so a word made bold
-        # in the middle of o's text leaves o's element holding the text that kept its look.
+        # in the middle of o's text leaves o's element holding the text that kept its look. A Hangul
+        # picture of another image is another picture: the first was deleted and the second put in.
+        def kind(item: tuple[str | None, etree._Element]) -> tuple:
+            image = item[1].find(_HC_IMG) if item[1].tag == _HP_PIC and self.rules is not None else None
+            return item[1].tag, item[0], image.get("binaryItemIDRef") if image is not None else None
+
         pairs = _align([self.item_key(item) for item in items_0], [self.item_key(item) for item in items_1],
-                       [(item[1].tag, item[0]) for item in items_0], [(item[1].tag, item[0]) for item in items_1])
+                       [kind(item) for item in items_0], [kind(item) for item in items_1])
 
         def kept(i: int, j: int) -> bool:
             return (self.item_key(items_0[i]) == self.item_key(items_1[j])
-                    or (items_0[i][0] == items_1[j][0] and items_o[i][1].tag == items_0[i][1].tag == items_1[j][1].tag))
+                    or (kind(items_0[i]) == kind(items_1[j]) and items_o[i][1].tag == items_0[i][1].tag))
 
         # The next of o's items that stays where it is, after each pair.
         following: list[etree._Element | None] = [None] * len(pairs)

@@ -162,6 +162,8 @@ sha256, offline after). Without them the page shows the file read only and says 
   wrote is left out unless you tick it. Afterwards the page lists what could not go in.
 - **Versions…** in the ⋯ menu lists every version kept. **Restore** makes an old one the file as it
   is now, and that is a version too.
+- A picture you put into a Hangul file has to be a PNG, JPEG or GIF of 32 MB at most. The editor
+  leaves any other out and says so.
 - "Not saved" with a reason means that a change could not be written without risk to the rest of the
   file, such as one to a drawing. Nothing was written. **Undo last change** takes it back, and
   **Reload file** opens the file without it. Until a later save holds the change, Versions lists a

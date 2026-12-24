@@ -34,6 +34,7 @@ from tests.received import (  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENT, SECTION, HEADER = "word/document.xml", "Contents/section0.xml", "Contents/header.xml"
 RELS, STYLES = "word/_rels/document.xml.rels", "word/styles.xml"
+MANIFEST = "Contents/content.hpf"
 
 
 def parts_of(data: bytes) -> dict[str, bytes]:
@@ -647,6 +648,127 @@ def test_a_hangul_save_adds_only_a_picture_its_list_of_parts_names():
     with pytest.raises(ReceivedFileError, match=r"^the editor added Contents/extra.xml, a part a save cannot add to a "
                                                 r"Hangul file; nothing was saved$"):
         saved(hangul, n0, {**n0, "Contents/extra.xml": b"<a/>"})
+
+
+def with_a_picture(n0: dict[str, bytes], name: str, media_type: str, data: bytes) -> dict[str, bytes]:
+    """The Hangul editor's output with a second picture, image2, before the sample's own."""
+    first = re.search(rb"<hp:pic .*?</hp:pic>", n0[SECTION], re.DOTALL)[0]
+    item = f'<opf:item id="image2" href="{name}" media-type="{media_type}" isEmbeded="1"/></opf:manifest>'.encode()
+    return {**n0, name: data, MANIFEST: n0[MANIFEST].replace(b"</opf:manifest>", item),
+            SECTION: n0[SECTION].replace(first, first.replace(b'"image1"', b'"image2"') + first)}
+
+
+@pytest.mark.parametrize("ending, media_type, data, named, kind", [
+    ("jpg", "image/jpeg", sample_png(), "png", "image/png"),
+    ("PNG", "image/png", sample_png(), "PNG", "image/png"),
+    ("png", "image/png", b"\xff\xd8\xff\xe0 a photo", "jpg", "image/jpeg"),
+    ("octet-stream", "application/octet-stream", b"GIF89a drawing", "gif", "image/gif")])
+def test_a_hangul_picture_is_named_by_its_bytes(ending, media_type, data, named, kind):
+    """Catches: a PNG whose file was called a JPEG refused, with every save after it; an item that names
+    another part or kind than the file has; the save after it told of a part the file lacks."""
+    hangul = hangul_sample()
+    n0 = as_editor_writes(hangul)
+    n1 = with_a_picture(n0, f"BinData/image2.{ending}", media_type, data)
+    done = saved(hangul, n0, n1).data
+    parts = parts_of(done)
+    assert set(parts) - set(parts_of(hangul)) == {f"BinData/image2.{named}"}
+    assert parts[f"BinData/image2.{named}"] == data
+    item, = [one for one in etree.fromstring(parts[MANIFEST]).iter("{*}item") if one.get("id") == "image2"]
+    assert (item.get("href"), item.get("media-type")) == (f"BinData/image2.{named}", kind)
+    assert parts[SECTION].count(b'binaryItemIDRef="image2"') == 1
+
+    # The editor keeps its own name: typing, then taking the picture out and back in, is saved as before.
+    typed = edited(n1, SECTION, "예산 검토", "예산 재검토")
+    after = saved(done, n1, typed).data
+    assert "예산 재검토".encode() in parts_of(after)[SECTION] and set(parts_of(after)) == set(parts)
+    without = edited(n0, SECTION, "예산 검토", "예산 재검토")
+    gone = saved(after, typed, without).data
+    assert parts_of(gone)[SECTION].count(b"<hp:pic ") == 1
+    back = saved(gone, without, typed).data
+    assert parts_of(back)[SECTION] == parts_of(after)[SECTION] and set(parts_of(back)) == set(parts)
+
+
+RED, BLUE, GREEN = (sample_png() + colour for colour in (b"red", b"blue", b"green"))
+
+
+def pictured(pictures: list[tuple[str, bytes]]) -> dict[str, bytes]:
+    """The parts of a Hangul file with these pictures (each one's item and bytes), listed and shown in order."""
+    parts = parts_of(hangul_sample())
+    first = re.search(rb"<hp:pic .*?</hp:pic>", parts[SECTION], re.DOTALL)[0]
+    item = re.search(rb'<opf:item id="image1"[^>]*/>', parts[MANIFEST])[0]
+    del parts["BinData/image1.png"]
+    parts[SECTION] = parts[SECTION].replace(first, b"".join(
+        first.replace(b'"image1"', f'"{name}"'.encode()) for name, _ in pictures))
+    parts[MANIFEST] = parts[MANIFEST].replace(item, b"".join(
+        item.replace(b"image1", name.encode()) for name in dict(pictures)))
+    return {**parts, **{f"BinData/{name}.png": data for name, data in pictures}}
+
+
+def showing(parts: dict[str, bytes]) -> list[bytes]:
+    """The bytes of each picture the section shows."""
+    items = {item.get("id"): item.get("href") for item in etree.fromstring(parts[MANIFEST]).iter("{*}item")}
+    return [parts[items[image.get("binaryItemIDRef")]] for image in etree.fromstring(parts[SECTION]).iter("{*}img")]
+
+
+@pytest.mark.parametrize("names", [("image1", "image3"), ("image2", "image1"), ("photo", "BIN0001")])
+def test_a_hangul_file_that_numbers_its_pictures_its_own_way_takes_others(names):
+    """rhwp writes the pictures it opened as image1, image2, ... in the order of their list. Catches: a new
+    picture refused, with every save after it, where the file has one of its number; a copy of a picture that
+    shows another one in the file."""
+    file = zipped(pictured([(names[0], RED), (names[1], BLUE)]))
+    shown = [("image1", RED), ("image2", BLUE)]
+    n0, n1, n2, n3 = (as_editor_writes(zipped(pictured(pictures))) for pictures in (
+        shown, [("image3", GREEN), *shown], [("image3", GREEN), *shown, shown[0]], [("image3", GREEN), shown[1]]))
+    for before, after in ((n0, n1), (n1, n2), (n2, n3), (n3, n1)):
+        file = saved(file, before, after).data
+        assert showing(parts_of(file)) == showing(after)
+    assert len([name for name in parts_of(file) if name.startswith("BinData/")]) == 3
+
+
+def test_an_object_the_editor_writes_in_other_bytes_is_known_by_its_item():
+    file = zipped(pictured([("image1", RED), ("ole2", b"an OLE object")]))
+    n0, n1 = (as_editor_writes(zipped(pictured(pictures))) for pictures in (
+        [("image1", RED), ("ole2", b"the same object")],
+        [("image2", GREEN), ("image1", RED), ("ole2", b"the same object")]))
+    done = parts_of(saved(file, n0, n1).data)
+    assert showing(done) == [GREEN, RED, b"an OLE object"] and set(done) - set(parts_of(file)) == {"BinData/image2.png"}
+
+
+def test_a_hangul_picture_put_in_after_another_was_taken_back_is_saved():
+    """rhwp gives the number of a picture undone to the next. Catches: the save, and every one after it, refused."""
+    file = zipped(pictured([("image1", RED)]))
+    n0, n1, n2 = (as_editor_writes(zipped(pictured(pictures))) for pictures in (
+        [("image1", RED)], [("image1", RED), ("image2", BLUE)], [("image1", RED), ("image2", GREEN)]))
+    for before, after in ((n0, n1), (n1, n2), (n2, n1)):
+        file = saved(file, before, after).data
+        assert showing(parts_of(file)) == showing(after)
+
+
+def test_a_hangul_picture_put_in_the_place_of_another_is_saved():
+    """One deleted and the next put in between two saves, and one put into an empty frame. Catches: a change
+    to a picture, which a save refuses, and every save after it."""
+    file = zipped(pictured([("image1", RED), ("", GREEN)]))
+    empty = parts_of(file)
+    del empty["BinData/.png"]
+    empty[MANIFEST] = re.sub(rb'<opf:item id=""[^>]*/>', b"", empty[MANIFEST])
+    n0 = as_editor_writes(zipped(empty))
+    n1 = as_editor_writes(zipped(pictured([("image2", BLUE), ("image3", GREEN)])))
+    done = parts_of(saved(zipped(empty), n0, n1).data)
+    assert showing(done) == [BLUE, GREEN] and "BinData/image1.png" in done
+    # A picture made larger is still a change that is not written.
+    larger = {**n0, SECTION: n0[SECTION].replace(b'<hp:sz width="7200"', b'<hp:sz width="9000"', 1)}
+    with pytest.raises(ReceivedFileError, match="the editor changed a picture"):
+        saved(zipped(empty), n0, larger)
+
+
+def test_a_hangul_picture_that_is_none_is_refused_whatever_its_name():
+    hangul = hangul_sample()
+    n0 = as_editor_writes(hangul)
+    svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+    for name, data in (("image2.jpg", b"RIFF    WEBPVP8 "), ("image2.png", svg), ("image2.svg", svg),
+                       ("image2.bmp", b"BM      ")):
+        with pytest.raises(ReceivedFileError, match="^the editor added BinData/image2"):
+            saved(hangul, n0, with_a_picture(n0, f"BinData/{name}", "image/png", data))
 
 
 def test_check_written_reopens_word_files():

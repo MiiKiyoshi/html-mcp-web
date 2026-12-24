@@ -2,12 +2,18 @@
 // give a host. The API names a selected paragraph and not the words, selects whole body paragraphs
 // only, and tells of no change. The studio itself keeps the parts used here for its plugins
 // (rhwpStudio.plugins.deps); `cursor`, `viewportManager`, `virtualScroll` and `container` are its
-// input handler's own. build.mjs pins the studio, and tests/test_native_apps.py fails where one of
-// these is gone.
+// input handler's own, and so is what guardPictures() uses. build.mjs pins the studio, and
+// tests/test_native_apps.py and test_native_browser.py fail where one of these is gone.
+import { unzipSync } from 'fflate';
 import { blocksOf, paragraphsOf } from '../../host/blocks-hwp.mjs';
 import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
+// What a save can write as a new picture (received/registry.py), by its first bytes.
+const PICTURE = /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a)/;
+const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
+const ONLY_THESE = '여기서는 32MB까지의 PNG, JPEG, GIF 그림만 넣을 수 있습니다. 다른 그림은 한글에서 넣어 주세요.';
+const NOTICE_MS = 8000;
 const SHOWN = new Set(['fn', 'en', 'eqed', 'gso', 'form']); // the controls the page's text shows
 
 // rhwp counts characters; a string here counts UTF-16 units.
@@ -39,6 +45,74 @@ export function studio(frame) {
   // A blank document moves only the first, and the second moves before the first is told.
   const holds = () => `${swaps} ${wasm.documentGeneration}`;
   eventBus.on('zoom-changed', () => frame.requestAnimationFrame(() => draw()));
+
+  // ---------------------------------------------------------------- pictures a save cannot write
+  const pictures = () => new Set(ask('getBinDataList').map(({ id }) => id));
+
+  /** Whether the document holds a picture not among *had* that a save cannot write: by the bytes a
+   * save would send, since the studio names a picture by what its file was called and hands out a
+   * BMP as the PNG it draws. rhwp writes the picture *id* as BinData/image<id>. */
+  function strange(had) {
+    const fresh = [...pictures()].filter((id) => !had.has(id)).map(String);
+    if (!fresh.length) return false;
+    const sent = unzipSync(doc().exportHwpx(),
+      { filter: ({ name }) => fresh.includes(/^BinData\/image(\d+)\./.exec(name)?.[1]) });
+    return Object.values(sent).some((bytes) => bytes.length > MAX_PICTURE_BYTES
+      || !PICTURE.test(String.fromCharCode(...bytes.subarray(0, 8))));
+  }
+
+  function say(words) {
+    const notice = frame.document.createElement('div');
+    notice.setAttribute('role', 'status');
+    notice.style.cssText = 'position:fixed;top:16px;right:16px;z-index:21000;max-width:400px;padding:12px 14px;'
+      + 'border-radius:6px;background:#1e293b;color:#f1f5f9;font:13px/1.5 sans-serif';
+    notice.textContent = words;
+    frame.document.body.append(notice);
+    setTimeout(() => notice.remove(), NOTICE_MS);
+  }
+
+  /** Take back a paste, a drop or an insertion that brings such a picture, and say why. Every way in
+   * runs as one snapshot operation of the input handler; the engine's calls below it are many, and a
+   * paste has deleted the selection before it makes one. The operation then counts as none: throwing
+   * from it would have the studio check its history and perhaps lock the document. */
+  function guardPictures() {
+    const input = getInputHandler();
+    const run = input.executeOperation.bind(input);
+    input.executeOperation = (task) => {
+      if (task.kind !== 'snapshot' || !/paste|picture/i.test(task.operationType)) return run(task);
+      const { cursor, history } = input;
+      let refused = false;
+      let done = false;
+      input.flushDeferredPaginationIfNeeded('before-picture', false);
+      const answer = run({ ...task, operation: (bridge) => {
+        const had = pictures();
+        const place = cursor.recoveryCheckpoint();
+        const { undoStack, redoStack } = history;
+        history.undoStack = [...undoStack]; // a paste over a selection records its deletion on its own
+        history.redoStack = [];
+        const before = bridge.saveSnapshot();
+        try {
+          const after = task.operation(bridge);
+          refused = strange(had);
+          done = !refused;
+          if (done) return after;
+          bridge.restoreSnapshot(before);
+          place.restore();
+          return null;
+        } finally {
+          bridge.discardSnapshot(before);
+          if (!done) history.undoStack = undoStack;
+          history.redoStack = redoStack;
+        }
+      } });
+      if (refused) {
+        input.afterEdit();
+        say(ONLY_THESE);
+      }
+      return answer;
+    };
+  }
+  guardPictures();
 
   /** The document's blocks and paragraphs as they are now. */
   function read() {
