@@ -2,7 +2,7 @@
   "name": "html-mcp-web-editors",
   "version": "0.0.0",
   "private": true,
-  "description": "The editors html-mcp-web opens received Word and Hangul files in, pinned to exact versions.",
+  "description": "The editors html-mcp-web opens received Word, Hangul and PowerPoint files in, pinned to exact versions.",
   "license": "MIT",
   "engines": {
     "node": "^20.16.0 || >=22.3.0"
@@ -12,6 +12,8 @@
     "@docx-editor.dev/fonts": "2.46.0",
     "@docx-editor.dev/fonts-cjk": "2.46.0",
     "@docx-editor.dev/react": "2.46.0",
+    "@pptx-editor.dev/core": "0.9.1",
+    "@pptx-editor.dev/react": "0.9.1",
     "@rhwp/core": "0.9.2",
     "@rhwp/editor": "0.9.2",
     "react": "19.3.1",

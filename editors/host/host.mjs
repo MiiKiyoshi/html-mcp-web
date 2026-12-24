@@ -7,7 +7,9 @@
 //   {"do": "edit", "file", "format", "ops", "n0", "n1"}                  -> {"applied", "rewrites", "blocks"}
 //   {"do": "baseline", "file", "format", "n0"}                           -> {"n0"}
 //   {"do": "locate", "file", "format", "quote", "prefix", "suffix"}       -> {"ref", "sec", "para", "offset"} | null
+//   {"do": "paint", "file", "format": "pptx", "out": folder}             -> what pptx-paint.mjs wrote there
 //
+// "format" is also "pptx" in every job, whose operations and refs are pptx.mjs's.
 // An edit exports the file before its operations (n0) and after them (n1), and writes both only
 // once every operation has gone through: a refused batch writes nothing. The answer is
 // {"result": ...}, {"refused": message} or {"failed": message}.
@@ -30,6 +32,7 @@ function written(files) {
 async function engine(name) {
   if (name === 'hwpx') return import('./hwp.mjs');
   if (name === 'docx') return import('./docx.mjs');
+  if (name === 'pptx') return import('./pptx.mjs');
   return null;
 }
 
@@ -38,10 +41,11 @@ async function run(job) {
   const { locate } = await import('./words.mjs');
   const { readText } = await import('./markup.mjs');
   try {
+    if (job.do === 'paint' && job.format === 'pptx') return { result: await (await import('./pptx-paint.mjs')).paint(job, Refusal) };
     if (!['read', 'edit', 'baseline', 'locate'].includes(job.do)) return { failed: `no job '${String(job.do).slice(0, 40)}'` };
     const opened = await engine(job.format);
     if (opened === null) return { refused: `no editor for the format '${String(job.format).slice(0, 20)}'` };
-    if (job.do === 'edit') checkBatch(job.ops);
+    if (job.do === 'edit') (opened.checkBatch ?? checkBatch)(job.ops);
     const doc = await opened.open(fs.readFileSync(job.file));
     if (job.do === 'read') {
       const walked = doc.walk();

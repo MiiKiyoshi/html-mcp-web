@@ -40,14 +40,14 @@ export function label(op, index) {
   return `op ${index + 1} (${name}${target === undefined ? '' : ` ${target}`})`;
 }
 
-/** Refuses a batch whose shape is wrong, before any operation runs. */
-export function checkBatch(ops) {
+/** Refuses a batch whose shape is wrong, before any operation runs. The slides have *operations* of their own (pptx.mjs). */
+export function checkBatch(ops, operations = OPERATIONS) {
   if (!Array.isArray(ops)) throw new Refusal('the operations must be a list');
   if (ops.length > MOST_OPS) throw new Refusal(`a batch holds at most ${MOST_OPS} operations, not ${ops.length}`);
   ops.forEach((op, index) => {
     if (op === null || typeof op !== 'object' || Array.isArray(op)) throw new Refusal(`op ${index + 1}: it is not an operation`);
-    if (!Object.hasOwn(OPERATIONS, op.op)) throw new Refusal(`op ${index + 1}: there is no operation ${quote(op.op)}`);
-    const fields = OPERATIONS[op.op];
+    if (!Object.hasOwn(operations, op.op)) throw new Refusal(`op ${index + 1}: there is no operation ${quote(op.op)}`);
+    const fields = operations[op.op];
     const known = new Set(['op', ...fields.map(([name]) => name)]);
     for (const key of Object.keys(op)) if (!known.has(key)) throw new Refusal(`${label(op, index)}: it takes no ${quote(key)}`);
     for (const [name, test, required] of fields) {

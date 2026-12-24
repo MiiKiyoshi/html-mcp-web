@@ -5,6 +5,7 @@
   "purl.oclc.org": "Strict Office Open XML namespace names, compared as text and never requested.",
   "purl.org": "Dublin Core namespace names in document properties, never requested.",
   "www.w3.org": "XML, SVG and MathML namespace names, never requested.",
+  "svgwg.org": "A link to the SVG specification in a comment of harfbuzzjs, which shapes the text of slides, never requested.",
   "www.docx-editor.dev": "Links to eigenpal's documentation in its console messages, never requested.",
   "github.com": "eigenpal's 'report a problem' link, whose menu row apps/docx/main.jsx leaves out, so nothing opens it.",
   "react.dev": "React's error-message links in its console messages, never requested.",
