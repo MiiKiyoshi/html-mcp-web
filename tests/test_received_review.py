@@ -1095,3 +1095,77 @@ def test_a_row_marked_on_both_sides_has_one_list_of_settings_in_order(theirs, ou
         written = etree.fromstring(parts_of(splice_package(now, then, step, mode="file").data)[DOCUMENT])
         found = [[etree.QName(kid).localname for kid in list] for list in written.iter(f"{{{W}}}trPr")]
         assert found == [[*(["cantSplit"] if settings else []), "ins", "del"]]
+
+
+# The measures
+
+#: What each recorded edit writes: the blocks of the document, and at most how many changed lines of the
+#: document and of all other parts (zip_report's lines, an old and a new one for each line changed).
+MEASURES = {
+    "propose_replace": (1, 26, 0), "propose_insert": (1, 16, 0), "propose_delete": (1, 18, 0),
+    "propose_two": (2, 44, 0), "accept_deletion": (1, 8, 0), "reject_deletion": (1, 11, 0),
+    "accept_insertion": (1, 17, 0), "reject_insertion": (1, 8, 0), "accept_lee": (1, 7, 0), "reject_lee": (1, 8, 0),
+    "accept_deleted_paragraph": (1, 15, 0), "reject_deleted_paragraph": (1, 18, 0),
+    "accept_inserted_paragraph": (1, 19, 0), "reject_inserted_paragraph": (1, 15, 0), "accept_format": (1, 3, 0),
+    "reject_format": (1, 5, 0), "accept_move_from": (2, 23, 0), "reject_move_from": (2, 29, 0),
+    "accept_move_to": (2, 23, 0), "reject_move_to": (2, 29, 0), "accept_row": (1, 32, 0), "reject_row": (1, 35, 0),
+    "accept_replacement": (1, 19, 0), "reject_replacement": (1, 19, 0), "accept_all": (8, 118, 0),
+    "reject_all": (8, 129, 0), "comment": (1, 21, 14), "reply": (1, 5, 14), "resolve": (0, 0, 4), "reopen": (0, 0, 2),
+    "edit_comment": (0, 0, 5), "delete_comment": (1, 16, 34), "delete_commented_words": (1, 22, 34),
+    "type_beside_marks": (3, 20, 0), "first_comment": (1, 10, 4), "reject_own": (1, 25, 0),
+    "delete_last_comment": (1, 5, 8), "comment_again": (1, 10, 8), "reply_old": (1, 5, 17), "resolve_old": (0, 0, 6),
+    "add_memo": (1, 32, 0), "answer_memo": (1, 23, 1), "change_memo": (1, 2, 0), "remove_answer": (1, 23, 1),
+    "remove_memo": (1, 50, 1), "delete_memo_words": (1, 50, 1), "type_beside_memo": (1, 2, 0),
+    "memo_after_removed": (2, 60, 0), "accept_field": (1, 14, 0), "reject_field": (1, 20, 0)}
+
+
+@pytest.mark.parametrize("name", EDITS)
+def test_a_review_edit_writes_no_more_than_measured(name):
+    o, out = file_of(EDITS[name][0]), spliced(name).data
+    main, fmt = (DOCUMENT, "docx") if DOCUMENT in parts_of(o) else (SECTION, "hwpx")
+    lines = zip_report(o, out)["lines"]
+    blocks, document, others = MEASURES[name]
+    assert len(changed_blocks(o, out, main, fmt)) == blocks
+    assert lines.pop(main, 0) <= document and sum(lines.values()) <= others
+
+
+def _own_rejected() -> tuple[bytes, bytes]:
+    proposed, n0, n1 = outputs("reject_own")
+    return review_docx(), splice_package(proposed, n0, n1, mode="editor").data
+
+
+def _long_hangul(decided: bool = False) -> tuple[bytes, bytes]:
+    o = received.hard_hwpx()
+    edit = {"part": SECTION, "paragraph": 0, "old": "지역혁신 연구사업 추진", "new": "지역특화 연구사업 추진"}
+    out = tracking().propose(o, [edit], "Agent")
+    return o, tracking().decide(out, [change.id for change in tracking().changes(out)], False) if decided else out
+
+
+def _typed_inside_an_insertion() -> tuple[bytes, bytes]:
+    o = review_docx()
+    n0 = as_editor_writes(o)
+    return o, saved(o, n0, edited(n0, DOCUMENT, "산학 연구", "산업 연구")).data
+
+
+def _picture_replaced() -> tuple[bytes, bytes]:
+    o = pictured_docx(2)
+    n0 = as_editor_writes(o)
+    return o, saved(o, n0, replaced(n0, 1, png(1))).data
+
+
+#: The numbers the phase was planned on (measured with the editors before anything was written), as
+#: lines of each part between the received file and the written one.
+PLANNED = {
+    "a word typed inside an insertion": (_typed_inside_an_insertion, {DOCUMENT: 2}),
+    "words typed beside a memo": (lambda: (file_of(EDITS["type_beside_memo"][0]), spliced("type_beside_memo").data), {SECTION: 2}),
+    "a proposal made and rejected in Word": (_own_rejected, {DOCUMENT: 14}),
+    "a proposal in a long Hangul file": (_long_hangul, {"Contents/header.xml": 7, SECTION: 3}),
+    "the same rejected": (lambda: _long_hangul(decided=True), {"Contents/header.xml": 2}),
+    "a picture replaced": (_picture_replaced, {DOCUMENT: 2, RELS: 1, TYPES: 1})}
+
+
+@pytest.mark.parametrize("name", PLANNED)
+def test_the_measures_the_phase_was_planned_on_hold(name):
+    edit, planned = PLANNED[name]
+    lines = zip_report(*edit())["lines"]
+    assert set(lines) == set(planned) and all(lines[part] <= planned[part] for part in lines), lines
