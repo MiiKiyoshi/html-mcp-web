@@ -593,6 +593,57 @@ async def test_undo_takes_one_batch_back(tmp_path: Path) -> None:
         await coordinator.undo("nothing")
 
 
+CONTROL = word_docx(
+    "<w:p><w:r><w:t>Alpha one</w:t></w:r></w:p>"
+    '<w:sdt><w:sdtPr><w:alias w:val="name"/><w:id w:val="5"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>'
+    "<w:p><w:r><w:t>Your name</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>Gamma three</w:t></w:r></w:p>")
+
+
+def settings(data: bytes) -> list[str]:
+    """The names of what the content control's settings hold, those of its look after the look's."""
+    from lxml import etree
+
+    root = etree.fromstring(main_part(data).encode())
+    return [etree.QName(node).localname for node in next(root.iter("{*}sdtPr")).iterdescendants()]
+
+
+async def test_an_undo_beside_a_setting_made_in_word_keeps_the_order_of_the_settings(tmp_path: Path) -> None:
+    """The agent fills a placeholder, which the Word engine writes by taking w:showingPlcHdr away; the
+    owner locks the control in Word and copies the file back; the batch is undone. Catches: the
+    placeholder's mark written before the lock, where the schema has it after."""
+    imported(tmp_path, CONTROL)
+    coordinator, _, _ = made(tmp_path)
+    batch = await coordinator.agent_edit(1, [
+        {"find": "Your name", "with": "Kim", "block": "b1"},
+        {"find": "<w:showingPlcHdr/>", "with": "", "block": "b1"}])
+    locked = edit(current_bytes(coordinator), '<w:id w:val="5"/>', '<w:id w:val="5"/><w:lock w:val="sdtLocked"/>')
+    (coordinator.folder / "document.docx").write_bytes(locked)
+    await coordinator.undo(batch["batch"])
+    assert settings(current_bytes(coordinator)) == ["alias", "id", "lock", "showingPlcHdr"]
+    assert "Your name" in main_part(current_bytes(coordinator))
+
+
+async def test_a_late_save_gives_a_control_no_second_look(tmp_path: Path) -> None:
+    """Catches: two w:rPr in one w:sdtPr, or two w:color in one w:rPr, when the agent and the owner each
+    gave the control's own look something and the save is late."""
+    imported(tmp_path, CONTROL)
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+
+    def look(properties: str) -> dict:
+        return {"find": "<w:sdtPr><w:alias", "with": f"<w:sdtPr><w:rPr>{properties}</w:rPr><w:alias"}
+
+    await coordinator.agent_edit(1, [{**look('<w:color w:val="FF0000"/>'), "block": "b1"}])
+    bold, blue = (edit(o, *look(properties).values()) for properties in ("<w:b/>", '<w:color w:val="0000FF"/>'))
+    await coordinator.save(bold, 1, baseline)
+    assert settings(current_bytes(coordinator))[:3] == ["rPr", "b", "color"]
+    before = current_bytes(coordinator)
+    with pytest.raises(Conflict):
+        await coordinator.save(blue, 1, baseline)
+    assert current_bytes(coordinator) == before
+
+
 async def test_restore_writes_an_old_revision_as_a_new_one(tmp_path: Path) -> None:
     coordinator, events, _ = made(tmp_path)
     await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
