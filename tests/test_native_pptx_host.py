@@ -358,6 +358,59 @@ async def test_a_picture_no_browser_shows_is_left_out_and_named(runner, tmp_path
     assert len({address for address in addresses(roots[6]) if address.startswith("media/")}) == 1
 
 
+SVG_DRAWING = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><script>alert(1)</script>'
+               b'<rect width="9" height="9" fill="red"/></svg>')
+
+
+def with_svg(data: bytes, copy: bool) -> tuple[bytes, str]:
+    """*data* whose picture on slide 7 is an SVG, as PowerPoint writes one, beside its *copy* in
+    pixels, or as the picture itself; and the part of the picture in pixels."""
+    parts = parts_of(data)
+    slide, rels = SLIDE(7), rels_of(SLIDE(7))
+    rid, pixels = next((rid, part) for rid, part in re.findall(rb'Id="([^"]+)"[^>]*Target="\.\./(media/[^"]+)"', parts[rels])
+                       or [(rid, part) for part, rid in re.findall(rb'Target="\.\./(media/[^"]+)"[^>]*Id="([^"]+)"', parts[rels])])
+    parts["ppt/media/drawing.svg"] = SVG_DRAWING
+    parts[rels] = parts[rels].replace(b"</Relationships>", b'<Relationship Id="rIdSvg" Type="http://schemas.openxmlformats.org'
+                                      b'/officeDocument/2006/relationships/image" Target="../media/drawing.svg"/></Relationships>')
+    parts[TYPES] = parts[TYPES].replace(b"<Default ", b'<Default Extension="svg" ContentType="image/svg+xml"/><Default ', 1)
+    blip = b'r:embed="' + rid + b'"'
+    if copy:
+        extension = (b'<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg='
+                     b'"http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst>')
+        parts[slide], count = re.subn(rb"<a:blip ([^>]*" + re.escape(blip) + rb"[^>]*)/>",
+                                      rb"<a:blip \1>" + extension + rb"</a:blip>", parts[slide], count=1)
+    else:
+        parts[slide], count = parts[slide].replace(blip, b'r:embed="rIdSvg"', 1), 1
+    assert count == 1
+    return zipped(parts), "ppt/" + pixels.decode()
+
+
+async def test_a_picture_that_is_an_svg_is_never_named(runner, tmp_path):
+    data, pixels = with_svg(korean_pptx(), copy=True)
+    answer, _ = await painted(runner, tmp_path, data)
+    assert pixels in answer["pictures"].values() and answer["undrawn"] == []
+    assert not any(name.endswith(".svg") for pair in answer["pictures"].items() for name in pair)
+    data, _ = with_svg(korean_pptx(), copy=False)
+    (tmp_path / "bare").mkdir()
+    answer, _ = await painted(runner, tmp_path / "bare", data)
+    assert answer["undrawn"] == ["ppt/media/drawing.svg"]
+    assert not any(name.endswith(".svg") for pair in answer["pictures"].items() for name in pair)
+
+
+async def test_a_paragraph_is_one_text_whose_words_read_as_the_file_has_them(runner, tmp_path):
+    parts = parts_of(korean_pptx())
+    parts[SLIDE(9)] = parts[SLIDE(9)].replace("둘째 항목".encode(), ("AI기반 2026년 계획을 " * 12).strip().encode())
+    _, roots = await painted(runner, tmp_path, zipped(parts))
+    texts = ["".join(text.itertext()) for text in roots[8].iter("{http://www.w3.org/2000/svg}text")]
+    assert ("AI기반 2026년 계획을 " * 12).strip() in texts
+    lines = {span.get("y") for text in roots[8].iter("{http://www.w3.org/2000/svg}text")
+             for span in text if "AI기반" in "".join(text.itertext())}
+    assert len(lines) > 1  # it runs over several lines
+    texts = ["".join(text.itertext()) for text in roots[1].iter("{http://www.w3.org/2000/svg}text")]
+    assert "자세한 내용은 사업 안내 참고\n둘째 줄" in texts  # a line break of the file's
+    assert "•" in texts  # a list's mark is no part of the words
+
+
 async def test_a_deck_s_names_and_links_give_no_markup_and_no_address(runner, tmp_path):
     evil = "&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;g onload=&quot;x()"
     parts = parts_of(korean_pptx())
