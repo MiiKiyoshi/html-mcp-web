@@ -1248,3 +1248,30 @@ def test_what_rhwp_keeps_inside_a_text_is_still_written():
     assert "<hp:tab" not in out and all(element in out for element in KEPT[1:])
     assert "다음" not in entries(saved(o, n0, changed(n0, lambda sec: sec.remove(sec[9]))).data)[SECTION][1].decode()
     assert saved(o, n0, changed(n0, lambda sec: sec.remove(sec[8]))).parts == [SECTION]
+
+
+def test_a_word_picture_deleted_with_its_only_image_is_written():
+    """The page's Word editor drops a deleted picture's image and relationship when nothing else
+    uses the image. The file keeps both, unused."""
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    n1 = {name: data for name, data in without_picture(n0).items() if name != "word/media/a.png"}
+    n1 = edited(n1, RELS, re.search(r'<Relationship [^>]*media/a.png[^>]*/>', n1[RELS].decode()).group(), "")
+    out = saved(o, n0, n1)
+    after = entries(out.data)
+    assert out.parts == [DOCUMENT] and b"<w:drawing" not in after[DOCUMENT][1]
+    assert after["word/media/a.png"][1] == entries(o)["word/media/a.png"][1] and after[RELS][1] == entries(o)[RELS][1]
+    # The image taken while the picture stays is no deletion the owner made: the picture keeps it.
+    kept = saved(o, n0, edited({name: data for name, data in n0.items() if name != "word/media/a.png"}, DOCUMENT,
+                               "plain ending", "changed ending"))
+    assert b"<w:drawing" in entries(kept.data)[DOCUMENT][1] and "word/media/a.png" in entries(kept.data)
+
+
+def test_another_part_the_editor_took_is_still_refused():
+    comments = f'<w:comments xmlns:w="{W}"><w:comment w:id="1"><w:p/></w:comment></w:comments>'.encode()
+    o = zipped({**parts_of(word_sample()), "word/comments.xml": comments})
+    n0 = as_editor_writes(o)
+    n1 = {name: data for name, data in edited(n0, DOCUMENT, "plain ending", "changed ending").items()
+          if name != "word/comments.xml"}
+    with pytest.raises(ReceivedFileError, match="^the editor took word/comments.xml out of the file, "):
+        saved(o, n0, n1)

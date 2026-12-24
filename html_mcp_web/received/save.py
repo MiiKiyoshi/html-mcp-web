@@ -226,9 +226,10 @@ class _Save:
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
             if after is None:
-                if self.mode == "file" or self.fmt == "hwpx" and name in self.dropped_pictures():
+                if self.mode == "file" or name in self.dropped_pictures():
                     # a part the save being undone added: its relationships stay, so it does too; a
-                    # picture rhwp dropped with the picture deleted: its item stays, so it does too
+                    # picture the editor dropped with the picture deleted: its item (Hangul) or its
+                    # relationship (Word) stays, so it does too
                     continue
                 raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
@@ -342,8 +343,9 @@ class _Save:
             self.refs[name] = grafted.new_refs
 
     def dropped_pictures(self) -> frozenset[str]:
-        """The Hangul picture parts (BinData/) the editor's output had before the edit and not after."""
-        return frozenset(name for name in self.n0_parts if name.startswith("BinData/") and name not in self.n1_parts)
+        """The picture parts the editor's output had before the edit and not after."""
+        folder = "BinData/" if self.fmt == "hwpx" else "word/media/"
+        return frozenset(name for name in self.n0_parts if name.startswith(folder) and name not in self.n1_parts)
 
     def media(self, name: str, maps: Maps):
         """What a picture of the content part *name* shows, for the rules (Rules.media): the
