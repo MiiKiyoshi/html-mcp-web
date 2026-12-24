@@ -15,7 +15,9 @@ export const TO_EDITOR = {
   // `block` is a ref as the agent's read_document gives them (b3, t5.r2.c1.p0, h0.p0).
   find: ['quote', 'prefix', 'suffix', 'block'], // select and show it, in `block` when it is not null
   highlight: ['blocks'], // mark what an agent batch changed, for 4 seconds
-  view: ['block', 'offset'], // scroll to it; `offset` counts UTF-16 units of its text
+  // Scroll to `block`, to `offset` (UTF-16 units of its text) in it. With the fields of a `viewing`
+  // the reader is put back there: the line `top` pixels below the top of the view, and the caret.
+  view: ['block', 'offset', 'text', 'top', 'caret'],
 };
 
 /** Editor to page, with each message's fields. */
@@ -27,8 +29,15 @@ export const TO_PAGE = {
   // The words the owner selected; `quote` is '' once nothing is. `exact` is false where the editor
   // selects what read_document does not show (a note, a text box) and `quote` is the text beside it.
   selection: ['quote', 'prefix', 'suffix', 'block', 'exact'],
+  // Where the reader is, once a scroll has ended and right before each `save`: the topmost block in
+  // view, its text, and the offset in it of a line `top` pixels below the top of the view (negative
+  // for a line cut by it); `caret` is {block, text, offset}, or null where it is in no block's text.
+  viewing: ['block', 'offset', 'text', 'top', 'caret'],
   failed: ['message'],
 };
+
+/** What `failed` says when `flush` finds a document in the editor that no `load` put there. */
+export const ANOTHER = 'the editor holds another document than the one opened here, so it was not saved; reload the page';
 
 /** The message `type` with `fields`, refusing a type the protocol does not name. */
 export function message(type, fields = {}, names = TO_PAGE) {

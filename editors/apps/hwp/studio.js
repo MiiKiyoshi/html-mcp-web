@@ -5,7 +5,7 @@
 // input handler's own. build.mjs pins the studio, and tests/test_native_apps.py fails where one of
 // these is gone.
 import { blocksOf, paragraphsOf } from '../../host/blocks-hwp.mjs';
-import { place, quoted } from '../../host/words.mjs';
+import { again, place, quoted } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
 const SHOWN = new Set(['fn', 'en', 'eqed', 'gso', 'form']); // the controls the page's text shows
@@ -15,16 +15,16 @@ const units = (text, characters) => [...text].slice(0, characters).join('').leng
 const characters = (text, offset) => [...text.slice(0, offset)].length;
 
 /** The studio in *frame* (its window), with: edits(), which grows with every change to the document;
- * certain(), which grows with those the studio is sure of; swapped(), true once the studio opened a
- * document this page did not send (opening() says it is about to). */
+ * certain(), which grows with those the studio is sure of; swapped(), true when the document in it is
+ * not the one open at the last opened(). */
 export function studio(frame) {
   const { wasm, eventBus, getInputHandler, selectTextRange } = frame.rhwpStudio.plugins.deps;
   const doc = () => wasm.borrowDocumentHandle();
   const ask = (name, ...args) => JSON.parse(doc()[name](...args));
   let certain = 0;
   let edits = 0;
-  let expected = false;
-  let swapped = false;
+  let swaps = 0;
+  let sent = null;
   let model = null;
   let marks = null;
 
@@ -32,7 +32,12 @@ export function studio(frame) {
   // Moving a picture, a table's borders and several dialogs announce their edit with this alone,
   // and so does a redraw that changed nothing.
   eventBus.on('document-changed', () => { edits += 1; });
-  eventBus.on('document-swapped', () => { swapped = !expected; expected = false; edits += 1; });
+  eventBus.on('document-swapped', () => { swaps += 1; edits += 1; });
+  // The input the studio reads a document from. The embed chrome has no File > Open, and yet a link
+  // in the text to a file on a disk asks for that file here and would open it in this one's place.
+  frame.document.getElementById('file-input')?.remove();
+  // A blank document moves only the first, and the second moves before the first is told.
+  const holds = () => `${swaps} ${wasm.documentGeneration}`;
   eventBus.on('zoom-changed', () => frame.requestAnimationFrame(() => draw()));
 
   /** The document's blocks and paragraphs as they are now. */
@@ -81,14 +86,26 @@ export function studio(frame) {
     return paragraph ? rectsOfParagraph(paragraph) : [];
   }
 
-  /** Scroll a rectangle to the middle of the view, if it is out of it or *always*. */
-  function show(rect, always = true) {
+  /** The rectangle of the character at *offset* of a paragraph, or of the paragraph's start. */
+  function rectAt(paragraph, offset) {
+    const from = Math.min(characters(paragraph.text, offset), [...paragraph.text].length - 1);
+    return (from > 0 ? rectsOf(paragraph, from, from + 1)[0] : null) ?? rectsOfParagraph(paragraph)[0];
+  }
+
+  /** Where a rectangle's top is in the scrolled pages. */
+  function topOf(rect) {
+    const { virtualScroll, viewportManager } = getInputHandler();
+    return virtualScroll.getPageOffset(rect.pageIndex) + rect.y * viewportManager.getZoom();
+  }
+
+  /** Scroll a rectangle to the middle of the view, if it is out of it or *always*, or to *below*
+   * pixels from the view's top. */
+  function show(rect, always = true, below = null) {
     if (!rect) return;
-    const { container, virtualScroll, viewportManager } = getInputHandler();
-    const zoom = viewportManager.getZoom();
-    const top = virtualScroll.getPageOffset(rect.pageIndex) + rect.y * zoom;
-    const inView = top >= container.scrollTop && top + rect.height * zoom <= container.scrollTop + container.clientHeight;
-    if (always || !inView) container.scrollTop = Math.max(0, top - container.clientHeight / 2);
+    const { container, viewportManager } = getInputHandler();
+    const top = topOf(rect);
+    const inView = top >= container.scrollTop && top + rect.height * viewportManager.getZoom() <= container.scrollTop + container.clientHeight;
+    if (always || !inView) container.scrollTop = Math.max(0, top - (below ?? container.clientHeight / 2));
   }
 
   // ---------------------------------------------------------------- marks: drawn over the pages
@@ -123,6 +140,59 @@ export function studio(frame) {
     draw();
   }
 
+  // ---------------------------------------------------------------- places as the studio has them
+  const at = (test) => read().paragraphs.findIndex(test);
+  const inObject = ({ isTextBox, cellPath }) => isTextBox || cellPath?.length > 1; // a text box, a table in a table
+
+  /** The number among read().paragraphs of the one a studio's position is in, or -1. */
+  function numberOf(one) {
+    if (inObject(one)) return -1;
+    return one.parentParaIndex === undefined
+      ? at(({ line, sec, para, cell }) => !line && cell === undefined && sec === one.sectionIndex && para === one.paragraphIndex)
+      : at((other) => other.sec === one.sectionIndex && other.para === one.parentParaIndex && other.control === one.controlIndex
+        && other.cell === one.cellIndex && other.inner === one.cellParaIndex);
+  }
+
+  /** The studio's position of a character in a paragraph that is in no header. */
+  function positionIn({ sec, para, control, cell, inner }, charOffset) {
+    return { sectionIndex: sec, paragraphIndex: para, charOffset,
+      ...(control === undefined ? {} : { parentParaIndex: para, controlIndex: control, cellIndex: cell, cellParaIndex: inner }) };
+  }
+
+  /** Leave a header or a note for the body, as the studio's own undo does. */
+  function toBody() {
+    const { cursor } = getInputHandler();
+    if (cursor.isInHeaderFooter()) {
+      cursor.exitHeaderFooterMode();
+      eventBus.emit('headerFooterModeChanged', 'none');
+    }
+    if (cursor.isInFootnote()) {
+      cursor.exitFootnoteMode();
+      eventBus.emit('footnoteModeChanged', false);
+    }
+  }
+
+  /** The topmost line of a block in view, as {block, offset, text, top}; null for none. */
+  function topmost() {
+    const { container, virtualScroll, viewportManager } = getInputHandler();
+    const zoom = viewportManager.getZoom();
+    const { scrollTop, clientHeight } = container;
+    for (let y = scrollTop; y < scrollTop + clientHeight; y += 16) {
+      const page = virtualScroll.getRowFirstPageAtY(y);
+      const down = (y - virtualScroll.getPageOffset(page)) / zoom;
+      if (down * zoom > virtualScroll.getPageHeight(page)) continue; // between two pages
+      let hit;
+      try { hit = wasm.hitTest(page, virtualScroll.getPageWidth(page) / zoom / 2, down); } catch { continue; }
+      const paragraph = read().paragraphs[numberOf(hit)];
+      if (!paragraph) continue;
+      const offset = units(paragraph.text, hit.charOffset);
+      const rect = rectAt(paragraph, offset);
+      const top = rect && topOf(rect) - scrollTop;
+      if (rect && top + rect.height * zoom > 0 && top < clientHeight) return { block: paragraph.ref, offset, text: paragraph.text, top };
+    }
+    return null;
+  }
+
   // ---------------------------------------------------------------- the owner's selection
   /** The selection as {key, start, end} among read().paragraphs, *exact* false where the studio
    * selects words read_document does not show as a paragraph of its own; null for none. */
@@ -130,7 +200,6 @@ export function studio(frame) {
     const input = getInputHandler();
     const { cursor } = input ?? {};
     if (!cursor || !doc()) return null;
-    const at = (test) => read().paragraphs.findIndex(test);
     const whole = (number, last = number) => ({ start: { number, offset: 0 }, end: { number: last, offset: read().paragraphs[last].text.length } });
     const point = (number, offset) => ({ number, offset: units(read().paragraphs[number].text, offset) });
     // The paragraph a place in it is named by: its first cell when it is a table without text.
@@ -178,11 +247,7 @@ export function studio(frame) {
     const same = ['sectionIndex', 'paragraphIndex', 'charOffset', 'cellIndex', 'cellParaIndex'].every((name) => start[name] === end[name])
       && JSON.stringify(start.cellPath) === JSON.stringify(end.cellPath);
     if (same) return null;
-    const numberOf = (one) => (one.parentParaIndex === undefined
-      ? at(({ line, sec, para, cell }) => !line && cell === undefined && sec === one.sectionIndex && para === one.paragraphIndex)
-      : at((other) => other.sec === one.sectionIndex && other.para === one.parentParaIndex && other.control === one.controlIndex
-        && other.cell === one.cellIndex && other.inner === one.cellParaIndex));
-    const within = start.isTextBox || end.isTextBox || start.cellPath?.length > 1 || end.cellPath?.length > 1;
+    const within = inObject(start) || inObject(end);
     let [first, last] = within ? [-1, -1] : [numberOf(start), numberOf(end)];
     if (!within && start.parentParaIndex === undefined && end.parentParaIndex === undefined) {
       // A table's paragraph with no text is not a place words stand at: the selection starts at its
@@ -217,8 +282,9 @@ export function studio(frame) {
   return {
     edits: () => edits,
     certain: () => certain,
-    swapped: () => swapped,
-    opening() { expected = true; swapped = false; clear(); },
+    swapped: () => holds() !== sent,
+    opening: clear,
+    opened() { sent = holds(); },
     selection,
     words,
 
@@ -241,15 +307,7 @@ export function studio(frame) {
         mark(() => rectsOf(first, from, till));
         return;
       }
-      // As the studio's own undo leaves a header or a note for the body.
-      if (input.cursor.isInHeaderFooter()) {
-        input.cursor.exitHeaderFooterMode();
-        eventBus.emit('headerFooterModeChanged', 'none');
-      }
-      if (input.cursor.isInFootnote()) {
-        input.cursor.exitFootnoteMode();
-        eventBus.emit('footnoteModeChanged', false);
-      }
+      toBody();
       const { sec: section, para, control, cell, inner } = first;
       const length = (first === last ? to : [...first.text].length) - from;
       selectTextRange({ section, paragraph: para, charOffset: from, length,
@@ -262,13 +320,34 @@ export function studio(frame) {
       show(rectsOf(first, from, from + length)[0], false);
     },
 
-    /** Scroll to *block*, to the place *offset* in its text when one is given. */
-    view({ block, offset }) {
-      const paragraph = read().paragraphs.find((one) => one.ref === block);
-      const length = paragraph ? [...paragraph.text].length : 0;
-      const from = paragraph && Number.isInteger(offset) ? Math.min(characters(paragraph.text, offset), length - 1) : 0;
-      show((from > 0 ? rectsOf(paragraph, from, from + 1)[0] : null) ?? rectsOfBlock(block)[0]);
+    /** Scroll to *block*, to the place *offset* in its text when one is given, *top* pixels below the
+     * view's top; and put the caret back. */
+    view({ block, offset, text, top, caret }) {
+      const { paragraphs } = read();
+      const input = getInputHandler();
+      const held = caret ? paragraphs[again(paragraphs, caret.block, caret.text)] : null;
+      if (held && !held.line) {
+        toBody();
+        input.cursor.clearSelection();
+        input.cursor.moveTo(positionIn(held, characters(held.text, caret.offset)));
+        input.updateCaretNoScroll();
+      }
+      const paragraph = paragraphs[again(paragraphs, block, text)] ?? paragraphs.find(({ ref }) => ref === block);
+      show(paragraph ? rectAt(paragraph, Number.isInteger(offset) ? offset : 0) : rectsOfBlock(block)[0], true, top);
     },
+
+    /** Where the reader is, as the fields of `viewing`. */
+    viewing() {
+      const place = topmost();
+      if (place === null) return null;
+      const input = getInputHandler();
+      const { cursor } = input;
+      const apart = cursor.isInHeaderFooter() || cursor.isInFootnote() || input.isInSeparateCaretSpace();
+      const position = cursor.getPosition();
+      const held = apart ? null : read().paragraphs[numberOf(position)];
+      return { ...place, caret: held ? { block: held.ref, text: held.text, offset: units(held.text, position.charOffset) } : null };
+    },
+    scrolled: () => getInputHandler().container.scrollTop,
 
     highlight({ blocks }) {
       if (Array.isArray(blocks)) mark(() => blocks.flatMap((ref) => rectsOfBlock(ref)));

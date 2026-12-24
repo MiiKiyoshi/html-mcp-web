@@ -6,17 +6,27 @@ import { DocxEditor, useFonts } from '@docx-editor.dev/react';
 import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@docx-editor.dev/react/styles.css';
-import { VERSION, describe, listen, post, saveFrom } from '../protocol.js';
-import { selectionTeller } from '../selection.js';
+import { ANOTHER, VERSION, describe, listen, post, saveFrom } from '../protocol.js';
+import { selectionTeller, tellPlace } from '../selection.js';
 import { wordsOf } from './words.js';
 
 // How long the selection rests before the page is told of it.
 const SELECTION_MS = 200;
+// How long a scroll rests before the page is told where it ended.
+const SCROLL_MS = 300;
 // Without the row that opens a bug report on github.com with this page's address, and with no File >
-// Open or Save: another document opened here would be saved over this artifact.
-const MENU = { reportIssue: false, children: (
+// Open or Save: another document opened here would be saved over this artifact, and Save writes a
+// file to the downloads. Their keys, Ctrl+O and Ctrl+S, stay the editor's and do nothing.
+const MENU = { reportIssue: false, onOpen() {}, onSave() {}, children: (
   <DocxEditor.Menu.File><DocxEditor.Menu.Open hidden /><DocxEditor.Menu.Save hidden /></DocxEditor.Menu.File>
 ) };
+
+// The menu keeps the input its Open reads a document from. Nothing read there may reach the editor.
+window.addEventListener('change', (event) => {
+  if (event.target.type === 'file' && event.target.accept.includes('.docx')) event.stopImmediatePropagation();
+}, true);
+// A file let go beside the text would otherwise be opened by the browser in the editor's place.
+for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) => event.preventDefault());
 
 function Editor() {
   const fonts = useFonts(packagedFonts(), cjkFonts());
@@ -47,7 +57,7 @@ function Editor() {
         words.current = null;
         waiting.current = [];
         const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
-        setOpened({ bytes, revision: data.revision, key: (loads.current += 1) });
+        setOpened({ bytes, revision: data.revision, name: data.name, key: (loads.current += 1) });
       },
       flush: async () => {
         const open = current.current;
@@ -55,6 +65,8 @@ function Editor() {
         await saveFrom(async () => {
           const bytes = await editor.current.save();
           if (bytes === null) throw new Error('the editor gave no bytes to save');
+          if (editor.current.getDocumentHandle()?.loadId !== open.loadId) throw new Error(ANOTHER);
+          tellPlace(() => words.current?.viewing() ?? null);
           return new Uint8Array(bytes);
         }, () => edits.current, open.revision);
       },
@@ -67,8 +79,17 @@ function Editor() {
       highlight: once((data) => words.current.highlight(data)),
       view: once((data) => words.current.view(data)),
     });
+    let timer = null;
+    const scrolled = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (words.current !== null) tellPlace(words.current.viewing); }, SCROLL_MS);
+    };
+    window.addEventListener('scroll', scrolled, true);
     post('ready', { format: 'docx', version: VERSION });
-    return stop;
+    return () => {
+      stop();
+      window.removeEventListener('scroll', scrolled, true);
+    };
   }, []);
 
   async function ready(instance) {
@@ -80,7 +101,7 @@ function Editor() {
     try {
       const baseline = new Uint8Array(await instance.save());
       if (loads.current !== opened.key) return; // another load came meanwhile
-      current.current = opened;
+      current.current = { ...opened, loadId: instance.getDocumentHandle().loadId };
       selection.current.now(null);
       words.current = wordsOf(instance, () => edits.current);
       post('loaded', { revision: opened.revision, baseline });
@@ -107,12 +128,8 @@ function Editor() {
 
   function changed(change) {
     if (current.current === null) return;
-    if (change.source === 'load') { // not the document the page sent, so it may not be saved over it
-      current.current = null;
-      post('failed', { message: 'the Word editor opened another document, which will not be saved; reload the page' });
-      return;
-    }
-    // A refresh is the editor's own; an edit has no source.
+    // A refresh is the editor's own; an edit has no source. Another document is said at once.
+    if (change.source === 'load') post('failed', { message: ANOTHER });
     if (change.source) return;
     edits.current += 1;
     post('dirty');
@@ -121,7 +138,7 @@ function Editor() {
   if (opened === null) return null;
   return (
     <div style={{ height: '100%' }} inert={locked}>
-      <DocxEditor key={opened.key} ref={editor} document={opened.bytes} fonts={fonts} mode="edit" menu={MENU}
+      <DocxEditor key={opened.key} ref={editor} document={opened.bytes} title={opened.name} fonts={fonts} mode="edit" menu={MENU}
         openFailure={false} onReady={ready} onChange={changed} />
     </div>
   );

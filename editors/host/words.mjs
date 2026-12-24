@@ -72,6 +72,13 @@ export function locate(paragraphs, quote, prefix, suffix) {
   return { ref, sec, para, offset: found.start.offset };
 }
 
+/** The number of the paragraph that was *ref* when its text was *text*: *ref* itself if it still has that
+ * text, else the only one that has it (blocks added above it give it another ref), else -1. */
+export function again(paragraphs, ref, text) {
+  const same = paragraphs.flatMap((one, number) => (one.text === text ? [number] : []));
+  return same.find((number) => paragraphs[number].ref === ref) ?? (same.length === 1 ? same[0] : -1);
+}
+
 /** The words of a paragraph's text from *start* to *end*, its objects as the words they show. */
 export function shown({ text, atoms }, start = 0, end = text.length) {
   let out = '';

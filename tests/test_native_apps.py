@@ -1,6 +1,7 @@
 """The editors' pages: their protocol code (editors/apps/protocol.js) and their words
 (editors/host/words.mjs), run in Node without the bundle; and the pages themselves as the bundle has
 them, held in a frame by a page that speaks the protocol to them, in a browser."""
+import base64
 import json
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.received.importer import import_file
 from tests.html_chrome import launch, needs_browser
 from tests.native import NODE, needs_editors
-from tests.received import hangul_sample, word_sample
+from tests.received import hangul_sample, hard_docx, hard_hwpx, word_sample
 from tests.test_browser import available_port
 
 EDITORS = Path(__file__).resolve().parent.parent / "editors"
@@ -121,6 +122,16 @@ window.load = async (revision) => tell({ type: 'load', revision, name: arguments
 """
 STUDIO = "const studio = document.getElementById('editor-frame').contentDocument.querySelector('iframe').contentWindow;" \
          "const deps = studio.rhwpStudio.plugins.deps; const input = deps.getInputHandler();"
+# The Word editor's own instance, which its scroll container's React tree holds.
+REACT = """const view = document.getElementById('editor-frame').contentDocument.querySelector('.docx-editor__scroll-container');
+    let node = view[Object.keys(view).find((key) => key.startsWith('__reactFiber'))], editor = null;
+    for (; node && !editor; node = node.return) {
+      const ref = node.ref ?? node.memoizedProps?.ref;
+      if (typeof ref?.current?.load === 'function') editor = ref.current;
+    }
+"""
+SCROLLED = {"hwpx": STUDIO + "return input.container.scrollTop",
+            "docx": "return document.getElementById('editor-frame').contentDocument.querySelector('.docx-editor__scroll-container').scrollTop"}
 MARKS = {"hwpx": "return document.getElementById('editor-frame').contentDocument.querySelector('iframe').contentDocument"
                  ".querySelectorAll('.html-mcp-marks > div').length",
          "docx": "const w = document.getElementById('editor-frame').contentWindow; return [...w.document.querySelectorAll('*')]"
@@ -165,14 +176,58 @@ class Held:
         self.tell("flush")
         return self.wait("save", before + 1)["bytes"]
 
+    def until(self, what, seconds: float = 15) -> None:
+        """Wait until *what()* holds."""
+        deadline = time.monotonic() + seconds
+        while not what():
+            assert time.monotonic() < deadline, self.said()
+            time.sleep(0.1)
+
     def chosen(self) -> str:
         """The words selected in the editor now, as the editor itself has them."""
         if self.kind == "docx":
             return self.script("return document.getElementById('editor-frame').contentWindow.getSelection().toString()")
         return self.script(STUDIO + """
-            const { start, end } = input.getSelection();
+            const chosen = input.getSelection();
+            if (!chosen) return '';
+            const { start, end } = chosen;
             return start.cellIndex === undefined ? deps.wasm.getTextRange(start.sectionIndex, start.paragraphIndex, start.charOffset, end.charOffset - start.charOffset)
               : deps.wasm.getTextInCell(start.sectionIndex, start.parentParaIndex, start.controlIndex, start.cellIndex, start.cellParaIndex, start.charOffset, end.charOffset - start.charOffset);""")
+
+    def enter(self) -> None:
+        """The driver into the frame the editor itself runs in."""
+        self.driver.switch_to.default_content()
+        self.driver.switch_to.frame("editor-frame")
+        if self.kind == "hwpx":
+            self.driver.switch_to.frame(self.driver.find_element(By.TAG_NAME, "iframe"))
+
+    def place_of_text(self) -> list[int]:
+        """A point of the window in the words of block b2."""
+        if self.kind == "docx":
+            return self.script("""const lines = [...document.getElementById('editor-frame').contentDocument.querySelectorAll('.docx-line')];
+                const box = lines.find((line) => line.textContent.includes('budget')).getBoundingClientRect();
+                return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)];""")
+        return self.script(STUDIO + """const rect = deps.wasm.getCursorRect(0, 2, 12), pages = input.virtualScroll;
+            const content = studio.document.getElementById('scroll-content'), box = content.getBoundingClientRect();
+            return [Math.round(box.left + pages.getPageLeftResolved(0, content.clientWidth) + rect.x + 2),
+              Math.round(box.top + pages.getPageOffset(0) + rect.y + rect.height / 2)];""")
+
+    def type_in_text(self) -> None:
+        """The keyboard to the text, by a click in block b2; the driver ends in the editor's frame."""
+        self.driver.switch_to.default_content()
+        x, y = self.place_of_text()
+        self.enter()
+        click = ActionBuilder(self.driver)
+        click.pointer_action.move_to_location(x, y).click()
+        click.perform()
+        time.sleep(0.5)
+
+    def drop(self, path: Path, x: int, y: int) -> None:
+        """A file dragged from the desktop and let go at a point of the window."""
+        data = {"items": [], "files": [str(path)], "dragOperationsMask": 1}
+        for step in ("dragEnter", "dragOver", "drop"):
+            self.driver.execute_cdp_cmd("Input.dispatchDragEvent", {"type": step, "x": x, "y": y, "data": data})
+        time.sleep(0.5)
 
     def undoable(self) -> bool:
         if self.kind == "hwpx":
@@ -226,18 +281,22 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held):
         time.sleep(0.5)
         ActionChains(driver).key_down(Keys.SHIFT).send_keys(Keys.ARROW_LEFT * 5).key_up(Keys.SHIFT).perform()
         told = {"quote": "예산 검토", "prefix": "둘째 문단: ", "suffix": "", "block": "b2"}
-    time.sleep(1)
     driver.switch_to.default_content()
-    assert {**NOTHING, **told} in held.said("selection")[-1:], held.said("selection")
+    held.until(lambda: held.said("selection")[-1:] == [{**NOTHING, **told}])
+    # What the page asks to be found and is not there takes nothing from the owner's words.
+    seen = len(held.said("selection"))
+    held.tell("find", quote="nowhere to be found", prefix="", suffix="", block="b1")
+    time.sleep(1)
+    assert len(held.said("selection")) == seen
 
     # And when it goes away, once.
     driver.switch_to.frame("editor-frame")
     if held.kind == "hwpx":
         driver.switch_to.frame(driver.find_element(By.TAG_NAME, "iframe"))
     ActionChains(driver).send_keys(Keys.ARROW_RIGHT).perform()
-    time.sleep(1)
     driver.switch_to.default_content()
-    assert held.said("selection")[-1] == NOTHING and held.said("selection").count(NOTHING) == 1
+    held.until(lambda: held.said("selection")[-1] == NOTHING)
+    assert held.said("selection").count(NOTHING) == 1
     assert not held.said("dirty")
 
 
@@ -291,22 +350,18 @@ BLOCKS = {"hwpx": ["b1", "t5", "h0.p0", "f0.p0"], "docx": ["b1", "t11", "h0.p0",
 def test_finding_viewing_and_marking_leave_the_document_as_it_was(held):
     for fields, words, _ in FINDS[held.kind]:
         held.tell("find", **{"block": None, **fields})
-        time.sleep(0.6)
-        assert held.chosen() == words, fields
+        held.until(lambda: held.chosen() == words)
     # The page asked for these: they are not told as the owner's selection.
     assert not held.said("selection")
     header = {"hwpx": "머리말", "docx": "Letterhead"}[held.kind]
     held.tell("find", quote=header, prefix="", suffix="", block="h0.p0")
-    time.sleep(0.6)
-    assert held.script(MARKS[held.kind]) >= 1
+    held.until(lambda: held.script(MARKS[held.kind]) >= 1)
     held.tell("find", quote="nowhere to be found", prefix="", suffix="", block=BLOCKS[held.kind][0])
     held.tell("view", block="b7", offset=2)
     held.tell("view", block="b999", offset=0)
     held.tell("highlight", blocks=[*BLOCKS[held.kind], "b999"])
-    time.sleep(1)
-    assert held.script(MARKS[held.kind]) >= 4
-    time.sleep(3.6)
-    assert held.script(MARKS[held.kind]) == 0
+    held.until(lambda: held.script(MARKS[held.kind]) >= 4)
+    held.until(lambda: held.script(MARKS[held.kind]) == 0)
     assert held.flush() == held.baseline
     time.sleep(1)
     assert not held.said("dirty") and not held.said("failed") and not held.undoable()
@@ -319,7 +374,7 @@ def test_an_edit_is_told_and_a_plain_save_is_not_one(held):
     time.sleep(1.5)
     assert not held.said("dirty")
     held.tell("find", quote={"hwpx": "예산", "docx": "budget"}[held.kind], prefix="", suffix="", block="b2")
-    time.sleep(0.6)
+    held.until(lambda: held.chosen())
     held.driver.switch_to.frame("editor-frame")
     if held.kind == "hwpx":
         held.driver.switch_to.frame(held.driver.find_element(By.TAG_NAME, "iframe"))
@@ -345,23 +400,188 @@ def test_an_edit_the_studio_calls_only_a_change_is_told(held):
     held.wait("dirty")
 
 
+# Everything a page can use to ask for a file or give one, kept in `asked` instead of done.
+ASKED = """
+window.asked = [];
+const inner = document.getElementById('editor-frame').contentWindow;
+for (const win of [inner, ...Array.from({ length: inner.frames.length }, (_, at) => inner.frames[at])]) {
+  win.HTMLInputElement.prototype.click = function click() { asked.push(`input ${this.type} ${this.accept}`); };
+  win.HTMLAnchorElement.prototype.click = function click() { asked.push(`link ${this.download}`); };
+  for (const name of ['showOpenFilePicker', 'showSaveFilePicker', 'open', 'print', 'alert']) win[name] = () => { asked.push(name); };
+}
+"""
+# The menus as the owner reads them: each menu of the bar opened by a click, and its rows.
+MENUS = {"hwpx": ("#menu-bar .menu-title", ".menu-item.open .md-item, .menu-item.active .md-item"),
+         "docx": ("[role=menubar] > * > [role=menuitem]", "[role=menu] [role^=menuitem]")}
+PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
 @needs_editors
 @needs_browser
-def test_no_other_document_can_be_opened_in_the_editor_and_saved_over_this_one(held):
-    if held.kind == "docx":
-        frame = "const d = document.getElementById('editor-frame').contentDocument;"
-        names = held.script(frame + "return [...d.querySelectorAll('[role=menubar] [role=menuitem], [role=menubar] button')].map((one) => one.textContent)")
-        assert "File" in names and "Help" not in names, names
-        held.driver.switch_to.frame("editor-frame")
-        held.driver.find_element(By.XPATH, "//*[@role='menubar']//*[normalize-space(text())='File']").click()
+def test_no_menu_or_key_opens_or_saves_a_document(held):
+    held.script(ASKED)
+    titles, rows = MENUS[held.kind]
+    held.enter()
+    read = {}
+    for title in held.driver.find_elements(By.CSS_SELECTOR, titles):
+        title.click()
+        time.sleep(0.4)
+        read[title.text] = [row.text for row in held.driver.find_elements(By.CSS_SELECTOR, rows) if row.is_displayed()]
+        ActionChains(held.driver).send_keys(Keys.ESCAPE).perform()
+        time.sleep(0.2)
+    file = read[{"hwpx": "파일", "docx": "File"}[held.kind]]
+    assert file and "Help" not in read, read
+    words = {"hwpx": ("새로 만들기", "새 문서", "열기", "저장", "다른 이름", "최근", "비교", "내보내기"), "docx": ("New", "Open", "Save", "Recent", "Report")}[held.kind]
+    assert not [row for name, inside in read.items() for row in inside if row.startswith(words)], read
+    held.type_in_text()
+    pressed = [(Keys.CONTROL, "o"), (Keys.CONTROL, "s"), (Keys.CONTROL, Keys.SHIFT, "s")]
+    if held.kind == "hwpx":  # New; in the Word editor it is a letter to type
+        pressed.append((Keys.ALT, "n"))
+    for keys in pressed:
+        chain = ActionChains(held.driver)
+        for key in keys[:-1]:
+            chain.key_down(key)
+        chain.send_keys(keys[-1])
+        for key in keys[:-1]:
+            chain.key_up(key)
+        chain.perform()
+        time.sleep(0.3)
+    if held.kind == "hwpx":  # its command palette
+        ActionChains(held.driver).key_down(Keys.CONTROL).send_keys("/").key_up(Keys.CONTROL).perform()
         time.sleep(0.5)
+        listed = held.driver.find_element(By.CSS_SELECTOR, ".cp-overlay").text
+        assert "편집 용지" in listed, listed
+        assert not [row for row in listed.splitlines() if row.startswith(("새 문서", "열기", "저장", "문서 비교", "다른 이름"))], listed
+        ActionChains(held.driver).send_keys(Keys.ESCAPE).perform()
+    held.driver.switch_to.default_content()
+    assert held.script("return asked") == []
+    assert held.flush() == held.baseline and not held.said("dirty")
+
+
+@needs_editors
+@needs_browser
+def test_a_document_dropped_or_pasted_is_not_opened_and_a_picture_is_put_in(held, tmp_path):
+    held.script(ASKED)
+    other = tmp_path / f"other.{held.kind}"
+    other.write_bytes({"hwpx": hard_hwpx, "docx": hard_docx}[held.kind]())
+    picture = tmp_path / "dot.png"
+    picture.write_bytes(PICTURE)
+    text = held.place_of_text()
+    held.drop(other, *text)
+    held.drop(other, 60, 12)  # and beside the text, on the menus
+    held.script("""const inner = document.getElementById('editor-frame').contentWindow;
+        const win = inner.frames.length ? inner.frames[0] : inner;
+        const data = new win.DataTransfer();
+        data.items.add(new win.File([new Uint8Array(arguments[0])], arguments[1]));
+        const at = win.document.activeElement ?? win.document.body;
+        at.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));""",
+                list(other.read_bytes()), other.name)
+    # The input the editors open a file through, should anything still reach it.
+    held.script("""const inner = document.getElementById('editor-frame').contentWindow;
+        for (const win of inner.frames.length ? [inner, inner.frames[0]] : [inner]) {
+          for (const input of win.document.querySelectorAll('input[type=file]')) {
+            if (!/docx|hwp/.test(input.accept)) continue;
+            const data = new win.DataTransfer();
+            data.items.add(new win.File([new Uint8Array(arguments[0])], arguments[1]));
+            input.files = data.files;
+            input.dispatchEvent(new win.Event('change', { bubbles: true }));
+          }
+        }""", list(other.read_bytes()), other.name)
+    time.sleep(3)
+    assert held.flush() == held.baseline
+    assert not held.said("dirty") and not held.said("failed")
+
+    held.drop(picture, *text)
+    if held.kind == "hwpx":  # the studio asks first
+        held.enter()
+        held.until(lambda: held.driver.find_elements(By.CSS_SELECTOR, ".modal-overlay .dialog-btn-primary"))
+        held.driver.find_element(By.CSS_SELECTOR, ".modal-overlay .dialog-btn-primary").click()
         held.driver.switch_to.default_content()
-        rows = held.script(frame + "return [...d.querySelectorAll('[role=menuitem]')].map((one) => one.textContent)")
-        assert rows and not [row for row in rows if row.startswith(("Open", "Save", "Report"))], rows
-        return
-    assert not held.script(STUDIO + "return studio.document.querySelectorAll('[data-cmd=\"file:open\"], [data-cmd=\"file:save\"]').length")
-    held.script(STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'other.hwpx')", list(held.baseline.encode("latin-1")))
+    held.wait("dirty")
+    assert len(held.flush()) > len(held.baseline)
+
+
+@needs_editors
+@needs_browser
+def test_a_document_the_page_did_not_send_is_never_saved(held):
+    """The second line of defence: whatever opened it, the editor answers `flush` with an error."""
+    if held.kind == "hwpx":
+        held.script(STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'other.hwpx')", list(held.baseline.encode("latin-1")))
+    else:
+        held.script(REACT + "editor.getEditor().load(new view.ownerDocument.defaultView.Uint8Array(arguments[0]))", list(held.baseline.encode("latin-1")))
     time.sleep(2)
     held.tell("flush")
-    assert "another document" in held.wait("failed")["message"]
+    held.until(lambda: [said for said in held.said("failed") if "another document" in said["message"]])
     assert not held.said("save")
+    # The page's own load puts it right.
+    held.script("said.length = 0; load(2)")
+    assert held.wait("loaded")["revision"] == 2
+    assert held.flush() == held.wait("loaded")["baseline"]
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["docx"], indirect=True)
+def test_the_word_editor_shows_the_files_name(held):
+    held.enter()
+    assert held.driver.find_elements(By.XPATH, "//*[normalize-space(text())='sample.docx']")
+    assert not held.driver.find_elements(By.XPATH, "//*[normalize-space(text())='Untitled']")
+    assert not held.driver.find_elements(By.CSS_SELECTOR, "input[aria-label*='ocument name']")
+
+
+@needs_editors
+@needs_browser
+def test_the_reader_is_put_back_where_they_were(held):
+    held.driver.set_window_size(1300, 460)
+    block, words = {"hwpx": ("b7", "문단"), "docx": (None, "Closing")}[held.kind]
+    held.tell("find", quote=words, prefix="", suffix="", block=block)
+    held.until(lambda: held.chosen() == words)
+    held.until(lambda: held.said("viewing"))
+    before = held.script(SCROLLED[held.kind])
+    assert before > 0
+    was = held.said("viewing")[-1]
+    assert was["block"] and was["text"] and was["caret"]["block"], was
+
+    held.script("said.length = 0; load(2)")
+    held.wait("loaded")
+    held.until(lambda: held.script(SCROLLED[held.kind]) == 0)
+    held.tell("view", **{key: value for key, value in was.items() if key != "type"})
+    held.until(lambda: abs(held.script(SCROLLED[held.kind]) - before) <= 2)
+    time.sleep(1.5)  # and there it stays, with nothing said to have changed
+    assert abs(held.script(SCROLLED[held.kind]) - before) <= 2
+    assert not held.said("dirty") and not held.said("failed") and not held.undoable()
+    assert not held.said("selection")
+    seen = len(held.said("viewing"))
+    assert held.flush() == held.wait("loaded")["baseline"]
+    # Each save is preceded by the place the reader is at.
+    assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
+    now = held.said("viewing")[seen]
+    assert now["caret"] == was["caret"] and now["block"] == was["block"] and abs(now["top"] - was["top"]) <= 2, (now, was)
+
+
+@needs_editors
+@needs_browser
+def test_a_place_is_known_by_its_words_when_the_blocks_moved(held):
+    """An agent's edit above it gives a block another ref: the caret follows its paragraph's text,
+    and is not put anywhere when that text is gone."""
+    texts = {"hwpx": ("b2", "둘째 문단: 예산 검토"), "docx": ("b4", "Second numbered item")}[held.kind]
+    held.tell("view", block="b1", text=texts[1], top=40, caret={"block": "b1", "text": texts[1], "offset": 3})
+    time.sleep(1)
+    held.flush()
+    assert held.said("viewing")[-1]["caret"] == {"block": texts[0], "text": texts[1], "offset": 3}
+    held.tell("view", block="b1", text="gone", top=40, caret={"block": "b1", "text": "gone", "offset": 1})
+    time.sleep(1)
+    held.flush()
+    assert held.said("viewing")[-1]["caret"]["block"] == texts[0]
+    # In a cell too, and what is typed next stands there.
+    cell = {"hwpx": ("t5.r2.c1.p0", "서울"), "docx": ("t11.r2.c1.p0", "F")}[held.kind]
+    held.tell("view", block=cell[0], caret={"block": cell[0], "text": cell[1], "offset": 1})
+    time.sleep(1)
+    assert not held.said("dirty") and not held.said("selection")
+    held.script(STUDIO + "input.focus()" if held.kind == "hwpx" else REACT + "editor.focus()")
+    held.enter()
+    ActionChains(held.driver).send_keys("X").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty")
+    held.flush()
+    assert held.said("viewing")[-1]["caret"] == {"block": cell[0], "text": cell[1][:1] + "X" + cell[1][1:], "offset": 2}

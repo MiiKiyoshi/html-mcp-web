@@ -1,8 +1,8 @@
 // The Hangul editor's page: rhwp-studio, from ./studio/ in this bundle, embedded by @rhwp/editor
 // and spoken to in the page's protocol (../protocol.js).
 import { createEditor } from '@rhwp/editor';
-import { VERSION, describe, listen, post, saveFrom } from '../protocol.js';
-import { selectionTeller } from '../selection.js';
+import { ANOTHER, VERSION, describe, listen, post, saveFrom } from '../protocol.js';
+import { selectionTeller, tellPlace } from '../selection.js';
 import { studio } from './studio.js';
 
 // How often the studio is asked whether the owner changed the document or the selection.
@@ -19,11 +19,12 @@ const inTurn = (work) => (queue = queue.then(work, work));
 const equal = (a, b) => a.length === b.length && a.every((byte, index) => byte === b[index]);
 
 try {
-  // The embed chrome has no File > Open or Save and takes no dropped document: another document
-  // opened here would be saved over this artifact.
+  // The embed chrome has no New, Open or Save, by menu, key or command palette, and takes no dropped
+  // document: another document opened here would be saved over this artifact.
   const editor = await createEditor(frame, { studioUrl: './studio/?chrome=embed' });
   const open = studio(frame.querySelector('iframe').contentWindow);
   const selection = selectionTeller();
+  let scrolled = { top: 0, told: true };
 
   async function watch() {
     if (revision === null || !watching) return;
@@ -46,6 +47,13 @@ try {
       open.redraw();
       const chosen = open.selection();
       selection.now(chosen?.key ?? null, () => open.words(chosen));
+      const top = open.scrolled();
+      if (top !== scrolled.top) {
+        scrolled = { top, told: false };
+      } else if (!scrolled.told) { // at rest since the last look
+        scrolled.told = true;
+        tellPlace(open.viewing);
+      }
     } catch (error) {
       console.warn('html-mcp: the selection could not be read:', error);
     }
@@ -64,6 +72,7 @@ try {
         post('failed', { message: describe(error) });
         return;
       }
+      open.opened();
       // Read before the export: an edit made meanwhile then shows as a change.
       const now = { certain: open.certain(), edits: open.edits() };
       const baseline = await editor.exportHwpx();
@@ -74,10 +83,14 @@ try {
     }),
     flush: () => inTurn(async () => {
       if (revision === null) throw new Error('no document is loaded to save');
-      if (open.swapped()) throw new Error('the editor holds another document than the one opened here, so it was not saved; reload the page');
       const certain = open.certain();
       let bytes;
-      const edits = await saveFrom(async () => (bytes = await editor.exportHwpx()), () => open.edits(), revision);
+      const edits = await saveFrom(async () => {
+        bytes = await editor.exportHwpx();
+        if (open.swapped()) throw new Error(ANOTHER);
+        tellPlace(open.viewing);
+        return bytes;
+      }, () => open.edits(), revision);
       known = { certain, edits, bytes };
     }),
     lock: () => { frame.inert = true; },

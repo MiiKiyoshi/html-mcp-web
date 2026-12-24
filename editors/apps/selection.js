@@ -1,4 +1,4 @@
-// What the page is told of the owner's selection, the same way by both editors.
+// What the page is told of the owner's selection and place, the same way by both editors.
 import { post } from './protocol.js';
 
 const NONE = { quote: '', prefix: '', suffix: '', block: null, exact: true };
@@ -21,8 +21,19 @@ export function selectionTeller() {
     },
     /** The editor itself has just selected *key* for `find`: those are not the owner's words. */
     own(key) {
+      if (key === last) return; // it selected nothing: the owner's words are still chosen
       last = key;
       send(null);
     },
   };
+}
+
+/** Tell the page where the reader is: *read* gives the fields of `viewing`, or null. */
+export function tellPlace(read) {
+  try {
+    const place = read();
+    if (place !== null) post('viewing', place);
+  } catch (error) { // no reason to stop a save
+    console.warn('html-mcp: the place in the document could not be read:', error);
+  }
 }

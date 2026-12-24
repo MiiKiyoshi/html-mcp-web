@@ -3,10 +3,12 @@
 // (../../host/blocks-docx.mjs), over the live editor.
 import { createBrowserAutomationHost } from '@docx-editor.dev/core/editor';
 import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf } from '../../host/blocks-docx.mjs';
-import { place, quoted } from '../../host/words.mjs';
+import { again, place, quoted } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
 const MARKS = 'html-mcp-changed';
+const APART = /^[hf]/; // the refs of headers and footers
+const SCROLLER = '.docx-editor__scroll-container';
 const ATOM = '￼';
 
 /** The words in *editor* (a DocxEditor, ready), read anew once *edits()* has moved. */
@@ -47,18 +49,29 @@ export function wordsOf(editor, edits) {
     timer = setTimeout(() => editor.clearHighlights(MARKS), MARK_MS);
   }
 
-  /** Scroll to a paragraph, and to the line of it that holds *offset*. */
-  function show(id, offset = 0) {
+  /** The lines drawn now, in reading order, each {line, id, offset}: where its text starts in its
+   * paragraph's. */
+  function lines() {
+    const lengths = new Map();
+    return [...document.querySelectorAll('.docx-line')].map((line) => {
+      const id = line.dataset.paragraphId;
+      const offset = lengths.get(id) ?? 0;
+      lengths.set(id, offset + line.textContent.length);
+      return { line, id, offset };
+    });
+  }
+
+  /** Scroll to a paragraph, and to the line of it that holds *offset*, *below* pixels from the view's
+   * top if given. */
+  function show(id, offset = 0, below = null) {
     editor.scrollToBlock(id, { block: 'center' });
-    if (!(offset > 0)) return;
+    if (!(offset > 0) && below === null) return;
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      let left = offset;
-      const line = [...document.querySelectorAll('.docx-line')].filter((one) => one.dataset.paragraphId === id)
-        .find((one) => (left -= one.textContent.length) < 0);
-      const scroller = line?.closest('.docx-editor__scroll-container');
+      const line = lines().findLast((one) => one.id === id && one.offset <= offset)?.line;
+      const scroller = line?.closest(SCROLLER);
       if (!scroller) return;
       const [row, view] = [line.getBoundingClientRect(), scroller.getBoundingClientRect()];
-      scroller.scrollTop += row.top - view.top - view.height / 2;
+      scroller.scrollTop += row.top - view.top - (below ?? view.height / 2);
     }));
   }
 
@@ -103,14 +116,39 @@ export function wordsOf(editor, edits) {
       show(first.id, found.start.offset);
       // A selection in a header or footer opens it, and the next save would then write the whole file
       // anew: words there are marked instead.
-      if (/^[hf]/.test(first.ref) || !editor.exec({ type: 'setSelection', range }).ok) {
+      if (APART.test(first.ref) || !editor.exec({ type: 'setSelection', range }).ok) {
         mark([{ blockId: first.id, start: found.start.offset, length: (first === last ? found.end.offset : first.text.length) - found.start.offset }]);
       }
     },
 
-    view({ block, offset }) {
-      const first = block ? inBlock(block)[0] : undefined;
-      if (first) show(first.id, first.ref === block && Number.isInteger(offset) ? offset : 0);
+    /** Scroll to *block*, to the place *offset* in its text when one is given, *top* pixels below the
+     * view's top; and put the caret back. */
+    view({ block, offset, text, top, caret }) {
+      const paragraphs = read();
+      const held = caret ? paragraphs[again(paragraphs, caret.block, caret.text)] : null;
+      if (held?.id && !APART.test(held.ref)) {
+        const point = { blockId: held.id, offset: caret.offset };
+        editor.exec({ type: 'setSelection', range: { anchor: point, head: point } });
+      }
+      const own = paragraphs[again(paragraphs, block, text)];
+      const first = own?.id ? own : block ? inBlock(block)[0] : undefined;
+      if (first) show(first.id, (own || first.ref === block) && Number.isInteger(offset) ? offset : 0, top);
+    },
+
+    /** Where the reader is, as the fields of `viewing`; null when no block's line is in view. */
+    viewing() {
+      const paragraphs = read();
+      const scroller = document.querySelector(SCROLLER);
+      if (!scroller) return null;
+      const view = scroller.getBoundingClientRect();
+      const inBody = new Map(paragraphs.filter(({ ref }) => !APART.test(ref)).map((one) => [one.id, one]));
+      const { line, id, offset } = lines().find((one) => inBody.has(one.id) && one.line.getBoundingClientRect().bottom > view.top + 1) ?? {};
+      const box = line?.getBoundingClientRect();
+      if (!box || box.top >= view.bottom) return null;
+      const head = editor.getSelectionRange()?.head;
+      const held = head && inBody.get(head.blockId);
+      return { block: inBody.get(id).ref, offset, text: inBody.get(id).text, top: box.top - view.top,
+        caret: held ? { block: held.ref, text: held.text, offset: head.offset } : null };
     },
 
     highlight({ blocks }) {
