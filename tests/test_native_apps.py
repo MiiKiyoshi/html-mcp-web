@@ -409,6 +409,11 @@ const inner = document.getElementById('editor-frame').contentWindow;
 for (const win of [inner, ...Array.from({ length: inner.frames.length }, (_, at) => inner.frames[at])]) {
   win.HTMLInputElement.prototype.click = function click() { asked.push(`input ${this.type} ${this.accept}`); };
   win.HTMLAnchorElement.prototype.click = function click() { asked.push(`link ${this.download}`); };
+  win.addEventListener('keydown', (event) => { // what the browser would do itself, told once every listener has had the key
+    if ((event.ctrlKey || event.metaKey) && event.code.startsWith('Key')) setTimeout(() => {
+      if (!event.defaultPrevented) asked.push(`the browser's ${event.code}`);
+    });
+  }, true);
   for (const name of ['showOpenFilePicker', 'showSaveFilePicker', 'open', 'print', 'alert']) win[name] = () => { asked.push(name); };
 }
 """
@@ -420,7 +425,7 @@ PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE
 
 @needs_editors
 @needs_browser
-def test_no_menu_or_key_opens_or_saves_a_document(held):
+def test_no_menu_or_key_opens_saves_or_prints_a_document(held):
     held.script(ASKED)
     titles, rows = MENUS[held.kind]
     held.enter()
@@ -433,10 +438,13 @@ def test_no_menu_or_key_opens_or_saves_a_document(held):
         time.sleep(0.2)
     file = read[{"hwpx": "파일", "docx": "File"}[held.kind]]
     assert file and "Help" not in read, read
-    words = {"hwpx": ("새로 만들기", "새 문서", "열기", "저장", "다른 이름", "최근", "비교", "내보내기"), "docx": ("New", "Open", "Save", "Recent", "Report")}[held.kind]
+    words = {"hwpx": ("새로 만들기", "새 문서", "열기", "저장", "다른 이름", "최근", "비교", "내보내기", "인쇄"), "docx": ("New", "Open", "Save", "Recent", "Report", "Export", "Print")}[held.kind]
+    if held.kind == "docx":  # rows of packages this bundle does not have, greyed for good
+        assert not [row for inside in read.values() for row in inside if "pro" in row.split() or "not available" in row], read
+        assert "Paragraph…" in read["Format"] and "Show bookmarks" in read["Review"], read
     assert not [row for name, inside in read.items() for row in inside if row.startswith(words)], read
     held.type_in_text()
-    pressed = [(Keys.CONTROL, "o"), (Keys.CONTROL, "s"), (Keys.CONTROL, Keys.SHIFT, "s")]
+    pressed = [(Keys.CONTROL, "o"), (Keys.CONTROL, "s"), (Keys.CONTROL, Keys.SHIFT, "s"), (Keys.CONTROL, "p"), (Keys.META, "p")]
     if held.kind == "hwpx":  # New; in the Word editor it is a letter to type
         pressed.append((Keys.ALT, "n"))
     for keys in pressed:
@@ -453,7 +461,7 @@ def test_no_menu_or_key_opens_or_saves_a_document(held):
         time.sleep(0.5)
         listed = held.driver.find_element(By.CSS_SELECTOR, ".cp-overlay").text
         assert "편집 용지" in listed, listed
-        assert not [row for row in listed.splitlines() if row.startswith(("새 문서", "열기", "저장", "문서 비교", "다른 이름"))], listed
+        assert not [row for row in listed.splitlines() if row.startswith(("새 문서", "열기", "저장", "문서 비교", "다른 이름", "인쇄", "PDF", "HTML"))], listed
         ActionChains(held.driver).send_keys(Keys.ESCAPE).perform()
     held.driver.switch_to.default_content()
     assert held.script("return asked") == []

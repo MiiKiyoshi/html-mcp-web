@@ -6,7 +6,7 @@ import { DocxEditor, useFonts } from '@docx-editor.dev/react';
 import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@docx-editor.dev/react/styles.css';
-import { ANOTHER, VERSION, describe, listen, post, saveFrom } from '../protocol.js';
+import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from '../protocol.js';
 import { selectionTeller, tellPlace } from '../selection.js';
 import { wordsOf } from './words.js';
 
@@ -14,12 +14,19 @@ import { wordsOf } from './words.js';
 const SELECTION_MS = 200;
 // How long a scroll rests before the page is told where it ended.
 const SCROLL_MS = 300;
-// Without the row that opens a bug report on github.com with this page's address, and with no File >
-// Open or Save: another document opened here would be saved over this artifact, and Save writes a
-// file to the downloads. Their keys, Ctrl+O and Ctrl+S, stay the editor's and do nothing.
-const MENU = { reportIssue: false, onOpen() {}, onSave() {}, children: (
-  <DocxEditor.Menu.File><DocxEditor.Menu.Open hidden /><DocxEditor.Menu.Save hidden /></DocxEditor.Menu.File>
-) };
+// The menus without the rows this bundle has nothing to do with. No bug report on github.com with this
+// page's address. In File only Page setup: another document opened here would be saved over this
+// artifact, Save writes a file to the downloads, and Export and Print need packages that are not here,
+// as do the rows of NEVER, which would stand greyed for good. The editor's own keys for Open and Save,
+// Ctrl+O and Ctrl+S, do nothing.
+const NEVER = ['review.revisionMarkup', 'review.previousChange', 'review.nextChange', 'review.acceptAllChanges', 'review.rejectAllChanges',
+  'review.compareDocuments'];
+const gone = (slot) => <DocxEditor.Menu.Item key={slot} slotId={slot} hidden />;
+const MENU = { reportIssue: false, onOpen() {}, onSave() {}, children: [
+  <DocxEditor.Menu.File key="file" preset={false}><DocxEditor.Menu.PageSetup /></DocxEditor.Menu.File>,
+  <DocxEditor.Menu.Format key="format">{gone('layout.hyphenation')}</DocxEditor.Menu.Format>,
+  <DocxEditor.Menu.Review key="review">{NEVER.map(gone)}</DocxEditor.Menu.Review>,
+] };
 
 // The menu keeps the input its Open reads a document from. Nothing read there may reach the editor.
 window.addEventListener('change', (event) => {
@@ -27,6 +34,8 @@ window.addEventListener('change', (event) => {
 }, true);
 // A file let go beside the text would otherwise be opened by the browser in the editor's place.
 for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) => event.preventDefault());
+
+keepKeys();
 
 function Editor() {
   const fonts = useFonts(packagedFonts(), cjkFonts());
