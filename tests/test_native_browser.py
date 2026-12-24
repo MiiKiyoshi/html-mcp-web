@@ -964,21 +964,18 @@ def test_the_files_bar_fits_a_touch_screen(tmp_path: Path, width: int) -> None:
 
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
     find, block = OTHER[fmt]
+    count = {"hwpx": "document.querySelector('#native-frame').contentDocument.querySelector('iframe')?.contentDocument"
+                     "?.querySelectorAll('.html-mcp-marks > div').length ?? 0",
+             "docx": "((w) => [...w.document.querySelectorAll('*')].filter((one) => w.getComputedStyle(one)"
+                     ".backgroundColor.startsWith('rgba(255, 196, 0')).length)(document.querySelector('#native-frame').contentWindow)"}[fmt]
     with received(tmp_path, letter(fmt)) as page:
+        # Watched in the page: on a slow machine the marks may be gone again before this hears of them.
+        page.run(f"window.marked = []; setInterval(() => {{ window.marked.push({count}); }}, 100)")
+        time.sleep(1)
+        assert set(page.run("return window.marked")) == {0}
         with page.reloading():
             agent(page, fmt, find, block, "새낱말")
-
-        def seen(times: int = 8) -> set[str]:
-            """The frame over a moment: its caret blinks."""
-            frame = page.browser.driver.find_element("css selector", "#native-frame")
-            return {frame.screenshot_as_base64 for _ in range(times) if time.sleep(0.15) is None}
-        time.sleep(0.8)
-        marked = seen(2)
-        time.sleep(4)
-        plain = seen()
-        assert not marked & plain
-        time.sleep(1)
-        assert seen() & plain
+        wait_until(lambda: (seen := page.run("return window.marked")) and max(seen) > 0 and seen[-1] == 0, 30)
 
 
 # From the review of Task 10: ways to a wrong file with "Saved" showing.

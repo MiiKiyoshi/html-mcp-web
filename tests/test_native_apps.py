@@ -388,7 +388,7 @@ def test_an_edit_is_told_and_a_plain_save_is_not_one(held):
     if held.kind == "hwpx":
         held.driver.switch_to.frame(held.driver.find_element(By.TAG_NAME, "iframe"))
     else:  # finding words does not take the keyboard in the Word editor
-        held.driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]").click()
+        held.type_in_text()
     ActionChains(held.driver).send_keys("X").perform()
     held.driver.switch_to.default_content()
     held.wait("dirty")
@@ -620,9 +620,13 @@ def test_the_reader_is_put_back_where_they_were(held):
     held.wait("loaded")
     held.until(lambda: held.script(SCROLLED[held.kind]) == 0)
     held.tell("view", **{key: value for key, value in was.items() if key != "type"})
-    held.until(lambda: abs(held.script(SCROLLED[held.kind]) - before) <= 2)
+    if held.kind == "hwpx":
+        held.until(lambda: abs(held.script(SCROLLED[held.kind]) - before) <= 2)
+    else:  # a font that comes late moves the lines, and the scroll with them: the line is what is held
+        held.until(lambda: held.script(SCROLLED[held.kind]) > 0)
     time.sleep(1.5)  # and there it stays, with nothing said to have changed
-    assert abs(held.script(SCROLLED[held.kind]) - before) <= 2
+    if held.kind == "hwpx":
+        assert abs(held.script(SCROLLED[held.kind]) - before) <= 2
     assert not held.said("dirty") and not held.said("failed") and not held.undoable()
     assert not held.said("selection")
     seen = len(held.said("viewing"))
@@ -632,6 +636,42 @@ def test_the_reader_is_put_back_where_they_were(held):
     now = held.said("viewing")[seen]
     assert now["caret"] == was["caret"] and now["block"] == was["block"], (now, was)
     assert abs(now["top"] - was["top"]) <= 2, (now["top"], was["top"], held.script(SCROLLED[held.kind]), before)
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["docx"], indirect=True)
+def test_lines_that_move_after_the_reader_was_put_back_are_followed(held):
+    """Catches: a page drawn, or a font come, some frames after the scroll, the reader left elsewhere;
+    a reader who scrolls on pulled back."""
+    held.driver.set_window_size(1300, 460)
+    held.tell("find", quote="Closing", prefix="", suffix="", block=None)
+    held.until(lambda: held.chosen() == "Closing")
+    held.flush()
+    was = held.said("viewing")[-1]
+    held.script("said.length = 0; load(2)")
+    held.wait("loaded")
+    push = """const inner = document.getElementById('editor-frame').contentWindow, above = inner.document.createElement('div'); above.style.cssText = 'flex:none;height:90px'; above.className = 'pushed';
+      const scroller = inner.document.querySelector('.docx-editor__scroll-container');
+      scroller.style.overflowAnchor = 'none';"""
+    held.script(push + """tell(arguments[0]);
+      let frames = 0;
+      const later = () => { if (++frames < 12) inner.requestAnimationFrame(later); else scroller.prepend(above); };
+      inner.requestAnimationFrame(later);""", {"type": "view", **{key: value for key, value in was.items() if key != "type"}})
+    held.until(lambda: held.script("return document.getElementById('editor-frame').contentDocument.querySelector('.pushed') !== null"))
+    time.sleep(1)
+    held.flush()
+    now = held.said("viewing")[-1]
+    assert (now["block"], now["offset"]) == (was["block"], was["offset"]) and abs(now["top"] - was["top"]) <= 2, (now, was)
+
+    # The reader's own scroll ends it.
+    held.tell("view", **{key: value for key, value in was.items() if key != "type"})
+    held.script(push + """setTimeout(() => {
+        scroller.dispatchEvent(new inner.WheelEvent('wheel', { deltaY: -60, bubbles: true }));
+        scroller.scrollTop -= 60;
+        window.there = scroller.scrollTop; }, 100)""")
+    time.sleep(1)
+    assert held.script(SCROLLED["docx"]) == held.script("return there")
 
 
 @needs_editors

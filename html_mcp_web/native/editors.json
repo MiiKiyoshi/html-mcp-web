@@ -1,8 +1,8 @@
 {
-  "version": 2,
-  "url": "https://github.com/OR0T/html-mcp-web/releases/download/editors-2/html-mcp-web-editors-2.tar.gz",
-  "sha256": "de7707f738f0583c8f80bea63ad670992a55215b53c8633ae3b9216702bf7416",
-  "size": 77642529,
+  "version": 3,
+  "url": "https://github.com/OR0T/html-mcp-web/releases/download/editors-3/html-mcp-web-editors-3.tar.gz",
+  "sha256": "46f9cf29394ae107b174f7e9a863036e938174296ae628808f2b50d88fd32200",
+  "size": 77642566,
   "lock_sha256": "86fef48764a2f9534efb8362eaa064d0529ad2bfc036d0bc19ccaf7c1c652900",
   "rhwp_commit": "c5208776a4d6c53eb228ad240a5253f79934eb19"
 }
