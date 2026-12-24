@@ -37,3 +37,7 @@ A line end or a control character in the text is shown escaped (`\n`, `\u{2028}`
 | `format` | `block`, `find` (optional), `bold`, `italic`, `underline`, `color` (`#RRGGBB`), `size` (points) |
 
 A text holds no line break: a new paragraph is `insert_paragraph`. Each change goes into the file's own XML, every other byte kept. What cannot be written that way (section settings, drawings, a changed style, a field cut through) is refused: the message names the block and nothing is written. Change the batch, or tell the reviewer what you could not do. Check a page with `image(artifact, page=N)`.
+
+The reviewer may be typing in the file: that is saved before your batch, and a block they changed since your revision is refused.
+
+`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the reviewer chose what the text lacks, such as a footnote, and `quote` is how the paragraph beside it starts.

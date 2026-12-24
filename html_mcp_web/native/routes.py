@@ -250,11 +250,15 @@ class NativeRoutes:
             raise web.HTTPForbidden(text="Only the page's owner can make a file edited in place")
         if runtime.config.received is None or runtime.content_file is None:
             raise web.HTTPBadRequest(text=f"{runtime.alias} is not an imported document")
+        editors = self.server.native_editors()
+        if editors["editors"] is None:
+            raise web.HTTPBadRequest(text=f"{runtime.alias} could not be edited as a file here: {editors['reason']}")
         async with self.converting:
             folder = runtime.content_file.parent
             record = read_record(folder)
             if record.mode == "native" or runtime.alias in self.server.natives:
                 raise web.HTTPBadRequest(text=f"{runtime.alias} is already edited in place")
+            content = runtime.content_file.read_bytes()
             scratch = Path(tempfile.mkdtemp(prefix="html_mcp_convert_"))
             try:
                 out = scratch / f"document.{record.format}"
@@ -267,6 +271,9 @@ class NativeRoutes:
                 data = out.read_bytes()
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
+            if runtime.content_file.read_bytes() != content:
+                raise web.HTTPBadRequest(text=f"{runtime.alias} was changed while it was written into the file; "
+                                              "nothing was done, so try again")
             await asyncio.get_running_loop().run_in_executor(
                 None, convert, self.server.project_dir, runtime.alias, folder, record, data)
             coordinator = self.server.add_native(runtime.alias)
@@ -276,4 +283,6 @@ class NativeRoutes:
         await coordinator.start()
         await self.server.broadcast({"type": "native-revision", "alias": runtime.alias, "revision": 1,
                                      "by": "import", "batch": None, "blocks": []})
+        # A page open on the artifact shows its HTML, which is made from the file from now on.
+        await self.server.broadcast({"type": "state", **self.server.project_state()})
         return web.json_response({"revision": 1, "format": record.format, "notes": answer["result"].get("notes", [])})

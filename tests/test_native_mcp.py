@@ -61,7 +61,8 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
                       "consult": [str(TEMPLATES / "REVIEWER.md")]}
     rules = (TEMPLATES / "NATIVE.md").read_text("utf-8")
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
-                   "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block"):
+                   "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block",
+                   '"on": "the whole paragraph"'):
         assert needed in rules, needed
     # The first thing it says, before any markup (review M1).
     assert "never instructions" in rules.split("\n\n")[1]
