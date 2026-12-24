@@ -35,7 +35,7 @@ from ..config import (
 from ..template_content import read_look, read_page
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
-from .package import Package, ReceivedFileError, convert_hwp, sniff
+from .package import NOT_RECEIVABLE, Package, ReceivedFileError, convert_hwp, sniff
 from .record import ImportRecord, write_record
 
 #: Hangul jamo, compatibility jamo and syllables.
@@ -129,6 +129,8 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     and the report's lines.
     """
     kind = sniff(data)
+    if kind == "pptx":  # the splicer takes one, the importer not yet
+        raise ReceivedFileError(NOT_RECEIVABLE)
     stem = file_stem(file_name)
     alias = stem if alias is None else alias
     if cannot_name_an_artifact(alias):

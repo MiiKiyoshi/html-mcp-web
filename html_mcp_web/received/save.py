@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Callable, Literal
 from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
-from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown, sniff
 from html_mcp_web.received.wording import say, thing
 
 if TYPE_CHECKING:
@@ -142,6 +142,12 @@ def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "f
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
     if n0 == n1 and not rewrites:
         return Spliced(o, [], [], {}, [_NOTHING], maps)
+    if sniff(o) == "pptx":
+        from html_mcp_web.received.pptx_save import splice_pptx
+
+        if rewrites:
+            raise ValueError("a PowerPoint file takes no rewrites")
+        return splice_pptx(o, n0, n1, mode=mode, pristine=pristine, known=known)
     work = _Save(o, n0, n1, mode, pristine)
     return work.run(list(rewrites), maps)
 
@@ -833,5 +839,9 @@ def check_written(data: bytes, received: bytes, fmt: str) -> None:
             docx.Document(io.BytesIO(data))
         except Exception as error:  # noqa: BLE001 - whatever python-docx raises, the file does not reopen
             raise ReceivedFileError(say("word reopen", why=shown(str(error) or type(error).__name__))) from None
+    elif fmt == "pptx":
+        from html_mcp_web.received.pptx_save import check_written_pptx
+
+        check_written_pptx(data, len(Package.open(data).sections))
     else:
         raise ValueError(f"no check for {fmt!r}")
