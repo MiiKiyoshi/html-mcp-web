@@ -29,6 +29,7 @@ from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.record import read_record  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 from tests.received import word_docx  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -675,6 +676,40 @@ async def test_a_file_copied_over_document_becomes_a_revision(tmp_path: Path) ->
     assert events[-1]["type"] == "native-disk-refused" and "document.docx" in events[-1]["message"]
     assert coordinator.revisions.current().number == 3 and current_bytes(coordinator) == copied
     assert document.read_bytes() == copied[:-40] and coordinator.state()["disk"] == events[-1]["message"]
+
+
+@needs_browser  # the build pours the pages in one
+@pytest.mark.parametrize("way", ["agent", "owner", "disk"])
+async def test_the_read_page_builds_once_struck_out_words_are_gone(tmp_path: Path, way: str) -> None:
+    """Catches: the page Read shows, made from the file as it is now, held against the file as it was
+    received, by which a tracked deletion that went for good stopped every build after it."""
+    from html_mcp_web.document.build import build
+
+    line = ('<w:p><w:r><w:t>Beta two</w:t></w:r><w:del w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">'
+            "<w:r><w:delText>struck out</w:delText></w:r></w:del></w:p>")
+    folder = imported(tmp_path, word_docx(f"<w:p><w:r><w:t>Alpha one</w:t></w:r></w:p>{line}"
+                                          "<w:p><w:r><w:t>Gamma three</w:t></w:r></w:p>"))
+    coordinator, _, _ = made(tmp_path)
+    content, page, skin = folder / "content.html", folder / "page.html", REPO / "templates" / "neutral-document"
+    await coordinator.project_now()
+    await asyncio.to_thread(build, content, page, skin)
+    assert "struck out" in page.read_text("utf-8")
+    o = current_bytes(coordinator)
+    if way == "agent":
+        await coordinator.agent_edit(1, [{"find": line, "with": "", "block": "b1"}])
+    elif way == "owner":
+        await coordinator.save(edit(o, line, ""), 1, await coordinator.baseline(o))
+    else:
+        coordinator.document.write_bytes(edit(o, line, ""))
+        await coordinator.disk_changed()
+    assert "struck out" not in main_part(current_bytes(coordinator))
+    await coordinator.project_now()
+    assert "struck out" not in content.read_text("utf-8")
+    await asyncio.to_thread(build, content, page, skin)
+    text = page.read_text("utf-8")
+    assert "struck out" not in text and "Gamma three" in text
+    # All of it is the file's own, which the checks of the page leave alone.
+    assert text.count('data-received=""') >= 2
 
 
 async def test_a_crash_between_the_log_and_the_working_file_is_finished_on_start(tmp_path: Path) -> None:
