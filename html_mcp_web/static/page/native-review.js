@@ -39,8 +39,8 @@ function day(date) {
 }
 
 // What a change or a comment is told by in another reading of the list, where its number may be another's.
-const changeKey = ({ kind, author, date, before, after, held, id }) =>
-  JSON.stringify([kind, author, date, before, after, held ? id : null]);
+const changeKey = ({ kind, author, date, before, after, of, held, id }) =>
+  JSON.stringify([kind, author, date, before, after, of ?? null, held ? id : null]);
 const commentKey = ({ author, date, text, quote }) => JSON.stringify([author, date, text, quote]);
 
 // *chosen* of the list *before* as they stand in the list *now*, or null when one cannot be told.
@@ -132,25 +132,30 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
   const head = ({ author, date, id }) => h("p", { class: "native-review-head" },
     h("b", { text: author || "No name" }), h("span", { text: day(date) }), id ? h("span", { text: id }) : null);
 
-  function pointing(words, row) {
-    if (!row.entry.block) return words;
+  function pointing(words, row, place = "block") {
+    if (!row.entry[place]) return words;
     words.classList.add("clickable");
     words.tabIndex = 0;
     words.setAttribute("role", "button");
-    words.title = "Show it in the file";
-    words.addEventListener("click", () => view.point(row.entry.block));
+    words.title = place === "to" ? "Show the new place in the file" : "Show it in the file";
+    words.addEventListener("click", () => view.point(row.entry[place]));
     words.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.target !== words) return;
       event.preventDefault();
-      view.point(row.entry.block);
+      view.point(row.entry[place]);
     });
     return words;
   }
 
-  function wordsOf({ kind, before, after, text }) {
+  function wordsOf({ kind, before, after, text, of }) {
     const [old, fresh] = text === undefined ? [before, after] : kind === "delete" ? [text, ""] : ["", text];
-    if (kind === "format" || kind === "move") {
-      return [kind === "move" ? "Moved: " : "Look changed: ", h("span", { text: after || before || text || "an empty line" })];
+    if (kind === "move") {
+      return [fresh && !old ? "Moved to here: " : "Moved from here: ", h("span", { text: old || fresh || "an empty line" })];
+    }
+    if (kind === "format") return ["Look changed: ", h("span", { text: after || before || text || "an empty line" })];
+    if (of) {
+      const what = of === "table" ? "A table" : of === "row" ? "A table row" : `${of[0].toUpperCase()}${of.slice(1)} of a table`;
+      return [`${what}: `, old ? h("del", { text: old }) : h("ins", { text: fresh })];
     }
     if (!old && !fresh) return [kind === "delete" ? h("del", { text: "an empty line" }) : h("ins", { text: "an empty line" })];
     return [old ? h("del", { text: old }) : null, old && fresh ? " " : null, fresh ? h("ins", { text: fresh }) : null];
@@ -160,10 +165,10 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
   function noteOf(change) {
     const program = open.format === "docx" ? "Word" : "Hangul";
     if (change.held) {
-      return change.block === null ? "Proposed, not in the file. Its paragraph has changed since, so it can only be rejected."
-        : "Proposed, not in the file yet.";
+      return change.decidable ? "Proposed, not in the file yet."
+        : `Proposed, not in the file. It can only be rejected, as ${change.why}.`;
     }
-    return change.decidable ? null : `This one can be decided only in ${program}.`;
+    return change.decidable ? null : `This one can be decided only in ${program}${change.why ? `, as ${change.why}` : ""}.`;
   }
 
   function changeRow() {
@@ -174,6 +179,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
         ? act(...(at === 0 ? ["Accept", "Make this change part of the text"] : ["Reject", "Leave the text without this change"]),
           () => decide([row.entry], at === 0)) : null));
       node.replaceChildren(head(change), pointing(h("p", { class: "native-change-words" }, ...wordsOf(change)), row),
+        ...(change.to ? [pointing(h("p", { class: "native-change-words", text: "Moved to here" }), row, "to")] : []),
         ...(note === null ? [] : [h("p", { class: "native-review-note", text: note })]),
         ...(choices.some(Boolean) ? [h("div", { class: "native-review-acts" }, ...choices)] : []));
     } };
@@ -362,7 +368,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
 
   const ended = (tell) => Object.assign(tell, { ok: true });
 
-  function decide(chosen, accept) {
+  function decide(chosen, accept, all = false) {
     const at = open;
     const { list: pressed } = at;
     const [doing, does, done] = accept ? ["Accepting", "Accept", "Accepted"] : ["Rejecting", "Reject", "Rejected"];
@@ -373,7 +379,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
             // By "all" the server also refuses a Word file that is left with a mark the list misses. A
             // proposal held beside a Hangul file may have come since this list, so those go by name.
             ids: at.format === "docx" && some.length === list.changes.length && !list.unnamed.length ? "all" : some.map(({ id }) => id) })));
-        const words = `${done} ${many(entries.length)}.`;
+        const stay = all ? at.list.changes.filter(({ decidable, held }) => !decidable && !(held && !accept)).length + at.list.unnamed.length : 0;
+        const words = `${done} ${many(entries.length)}.${stay > 0 ? ` ${stay} stayed, which cannot be ${done.toLowerCase()} here.` : ""}`;
         const held = accept && entries.some((one) => one.held);
         if (answer.batch) at.done.push({ batch: answer.batch, words, held });
         return ended(() => did(at, words, view.notes(answer.notes)));
@@ -392,10 +399,10 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     });
   }
 
-  function named({ kind, before, after, author }) {
+  function named({ kind, before, after, author, of }) {
     const short = (words) => `“${words.length > 60 ? `${words.slice(0, 60)}…` : words}”`;
     const what = { insert: "the insertion", delete: "the deletion", replace: "the replacement", move: "the move" }[kind] ?? "the change of look";
-    return `${what} of ${short(before || after)}${kind === "replace" ? ` by ${short(after)}` : ""}${author ? ` (${author})` : ""}`;
+    return `${what} of ${of ? `the ${of} ` : ""}${short(before || after)}${kind === "replace" ? ` by ${short(after)}` : ""}${author ? ` (${author})` : ""}`;
   }
 
   function decideAll(accept) {
@@ -408,7 +415,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     if ((can.length > FEW || left > 0) && !confirm(left > 0
       ? `${left} of the ${total} changes cannot be ${accept ? "accepted" : "rejected"} here and will stay. ${does} the other ${can.length}?`
       : `${does} all ${many(can.length)}?`)) return;
-    decide(can, accept);
+    decide(can, accept, true);
   }
 
   function inFile(chosen, op, doing, done) {

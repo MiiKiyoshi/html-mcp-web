@@ -48,6 +48,7 @@
 #native-copy input { accent-color: var(--accent); }
 #native-copy-said { max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
 #native-copy-said:empty { display: none; }
+#native-copy-said p { margin: .5rem 0 0; }
 #native-copy-said ul { margin: .3rem 0 0; padding-left: 1.2rem; }
 
 @media (pointer: coarse) {

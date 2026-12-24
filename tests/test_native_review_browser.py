@@ -24,6 +24,7 @@ from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402
     BAND, EDIT, HELD, INNER, SHOWN, Page, batch, received, refuse)
 from tests.test_native_review import KIM, LEE, with_part  # noqa: E402
+from tests.test_received_save import parts_of as received_parts  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
 OWNER = accounts.name_of(accounts.owner())
@@ -504,10 +505,12 @@ def test_a_copy_for_sending_is_made_from_the_menu(tmp_path: Path, fmt: str) -> N
         from html_mcp_web.comments import DomPosition, TextAnchor
 
         store, spot = page.shared.review.artifacts["Letter"].store, DomPosition([0], 0)
-        store.add(TextAnchor("첫 문단" if fmt == "docx" else "각주가 있는", "", "", spot, spot, "x"), "끝이 맞나요?", "human")
+        words = ("첫 문단", "검토가 없는 ", "이다. 사업의") if fmt == "docx" else ("이름", "동의합니다", "김철수")
+        asked = store.add(TextAnchor(*words, spot, spot, "x"), "끝이 맞나요?", "human")
+        store.reply(asked.id, "네, 맞습니다", "agent")
         lost = store.add(TextAnchor("없는 말", "", "", spot, spot, "x"), "사라진 말", "human")
         if fmt == "hwpx":
-            batch(page, [{"op": "propose_replace", "block": "b1", "find": "본문", "with": "새낱말"}])
+            batch(page, [{"op": "propose_replace", "block": "b8", "find": "마지막", "with": "새낱말"}])
         page.click(fmt, *FREE[fmt])
         page.type("햔")
         page.press("#more-btn")
@@ -519,9 +522,112 @@ def test_a_copy_for_sending_is_made_from_the_menu(tmp_path: Path, fmt: str) -> N
         [made] = wait_until(lambda: list(downloads.glob(f"*.{fmt}")), 90)
         assert made.name == f"Letter.{fmt}"
         said = wait_until(lambda: page.run("return document.querySelector('#native-copy-said').textContent"))
-        assert lost.id in said and "its place is not found" in said
+        assert lost.id in said and "its place in the file is not certain" in said
         copy = zipfile.ZipFile(made)
         whole = "".join(copy.read(name).decode("utf-8", "replace") for name in copy.namelist() if name.endswith(".xml"))
-        assert "끝이 맞나요?" in whole and "사라진 말" not in whole and "햔" in whole
+        assert "끝이 맞나요?" in whole and "네, 맞습니다" not in whole and "사라진 말" not in whole and "햔" in whole
         assert ("새낱말" in whole) is (fmt == "hwpx")
         assert "햔" in page.text() and "끝이 맞나요?" not in xml(page, fmt)
+
+
+def test_two_tabs_decide_one_file(tmp_path: Path) -> None:
+    """Catches: a decision in one tab made without what is typed in the other; a list in the other that
+    still offers what is decided; the number of a change taken from an older list."""
+    with received(tmp_path, ("Letter.docx", review_docx())) as page:
+        driver = page.browser.driver
+        listed(page, 7)
+        one, address = driver.current_window_handle, driver.current_url
+        driver.switch_to.new_window("tab")
+        other = driver.current_window_handle
+        driver.get(address)
+        page.opened()
+        listed(page, 7)
+        driver.switch_to.window(one)
+        page.click("docx", *FREE["docx"])
+        page.type("햔")
+        driver.switch_to.window(other)
+        on_row(page, "산학 연구", "Accept")
+        decided(page, 6)
+        assert "햔" in page.text() and "산학 연구" in page.text()
+        driver.switch_to.window(one)
+        decided(page, 6)
+        assert not any("산학" in row["text"] for row in page.run(ROWS))
+        on_row(page, "모두", "Reject")
+        decided(page, 5)
+        assert "예산은 삼억 원이다." in page.text() and "햔" in page.text()
+        driver.switch_to.window(other)
+        decided(page, 5)
+        # Its own Undo takes back its own decision, and nothing done in the other tab.
+        page.button("#native-review-said", "Undo")
+        decided(page, 6)
+        assert "연구산학 연구" in page.text() and "예산은 삼억 원이다." in page.text() and "햔" in page.text()
+
+
+def test_what_is_typed_while_a_decision_is_made_is_not_half_there(tmp_path: Path, fmt: str) -> None:
+    """The editor is covered then. Catches: words shown in the editor that the file never gets."""
+    with received(tmp_path, (f"Letter.{fmt}", REVIEWED[fmt]())) as page:
+        count = len(listed(page, 7 if fmt == "docx" else 3))
+        page.run("window.stop = {path: 'review/decide', how: 'hold'}")
+        on_row(page, "산학 연구" if fmt == "docx" else "넣은말", "Accept")
+        wait_until(lambda: page.run(HELD) != "" and page.revision() == 2, 60)
+        page.click(fmt, *FREE[fmt])
+        page.type("웅")
+        page.run("window.release()")
+        decided(page, count - 1)
+        page.opened()
+        assert "웅" not in page.text() and "웅" not in in_editor(page, fmt)
+        page.click(fmt, *FREE[fmt])
+        page.type("쿵")
+        page.saved("쿵")
+
+
+def test_a_row_a_picture_and_a_move_are_told_as_what_they_are(tmp_path: Path) -> None:
+    """Catches: a deletion of a picture that reads as one of an empty line; a table told by its first cell;
+    a move that does not say which place is which; a change with no button and no word of why."""
+    parts = received_parts(review_docx())
+    text = parts["word/document.xml"].decode()
+    picture = re.search(r"<w:r><w:drawing>.*?</w:drawing></w:r>", text).group(0)
+    note = f'<w:p><w:del w:id="301" {LEE}><w:r><w:footnoteReference w:id="1"/></w:r></w:del></w:p>'
+    parts["word/document.xml"] = text.replace(picture, f'<w:del w:id="300" {LEE}>{picture}</w:del>').replace(
+        "<w:tbl>", note + "<w:tbl>", 1).encode()
+    from tests.received import _zip
+
+    with received(tmp_path, ("Letter.docx", _zip([(name, data, 8) for name, data in parts.items()]))) as page:
+        rows = {row["text"]: row for row in listed(page, 9)}
+        [row] = [text for text in rows if "새 행" in text]
+        assert "A table row: 새 행 | 100" in row
+        assert any("[picture]" in text for text in rows)
+        [stuck] = [row for text, row in rows.items() if "[footnote]" in text]
+        assert stuck["buttons"] == [] and "only in Word, as it takes a footnote along" in stuck["text"]
+        [move] = [text for text in rows if "Moved" in text]
+        assert "Moved from here: 옮긴 문장이다." in move and "Moved to here" in move
+        page.run("""window.sent = []; document.querySelector('#native-frame').contentWindow
+          .addEventListener('message', (event) => window.sent.push([event.data.type, event.data.blocks ?? event.data.block]));
+          [...document.querySelectorAll('.native-change .clickable')].find((one) => one.textContent === 'Moved to here').click();""")
+        wait_until(lambda: ["highlight", ["b7"]] in page.run("return window.sent"))
+        asks(page)
+        page.button("#tab-changes", "Accept all")
+        decided(page, 1)
+        assert "1 stayed" in page.run(SAID)
+
+
+def test_the_copy_dialog_says_whose_words_go_in(tmp_path: Path) -> None:
+    from html_mcp_web.comments import DomPosition, TextAnchor
+
+    with received(tmp_path, ("Letter.docx", review_docx())) as page:
+        store, spot = page.shared.review.artifacts["Letter"].store, DomPosition([0], 0)
+        done = [store.add(TextAnchor("첫 문단", "", "", spot, spot, "x"), "됐다", "human").id for _ in range(2)]
+        store.update_many(done, "human", "", status="resolved")
+        page.press("#more-btn")
+        page.press("#native-copy-btn")
+        said = "return document.querySelector('#native-copy').innerText"
+        wait_until(lambda: "2 resolved comments are left out." in page.run(said))
+        words = page.run(said)
+        assert "What I wrote in this page's open comments" in words and "What the agent and other people wrote" in words
+        boxes = "return ['threads', 'answers'].map((what) => document.querySelector(`#native-copy-${what}`).checked)"
+        assert page.run(boxes) == [True, False]
+        page.press("#native-copy-answers")
+        page.run("document.querySelector('#native-copy').close()")
+        page.press("#more-btn")
+        page.press("#native-copy-btn")
+        assert page.run(boxes) == [True, False]

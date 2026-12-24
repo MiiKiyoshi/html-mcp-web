@@ -288,9 +288,12 @@
     <form method="dialog">
       <h3 id="native-copy-title">Download a copy for sending</h3>
       <p>The file on this page stays as it is.</p>
-      <label><input id="native-copy-threads" type="checkbox" checked> My comments on this page, as comments in the file</label>
-      <label><input id="native-copy-proposals" type="checkbox" checked> Open proposals, as tracked changes</label>
-      <p id="native-copy-word">The tracked changes in the file are in the copy too.</p>
+      <label><input id="native-copy-threads" type="checkbox" checked> <span id="native-copy-whose"></span></label>
+      <label><input id="native-copy-answers" type="checkbox"> What the agent and other people wrote in them, under their names</label>
+      <p id="native-copy-resolved" hidden></p>
+      <label><input id="native-copy-proposals" type="checkbox" checked> The agent's open proposals, as tracked changes</label>
+      <p>The file's own comments and tracked changes go along with their authors' names. So do its properties, such as its author and title, and the words a table of contents or another field showed last.</p>
+      <p>Pictures, comments and previews that the text no longer shows are left out.</p>
       <div id="native-copy-said" role="status"></div>
       <div class="dialog-actions"><button value="close">Close</button><button id="native-copy-make" type="button" autofocus>Download</button></div>
     </form>
