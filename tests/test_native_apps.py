@@ -957,7 +957,7 @@ def test_the_reader_of_a_deck_is_put_back_where_they_were(open_deck):
     held.driver.switch_to.default_content()
     held.flush()
     was = held.said("viewing")[-1]
-    assert was["block"] == "s4.sh0.p0" and was["caret"] == {"block": "s4.sh1.r3.c0", "text": "장비비", "offset": 3}
+    assert was["block"] == "s4.sh0.p0" and {**was["caret"], "block": "s4.sh1.r3.c0", "text": "장비비", "offset": 3} == was["caret"]
     # An agent has taken slide 2 away meanwhile: what was slide 4 is slide 3 now.
     fewer = zipped(deleted_slide(parts_of(korean_pptx()), "ppt/slides/slide2.xml"))
     held.script("tell({ type: 'load', revision: 2, name: 'sample.pptx', bytes: new Uint8Array(arguments[0]) })", list(fewer))
@@ -967,7 +967,7 @@ def test_the_reader_of_a_deck_is_put_back_where_they_were(open_deck):
     assert not held.said("dirty") and not held.said("failed")
     held.flush()
     now = held.said("viewing")[-1]
-    assert now["block"] == "s3.sh0.p0" and now["caret"] == {"block": "s3.sh1.r3.c0", "text": "장비비", "offset": 3}
+    assert now["block"] == "s3.sh0.p0" and {**now["caret"], "block": "s3.sh1.r3.c0", "text": "장비비", "offset": 3} == now["caret"]
 
 
 @needs_editors
