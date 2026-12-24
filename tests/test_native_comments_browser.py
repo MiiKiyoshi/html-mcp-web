@@ -118,7 +118,8 @@ def test_a_selection_in_the_editor_becomes_a_comment(tmp_path: Path, fmt: str) -
           box.dispatchEvent(new Event('input', {bubbles: true}));
           document.querySelector('#compose-form').requestSubmit()""")
         read = wait_until(lambda: next((one for one in stored(page) if one["thread"][0]["text"] == "From Read"), None))
-        assert read["anchor"] == made["anchor"]
+        # Edit's comment has the block it was chosen in besides, which Read's has no need of.
+        assert {**read["anchor"], "block": CHOSEN[fmt][4]} == made["anchor"]
 
 
 def test_a_repeated_word_is_commented_on_where_it_was_chosen(tmp_path: Path) -> None:
