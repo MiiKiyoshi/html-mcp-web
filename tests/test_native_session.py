@@ -23,7 +23,7 @@ pytest.importorskip("hwpx")
 from html_mcp_web.native import revisions as revisions_module  # noqa: E402
 from html_mcp_web.native.host import HostRefused  # noqa: E402
 from html_mcp_web.native.revisions import LOG_STEPS, PRUNE_STEP, WRITE_STEPS, Revisions  # noqa: E402
-from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale, compose  # noqa: E402
+from html_mcp_web.native.session import Conflict, Coordinator, NeedBaseline, Stale  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
@@ -190,7 +190,7 @@ async def test_an_unknown_baseline_is_asked_for(tmp_path: Path) -> None:
 
 async def test_the_maps_of_a_save_stay_with_its_baseline_until_a_reload(tmp_path: Path) -> None:
     """Catches (Task 4 m11): the maps of a save stored under another baseline, kept after the
-    editor reloads (a fresh load starts the editor's ids afresh), or composed the wrong way."""
+    editor reloads (a fresh load starts the editor's ids afresh)."""
     coordinator, _, _ = made(tmp_path)
     maps = {"rId": {"rId11": "rId12"}}
     o = current_bytes(coordinator)
@@ -198,8 +198,6 @@ async def test_the_maps_of_a_save_stay_with_its_baseline_until_a_reload(tmp_path
     assert coordinator._baseline(sha(o)) == (o, maps)
     await coordinator.baseline(o)
     assert coordinator._baseline(sha(o)) == (o, {})
-    assert compose({"rId": {"rId11": "rId12"}, "charPr": {"7": "3"}}, {"rId": {"rId12": "rId14", "rId5": "rId6"}}) == {
-        "rId": {"rId11": "rId14", "rId12": "rId14", "rId5": "rId6"}, "charPr": {"7": "3"}}
 
 
 async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> None:
@@ -233,6 +231,49 @@ async def test_a_late_save_is_rebased_or_kept_as_a_conflict(tmp_path: Path) -> N
     assert again.value.path != kept.value.path and again.value.path.read_bytes() == clash
     assert coordinator.conflict_file("../Letter-20260101-000000.docx") is None
     assert coordinator.conflict_file("Other-20260101-000000.docx") is None
+
+
+async def test_typing_after_a_rebased_save_goes_onto_what_the_editor_holds(tmp_path: Path) -> None:
+    """The editor still shows the file without the agent's batch while its next save comes, before
+    the page reloads it. Catches: that save spliced as if the editor held the batch, which wrote
+    the owner's paragraph over the agent's; one refused although it only goes on in the owner's
+    own paragraph; an answer that does not say the editor is behind the file."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    await coordinator.agent_edit(1, [{"find": "Alpha one", "with": "Alpha agent", "block": "b0"}])
+    late = edit(o, "Gamma three", "Gamma owner")
+    first = await coordinator.save(late, 1, baseline)
+    assert first["revision"] == 3 and first["rebased"] is True
+    more = edit(late, "Gamma owner", "Gamma owner typed on")
+    second = await coordinator.save(more, first["revision"], first["baseline"])
+    assert second["revision"] == 4 and second["rebased"] is True
+    text = main_part(current_bytes(coordinator))
+    assert "Alpha agent" in text and "Gamma owner typed on" in text
+    over = edit(more, "Alpha one", "Alpha owner")
+    with pytest.raises(Conflict) as kept:
+        await coordinator.save(over, second["revision"], second["baseline"])
+    assert kept.value.path.read_bytes() == over
+    assert main_part(current_bytes(coordinator)) == text and coordinator.revisions.current().number == 4
+
+
+async def test_a_save_sent_again_is_written_once(tmp_path: Path) -> None:
+    """A page whose save was written but whose answer was lost sends the same bytes again. Catches:
+    the second one kept as a conflict with the first, or made a revision of its own; the page told
+    the editor is behind when it is not, or not told when the agent wrote since."""
+    coordinator, _, _ = made(tmp_path)
+    o = current_bytes(coordinator)
+    baseline = await coordinator.baseline(o)
+    n1 = edit(o, "Gamma three", "Gamma owner")
+    first = await coordinator.save(n1, 1, baseline)
+    assert first["revision"] == 2 and first["rebased"] is False and first["baseline"] == sha(n1)
+    again = await coordinator.save(n1, 1, baseline)
+    assert again["revision"] == 2 and again["rebased"] is False and again["baseline"] == sha(n1)
+    await coordinator.agent_edit(2, [{"find": "Gamma owner", "with": "Gamma agent", "block": "b2"}])
+    behind = await coordinator.save(n1, 1, baseline)
+    assert behind["revision"] == 3 and behind["rebased"] is True and behind["blocks"] == []
+    assert "Gamma agent" in main_part(current_bytes(coordinator))
+    assert not coordinator.conflicts.exists()
 
 
 async def test_an_agent_batch_flushes_locks_and_unlocks(tmp_path: Path) -> None:

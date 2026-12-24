@@ -9,9 +9,12 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
   for the session in .html-mcp-web/native-cache/<alias folder>/ with the id maps the save that made it
   returned (save.py's known): the editor keeps its own ids between saves. A save on the current
   revision is spliced in editor mode onto it. A save on an older revision (a tab asleep during an
-  agent batch) is spliced onto its base, then that result onto the current file in file mode, the
-  two steps' maps composed; a place both changed keeps the editor's bytes as a conflict copy in
-  .html-mcp-web/conflicts/ and writes nothing.
+  agent batch) is spliced onto its base, then that result onto the current file in file mode; a
+  place both changed keeps the editor's bytes as a conflict copy in .html-mcp-web/conflicts/ and
+  writes nothing. The editor still lacks what the file changed at, so the file its output stands
+  for (the first splice's result) is kept with that baseline: its next save, should it come before
+  the page has reloaded it, is spliced onto that file and rebased again. The answer says it
+  ("rebased"). A save sent again, its answer lost on the way, is known by the revision it made.
 - An agent batch is fenced by the revision the agent read. The open editor is asked to flush and
   lock (at most FLUSH_SECONDS, without the lock, so its save goes first); the host edits that
   revision's bytes, so the agent's refs hold; the result is spliced in editor mode and, when the
@@ -132,17 +135,6 @@ def convert(project_dir: Path, alias: str, folder: Path, record: Any, data: byte
     write_atomically(revisions.folder / "written", _sha(data).encode("utf-8"))
     record.mode = "native"
     write_record(Path(folder), record, write=write_atomically)
-
-
-def compose(first: dict[str, dict[str, str]], then: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    """The maps of two splices one after the other: the editor's ids to the base file's (*first*),
-    then the base file's to the current file's (*then*). An id *first* does not name is the base
-    file's own, and goes through *then* as it is."""
-    out = {kind: dict(ids) for kind, ids in then.items()}
-    for kind, ids in first.items():
-        later = then.get(kind, {})
-        out.setdefault(kind, {}).update({editor: later.get(base, base) for editor, base in ids.items()})
-    return {kind: ids for kind, ids in out.items() if ids}
 
 
 class Coordinator:
@@ -275,10 +267,14 @@ class Coordinator:
         # 16 hex digits name the file, for Windows' path limit; the whole hash is checked on reading.
         return self.cache / f"{sha[:16]}.{self.fmt}", self.cache / f"{sha[:16]}.json"
 
-    def _keep_baseline(self, data: bytes, maps: dict[str, dict[str, str]] | None) -> str:
-        sha = _sha(data)
+    def _keep_baseline(self, data: bytes, maps: dict[str, dict[str, str]] | None, onto: bytes = b"") -> str:
+        """Keep the editor's output *data* with its *maps* and, after a rebased save, *onto*, the
+        file that output stands for, which no revision holds. The key is the sha256 of both."""
+        sha = _sha(onto + data)
         self.cache.mkdir(parents=True, exist_ok=True)
         path, maps_path = self._baseline_paths(sha)
+        if onto:
+            write_atomically(path.with_suffix(".onto"), onto)
         write_atomically(path, data)
         if maps:
             write_atomically(maps_path, json.dumps(maps).encode("utf-8"))
@@ -288,7 +284,15 @@ class Coordinator:
         for old in kept[:-BASELINES]:
             old.unlink(missing_ok=True)
             old.with_suffix(".json").unlink(missing_ok=True)
+            old.with_suffix(".onto").unlink(missing_ok=True)
         return sha
+
+    def _onto(self, sha: str) -> bytes:
+        """The file kept with the baseline *sha*, or nothing for one that stands for a revision."""
+        try:
+            return self._baseline_paths(sha)[0].with_suffix(".onto").read_bytes()
+        except FileNotFoundError:
+            return b""
 
     def _baseline(self, sha: str) -> tuple[bytes, dict[str, dict[str, str]] | None]:
         if not isinstance(sha, str) or not _SHA.fullmatch(sha):
@@ -298,7 +302,7 @@ class Coordinator:
             data = path.read_bytes()
         except FileNotFoundError:
             raise NeedBaseline from None
-        if _sha(data) != sha:
+        if _sha(self._onto(sha) + data) != sha:
             raise NeedBaseline
         try:
             maps = _maps(json.loads(maps_path.read_text("utf-8")))
@@ -376,13 +380,14 @@ class Coordinator:
                            self.document, error)
         return kept
 
-    async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str]) -> Revision:
+    async def _written(self, data: bytes, by: str, batch: str | None, blocks: list[str],
+                       notes: list[str] | None = None) -> Revision:
         revision, kept = await asyncio.get_running_loop().run_in_executor(
             None, self._commit, data, by, batch, blocks)
         self.disk_refused = None
         self.schedule_projection()
         await self.broadcast({"type": "native-revision", "alias": self.alias, "revision": revision.number,
-                              "by": by, "batch": batch, "blocks": blocks})
+                              "by": by, "batch": batch, "blocks": blocks, **({"notes": notes} if notes else {})})
         if kept is not None:
             message = (f"{self.document.name} was changed on disk while revision {revision.number} was written; "
                        f"that file is kept as {kept.name}")
@@ -461,6 +466,7 @@ class Coordinator:
 
     async def _save(self, n1: bytes, base: int, baseline: str) -> dict:
         n0, known = self._baseline(baseline)
+        onto = self._onto(baseline)
         await self._take_disk()
         current = self.revisions.current()
         if not isinstance(base, int) or not 1 <= base <= current.number:
@@ -470,37 +476,45 @@ class Coordinator:
         now = self.revisions.bytes(current.number)
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             work = Path(folder)
-            if base == current.number:
+            rebased = bool(onto) or base != current.number
+            if not rebased:
                 data, result = await self._splice(work, "save", now, n0, n1, "editor", known=known)
                 maps = result.get("maps") or {}
             else:
-                if self.revisions.find(base) is None or not self.revisions.path(base).is_file():
+                if not onto and (self.revisions.find(base) is None or not self.revisions.path(base).is_file()):
                     raise Conflict(self._keep_conflict(n1), f"revision {base}, which this save was made on, is "
                                                             "no longer kept, so the save cannot be placed; nothing "
                                                             "was saved")
-                then = self.revisions.bytes(base)
+                then = onto or self.revisions.bytes(base)
                 # The editor's known ids are its own, for the first step; the second is between html-mcp's files.
-                step, first = await self._splice(work, "save", then, n0, n1, "editor", known=known)
-                try:
-                    data, result = await self._splice(work, "rebase", now, then, step, "file")
-                except _Conflicted as conflict:
-                    raise Conflict(self._keep_conflict(n1), str(conflict)) from None
-                maps = compose(first.get("maps") or {}, result.get("maps") or {})
-        if data == now:
-            await self._next_baseline(n1, maps)
-            return {"revision": current.number, "blocks": [], "notes": result.get("notes", [])}
-        blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
-        revision = await self._written(data, "owner", None, blocks)
-        await self._next_baseline(n1, maps)
-        return {"revision": revision.number, "blocks": blocks, "notes": result.get("notes", [])}
+                onto, result = await self._splice(work, "save", then, n0, n1, "editor", known=known)
+                maps = result.get("maps") or {}
+                made = next((revision for revision in self.revisions.list(limit=10**9)
+                             if revision.number > base and revision.sha256 == _sha(onto)), None)
+                if made is not None:
+                    # This save was written already, as that revision; the page did not hear of it.
+                    data, rebased = now, made.number != current.number
+                else:
+                    try:
+                        data, result = await self._splice(work, "rebase", now, then, onto, "file")
+                    except _Conflicted as conflict:
+                        raise Conflict(self._keep_conflict(n1), str(conflict)) from None
+        blocks = []
+        if data != now:
+            blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
+            current = await self._written(data, "owner", None, blocks)
+        key = await self._next_baseline(n1, maps, onto if rebased else b"")
+        return {"revision": current.number, "blocks": blocks, "notes": result.get("notes", []),
+                "baseline": key, "rebased": rebased}
 
-    async def _next_baseline(self, n1: bytes, maps: dict) -> None:
-        """Keep the save's output as the editor's next baseline. The save is made already: a cache
-        that cannot be written asks the editor for its baseline at its next save."""
+    async def _next_baseline(self, n1: bytes, maps: dict, onto: bytes) -> str:
+        """Keep the save's output as the editor's next baseline, and return its key. The save is made
+        already: a cache that cannot be written asks the editor for its baseline at its next save."""
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n1, maps)
+            return await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n1, maps, onto)
         except OSError as error:
             logger.warning("the editor's baseline for %s could not be kept: %s", self.alias, error)
+            return _sha(onto + n1)
 
     def _keep_conflict(self, data: bytes) -> Path:
         self.conflicts.mkdir(parents=True, exist_ok=True)
@@ -571,7 +585,7 @@ class Coordinator:
         blocks = [str(block) for block in answer.get("blocks") or []]
         if data == now:
             return {"revision": current.number, "batch": None, "changed": [], "notes": result.get("notes", [])}
-        written = await self._written(data, "agent", batch, blocks)
+        written = await self._written(data, "agent", batch, blocks, result.get("notes"))
         return {"revision": written.number, "batch": batch, "changed": blocks, "notes": result.get("notes", [])}
 
     async def read(self, find: str | None, blocks: str | None) -> dict:
