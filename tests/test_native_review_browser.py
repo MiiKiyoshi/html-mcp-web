@@ -204,7 +204,8 @@ def test_a_comment_in_the_file_is_answered(tmp_path: Path, fmt: str) -> None:
         assert len(page.run(COMMENTS)) == (3 if fmt == "docx" else 2)
 
 
-def test_an_answer_goes_on_while_the_editor_opens(tmp_path: Path, fmt: str) -> None:
+@pytest.mark.parametrize("begun", ["before", "meanwhile"])
+def test_an_answer_goes_on_while_the_editor_opens(tmp_path: Path, fmt: str, begun: str) -> None:
     """The first opening of the file, which the panel does not wait for. Catches: an editor that takes the
     focus as it opens, the next words of the answer written into the file."""
     data = review_docx() if fmt == "docx" else hangul_sample()
@@ -222,14 +223,19 @@ def test_an_answer_goes_on_while_the_editor_opens(tmp_path: Path, fmt: str) -> N
         page.run("window.stop = {path: 'native/file', how: 'hold'}")
         page.press('#native-switch [data-native-view="edit"]')
         wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
-        on_row(page, "지표를 숫자로", "Reply")
-        page.type("고쳤")
+        if begun == "before":
+            on_row(page, "지표를 숫자로", "Reply")
+            page.type("고쳤")
+        else:  # as the editor is handed the file
+            page.run("""document.querySelector('#native-frame').contentWindow.addEventListener('message', ({data}) => {
+              if (data.type === 'load') [...document.querySelectorAll('.native-file-comment button')]
+                .find((button) => button.textContent === 'Reply').click(); })""")
         page.run("window.release()")
         page.opened()
         time.sleep(1)
         page.browser.actions("key", "keyboard").key_down("o").key_up("o").key_down("k").key_up("k").perform()
         time.sleep(3)
-        assert page.run("return document.querySelector('#tab-changes textarea').value") == "고쳤ok"
+        assert page.run("return document.querySelector('#tab-changes textarea').value") == ("고쳤ok" if begun == "before" else "ok")
         assert page.revision() == revision
 
 
