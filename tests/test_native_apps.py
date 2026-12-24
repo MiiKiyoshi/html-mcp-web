@@ -2,10 +2,12 @@
 (editors/host/words.mjs), run in Node without the bundle; and the pages themselves as the bundle has
 them, held in a frame by a page that speaks the protocol to them, in a browser."""
 import base64
+import io
 import json
 import shutil
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -476,17 +478,14 @@ def test_a_document_dropped_or_pasted_is_not_opened_and_a_picture_is_put_in(held
         const at = win.document.activeElement ?? win.document.body;
         at.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));""",
                 list(other.read_bytes()), other.name)
-    # The input the editors open a file through, should anything still reach it.
-    held.script("""const inner = document.getElementById('editor-frame').contentWindow;
-        for (const win of inner.frames.length ? [inner, inner.frames[0]] : [inner]) {
-          for (const input of win.document.querySelectorAll('input[type=file]')) {
-            if (!/docx|hwp/.test(input.accept)) continue;
-            const data = new win.DataTransfer();
-            data.items.add(new win.File([new Uint8Array(arguments[0])], arguments[1]));
-            input.files = data.files;
-            input.dispatchEvent(new win.Event('change', { bubbles: true }));
-          }
-        }""", list(other.read_bytes()), other.name)
+    # The input the editors open a file through: gone from the studio, and idle in the Word editor.
+    held.enter()
+    inputs = [one for one in held.driver.find_elements(By.CSS_SELECTOR, "input[type=file]")
+              if "docx" in one.get_attribute("accept") or "hwp" in one.get_attribute("accept")]
+    assert len(inputs) == {"hwpx": 0, "docx": 1}[held.kind]
+    for one in inputs:
+        one.send_keys(str(other))
+    held.driver.switch_to.default_content()
     time.sleep(3)
     assert held.flush() == held.baseline
     assert not held.said("dirty") and not held.said("failed")
@@ -505,18 +504,69 @@ def test_a_document_dropped_or_pasted_is_not_opened_and_a_picture_is_put_in(held
 @needs_browser
 def test_a_document_the_page_did_not_send_is_never_saved(held):
     """The second line of defence: whatever opened it, the editor answers `flush` with an error."""
+    other = list({"hwpx": hard_hwpx, "docx": hard_docx}[held.kind]())
     if held.kind == "hwpx":
-        held.script(STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'other.hwpx')", list(held.baseline.encode("latin-1")))
+        ways = [(STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'other.hwpx')", other),
+                (STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'sample.hwpx')", list(held.baseline.encode("latin-1"))),
+                (STUDIO + "deps.createBlankDocument()", None)]
     else:
-        held.script(REACT + "editor.getEditor().load(new view.ownerDocument.defaultView.Uint8Array(arguments[0]))", list(held.baseline.encode("latin-1")))
-    time.sleep(2)
-    held.tell("flush")
-    held.until(lambda: [said for said in held.said("failed") if "another document" in said["message"]])
-    assert not held.said("save")
-    # The page's own load puts it right.
-    held.script("said.length = 0; load(2)")
-    assert held.wait("loaded")["revision"] == 2
-    assert held.flush() == held.wait("loaded")["baseline"]
+        load = REACT + "editor.getEditor().load(new view.ownerDocument.defaultView.Uint8Array(arguments[0]))"
+        ways = [(load, other), (load, list(held.baseline.encode("latin-1"))), (load, [])]  # no bytes: a blank one
+    for revision, (way, data) in enumerate(ways, 2):
+        held.script(way, data)
+        time.sleep(2)
+        held.tell("flush")
+        held.until(lambda: [said for said in held.said("failed") if "another document" in said["message"]])
+        held.tell("flush")
+        time.sleep(1)
+        assert not held.said("save")
+        # The page's own load puts it right.
+        held.script("said.length = 0; load(arguments[0])", revision)
+        assert held.wait("loaded")["revision"] == revision
+        assert held.flush() == held.wait("loaded")["baseline"]
+        held.script("said.length = 0")
+
+
+PART = b'<open xmlns="urn:html-mcp">0123456789abcdef</open>'
+
+
+def with_part(data: bytes, name: str, typed: bool, held_by: str | None) -> bytes:
+    """*data*, a .docx, with a part no Word knows: *typed* in [Content_Types].xml, and named by a
+    relationship in the part *held_by*."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            inside = source.read(item)
+            if typed and item.filename == "[Content_Types].xml":
+                inside = inside.replace(b"</Types>", f'<Override PartName="/{name}" ContentType="application/xml"/></Types>'.encode())
+            if item.filename == held_by:
+                inside = inside.replace(b"</Relationships>", f'<Relationship Id="rIdOpen" Type="urn:html-mcp:open" Target="/{name}"/></Relationships>'.encode())
+            target.writestr(item, inside)
+        target.writestr(name, PART)
+    return out.getvalue()
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["docx"], indirect=True)
+def test_the_word_editor_keeps_a_part_it_does_not_know(held):
+    """The server marks the file it gives the editor with such a part, and takes no output without it."""
+    forms = [("customXml/html-mcp.xml", False, None), ("customXml/html-mcp.xml", True, None),
+             ("customXml/html-mcp.xml", True, "_rels/.rels"), ("customXml/html-mcp.xml", True, "word/_rels/document.xml.rels")]
+    for form in forms:
+        held.script("said.length = 0; tell({ type: 'load', revision: 1, name: 'sample.docx', bytes: new Uint8Array(arguments[0]) })",
+                    list(with_part(word_sample(), *form)))
+        outputs = [held.wait("loaded")["baseline"]]
+        held.type_in_text()
+        ActionChains(held.driver).send_keys("X").perform()
+        held.driver.switch_to.default_content()
+        held.wait("dirty")
+        outputs.append(held.flush())
+        assert outputs[0] != outputs[1]
+        for output in outputs:
+            with zipfile.ZipFile(io.BytesIO(output.encode("latin-1"))) as saved:
+                assert saved.namelist().count(form[0]) == 1, (form, saved.namelist())
+                assert saved.read(form[0]) == PART, form
 
 
 @needs_editors
