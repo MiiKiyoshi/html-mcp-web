@@ -20,7 +20,6 @@ try {
   const open = async (name) => {
     const page = await (await browser.newContext({ ...devices['iPad Pro 11 landscape'] })).newPage();
     const editor = await openEditor(page, url, name, tapEdit);
-    if (!editor.onPage) throw new Error('this server has no editor on its review page yet');
     console.log(`${name}: loaded in ${editor.loaded} ms`);
     return { page, editor };
   };

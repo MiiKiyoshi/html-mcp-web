@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DocxEditor, useFonts } from '@docx-editor.dev/react';
 import { packagedFonts } from '@docx-editor.dev/fonts';
+import { executeImageCommand } from '@docx-editor.dev/core/editor';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@docx-editor.dev/react/styles.css';
 import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from '../protocol.js';
@@ -37,11 +38,51 @@ for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) =
 
 keepKeys();
 
+const PICTURES = ['image/png', 'image/jpeg', 'image/gif'];
+
+/** A button that puts another picture in the place of the inline one selected in *instance*, with its
+ * size and its words kept. */
+function ReplacePicture({ instance }) {
+  const [shown, setShown] = useState(false);
+  const chooser = useRef(null);
+  useEffect(() => {
+    const look = () => {
+      const image = instance.snapshot().image;
+      setShown(image?.kind === 'inline' && image.resourceStatus === 'ready');
+    };
+    look();
+    return instance.on('selectionChange', look);
+  }, [instance]);
+
+  async function replace(event) {
+    const file = event.target.files[0];
+    event.target.value = ''; // the same file can be chosen again
+    if (!file) return;
+    try {
+      if (!PICTURES.includes(file.type)) throw new Error('it takes a PNG, JPEG or GIF');
+      const done = await executeImageCommand(instance, { type: 'replaceImage', data: new Uint8Array(await file.arrayBuffer()), mime: file.type });
+      if (!done.ok) throw new Error(done.reason);
+    } catch (error) {
+      post('failed', { message: `the picture was not replaced: ${describe(error)}` });
+    }
+  }
+
+  return (
+    <>
+      <input ref={chooser} className="replace-picture" type="file" accept={PICTURES.join()} hidden onChange={replace} />
+      <button className="replace-picture" type="button" hidden={!shown} onMouseDown={(event) => event.preventDefault()}
+        onClick={() => chooser.current.click()}>Replace picture</button>
+    </>
+  );
+}
+
 function Editor() {
   const fonts = useFonts(packagedFonts(), cjkFonts());
   // The document open now: its bytes, its revision, and a key that remounts the editor per load.
   const [opened, setOpened] = useState(null);
   const [locked, setLocked] = useState(false);
+  // The editor of the open document, once it is loaded.
+  const [loaded, setLoaded] = useState(null);
   const editor = useRef(null);
   const current = useRef(null);
   // How many edits the owner has made, so a save can tell whether one came while it exported.
@@ -65,6 +106,7 @@ function Editor() {
         words.current?.close();
         words.current = null;
         waiting.current = [];
+        setLoaded(null);
         const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
         setOpened({ bytes, revision: data.revision, name: data.name, key: (loads.current += 1) });
       },
@@ -86,7 +128,7 @@ function Editor() {
         selection.current.own(words.current.selection()?.key ?? null);
       }),
       highlight: once((data) => words.current.highlight(data)),
-      view: once((data) => words.current.view(data)),
+      view: once((data) => post('viewed', { caret: words.current.view(data) })),
     });
     let timer = null;
     const scrolled = () => {
@@ -113,7 +155,8 @@ function Editor() {
       current.current = { ...opened, loadId: instance.getDocumentHandle().loadId };
       selection.current.now(null);
       words.current = wordsOf(instance, () => edits.current);
-      post('loaded', { revision: opened.revision, baseline });
+      setLoaded(instance);
+      post('loaded', { revision: opened.revision, baseline, tracking: instance.surface.session.trackingSettings().trackRevisions });
       let timer = null;
       instance.on('selectionChange', () => {
         clearTimeout(timer);
@@ -149,6 +192,7 @@ function Editor() {
     <div style={{ height: '100%' }} inert={locked}>
       <DocxEditor key={opened.key} ref={editor} document={opened.bytes} title={opened.name} fonts={fonts} mode="edit" menu={MENU}
         openFailure={false} onReady={ready} onChange={changed} />
+      {loaded && <ReplacePicture instance={loaded} />}
     </div>
   );
 }

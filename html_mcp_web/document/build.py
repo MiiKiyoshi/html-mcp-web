@@ -108,6 +108,10 @@ def _received_diff(content_path: Path):
 
     record = read_record(folder)
     check_received(folder, record)
+    if record.mode == "native":
+        # Made from the file as it is now, which nobody edits here: all of it is the file's own.
+        content = content_path.read_text(encoding="utf-8")
+        return compare(content, content)
     diff = compare(content_path.read_text(encoding="utf-8"), record.content, record.headings)
     if diff.errors:
         raise ValueError("\n".join(diff.errors))

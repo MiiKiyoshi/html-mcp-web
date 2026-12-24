@@ -4,12 +4,14 @@
 // on Windows, where a Node named by a .cmd shim would also read its arguments through cmd.exe.
 //
 //   {"do": "read", "file", "format": "hwpx" | "docx", "find", "blocks"}  -> {"text", "refs"}
-//   {"do": "edit", "file", "format", "ops", "n0", "n1"}                  -> {"applied", "rewrites", "blocks"}
+//   {"do": "edit", "file", "format", "ops", "author", "n0", "n1"}        -> {"applied", "rewrites", "blocks"}
+//   {"do": "review", "file", "format"}                                   -> {"changes", "comments", "tracking"}
 //   {"do": "baseline", "file", "format", "n0"}                           -> {"n0"}
 //   {"do": "locate", "file", "format", "quote", "prefix", "suffix"}       -> {"ref", "sec", "para", "offset"} | null
 //   {"do": "paint", "file", "format": "pptx", "out": folder}             -> what pptx-paint.mjs wrote there
 //
 // "format" is also "pptx" in every job, whose operations and refs are pptx.mjs's.
+// "author" signs the comments and the proposed changes of an edit, "Agent" when the job names none.
 // An edit exports the file before its operations (n0) and after them (n1), and writes both only
 // once every operation has gone through: a refused batch writes nothing. The answer is
 // {"result": ...}, {"refused": message} or {"failed": message}.
@@ -42,7 +44,7 @@ async function run(job) {
   const { readText } = await import('./markup.mjs');
   try {
     if (job.do === 'paint' && job.format === 'pptx') return { result: await (await import('./pptx-paint.mjs')).paint(job, Refusal) };
-    if (!['read', 'edit', 'baseline', 'locate'].includes(job.do)) return { failed: `no job '${String(job.do).slice(0, 40)}'` };
+    if (!['read', 'edit', 'review', 'baseline', 'locate'].includes(job.do)) return { failed: `no job '${String(job.do).slice(0, 40)}'` };
     const opened = await engine(job.format);
     if (opened === null) return { refused: `no editor for the format '${String(job.format).slice(0, 20)}'` };
     if (job.do === 'edit') (opened.checkBatch ?? checkBatch)(job.ops);
@@ -52,12 +54,13 @@ async function run(job) {
       return { result: { text: readText(walked.lines, job.find, job.blocks, Refusal, job.limit ?? undefined), refs: walked.refs } };
     }
     if (job.do === 'locate') return { result: locate(doc.walk().paragraphs, job.quote, job.prefix, job.suffix) };
+    if (job.do === 'review') return { result: doc.review() };
     const n0 = doc.export();
     if (job.do === 'baseline') {
       written([[job.n0, n0]]);
       return { result: { n0: job.n0 } };
     }
-    const done = doc.edit(job.ops);
+    const done = doc.edit(job.ops, job.author || 'Agent');
     const n1 = job.ops.length ? doc.export() : n0;
     written([[job.n0, n0], [job.n1, n1]]);
     return { result: { applied: job.ops.length, rewrites: done.rewrites, blocks: done.blocks } };

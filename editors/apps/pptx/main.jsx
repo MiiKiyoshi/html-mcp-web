@@ -161,7 +161,7 @@ function Editor() {
         selection.current.own(words.current.selection()?.key ?? null);
       }),
       highlight: once((data) => words.current.highlight(data)),
-      view: once((data) => words.current.view(data)),
+      view: once((data) => post('viewed', { caret: words.current.view(data) })),
     });
     post('ready', { format: 'pptx', version: VERSION });
     return stop;

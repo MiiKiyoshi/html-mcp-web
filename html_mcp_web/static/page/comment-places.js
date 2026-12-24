@@ -8,7 +8,7 @@ import { deckPages, frameDocument, pageTitle } from "./deck-dom.js";
 export function anchorLabel(anchor) {
   switch (anchor.kind) {
     case "artifact": return "artifact";
-    case "text": return "text";
+    case "text": return anchor.exact === false ? "paragraph" : "text";
     case "page": return `p${anchor.number}`;
     case "area": return `p${anchor.number} area`;
     case "source": return `${anchor.file}:${anchor.line_start}${anchor.line_end === anchor.line_start ? "" : `-${anchor.line_end}`}`;
@@ -25,7 +25,7 @@ export function commentQuote({ anchor }) {
 }
 
 export function composeAnchorText(anchor) {
-  if (anchor.kind === "text") return anchor.quote;
+  if (anchor.kind === "text") return anchor.exact === false ? `The paragraph: ${anchor.quote}` : anchor.quote;
   if (anchor.kind === "page") return `Page ${anchor.number}: ${anchor.title}`;
   if (anchor.kind === "area") return `A box on page ${anchor.number}: ${anchor.title}`;
   if (anchor.kind === "source") return `${anchor.file}:${anchor.line_start}\n${anchor.quote}`;

@@ -695,6 +695,9 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
 
 # What is worth compressing on its way: a picture, a font or a PDF is compressed already.
 COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+# Python's own table of endings, as aiohttp's FileResponse has. The system's is not asked: Windows'
+# registry often has .js as text/plain, and a browser runs no module sent as that.
+FILE_TYPES = mimetypes.MimeTypes()
 
 
 @web.middleware
@@ -705,7 +708,7 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
     if response.prepared or request.method != "GET" or "gzip" not in request.headers.get("Accept-Encoding", ""):
         return response
     if isinstance(response, web.FileResponse):
-        kind = mimetypes.guess_type(request.path)[0] or ""
+        kind = FILE_TYPES.guess_type(request.path)[0] or ""
         if "file" not in response or "Range" in request.headers or not kind.startswith(COMPRESSED_TYPES):
             return response
         # Answered here and not by aiohttp's FileResponse, which with compression on ends a 304
@@ -1034,7 +1037,7 @@ class HtmlReviewServer:
     def _sync_natives(self) -> None:
         """A coordinator for each artifact whose record says it is edited in place, kept while its
         artifact stays the same; one whose artifact is gone or changed is closed."""
-        wanted: dict[str, tuple[Path, str]] = {}
+        wanted: dict[str, tuple[Path, str, tuple[str, str]]] = {}
         for alias, runtime in self.artifacts.items():
             if runtime.config.received is None or runtime.content_file is None:
                 continue
@@ -1047,20 +1050,22 @@ class HtmlReviewServer:
             except ReceivedFileError:
                 continue
             if record.mode == "native":
-                wanted[alias] = (folder, record.format)
+                # Another file imported under the name since is not the coordinator's.
+                wanted[alias] = (folder, record.format, (record.sha256, record.imported_at))
         self.native_records = set(wanted)
         for alias in list(self.natives):
             coordinator = self.natives[alias]
-            if wanted.get(alias) != (coordinator.folder, coordinator.fmt):
+            if wanted.get(alias) != (coordinator.folder, coordinator.fmt, coordinator.imported):
                 coordinator.close()
                 del self.natives[alias]
-        for alias, (folder, fmt) in wanted.items():
+        for alias, (folder, fmt, _) in wanted.items():
             if alias not in self.natives:
                 self.add_native(alias, folder, fmt)
 
     def add_native(self, alias: str, folder: Path | None = None, fmt: str | None = None) -> Any:
         """The coordinator of the native artifact *alias*, made now; None when its files cannot be
         read (the artifact then reports nothing native)."""
+        from .native.review import announcing
         from .native.revisions import Revisions
         from .native.session import Coordinator
         from .received.package import ReceivedFileError
@@ -1072,7 +1077,7 @@ class HtmlReviewServer:
                 fmt = read_record(folder).format
             coordinator = Coordinator(
                 alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host, self.native_child,
-                self.broadcast,
+                announcing(self.broadcast),
                 editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
         except (ReceivedFileError, OSError, ValueError) as error:
             # A record or revisions that cannot be read, or a folder outside the project.
@@ -1166,15 +1171,16 @@ class HtmlReviewServer:
         return guideline_files_for(self.config, self.config.artifacts[alias].layout)
 
     @staticmethod
-    def _native_revision(coordinator: Any) -> int | None:
-        """The current revision of a native artifact, or None while its revisions cannot be read:
-        the state of every artifact is built from it."""
+    def _native_revision(coordinator: Any) -> dict[str, Any]:
+        """The current revision of a native artifact and its sha256, or None for both while its
+        revisions cannot be read: the state of every artifact is built from it."""
         from .received.package import ReceivedFileError
 
         try:
-            return coordinator.revisions.current().number
+            current = coordinator.revisions.current()
         except ReceivedFileError:
-            return None
+            return {"revision": None, "sha256": None}
+        return {"revision": current.number, "sha256": current.sha256}
 
     def artifact_state(self, runtime: ArtifactRuntime) -> dict[str, Any]:
         guidelines = self.artifact_guideline(runtime.alias)
@@ -1183,7 +1189,7 @@ class HtmlReviewServer:
             **runtime.state(),
             # A received file edited in place: its revision, and the editors' URL prefix or why
             # they cannot run here.
-            **({"native": {"revision": self._native_revision(native), **self.native_editors()}}
+            **({"native": {**self._native_revision(native), **self.native_editors()}}
                if native is not None else {}),
             # The guideline this artifact follows and the ones it extends, base first.
             "guideline": [str(path) for path in guidelines],
@@ -1931,7 +1937,7 @@ class HtmlReviewServer:
             raise web.HTTPServiceUnavailable(text=editors["reason"] or f"{runtime.alias}'s file cannot be read")
         app = "hwp" if coordinator.fmt == "hwpx" else "docx"
         url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
-        address = f"{artifact_address(runtime.alias)}/native/file"
+        address = f"{artifact_address(runtime.alias)}/native/file?for=editor"
         stop: dict[str, Callable[[], None]] = {}
         try:
             async with self.pdf_lock:
@@ -2078,9 +2084,10 @@ class HtmlReviewServer:
 
     async def save_source(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
+        data = await request.json()
+        # After the wait for the body: the artifact may have become a native one meanwhile.
         self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
-        data = await request.json()
         if not isinstance(data.get("text"), str) or not isinstance(data.get("revision"), str):
             raise web.HTTPBadRequest(text="text and revision are required")
         _, current_revision = self.read_source(path)
@@ -2769,8 +2776,8 @@ class HtmlReviewServer:
     async def apply_suggestion(self, request: web.Request) -> web.Response:
         """The reviewer writes a thread's proposal into the source, as the Source view saves."""
         runtime = self.runtime(request)
-        self._refuse_native_source(runtime)
         data = await request.json()
+        self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
 
         def write(suggestion: SuggestedEdit) -> list[str]:

@@ -3,7 +3,7 @@
 // (../../host/blocks-pptx.mjs), over the live editor.
 import { notesFieldText, notesSelection } from '@pptx-editor.dev/core/editor';
 import { eachShape, parseRef, shapeAt, slideCount, slideOf } from '../../host/blocks-pptx.mjs';
-import { again, place, quoted } from '../../host/words.mjs';
+import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 export const NOTES = '.pptx-notes__text';
 const MARK_MS = 4000;
@@ -157,16 +157,18 @@ export function wordsOf(editor) {
         anchor: pointOf(first, found.start.offset), focus: pointOf(last, number === found.end.number ? found.end.offset : last.text.length) });
     },
 
-    /** Turn to the slide of *block*, or of the only paragraph that has its *text* now, and put the caret back. */
+    /** Turn to the slide of *block*, or of the only paragraph that has its *text* now, and put the caret
+     * back, answering whether it was. */
     view({ block, text, caret }) {
       const paragraphs = read();
       const slide = (text ? paragraphs[again(paragraphs, block, text)]?.slide : undefined) ?? (parseRef(block ?? '')?.slide ?? 0) - 1;
-      if (slide < 0 || slide >= editor.snapshot().slides.length) return;
+      if (slide < 0 || slide >= editor.snapshot().slides.length) return false;
       show(slide);
-      const held = caret ? paragraphs[again(paragraphs, caret.block, caret.text)] : null;
-      if (held?.slide !== slide || held.notes) return;
+      const held = caret ? paragraphs[sure(paragraphs, caret)] : null;
+      if (held?.slide !== slide || held.notes) return false;
       const point = pointOf(held, caret.offset);
       editor.setSelection({ kind: 'text', nodeId: held.id, ...(held.cell ? { cell: held.cell } : {}), anchor: point, focus: point });
+      return true;
     },
 
     /** Where the reader is, as the fields of `viewing`: the slide, by a paragraph that is on it alone. */
@@ -178,7 +180,7 @@ export function wordsOf(editor) {
       const at = selection.kind === 'text' ? placeOf(paragraphs, selection.nodeId, selection.cell, selection.focus) : null;
       const held = at && paragraphs[at.number];
       return { block: known?.ref ?? `s${currentSlide + 1}`, offset: 0, text: known?.text ?? '', top: 0,
-        caret: held ? { block: held.ref, text: held.text, offset: at.offset } : null };
+        caret: held ? { block: held.ref, text: held.text, offset: at.offset, ...told(paragraphs, at.number) } : null };
     },
 
     /** Whether the slide shown has notes: the save cannot give a slide its first ones. */

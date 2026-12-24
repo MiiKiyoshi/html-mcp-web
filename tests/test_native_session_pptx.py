@@ -26,13 +26,13 @@ FIFTH, NEW = "ppt/slides/slide5.xml", "ppt/slides/slide13.xml"
 
 
 class Host:
-    """The agent's host: each op is a function of the parts as the editor writes them."""
+    """The agent's host: each op does a function of the parts as the editor writes them."""
 
-    async def edit(self, path: Path, fmt: str, ops: list, workdir: Path) -> dict:
+    async def edit(self, path: Path, fmt: str, ops: list, workdir: Path, author: str = "") -> dict:
         n0 = as_editor_writes(Path(path).read_bytes())
         n1 = n0
         for op in ops:
-            n1 = op(n1)
+            n1 = op["do"](n1)
         out = {name: Path(workdir) / f"{name}.pptx" for name in ("n0", "n1")}
         out["n0"].write_bytes(zipped(n0))
         out["n1"].write_bytes(zipped(n1))
@@ -66,23 +66,28 @@ class Deck:
 
     def load(self) -> None:
         """The page opens the current file in the editor, as it does after an agent's batch."""
-        self.parts, self.base = as_editor_writes(current_bytes(self.of)), self.number
+        self.parts, self.base, self.key = as_editor_writes(current_bytes(self.of)), self.number, None
 
     async def owner(self, *changes) -> dict:
         """The owner's *changes*, autosaved."""
-        baseline = await self.of.baseline(zipped(self.parts))
+        baseline = self.key or await self.of.baseline(zipped(self.parts))
         n1 = self.parts
         for change in changes:
             n1 = change(n1)
         answer = await self.of.save(zipped(n1), self.base, baseline)
-        self.parts, self.base = n1, answer["revision"]
+        self.parts, self.base, self.key = n1, answer["revision"], answer["baseline"]
         return answer
 
     async def agent(self, *changes) -> str:
         """A batch of the agent's, after which the page loads the file again."""
-        batch = (await self.of.agent_edit(self.number, list(changes)))["batch"]
+        batch = (await self.of.agent_edit(self.number, [{"do": change} for change in changes]))["batch"]
         self.load()
         return batch
+
+    async def overtaken(self, number: int, *changes) -> dict:
+        """A batch of the agent's made on the revision *number*, which the owner's saves have passed."""
+        base, ops = self.of.revisions.find(number), [{"do": change} for change in changes]
+        return await self.of._batch(base, lambda work, then: self.of.edited(work, then, ops, "Agent", number), "agent")
 
     async def undo_is_a_conflict(self, batch: str) -> str:
         """The undo of *batch* refused, and nothing written."""
@@ -200,10 +205,10 @@ async def test_a_late_save_does_not_write_on_another_slide(tmp_path: Path) -> No
     """The owner moves a line on a slide while the agent deletes that slide and copies another."""
     deck = Deck(tmp_path)
     await deck.owner(copy_of(FIFTH))
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(without(NEW))
     await deck.agent(copy_of(FIFTH))
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     now, own = current_bytes(deck.of), zipped(on(NEW, at(LINE, 111))(deck.parts))
     with pytest.raises(Conflict) as conflict:
         await deck.owner(on(NEW, at(LINE, 111)))
@@ -211,6 +216,24 @@ async def test_a_late_save_does_not_write_on_another_slide(tmp_path: Path) -> No
     # On a slide that stayed the same one it is written.
     await deck.owner(on(FIFTH, at(LINE, 111)))
     assert where(current_bytes(deck.of), FIFTH, LINE) == "111"
+
+
+async def test_a_save_after_a_late_one_does_not_write_on_another_slide(tmp_path: Path) -> None:
+    """Two saves before the page has loaded the file again: the second is counted from the first's output,
+    which is of the file as it was before the agent's batches, and not of the revision the first made."""
+    deck = Deck(tmp_path)
+    await deck.owner(copy_of(FIFTH))
+    asleep = deck.parts, deck.base, deck.key
+    await deck.agent(without(NEW))
+    await deck.agent(copy_of(FIFTH))
+    deck.parts, deck.base, deck.key = asleep
+    assert (await deck.owner(on(FIFTH, typed("기획", "계획"))))["rebased"]
+    assert (await deck.owner(on(FIFTH, typed("계획", "계획과 준비"))))["rebased"]
+    now = current_bytes(deck.of)
+    assert "계획과 준비" in parts_of(now)[FIFTH].decode()
+    with pytest.raises(Conflict):
+        await deck.owner(on(NEW, at(LINE, 111)))
+    assert current_bytes(deck.of) == now
 
 
 async def test_an_overtaken_batch_does_not_write_on_another_slide(tmp_path: Path) -> None:
@@ -222,17 +245,17 @@ async def test_an_overtaken_batch_does_not_write_on_another_slide(tmp_path: Path
     await deck.owner(copy_of(FIFTH))
     now = current_bytes(deck.of)
     with pytest.raises(ReceivedFileError, match="batch was not written"):
-        await deck.of._agent_edit(read, [on(NEW, at(LINE, 111))])
+        await deck.overtaken(read, on(NEW, at(LINE, 111)))
     assert current_bytes(deck.of) == now
 
 
 async def test_a_revision_no_longer_kept_leaves_no_certainty(tmp_path: Path) -> None:
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(on(FIFTH, typed("기획", "계획")))
     await deck.agent(on(FIFTH, typed("평가", "점검")))
     deck.of.revisions.path(2).unlink()
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     with pytest.raises(Conflict, match="revision 2.*no longer kept"):
         await deck.owner(on(FIFTH, at(LINE, 111)))
     assert deck.number == 3
@@ -262,9 +285,9 @@ async def test_a_file_put_back_leaves_no_certainty_where_it_differs(tmp_path: Pa
 async def test_the_same_blank_slide_added_twice_is_a_conflict(tmp_path: Path) -> None:
     """The owner and the agent both add a slide, which the editor names alike: one is not dropped."""
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(lambda parts: added_slide(parts, 12)[0])
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     with pytest.raises(Conflict) as conflict:
         await deck.owner(lambda parts: added_slide(parts, 12)[0])
     assert len(slides_of(parts_of(conflict.value.path.read_bytes()))) == 13 and deck.number == 2
@@ -272,18 +295,18 @@ async def test_the_same_blank_slide_added_twice_is_a_conflict(tmp_path: Path) ->
 
 async def test_typing_on_a_slide_the_agent_deleted_keeps_a_copy(tmp_path: Path) -> None:
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(without(FIFTH))
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     with pytest.raises(Conflict, match="s5 .'묶음 도형'."):
         await deck.owner(on(FIFTH, typed("묶음", "도형")))
 
 
 async def test_a_box_added_by_both_keeps_a_copy(tmp_path: Path) -> None:
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(on(FIFTH, box("에이전트", 635000)))
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     with pytest.raises(Conflict, match="s5"):
         await deck.owner(on(FIFTH, box("내 상자", 2540000)))
 
@@ -323,23 +346,23 @@ async def test_a_copy_deleted_and_taken_back_is_saved(tmp_path: Path) -> None:
 
 async def test_a_late_save_and_an_overtaken_batch_keep_the_notes_of_both_steps(tmp_path: Path) -> None:
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(on("ppt/slides/slide2.xml", typed("지역혁신 ", "지역 ")))
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     notes = (await deck.owner(on("ppt/slides/slide9.xml", lambda root: (
         gone(3)(root), root.remove(root.find(tag("p:timing")))))))["notes"]
     said = "slide 9 ('Content Placeholder 2'): deleted, and with it its animation"
     assert notes.count(said) == 1 and sum("rewritten" in note for note in notes) == 1
-    batch = await deck.of._agent_edit(1, [on("ppt/slides/slide10.xml", gone(3))])
+    batch = await deck.overtaken(1, on("ppt/slides/slide10.xml", gone(3)))
     assert sum("a video or sound" in note for note in batch["notes"]) == 1
 
 
 async def test_a_late_save_refused_beside_the_later_file_keeps_a_copy(tmp_path: Path, monkeypatch) -> None:
     """The save is right for the file it was made on, so whatever the second step refuses, it is kept."""
     deck = Deck(tmp_path)
-    asleep = deck.parts, deck.base
+    asleep = deck.parts, deck.base, deck.key
     await deck.agent(on(FIFTH, typed("기획", "계획")))
-    deck.parts, deck.base = asleep
+    deck.parts, deck.base, deck.key = asleep
     splice = deck.of._splice
 
     async def refusing(work, step, *args, **kwargs):

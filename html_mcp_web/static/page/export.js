@@ -3,8 +3,9 @@
 // press; the file then downloads. A plain link would leave the button silent for the seconds the
 // export takes, and each further press would start another export and download another copy.
 // What a document export left out (the X-Export-Notes header, a percent-encoded JSON list) is
-// shown under the buttons. attachExport({ base }) wires the four buttons, base() giving the
-// route of the artifact's calls.
+// shown under the buttons. attachExport({ base, ready }) wires the four buttons, base() giving the
+// route of the artifact's calls and ready() what has to be saved first, which fails the export
+// when it is not.
 
 import { $, h } from "../shared/dom.js";
 
@@ -27,7 +28,7 @@ export function exportNotes(header) {
   } catch { return []; }
 }
 
-export function attachExport({ base }) {
+export function attachExport({ base, ready }) {
   async function download(button, format) {
     if (button.disabled) return;
     const label = button.dataset.label;
@@ -39,6 +40,7 @@ export function attachExport({ base }) {
     button.classList.add("busy");
     button.textContent = `${label}…`;
     try {
+      await ready();
       const response = await fetch(`${base()}/download/${format}`);
       if (!response.ok) throw new Error(await response.text());
       const blob = await response.blob();

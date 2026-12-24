@@ -26,8 +26,51 @@ PHRASES: dict[str, str] = {
     "added to part": "{where}: the editor put {what} into an empty part, which html-mcp cannot write into the file "
                      "yet; nothing was saved",
     "tracked change lost": "{where}: the save would lose or change a tracked change there, which the editor does not "
-                           "show; accept or reject it in Hangul first; nothing was saved",
+                           "show; accept or reject it in the page's Changes panel first; nothing was saved",
+    "fields lost": "{part}: the save would lose a field, memo, note, bookmark or picture the editor does not show; "
+                   "nothing was saved",
+    "fields broken": "{part}: the save would leave a field or memo without its end, or two under one number; nothing "
+                     "was saved",
+    # A Hangul file's own tracked changes.
+    "no change": "the file has no tracked change {id}; nothing was saved",
+    "change undecidable": "change {id} ('{text}') cannot be accepted or rejected here, only in Hangul; nothing was saved",
+    "change inside": "another tracked change stands in the words that would go; decide it first; nothing was saved",
+    "tracking refused": "the tracked change could not be written ({why}); nothing was saved",
+    "tracking differs": "the tracked change would be written as something else than was asked for; nothing was saved",
+    "proposal": "paragraph {paragraph} of {part}",
+    "proposal nowhere": "{where}: the file has no paragraph there; nothing was saved",
+    "proposal empty": "{where}: the proposal changes nothing; nothing was saved",
+    "proposal lines": "{where}: a proposal stays in one line; nothing was saved",
+    "proposal table": "{where} is a table, which has no one end to add words at; nothing was saved",
+    "proposal not once": "{where}: '{old}' is not there once ({count} times); nothing was saved",
+    "proposal in change": "{where}: '{old}' stands in a tracked change; decide it first; nothing was saved",
     "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
+    "picture replaced": "the old picture stays inside the file",
+    "picture differs": "a picture of {part} would show another image than the editor's; nothing was saved",
+    "review differs": "{part}: the save would write other words, tracked changes or comments than the editor shows; "
+                      "nothing was saved",
+    "review lost": "{part}: the save would lose a tracked change, comment, bookmark, field or picture the editor does "
+                   "not show; nothing was saved",
+    "review decided": "{part}: the edit would decide or change a tracked change, {what}, which only the owner decides; propose "
+                      "the change, or wait until the owner has decided; nothing was saved",
+    "went along": "went with the deleted words: {things}",
+    "gone: ins": "the insertion '{text}' by {author}",
+    "gone: del": "the deletion '{text}' by {author}",
+    "gone: moveFrom": "the moved words '{text}' by {author}",
+    "gone: moveTo": "the moved words '{text}' by {author}",
+    "gone: rPrChange": "the format change of '{text}' by {author}",
+    "gone: pPrChange": "the format change of '{text}' by {author}",
+    "mark: end": "the one of a paragraph's end or a table's row by {author}",
+    "gone: comment": "the comment '{text}' by {author}",
+    "gone: memo": "the memo '{text}' by {author}",
+    "gone: bookmark": "the bookmark '{name}'",
+    "gone: more": "and {count} more",
+    "comment": "comment {id}",
+    "comment holds": "comment {id}: the editor put {what} into it, which html-mcp cannot write into the file yet; "
+                     "nothing was saved",
+    "comment number": "the editor added comment {id}, a number another comment of the file has since; nothing was "
+                      "saved",
+    "comment not in file": "the editor changed comment {id}, which the file does not have; nothing was saved",
     # The package.
     "part changed": "the editor changed {part}, which html-mcp cannot write into the file yet; nothing was saved",
     "part taken": "the editor took {part} out of the file, which html-mcp cannot write yet; nothing was saved",

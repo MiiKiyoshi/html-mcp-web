@@ -415,7 +415,7 @@ def test_what_the_editor_dropped_from_the_file_is_not_lost_with_a_paragraph_writ
         hwpx(hangul, lambda root: set_text(root, "개체: ", "새 개체: "), n0)
 
 
-def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made():
+def test_a_copy_carries_review_marks_but_no_note_or_field_the_editor_made():
     o = word_part([word_p("Title", "1A000001"), PICTURE])
 
     def new_paragraph(xml: str):
@@ -424,21 +424,21 @@ def test_a_copy_carries_no_note_comment_tracked_change_or_field_the_editor_made(
         return change
 
     for xml, what in (("<w:r><w:footnoteReference w:id='99'/></w:r>", "a note reference"),
-                      ("<w:r><w:commentReference w:id='7'/></w:r>", "a comment"),
-                      ("<w:ins w:id='5' w:author='x'><w:r><w:t>new</w:t></w:r></w:ins>", "a tracked change"),
                       ("<w:fldSimple w:instr='INCLUDETEXT \"http://x\"'><w:r><w:t>x</w:t></w:r></w:fldSimple>",
                        "a field"),
                       ("<w:subDoc r:id='rId9'/>", "a subdocument")):
         with pytest.raises(ReceivedFileError, match=rf"^b0 \('Title'\): the editor put {what} after it, "):
             docx(o, new_paragraph(xml))
-    assert b"plain new" in docx(o, new_paragraph("<w:r><w:t>plain new</w:t></w:r>"))
+    for name, xml in (("t", "<w:r><w:t>plain new</w:t></w:r>"), ("commentReference", "<w:r><w:commentReference w:id='7'/></w:r>"),
+                      ("ins", "<w:ins w:id='5' w:author='x'><w:r><w:t>new</w:t></w:r></w:ins>")):
+        assert first(tree(docx(o, new_paragraph(xml)))[0][1], name) is not None
 
-    # Written whole (the editor dropped the paragraph's proofing marks): a tracked change or a
-    # drawing it gains is refused; one it had is copied with the typed text.
+    # Written whole (the editor dropped the paragraph's proofing marks): a drawing it gains is
+    # refused, a tracked change is written; what it had is copied with the typed text.
     n0 = without_proofing(o)
-    with pytest.raises(ReceivedFileError, match=r"b1 \('A picture: '\): the editor changed a tracked change, "):
-        docx(o, lambda root: list(root.iter(f"{{{W}}}p"))[1].append(etree.fromstring(
-            f"<w:del xmlns:w='{W}' w:id='6' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>")), n0)
+    out = docx(o, lambda root: list(root.iter(f"{{{W}}}p"))[1].append(etree.fromstring(
+        f"<w:del xmlns:w='{W}' w:id='6' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>")), n0)
+    assert b'<w:del w:id="6" w:author="x">' in out and b"drawing" in out
 
     def second_drawing(root):
         paragraph = list(root.iter(f"{{{W}}}p"))[1]
@@ -523,12 +523,15 @@ def test_guarded_content_is_refused_however_deep_it_is_put():
 
     whole = without_proofing(o)  # the paragraph is written whole
     for xml, what in (("<w:r><w:footnoteReference w:id='99'/></w:r>", "a note reference"),
-                      ("<w:del w:id='8' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>",
-                       "a tracked change"),
-                      ("<w:commentRangeStart w:id='4'/>", "a comment"),
                       (INCLUDE_PICTURE, "a field")):
         with pytest.raises(ReceivedFileError, match=rf"b1 \('Review: inserted by Kim'\): the editor changed {what}, "):
             docx(o, into_kim(xml), whole)
+    # Another change or a comment's mark put inside Kim's insertion is written, in either way.
+    for n0 in (None, whole):
+        for xml in ("<w:del w:id='8' w:author='x'><w:r><w:delText>gone</w:delText></w:r></w:del>",
+                    "<w:commentRangeStart w:id='4'/>"):
+            kid = etree.fromstring(f"<w:x xmlns:w='{W}'>{xml}</w:x>")[0]
+            assert first(first(tree(docx(o, into_kim(xml), n0)), "ins"), etree.QName(kid).localname) is not None
     # Item by item (the paragraph keeps its proofing marks), a complex field's runs put inside
     # Kim's insertion are refused too.
     with pytest.raises(ReceivedFileError, match="the editor changed a field, "):
@@ -935,11 +938,11 @@ def test_enter_in_a_word_line_with_a_field_a_note_or_a_comment_is_written():
             out = docx(o, split_after(text, where))
             assert len(tree(out)[0]) == 5, (name, text)
             def guarded(root):
-                return sorted(etree.QName(node).localname for node in root[0].iter() if node.tag in DocxRules.guarded)
+                return sorted(etree.QName(node).localname for node in root[0].iter() if node.tag in {*DocxRules.guarded, *DocxRules.review})
             assert guarded(tree(out)) == guarded(tree(o))
         if name == "comment":
             out = docx(o, split_after("commented", 4))
-            parts = [[etree.QName(node).localname for node in p.iter() if node.tag in DocxRules.guarded]
+            parts = [[etree.QName(node).localname for node in p.iter() if node.tag in {*DocxRules.guarded, *DocxRules.review}]
                      for p in tree(out)[0][1:3]]
             assert parts == [["commentRangeStart"], ["commentRangeEnd", "commentReference"]]
     # Inside the field's result "12": its separate and end move into the new paragraph.
@@ -956,7 +959,7 @@ def test_enter_moves_a_field_out_of_a_paragraph_written_whole_and_in_a_cell():
                    "<w:commentRangeStart w:id='0'/><w:r><w:t>commented</w:t></w:r><w:commentRangeEnd w:id='0'/>"
                    "<w:r><w:commentReference w:id='0'/></w:r></w:p>"])
     out = docx(o, split_after("commented", 4), without_proofing(o))
-    assert [[etree.QName(node).localname for node in p.iter() if node.tag in DocxRules.guarded]
+    assert [[etree.QName(node).localname for node in p.iter() if node.tag in {*DocxRules.guarded, *DocxRules.review}]
             for p in tree(out)[0][1:3]] == [["commentRangeStart"], ["commentRangeEnd", "commentReference"]]
     second = FIELD_BEGIN.replace("id='7'", "id='8'") + "<hp:t>B</hp:t>" + FIELD_END.replace("'7'", "'8'")
     cell = (FIELD_BEGIN + "<hp:t>A</hp:t>" + FIELD_END + "<hp:t>, </hp:t>" + second)
@@ -1025,7 +1028,7 @@ def test_a_refusal_names_the_block_as_the_file_has_it():
 
 # Task 3b fix round (task-3b-review.md)
 
-def test_a_new_table_carries_no_tracked_change():
+def test_a_new_table_carries_no_tracked_change_of_its_layout():
     o = word_part([word_p("Title", "1A000001"), word_p("Closing paragraph", "1A000002")])
     changes = {"tblPr": "<w:tblPrChange w:id='9' w:author='x'><w:tblPr/></w:tblPrChange>",
                "tblGrid": "<w:tblGridChange w:id='9'><w:tblGrid/></w:tblGridChange>",
@@ -1042,10 +1045,10 @@ def test_a_new_table_carries_no_tracked_change():
         table = NEW_TABLE.replace("<w:tr>", "<w:tr>" + inner, 1)
         with pytest.raises(ReceivedFileError, match="the editor put a tracked change after it, "):
             docx(o, lambda root, table=table: root[0].insert(1, etree.fromstring(table)))
+    # A mark in a cell's text is a paragraph's, which a new table may hold.
     marked = NEW_TABLE.replace("<w:p w14:paraId='304126C2' w14:textId='304126C2'/>",
                                "<w:p><w:moveFromRangeStart w:id='9' w:name='m'/></w:p>")
-    with pytest.raises(ReceivedFileError, match="the editor put a tracked change after it, "):
-        docx(o, lambda root: root[0].insert(1, etree.fromstring(marked)))
+    assert b"moveFromRangeStart" in docx(o, lambda root: root[0].insert(1, etree.fromstring(marked)))
 
 
 def test_enter_does_not_take_a_content_control_with_a_field_it_moves():

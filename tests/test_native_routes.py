@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,12 @@ from tests.test_browser import available_port  # noqa: E402
 from tests.test_native_session import LETTER, edit, main_part  # noqa: E402
 
 BASE = "/artifacts/Letter"
+
+
+def save_at(base: int, stood: bytes, baseline: str) -> str:
+    """The address the page posts a save to: made on revision *base*, whose bytes are *stood*."""
+    return (f"{BASE}/native/save?base={base}&sha256={hashlib.sha256(stood).hexdigest()}"
+            f"&baseline={baseline}&id={uuid.uuid4().hex}")
 
 
 async def serve(tmp_path: Path, native: bool = True):
@@ -57,13 +64,14 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     reply = await client.get(f"{BASE}/native/file")
     o = await reply.read()
     assert reply.status == 200 and o == LETTER and reply.headers["X-Revision"] == "1"
+    assert reply.headers["X-Sha256"] == hashlib.sha256(LETTER).hexdigest()
     n1 = edit(o, "Beta two", "Beta 2")
     baseline = hashlib.sha256(o).hexdigest()
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)
+    reply = await client.post(save_at(1, LETTER, baseline), data=n1)
     assert reply.status == 409 and (await reply.json())["need"] == "baseline"
     reply = await client.post(f"{BASE}/native/baseline", data=o)
     assert await reply.json() == {"baseline": baseline}
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=n1)
+    reply = await client.post(save_at(1, LETTER, baseline), data=n1)
     answer = await reply.json()
     assert reply.status == 200 and answer["revision"] == 2 and answer["blocks"] == ["b1"], answer
     reply = await client.get(f"{BASE}/native/file")
@@ -75,13 +83,17 @@ async def test_an_unknown_baseline_is_asked_for(served, tmp_path: Path) -> None:
     assert (state["editors"] is None) == (state["reason"] is not None)
     native = server.project_state()["artifacts"]["Letter"]["native"]
     assert native["revision"] == 2 and native["editors"] == state["editors"]
+    assert native["sha256"] == state["sha256"] == answer["sha256"] == server.natives["Letter"].revisions.current().sha256
     listed = await (await client.get(f"{BASE}/native/revisions")).json()
     assert listed["current"] == 2 and [revision["by"] for revision in listed["revisions"]] == ["owner", "import"]
 
-    for query in ("base=x&baseline=" + baseline, "baseline=" + baseline, "base=0&baseline=" + baseline):
-        assert (await client.post(f"{BASE}/native/save?{query}", data=n1)).status == 400
-    reply = await client.post(f"{BASE}/native/save?base=9&baseline={hashlib.sha256(n1).hexdigest()}", data=n1)
-    assert reply.status == 400 and "no revision 9" in (await reply.json())["refused"]
+    whole = save_at(1, LETTER, baseline)
+    for cut in (whole.replace("base=1", "base=x"), whole.replace("base=1&", ""), whole.replace("base=1", "base=0"),
+                whole.split("&id=")[0], whole[:-1], whole.replace("sha256=", "sha="), whole.replace("sha256=", "sha256=g")):
+        assert (await client.post(cut, data=n1)).status == 400, cut
+    reply = await client.post(save_at(9, n1, hashlib.sha256(n1).hexdigest()), data=n1)
+    answer = await reply.json()
+    assert reply.status == 409 and answer["replaced"] and "another file" in answer["message"], answer
 
     # The projection runs at once when the page asks.
     assert "Beta 2" not in (folder / "content.html").read_text("utf-8")
@@ -96,16 +108,23 @@ async def test_a_late_clash_is_kept_and_offered(served, tmp_path: Path) -> None:
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     first = edit(o, "Alpha one", "Alpha first")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=first)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=first)).status == 200
     clash = edit(o, "Alpha one", "Alpha late")
-    reply = await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=clash)
+    reply = await client.post(save_at(1, LETTER, baseline), data=clash)
     answer = await reply.json()
     assert reply.status == 409 and answer["conflict"].startswith("Letter-") and answer["message"]
     kept = await client.get(f"{BASE}/native/conflicts/{answer['conflict']}")
     assert kept.status == 200 and await kept.read() == clash
     assert "attachment" in kept.headers["Content-Disposition"]
+    listed = await (await client.get(f"{BASE}/native/conflicts")).json()
+    assert [(copy["name"], copy["size"]) for copy in listed["copies"]] == [(answer["conflict"], len(clash))]
+    assert listed["copies"][0]["at"].endswith("Z")
     for name in ("Other-20260101-000000.docx", "..%2Freceived.docx", "Letter-1.docx"):
         assert (await client.get(f"{BASE}/native/conflicts/{name}")).status == 404
+        assert (await client.delete(f"{BASE}/native/conflicts/{name}")).status == 404
+    assert (await client.delete(f"{BASE}/native/conflicts/{answer['conflict']}")).status == 200
+    assert (await (await client.get(f"{BASE}/native/conflicts")).json())["copies"] == []
+    assert (tmp_path / "artifacts/Letter/received.docx").exists()
     assert (await client.get(f"{BASE}/native/file")).headers["X-Revision"] == "2"
     # Without the editors the agent's routes answer why, and write nothing.
     reply = await client.post(f"{BASE}/native/edit", json={"revision": 2, "ops": []})
@@ -131,7 +150,7 @@ async def test_a_native_artifact_exports_its_working_file_and_refuses_html_write
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     saved = edit(o, "Gamma three", "Gamma saved")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=saved)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=saved)).status == 200
     current = coordinator.revisions.bytes(2)
     reply = await client.get(f"{BASE}/download/docx")
     assert reply.status == 200 and await reply.read() == current
@@ -187,7 +206,7 @@ async def test_a_file_copied_over_document_becomes_a_revision(served, tmp_path: 
     o = LETTER
     baseline = (await (await client.post(f"{BASE}/native/baseline", data=o)).json())["baseline"]
     saved = edit(o, "Beta two", "Beta saved")
-    assert (await client.post(f"{BASE}/native/save?base=1&baseline={baseline}", data=saved)).status == 200
+    assert (await client.post(save_at(1, LETTER, baseline), data=saved)).status == 200
     await server.on_project_change(str(document))
     await server.natives["Letter"]._disk_task
     assert server.natives["Letter"].revisions.current().number == 2
@@ -227,8 +246,24 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
             assert (await client.post(f"{BASE}/native/convert")).status == 403
         finally:
             accounts.is_owner = owner
+        # Without the editors it would be a file nobody can edit here, for good.
+        server.native_editors = lambda: {"editors": None, "reason": "the editors are not installed"}
+        reply = await client.post(f"{BASE}/native/convert")
+        assert reply.status == 400 and "the editors are not installed" in await reply.text()
+        assert read_record(folder).mode != "native" and not (folder / "document.docx").exists()
+        server.native_editors = lambda: {"editors": "0123456789ab"}
+        told = []
+        broadcast = server.broadcast
+
+        async def heard(message):
+            told.append(message)
+            await broadcast(message)
+        server.broadcast = heard
         reply = await client.post(f"{BASE}/native/convert")
         assert reply.status == 200, await reply.text()
+        # Every page open on it leaves the HTML, which is made from the file from now on.
+        [state] = [message for message in told if message["type"] == "state"]
+        assert state["artifacts"]["Letter"]["native"]["revision"] == 1
         assert (await reply.json())["revision"] == 1
         assert "Beta edited" in main_part((folder / "document.docx").read_bytes())
         assert read_record(folder).mode == "native" and (folder / "received.docx").read_bytes() == LETTER
@@ -245,6 +280,106 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
         for coordinator in server.natives.values():
             coordinator.close()
         await client.close()
+
+
+async def test_a_convert_does_not_drop_an_edit_made_meanwhile(tmp_path: Path) -> None:
+    """The export takes seconds on a large file. Catches: the agent's edit of the HTML in that time in
+    neither the file nor the HTML made from it from then on, with no way back."""
+    client, server = await serve(tmp_path, native=False)
+    server.native_editors = lambda: {"editors": "0123456789ab"}
+    folder = tmp_path / "artifacts/Letter"
+    content = folder / "content.html"
+    child = server.native_child
+
+    async def edited_meanwhile(job):
+        answer = await child(job)
+        content.write_text(content.read_text("utf-8").replace(">Beta two<", ">Beta late<"), "utf-8")
+        return answer
+    server.native_child = edited_meanwhile
+    try:
+        reply = await client.post(f"{BASE}/native/convert")
+        assert reply.status == 400 and "changed while" in await reply.text()
+        assert read_record(folder).mode != "native" and "Beta late" in content.read_text("utf-8")
+        server.native_child = child
+        assert (await client.post(f"{BASE}/native/convert")).status == 200
+        assert "Beta late" in main_part((folder / "document.docx").read_bytes())
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()
+
+
+@pytest.mark.parametrize("who", ["the agent", "the page"])
+async def test_a_convert_does_not_drop_an_edit_made_at_its_end(tmp_path: Path, monkeypatch, who: str) -> None:
+    """Review 1b, 10. Catches: an edit of the HTML made after the export was compared, while the
+    file, its revision and the record are written, or a save of the page's Source on its way
+    then: answered as saved, in no file, and written over by the page made from the file."""
+    import asyncio
+    import json
+
+    from html_mcp_web.native import session
+
+    client, server = await serve(tmp_path, native=False)
+    server.native_editors = lambda: {"editors": "0123456789ab"}
+    folder = tmp_path / "artifacts/Letter"
+    content = folder / "content.html"
+    before = content.read_text("utf-8")
+    late = before.replace(">Beta two<", ">Beta late<")
+    writes = session.convert
+
+    def edited_at_the_end(*given):
+        writes(*given)
+        content.write_text(late, "utf-8")
+    go = asyncio.Event()
+
+    async def body():
+        said = json.dumps({"text": late, "revision": hashlib.sha256(before.encode("utf-8")).hexdigest()}).encode("utf-8")
+        yield said[:20]
+        await go.wait()
+        yield said[20:]
+    try:
+        if who == "the agent":
+            monkeypatch.setattr(session, "convert", edited_at_the_end)
+            reply = await client.post(f"{BASE}/native/convert")
+            assert reply.status == 400 and "changed while" in await reply.text()
+            assert read_record(folder).mode != "native" and content.read_text("utf-8") == late
+            assert not (folder / "document.docx").exists() and "Letter" not in server.natives
+            monkeypatch.setattr(session, "convert", writes)
+            assert (await client.post(f"{BASE}/native/convert")).status == 200
+            assert "Beta late" in main_part((folder / "document.docx").read_bytes())
+            return
+        saving = asyncio.ensure_future(client.put(f"{BASE}/source", data=body(), headers={"Content-Type": "application/json"}))
+        await asyncio.sleep(0.3)
+        assert (await client.post(f"{BASE}/native/convert")).status == 200
+        go.set()
+        reply = await saving
+        assert reply.status == 400 and "edited in place" in await reply.text()
+        assert content.read_text("utf-8") == before
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()
+
+
+async def test_a_refused_save_names_its_copy(served, tmp_path: Path) -> None:
+    client, server = served
+    baseline = (await (await client.post(f"{BASE}/native/baseline", data=LETTER)).json())["baseline"]
+    child = server.natives["Letter"].child
+
+    async def refusing(job):
+        return {"refused": "a drawing"} if job["do"] == "splice" else await child(job)
+    server.natives["Letter"].child = refusing
+    n1 = edit(LETTER, "Beta two", "Beta 2")
+    session = "a" * 32
+    assert (await client.post(save_at(1, LETTER, baseline) + "&session=x", data=n1)).status == 400
+    reply = await client.post(f"{save_at(1, LETTER, baseline)}&session={session}", data=n1)
+    said = await reply.json()
+    assert reply.status == 400 and said["refused"] == "a drawing"
+    assert await (await client.get(f"{BASE}/native/conflicts/{said['kept']}")).read() == n1
+    server.natives["Letter"].child = child
+    reply = await client.post(f"{save_at(1, LETTER, baseline)}&session={session}", data=n1)
+    assert reply.status == 200 and (await reply.json())["behind"] is None
+    assert (await (await client.get(f"{BASE}/native/conflicts")).json())["copies"] == []
 
 
 def test_the_editors_policy_names_every_directive() -> None:

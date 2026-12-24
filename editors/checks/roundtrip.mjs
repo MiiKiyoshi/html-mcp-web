@@ -40,7 +40,7 @@ try {
     const page = await context.newPage();
     const editor = await openEditor(page, url, alias);
     const main = editor.format === 'docx' ? /^word\/document\.xml$/ : /^(Contents\/section\d+\.xml|Preview\/.*)$/;
-    console.log(`${alias} (${editor.onPage ? 'on the review page' : 'in a frame of its own'}), loaded in ${editor.loaded} ms`);
+    console.log(`${alias}, loaded in ${editor.loaded} ms`);
     const { body, cell } = await editor.places();
     for (const place of [body, cell].filter(Boolean)) {
       const received = await editor.file();

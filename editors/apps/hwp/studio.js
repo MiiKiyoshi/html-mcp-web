@@ -5,7 +5,7 @@
 // input handler's own. build.mjs pins the studio, and tests/test_native_apps.py fails where one of
 // these is gone.
 import { blocksOf, paragraphsOf } from '../../host/blocks-hwp.mjs';
-import { again, place, quoted } from '../../host/words.mjs';
+import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
 const SHOWN = new Set(['fn', 'en', 'eqed', 'gso', 'form']); // the controls the page's text shows
@@ -321,12 +321,13 @@ export function studio(frame) {
     },
 
     /** Scroll to *block*, to the place *offset* in its text when one is given, *top* pixels below the
-     * view's top; and put the caret back. */
+     * view's top; and put the caret back, answering whether it was. */
     view({ block, offset, text, top, caret }) {
       const { paragraphs } = read();
       const input = getInputHandler();
-      const held = caret ? paragraphs[again(paragraphs, caret.block, caret.text)] : null;
-      if (held && !held.line) {
+      const held = caret ? paragraphs[sure(paragraphs, caret)] : null;
+      const back = Boolean(held && !held.line);
+      if (back) {
         toBody();
         input.cursor.clearSelection();
         input.cursor.moveTo(positionIn(held, characters(held.text, caret.offset)));
@@ -334,6 +335,7 @@ export function studio(frame) {
       }
       const paragraph = paragraphs[again(paragraphs, block, text)] ?? paragraphs.find(({ ref }) => ref === block);
       show(paragraph ? rectAt(paragraph, Number.isInteger(offset) ? offset : 0) : rectsOfBlock(block)[0], true, top);
+      return back;
     },
 
     /** Where the reader is, as the fields of `viewing`. */
@@ -344,8 +346,11 @@ export function studio(frame) {
       const { cursor } = input;
       const apart = cursor.isInHeaderFooter() || cursor.isInFootnote() || input.isInSeparateCaretSpace();
       const position = cursor.getPosition();
-      const held = apart ? null : read().paragraphs[numberOf(position)];
-      return { ...place, caret: held ? { block: held.ref, text: held.text, offset: units(held.text, position.charOffset) } : null };
+      const { paragraphs } = read();
+      const number = apart ? -1 : numberOf(position);
+      const held = paragraphs[number];
+      return { ...place, caret: held ? { block: held.ref, text: held.text, offset: units(held.text, position.charOffset),
+        ...told(paragraphs, number) } : null };
     },
     scrolled: () => getInputHandler().container.scrollTop,
 

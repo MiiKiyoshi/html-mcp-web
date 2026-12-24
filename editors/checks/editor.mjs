@@ -1,47 +1,4 @@
-// A received file open in its editor, for ime.mjs, roundtrip.mjs and ipad.mjs: on the review page
-// where it has the editor (#native-frame), and else in a frame of this script's own on the same
-// server, which saves as the page does (native/baseline, then native/save).
-const IN_FRAME = `(async ({ src, file, base }) => {
-  const frame = document.createElement('iframe');
-  frame.id = 'native-frame';
-  frame.style.cssText = 'position:fixed;inset:0;border:0;width:100%;height:100%';
-  const said = [];
-  addEventListener('message', ({ data }) => said.push(data));
-  const answer = async (type) => {
-    const until = Date.now() + 60000;
-    for (;;) {
-      const found = said.findIndex((message) => message.type === type || message.type === 'failed');
-      if (found >= 0) {
-        const [message] = said.splice(found, 1);
-        if (message.type === 'failed') throw new Error(message.message);
-        return message;
-      }
-      if (Date.now() > until) throw new Error('the editor did not answer: ' + type);
-      await new Promise((done) => setTimeout(done, 50));
-    }
-  };
-  const send = (message) => frame.contentWindow.postMessage(message, location.origin);
-  const post = async (path, body) => {
-    const response = await fetch(base + '/' + path, { method: 'POST', body });
-    const reply = await response.json();
-    if (!response.ok) throw new Error(path.split('?')[0] + ': ' + JSON.stringify(reply));
-    return reply;
-  };
-  document.body.replaceChildren(frame);
-  frame.src = src;
-  await answer('ready');
-  const response = await fetch(base + '/file');
-  let revision = Number(response.headers.get('X-Revision'));
-  send({ type: 'load', bytes: new Uint8Array(await response.arrayBuffer()), revision, name: file });
-  let { baseline } = await answer('loaded');
-  window.saveNow = async () => {
-    const key = (await post('baseline', baseline)).baseline;
-    send({ type: 'flush' });
-    const { bytes } = await answer('save');
-    ({ revision } = await post('save?' + new URLSearchParams({ base: revision, baseline: key }), bytes));
-    baseline = bytes;
-  };
-})`;
+// A received file open in its editor on the review page, for ime.mjs, roundtrip.mjs and ipad.mjs.
 
 /** Opens the artifact *alias* of the server at *url* in *page* (a Playwright page) and answers how to
  * work in it. *edit* presses Edit as an owner does; the editor opens by itself on a computer. */
@@ -52,16 +9,10 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
   const app = state.format === 'docx' ? 'docx' : 'hwp';
   const started = Date.now();
   await page.goto(`${url}/?artifact=${encodeURIComponent(alias)}`);
-  const onPage = await page.locator('#native-frame').count() > 0;
   const saved = () => page.waitForFunction(() => document.querySelector('#native-status')?.dataset.state === 'saved',
     null, { timeout: 60000 });
-  if (onPage) {
-    await edit(page);
-    await saved();
-  } else {
-    await page.goto(`${url}/_editors/${state.editors}/holder`);
-    await page.evaluate(`${IN_FRAME}(${JSON.stringify({ base, src: `/_editors/${state.editors}/apps/${app}/index.html`, file: `${alias}.${state.format}` })})`);
-  }
+  await edit(page);
+  await saved();
   const loaded = Date.now() - started;
   const send = (message) => page.evaluate((one) => document.querySelector('#native-frame').contentWindow.postMessage(one, location.origin), message);
   const file = async () => {
@@ -88,13 +39,12 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
   };
   /** Saves what was typed: the page does by itself after a pause. */
   const save = async () => {
-    if (!onPage) return page.evaluate(() => window.saveNow());
     await page.waitForTimeout(2500);
     return saved();
   };
 
   return {
-    app, format: state.format, onPage, loaded, file,
+    app, format: state.format, loaded, file,
 
     /** What read_document shows of the file now. */
     text,
@@ -106,7 +56,8 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
         const [, block, words] = read.match(test) ?? [];
         return block ? { block, words: words.trim() } : null;
       };
-      return { body: first(/^(b\d+) ¶ (?:\[[^\]]*\] )?([^*{}\n]{8,})$/m), cell: first(/^(t\d+\.r\d+\.c\d+\.p0) ¶ ([^*{}\n]+)$/m) };
+      // A style's name stands in brackets before a paragraph's words, which it is never taken for.
+      return { body: first(/^(b\d+) ¶ (?:\[[^\]]*\] )?([^*{}\n[]{4,})$/m), cell: first(/^(t\d+\.r\d+\.c\d+\.p0) ¶ ([^*{}\n]+)$/m) };
     },
 
     caret,

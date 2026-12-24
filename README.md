@@ -130,6 +130,52 @@ a command to its end, and starts it again after it has answered.
   **Help (?)** in the ⋯ menu, opens Help, whose **Keys** page lists every key. In the slide
   show the keys move the slides.
 
+## Received Word and Hangul files
+
+An imported `.docx` or `.hwpx` opens on the page in a Word or Hangul editor, and the file itself is
+what you and the agent edit. A change is written into the file's own XML and every other byte is
+kept. The received file stays beside it as it came. This needs Node 20.16 or newer and the
+editors, fetched once with `html-mcp-web editors fetch` (about 76 MB, checked against a pinned
+sha256, offline after). Without them the page shows the file read only and says why.
+
+- **Edit** is the file in its editor and **Read** the pages made from it. On a tablet or phone the
+  file opens in Read, and the editor loads when you tap Edit.
+- What you type is saved about 1.5 seconds after you stop, every 12 seconds or so while you type on,
+  on Ctrl+S, and when you leave the page. The bar says Saved, Saving or Not saved.
+- **Comment** appears for words selected in Edit as it does in Read, and the comment shows in both.
+  Pressing a comment in the list shows its words in the editor.
+- When the agent edits the file, what you typed is saved first and the editor opens the new file
+  at the place you were reading. A bar under it says what changed, and its **Undo** takes that
+  edit back.
+- **Changes** in the bar opens the file's tracked changes and comments in the sidebar. **Accept** or
+  **Reject** decides a change, or all of them, and **Undo** takes a decision back. A change that only
+  Word or Hangul can decide says so. **Reply** answers a comment in the file under your name, and in
+  a Word file **Resolve** closes it.
+- Struck-out words are not shown in the editor, so decide a paragraph's changes before you type in
+  it. In a Word file, typing across struck-out words removes them. In a Hangul file, what you type
+  in such a paragraph is not saved.
+- Ask the agent for suggestions and it proposes changes for you to decide in the same list. A Word
+  file holds them as tracked changes at once. For a Hangul file they wait beside it until you accept
+  them, and one whose surroundings have changed since can only be rejected.
+- **Download a copy for sending…** in the ⋯ menu puts your open comments on the page into a copy of
+  the file, and for Hangul the agent's open proposals as tracked changes. What the agent and others
+  wrote is left out unless you tick it. Afterwards the page lists what could not go in.
+- **Versions…** in the ⋯ menu lists every version kept. **Restore** makes an old one the file as it
+  is now, and that is a version too.
+- "Not saved" with a reason means that a change could not be written without risk to the rest of the
+  file, such as one to a drawing. Nothing was written. **Undo last change** takes it back, and
+  **Reload file** opens the file without it. Until a later save holds the change, Versions lists a
+  copy of the file with it, also after the page is closed.
+- "Not in the file" means that the change is kept as a version, but the file in the artifact's folder
+  could not be written, as when Word on Windows holds it open. It is written once that is possible.
+- When someone changed the same paragraph meanwhile, or put another file in its place, your version
+  is kept as a copy. The page offers it for download until you take or dismiss it, and Versions
+  lists it.
+
+A document imported before this version is still edited as HTML. **Edit as file** in its ⋯ menu,
+shown to the project's owner, writes the edits made so far into the file and edits the file
+from then on. There is no way back.
+
 ## Suggested edits
 
 The thread shows the source the agent would change as a −/+ pair, and the Source view marks
@@ -213,12 +259,8 @@ losses the command printed are read, and `--port` sets the port of a project the
 makes, 8765 by default. [`templates/KITS.md`](templates/KITS.md) 12.6 and 12.7 say how the
 agent edits an imported document and what its export writes.
 
-A received file imported now is edited in place: the agent reads it as numbered blocks and edits
-it with `read_document` and `edit_document`, which write each change into the file's own XML and
-keep every other byte, and Export DOCX or Export HWPX hands the file over as it is. The page shows
-it in the Read view. Each write is a numbered revision, and the received file stays as it came.
-This needs Node 20.16 or newer and the editors, fetched once with `html-mcp-web editors fetch`
-(about 76 MB, checked against a pinned sha256, offline after).
+A file imported now is edited in place, as [Received Word and Hangul files](#received-word-and-hangul-files)
+says, and Export DOCX or Export HWPX hands it over as it is.
 
 From a shell, `html-mcp-web render` prints a project's artifacts the way Export PDF does and
 saves each page as `p1.png`, `p2.png` and on:

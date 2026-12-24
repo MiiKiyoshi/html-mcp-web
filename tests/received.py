@@ -6,6 +6,7 @@ holds its root on one line, and the entries come in the program's order. Every e
 1980-01-01, so the same arguments give the same bytes.
 """
 import io
+import re
 import zipfile
 
 DATE = (1980, 1, 1, 0, 0, 0)
@@ -846,3 +847,129 @@ def hard_hwpx() -> bytes:
     shapes = {"head": (1, 1), "item": (2, 0), "sub": (3, 0), "text": (0, 0), "table title": (0, 1)}
     body += [table() if kind == "table" else paragraph(text, *shapes[kind]) for kind, text in _report_outline()]
     return hangul_hwpx("".join(body), header=head)
+
+
+#: What Word adds beside comments.xml, by part name: its root element, relationship type and content type.
+_COMMENT_PARTS = {
+    "comments": ("w:comments", f"{RELATIONSHIPS}/comments"),
+    "commentsExtended": ("w15:commentsEx", "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"),
+    "commentsIds": ("w16cid:commentsIds", "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds"),
+    "people": ("w15:people", "http://schemas.microsoft.com/office/2011/relationships/people")}
+_CHOI, _LEE = 'w:author="최검토" w:date="2026-12-20T09:00:00Z"', 'w:author="이작성" w:date="2026-12-21T09:00:00Z"'
+
+
+def review_docx() -> bytes:
+    """A Word file under review, as Word writes one: 최검토's and 이작성's tracked changes (a
+    replacement, an insertion, a deleted and an inserted paragraph, a format change, a move, an
+    inserted table row), three comments (2 answers 1; 3 is resolved) with Word's id and people
+    parts, and a bookmark, a page field and a picture beside them."""
+    def run(text: str, tag: str = "w:t") -> str:
+        return f'<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><{tag} xml:space="preserve">{text}</{tag}></w:r>'
+
+    def paragraph(number: int, inner: str, settings: str = "") -> str:
+        return (f'<w:p w14:paraId="{number:08X}" w14:textId="77777777" w:rsidR="00A1B2C3" w:rsidRDefault="00A1B2C3">'
+                f"{settings}{inner}</w:p>")
+
+    def mark(kind: str, id: int, inner: str = "", who: str = _CHOI, name: str = "") -> str:
+        named = f' w:name="{name}"' if name else ""
+        return f'<w:{kind} w:id="{id}"{named} {who}>{inner}</w:{kind}>' if inner else f'<w:{kind} w:id="{id}"{named} {who}/>'
+
+    def broken(kind: str, id: int) -> str:  # the paragraph mark, inserted or deleted
+        return f"<w:pPr><w:rPr>{mark(kind, id)}</w:rPr></w:pPr>"
+
+    def commented(ids: tuple[int, ...], inner: str) -> str:
+        return ("".join(f'<w:commentRangeStart w:id="{id}"/>' for id in ids) + inner + "".join(
+            f'<w:commentRangeEnd w:id="{id}"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr>'
+            f'<w:commentReference w:id="{id}"/></w:r>' for id in ids))
+
+    def cell(number: int, inner: str) -> str:
+        return f'<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>{paragraph(number, inner)}</w:tc>'
+
+    def field(kind: str) -> str:
+        return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+
+    picture = re.search(r"<w:r><w:drawing>.*?</w:drawing></w:r>", entries(word_sample())["word/document.xml"][1].decode())
+    body = "".join((
+        paragraph(0x20, run("검토가 없는 첫 문단이다.")),
+        paragraph(0x21, run("사업의 목표는 ") + mark("del", 101, run("연구", "w:delText")) + mark("ins", 102, run("산학 연구"))
+                  + run(" 기반을 넓히는 것이다.")),
+        paragraph(0x22, run("예산은 ") + mark("ins", 103, run("모두 "), _LEE) + run("삼억 원이다.")),
+        paragraph(0x23, mark("del", 105, run("지워질 문단이다.", "w:delText")), broken("del", 104)),
+        paragraph(0x24, mark("ins", 107, run("새로 들어온 문단이다.")), broken("ins", 106)),
+        paragraph(0x25, run("서식이 ") + f'<w:r><w:rPr><w:b/>{mark("rPrChange", 108, "<w:rPr/>")}</w:rPr><w:t>굵게</w:t></w:r>'
+                  + run(" 바뀐 글이다.")),
+        paragraph(0x26, mark("moveFromRangeStart", 109, name="move1") + mark("moveFrom", 110, run("옮긴 문장이다."))
+                  + '<w:moveFromRangeEnd w:id="109"/>' + run("옮기기 앞 자리.")),
+        paragraph(0x27, run("옮긴 뒤 자리. ") + mark("moveToRangeStart", 111, name="move1")
+                  + mark("moveTo", 112, run("옮긴 문장이다.")) + '<w:moveToRangeEnd w:id="111"/>'),
+        paragraph(0x28, run("이 문단의 ") + commented((1, 2), run("성과 지표")) + run("를 다시 본다.")),
+        paragraph(0x29, commented((3,), run("끝난 의견이 달린 문단이다."))),
+        '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/>'
+        "</w:tblGrid><w:tr>", cell(0x2A, run("항목")), cell(0x2B, run("금액")), f'</w:tr><w:tr><w:trPr>{mark("ins", 113)}</w:trPr>',
+        cell(0x2C, mark("ins", 114, run("새 행"))), cell(0x2D, mark("ins", 115, run("100"))), "</w:tr></w:tbl>",
+        paragraph(0x2E, run("책갈피는 ") + '<w:bookmarkStart w:id="0" w:name="here"/>' + run("여기") + '<w:bookmarkEnd w:id="0"/>'
+                  + run(", 쪽은 ") + field("begin") + '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+                  + field("separate") + run("1") + field("end") + run(", 그림은 ") + picture.group(0) + run("이다.")),
+        paragraph(0x2F, run("마지막 문단이다."))))
+    base = word_docx(
+        body, numbering=_SAMPLE_NUMBERING, styles=_SAMPLE_STYLES + '<w:style w:type="character" w:styleId="CommentReference">'
+        '<w:name w:val="annotation reference"/></w:style><w:style w:type="paragraph" w:styleId="CommentText">'
+        '<w:name w:val="annotation text"/></w:style>', media={"a.png": sample_png()},
+        rels=f'<Relationship Id="rId10" Type="{RELATIONSHIPS}/image" Target="media/a.png"/>' + "".join(
+            f'<Relationship Id="rId{20 + index}" Type="{kind}" Target="{name}.xml"/>'
+            for index, (name, (_, kind)) in enumerate(_COMMENT_PARTS.items())))
+    comments = "".join(
+        f'<w:comment w:id="{id}" w:author="{who}" w:date="2026-12-20T10:0{id}:00Z" w:initials="{who[0]}">'
+        f'<w:p w14:paraId="{0x50 + id:08X}" w14:textId="77777777"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr>'
+        '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r>'
+        f"<w:r><w:t>{text}</w:t></w:r></w:p></w:comment>"
+        for id, who, text in ((1, "최검토", "지표를 숫자로 써 주세요"), (2, "이작성", "네, 고치겠습니다"),
+                              (3, "최검토", "확인했습니다")))
+    inner = {
+        "comments": comments,
+        "commentsExtended": '<w15:commentEx w15:paraId="00000051" w15:done="0"/>'
+                            '<w15:commentEx w15:paraId="00000052" w15:paraIdParent="00000051" w15:done="0"/>'
+                            '<w15:commentEx w15:paraId="00000053" w15:done="1"/>',
+        "commentsIds": "".join(f'<w16cid:commentId w16cid:paraId="{0x50 + id:08X}" w16cid:durableId="2A00000{id}"/>'
+                               for id in (1, 2, 3)),
+        "people": '<w15:person w15:author="최검토"><w15:presenceInfo w15:providerId="None" w15:userId="최검토"/></w15:person>'}
+    parts = []
+    for name, (info, data) in entries(base).items():
+        if name == "[Content_Types].xml":
+            data = data.replace(b"</Types>", "".join(
+                f'<Override PartName="/word/{part}.xml" ContentType="{WORD_MAIN}.{part}+xml"/>' for part in _COMMENT_PARTS)
+                .encode() + b"</Types>")
+        parts.append((name, data, info.compress_type))
+    for name, (root, _) in _COMMENT_PARTS.items():
+        namespaces = f'{WORD_NAMESPACES} xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid"'
+        parts.append((f"word/{name}.xml", f"{WORD_DECLARATION}<{root} {namespaces}>{inner[name]}</{root}>".encode(),
+                      zipfile.ZIP_DEFLATED))
+    return _zip(parts)
+
+
+def old_comments_docx() -> bytes:
+    """review_docx() as a Word before 2013 leaves it: comments.xml alone, its paragraphs without ids."""
+    parts = []
+    for name, (info, data) in entries(review_docx()).items():
+        if name in ("word/commentsExtended.xml", "word/commentsIds.xml", "word/people.xml"):
+            continue
+        if name == "[Content_Types].xml":
+            data = re.sub(rb'<Override PartName="/word/(commentsExtended|commentsIds|people)\.xml"[^>]*/>', b"", data)
+        elif name == "word/_rels/document.xml.rels":
+            data = re.sub(rb'<Relationship [^>]*Target="(commentsExtended|commentsIds|people)\.xml"/>', b"", data)
+        elif name == "word/comments.xml":
+            data = re.sub(rb' w14:(paraId|textId)="[0-9A-F]+"', b"", data)
+        parts.append((name, data, info.compress_type))
+    return _zip(parts)
+
+
+def field_change_docx() -> bytes:
+    """A Word paragraph whose inserted words hold a page field."""
+    def run(inner: str) -> str:
+        return f"<w:r>{inner}</w:r>"
+
+    field = "".join((run('<w:fldChar w:fldCharType="begin"/>'), run('<w:instrText xml:space="preserve"> PAGE </w:instrText>'),
+                     run('<w:fldChar w:fldCharType="separate"/>'), run("<w:t>1</w:t>"), run('<w:fldChar w:fldCharType="end"/>')))
+    words = run('<w:t xml:space="preserve"> number </w:t>')
+    return word_docx(f'<w:p w14:paraId="00000020">{run("<w:t>See page</w:t>")}<w:ins w:id="1" {_CHOI}>{words}{field}</w:ins>'
+                     f'{run("<w:t>.</w:t>")}</w:p>')

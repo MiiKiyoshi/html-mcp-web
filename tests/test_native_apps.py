@@ -600,10 +600,19 @@ def test_the_reader_is_put_back_where_they_were(held):
     block, words = {"hwpx": ("b7", "문단"), "docx": (None, "Closing")}[held.kind]
     held.tell("find", quote=words, prefix="", suffix="", block=block)
     held.until(lambda: held.chosen() == words)
-    held.until(lambda: held.said("viewing"))
-    before = held.script(SCROLLED[held.kind])
-    assert before > 0
-    was = held.said("viewing")[-1]
+    held.until(lambda: held.script(SCROLLED[held.kind]) > 0)
+
+    def looked() -> tuple:
+        held.flush()
+        return held.script(SCROLLED[held.kind]), held.said("viewing")[-1]
+
+    # The words are scrolled to over a few frames, and a font that comes late moves the lines once more:
+    # on a slow machine either may still be to come.
+    held.until(lambda: held.script("return document.fonts.status") == "loaded")
+    seen = None
+    while seen != (seen := looked()):
+        time.sleep(.5)
+    before, was = seen
     assert was["block"] and was["text"] and was["caret"]["block"], was
 
     held.script("said.length = 0; load(2)")
@@ -628,18 +637,39 @@ def test_the_reader_is_put_back_where_they_were(held):
 def test_a_place_is_known_by_its_words_when_the_blocks_moved(held):
     """An agent's edit above it gives a block another ref: the caret follows its paragraph's text,
     and is not put anywhere when that text is gone."""
+
+    def caret(words: str, block: str | None = None) -> dict:
+        """The caret the editor tells of after *words* were found."""
+        held.tell("find", quote=words, prefix="", suffix="", block=block)
+        held.until(lambda: held.chosen() == words)
+        held.flush()
+        return held.said("viewing")[-1]["caret"]
+
+    def back(**fields) -> bool:
+        """What the editor answers when it is asked for the caret *fields*."""
+        seen = len(held.said("viewed"))
+        held.tell("view", block="b1", text=fields["text"], top=40, caret=fields)
+        return held.wait("viewed", seen + 1)["caret"]
+
     texts = {"hwpx": ("b2", "둘째 문단: 예산 검토"), "docx": ("b4", "Second numbered item")}[held.kind]
-    held.tell("view", block="b1", text=texts[1], top=40, caret={"block": "b1", "text": texts[1], "offset": 3})
-    time.sleep(1)
+    was = caret(texts[1])
+    assert (was["block"], was["text"]) == texts
+    caret("서울" if held.kind == "hwpx" else "budget")
+    # Two paragraphs more stood above it then.
+    moved = {**was, "block": "b1", "offset": 3, "before": {"count": was["before"]["count"] + 2, "hash": 1}}
+    assert back(**moved) is True
     held.flush()
-    assert held.said("viewing")[-1]["caret"] == {"block": texts[0], "text": texts[1], "offset": 3}
-    held.tell("view", block="b1", text="gone", top=40, caret={"block": "b1", "text": "gone", "offset": 1})
-    time.sleep(1)
+    assert held.said("viewing")[-1]["caret"] == {**was, "offset": 3}
+    assert back(**{**moved, "text": "gone", "offset": 1}) is False
     held.flush()
     assert held.said("viewing")[-1]["caret"]["block"] == texts[0]
     # In a cell too, and what is typed next stands there.
     cell = {"hwpx": ("t5.r2.c1.p0", "서울"), "docx": ("t11.r2.c1.p0", "F")}[held.kind]
-    held.tell("view", block=cell[0], caret={"block": cell[0], "text": cell[1], "offset": 1})
+    was = caret(cell[1], cell[0])
+    assert was["block"] == cell[0]
+    caret(texts[1])
+    held.script("said.splice(0)")
+    assert back(**{**was, "offset": 1}) is True
     time.sleep(1)
     assert not held.said("dirty") and not held.said("selection")
     held.script(STUDIO + "input.focus()" if held.kind == "hwpx" else REACT + "editor.focus()")
@@ -648,7 +678,27 @@ def test_a_place_is_known_by_its_words_when_the_blocks_moved(held):
     held.driver.switch_to.default_content()
     held.wait("dirty")
     held.flush()
-    assert held.said("viewing")[-1]["caret"] == {"block": cell[0], "text": cell[1][:1] + "X" + cell[1][1:], "offset": 2}
+    assert held.said("viewing")[-1]["caret"] == {**was, "text": cell[1][:1] + "X" + cell[1][1:], "offset": 2}
+
+
+@pytest.mark.skipif(NODE is None, reason="Node 20.16 or later required")
+def test_a_paragraph_is_never_taken_for_another_of_the_same_text():
+    """Catches: the caret of an empty cell put into the one beside it, whose place it has after the
+    agent took a row out above, and what is typed next written there."""
+    script = """
+      const { sure, told } = await import(process.argv[1]);
+      const lines = (...texts) => texts.map((text) => ({ text }));
+      const was = lines("Title", "", "", "Total", "", "End");
+      const find = (now, number) => sure(now, { text: was[number].text, ...told(was, number) });
+      console.log(JSON.stringify([
+        find(was, 2), find(lines("Other title", "", "", "Total", "", "End"), 2), find(lines("Title", "", "", "Sum", "", "End"), 2),
+        find(lines("New", "Title", "", "", "Total", "", "End"), 2), find(lines("Title", "", "Total", "", "End"), 2),
+        find(lines("Other", "", "", "Sum", "", "End"), 2), find(lines("Other", "", "Total", "The end"), 3),
+        find(lines("Other", "", "Sum"), 3)]));"""
+    told = subprocess.run([NODE, "--input-type=module", "-e", script, (EDITORS / "host/words.mjs").as_uri()],
+                          capture_output=True, encoding="utf-8", timeout=60)
+    # Where the paragraphs on neither side are as they were, only a text that stands once is known.
+    assert told.returncode == 0 and json.loads(told.stdout) == [2, 2, 2, 3, 1, -1, 2, -1], told
 
 
 # ---------------------------------------------------------------- PowerPoint

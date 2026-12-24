@@ -60,6 +60,11 @@ class ReceivedFileError(ValueError):
     """A failure caused by the received file, or by an edit that cannot be written back."""
 
 
+def cut(text: str, limit: int) -> str:
+    """*text*, cut to *limit* characters with a sign that it is."""
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
 def shown(text: str, limit: int = 120) -> str:
     """*text*, which may come from the received file, fit for a message: control, format and
     line or paragraph separator characters escaped and cut to *limit* characters."""
@@ -67,7 +72,7 @@ def shown(text: str, limit: int = 120) -> str:
         f"\\x{ord(character):02x}" if ord(character) < 32 or 127 <= ord(character) < 160
         else f"\\u{ord(character):04x}" if unicodedata.category(character) in ("Cf", "Zl", "Zp")
         else character for character in text)
-    return escaped if len(escaped) <= limit else escaped[:limit - 1] + "\u2026"
+    return cut(escaped, limit)
 
 
 def _failures() -> tuple[type[BaseException], ...]:

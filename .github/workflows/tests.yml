@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     # A test that waits for ever fails after two minutes (pyproject.toml), so the job ends well
     # inside this.
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

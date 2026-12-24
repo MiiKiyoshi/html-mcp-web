@@ -14,12 +14,20 @@ const INT = (least) => (value) => Number.isInteger(value) && value >= least;
 const FLAG = (value) => typeof value === 'boolean';
 const COLOR = (value) => typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value);
 const SIZE = (value) => typeof value === 'number' && value > 0 && value <= 1638;
+const WORDS = (value) => TEXT(value) && value !== '';
+const COMMENT = (value) => typeof value === 'string' && /^m\d+$/.test(value);
+const CHANGES = (value) => value === 'all' || (Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === 'string' && /^k\d+$/.test(id)));
+const NAME = (value) => WORDS(value) && value.trim() !== '';
+const REPLIES = (value) => Array.isArray(value) && value.every((one) => one !== null && typeof one === 'object'
+  && Object.keys(one).sort().join() === 'author,text' && NAME(one.author) && WORDS(one.text));
 const CELLS = (value) => Array.isArray(value) && value.length > 0 && value.every(TEXT);
 
 // Each operation's fields: [name, test, required]. "nth" counts from 1; insert_row's "after" is
-// the row it goes below, -1 for above the first; size is in points.
+// the row it goes below, -1 for above the first; size is in points. A comment and a change are
+// named as the review job lists them (review.mjs). A comment's own "author" and its "replies"
+// ({author, text}) are html-mcp's, for the copy it makes for sending: it takes neither from an agent.
 const OPERATIONS = {
-  replace_text: [['block', REF, true], ['find', (v) => TEXT(v) && v !== '', true], ['with', TEXT, true], ['nth', INT(1), false]],
+  replace_text: [['block', REF, true], ['find', WORDS, true], ['with', TEXT, true], ['nth', INT(1), false]],
   set_text: [['block', REF, true], ['text', TEXT, true]],
   insert_paragraph: [['after', REF, true], ['text', TEXT, true]],
   delete_block: [['block', REF, true]],
@@ -28,14 +36,24 @@ const OPERATIONS = {
   delete_row: [['table', REF, true], ['row', INT(0), true]],
   set_field: [['name', TEXT, true], ['value', TEXT, true]],
   set_checkbox: [['name', TEXT, true], ['checked', FLAG, true]],
-  format: [['block', REF, true], ['find', (v) => TEXT(v) && v !== '', false], ['bold', FLAG, false],
+  format: [['block', REF, true], ['find', WORDS, false], ['bold', FLAG, false],
     ['italic', FLAG, false], ['underline', FLAG, false], ['color', COLOR, false], ['size', SIZE, false]],
+  propose_replace: [['block', REF, true], ['find', WORDS, true], ['with', TEXT, true], ['nth', INT(1), false]],
+  propose_insert: [['block', REF, true], ['text', WORDS, true]],
+  propose_delete: [['block', REF, true], ['find', WORDS, false], ['nth', INT(1), false]],
+  comment_in_file: [['block', REF, true], ['find', WORDS, true], ['text', WORDS, true], ['nth', INT(1), false],
+    ['author', NAME, false], ['replies', REPLIES, false]],
+  reply_in_file: [['comment', COMMENT, true], ['text', WORDS, true]],
+  resolve_in_file: [['comment', COMMENT, true], ['resolved', FLAG, true]],
+  delete_comment: [['comment', COMMENT, true]],
+  decide_changes: [['changes', CHANGES, true], ['accept', FLAG, true]],
 };
 const LOOKS = ['bold', 'italic', 'underline', 'color', 'size'];
 
 /** "op 3 (replace_text b12)": how a message names the operation at *index*. */
 export function label(op, index) {
-  const target = [op?.block, op?.cell, op?.table, op?.after, op?.name].find((value) => typeof value === 'string');
+  const changes = Array.isArray(op?.changes) ? op.changes.slice(0, 5).join(', ') || undefined : op?.changes;
+  const target = [op?.block, op?.cell, op?.table, op?.after, op?.name, op?.comment, changes].find((value) => typeof value === 'string');
   const name = typeof op?.op === 'string' ? op.op : '?';
   return `op ${index + 1} (${name}${target === undefined ? '' : ` ${target}`})`;
 }
@@ -65,8 +83,10 @@ export function checkBatch(ops, operations = OPERATIONS) {
   });
 }
 
+/** *value* as a message quotes it, with a sign where it is cut short. */
 export function quote(value) {
-  return `'${String(value).slice(0, 60)}'`;
+  const text = String(value);
+  return `'${text.length > 60 ? `${text.slice(0, 60).replace(/[\uD800-\uDBFF]$/, '')}…` : text}'`;
 }
 
 /**
@@ -95,6 +115,14 @@ export function nthPlace(text, find, nth = 1) {
     if (at < 0) return null;
   }
   return [at, at + find.length];
+}
+
+/** Makes *now* the entries that stand in *list* (Blocks or Rows); what stood there and is not among them is gone. */
+function settle(list, now, opNumber) {
+  const stands = new Set(now);
+  for (const entry of list.live.filter((one) => !stands.has(one))) list.remove(entry, opNumber);
+  list.live = now;
+  for (const entry of now) if (entry.added && !stands.has(entry.added)) delete entry.added;
 }
 
 /**
@@ -140,6 +168,19 @@ export class Blocks {
     this.changed.delete(entry);
   }
 
+  /** Notes that the batch changed the block or the header line *ref* (as read) names, if it still stands. */
+  touch(ref) {
+    const parts = parseRef(ref);
+    if (parts.kind === 'h' || parts.kind === 'f') this.lines.add(ref);
+    else if (this.read[parts.index].deletedBy === undefined) this.changed.add(this.read[parts.index]);
+  }
+
+  /** Takes the blocks that stand after an operation that may have taken some away or put some in:
+   * *now* are their entries in order, the known ones among them. */
+  settle(now, opNumber) {
+    settle(this, now, opNumber);
+  }
+
   /** The refs of the blocks the batch changed, in the edited file's numbering, then the header
    * and footer lines it changed. */
   changedRefs() {
@@ -181,5 +222,10 @@ export class Rows {
   remove(entry, opNumber) {
     this.live.splice(this.position(entry), 1);
     entry.deletedBy = opNumber;
+  }
+
+  settle(now, opNumber) {
+    settle(this, now, opNumber);
+    if (this.top && !now.includes(this.top)) delete this.top;
   }
 }

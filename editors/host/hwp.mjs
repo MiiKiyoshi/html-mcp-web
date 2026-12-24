@@ -11,6 +11,7 @@ import init, { HwpDocument } from '@rhwp/core';
 import { blocksOf, paragraphsOf, path } from './blocks-hwp.mjs';
 import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
+import { entries, memosOf, threadOf } from './review.mjs';
 import { attribute, readParts, unescape } from './zip.mjs';
 
 // rhwp measures text through this when it lays a page out; Node has no canvas. A rough metric
@@ -49,6 +50,10 @@ const OBJECTS = { picture: '{picture}', chart: '{chart}', equation: '{equation}'
 const CODES = { 그림: '{picture}', '그림(묶음내)': '{picture}', 차트: '{chart}', 수식: '{equation}', 각주: '{footnote}',
   미주: '{footnote}', '양식 개체': '{form}', 표: '{table}', OLE: '{drawing}', 그리기: '{drawing}', 직선: '{drawing}',
   사각형: '{drawing}', 타원: '{drawing}', 호: '{drawing}', 다각형: '{drawing}', 곡선: '{drawing}', 묶음: '{drawing}' };
+const TRACKED = 'a Hangul file takes no tracked changes here';
+// The operations of a batch a Hangul file does not take, and why.
+const LACKS = { propose_replace: TRACKED, propose_insert: TRACKED, propose_delete: TRACKED, decide_changes: TRACKED,
+  resolve_in_file: 'a Hangul memo cannot be resolved; answer or delete it' };
 const PLAIN = () => ({ bold: false, italic: false, underline: false });
 
 /** Where a control code or a field stands, as one key: a body paragraph, a cell's paragraph of a
@@ -321,15 +326,25 @@ class Hangul {
     else blocks.changed.add(target.entry);
   }
 
-  /** Applies *ops*, all of them or none (a refusal leaves the document unexported). */
-  edit(ops) {
+  /** The file's memos, as the review job answers them. Its tracked changes rhwp does not name. */
+  review() {
+    return { changes: [], comments: entries(memosOf(this.doc, paragraphsOf(blocksOf(this.doc)))), tracking: false };
+  }
+
+  /** Applies *ops*, all of them or none (a refusal leaves the document unexported). Memos are signed
+   * *author*. */
+  edit(ops, author) {
+    ops.forEach((op, index) => {
+      if (Object.hasOwn(LACKS, op.op)) throw new Refusal(`${label(op, index)}: ${LACKS[op.op]}`);
+    });
     const walked = this.walk();
     const blocks = new Blocks(walked.blocks);
     const rewrites = [];
+    const comments = ops.some((op) => op.comment) ? memosOf(this.doc, walked.paragraphs) : [];
     ops.forEach((op, index) => {
       const at = label(op, index);
       try {
-        this[op.op](op, { at, blocks, rewrites, walked, number: index + 1 });
+        this[op.op](op, { at, blocks, rewrites, walked, comments, author, number: index + 1 });
       } catch (error) {
         if (error instanceof Refusal) throw error;
         throw new Refusal(`${at}: the editor refused it: ${String(error?.message ?? error).slice(0, 200)}`);
@@ -464,5 +479,36 @@ class Hangul {
     if (target.where === 'body') answered(this.doc.applyCharFormat(target.sec, target.para, place[0], place[1], shape), 'applyCharFormat');
     else answered(this.doc.applyCharFormatInCellByPath(target.sec, target.para, target.path, place[0], place[1], shape), 'applyCharFormatInCellByPath');
     this.changed(blocks, target);
+  }
+
+  comment_in_file(op, { at, blocks, author }) {
+    const target = this.paragraph(blocks, op.block, at);
+    if (target.where === 'line') throw new Refusal(`${at}: Hangul puts no memo in a header or footer`);
+    const place = nthPlace(this.textOf(target), op.find, op.nth ?? 1);
+    if (!place) throw new Refusal(`${at}: ${quote(op.find)} is not in the block${(op.nth ?? 1) > 1 ? ` ${op.nth} times` : ''}`);
+    const memo = JSON.stringify({ author: op.author ?? author, text: op.text });
+    let made;
+    try {
+      if (target.where === 'body') made = answered(this.doc.insertMemo(target.sec, target.para, place[0], place[1], memo), 'insertMemo');
+      else made = answered(this.doc.insertMemoByPath(target.sec, target.para, target.path, place[0], place[1], memo), 'insertMemoByPath');
+    } catch (error) {
+      if (String(error).includes('memo_overlap')) throw new Refusal(`${at}: these words already carry a memo`);
+      throw error;
+    }
+    for (const reply of op.replies ?? []) answered(this.doc.insertMemoReply(made.id, JSON.stringify(reply)), 'insertMemoReply');
+    this.changed(blocks, target);
+  }
+
+  reply_in_file(op, { at, blocks, comments, author }) {
+    const { root } = threadOf(comments, op.comment, at);
+    answered(this.doc.insertMemoReply(root.handle, JSON.stringify({ author, text: op.text })), 'insertMemoReply');
+    if (root.block) blocks.touch(root.block);
+  }
+
+  delete_comment(op, { at, blocks, comments, number }) {
+    const { root, comment } = threadOf(comments, op.comment, at);
+    answered(this.doc.removeMemo(comment.handle), 'removeMemo');
+    comment.doneBy = number;
+    if (root.block) blocks.touch(root.block);
   }
 }
