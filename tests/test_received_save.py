@@ -1197,6 +1197,16 @@ def test_a_mark_without_its_other_half_holds_only_itself():
         saved(o, n0, edited(n0, SECTION, "앞 말", "앞 새 말"))
 
 
+def test_an_editor_that_keeps_the_marks_may_move_them_but_not_drop_them():
+    o = tracked_hwpx()
+    n0 = as_editor_writes(o)
+    out = saved(o, n0, changed(n0, cut_and_paste)).data
+    assert marks_of(out) == marks_of(o) and out != o
+    for change in (lambda sec: sec.remove(sec[1]), lambda sec: etree.strip_tags(sec[1], *MARKS)):
+        with pytest.raises(ReceivedFileError, match=REFUSED_CHANGE):
+            saved(o, n0, changed(n0, change))
+
+
 def test_undo_in_file_mode_takes_back_a_tracked_change_and_gives_a_lost_one_back():
     before = tracked_hwpx()
     proposed = zipped(edited(parts_of(before), SECTION, "예산 검토", f"{tracked('예산', 9)} 검토"))
