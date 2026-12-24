@@ -119,6 +119,12 @@ def _maps(value: Any) -> dict[str, dict[str, str]] | None:
     return value
 
 
+def _notes(first: dict, then: dict) -> list[str]:
+    """The notes of a splice onto an older revision and of the one that brought it onto the current
+    file, each once; without the first's summary, which counts the parts of that older file."""
+    return list(dict.fromkeys([*first.get("notes", [])[1:], *then.get("notes", [])]))
+
+
 def convert(project_dir: Path, alias: str, folder: Path, record: Any, data: bytes) -> None:
     """Make the PR 3 artifact *alias* in *folder* a received file edited in place, its working file
     *data* (PR 3's export of its content): revision 1 by "import", the working file, the sha last
@@ -318,12 +324,11 @@ class Coordinator:
 
     # The worker
 
-    async def _splice(self, work: Path, step: str, o: bytes, n0: bytes, n1: bytes, mode: str, *,
-                      known: dict | None = None, rewrites: list | None = None,
-                      after: int | None = None) -> tuple[bytes, dict]:
-        """The worker's splice of *n0* to *n1* into *o*, and its result; in file mode *after* is the
-        revision n0 is. A conflict raises _Conflicted, a refusal ReceivedFileError, any other
-        failure Failed."""
+    async def _splice(self, work: Path, step: str, o: bytes, n0: bytes, n1: bytes, mode: str, number: int, *,
+                      known: dict | None = None, rewrites: list | None = None) -> tuple[bytes, dict]:
+        """The worker's splice of *n0* to *n1* into *o*, and its result; *number* is the revision o
+        is, in file mode the one n0 is. A conflict raises _Conflicted, a refusal ReceivedFileError,
+        any other failure Failed."""
         names = {}
         for name, data in (("o", o), ("n0", n0), ("n1", n1)):
             names[name] = work / f"{step}-{name}.{self.fmt}"
@@ -332,7 +337,7 @@ class Coordinator:
                                "out": str(work / f"{step}-out.{self.fmt}"), "known": None, "rewrites": None,
                                **{name: str(path) for name, path in names.items()}}
         # By file: the job travels on the worker's command line.
-        for key, value in (("known", known), ("rewrites", rewrites), ("since", self._since(after))):
+        for key, value in {"known": known, "rewrites": rewrites, **self._history(mode, number)}.items():
             if value:
                 (work / f"{step}-{key}.json").write_text(json.dumps(value), "utf-8")
                 job[key] = str(work / f"{step}-{key}.json")
@@ -345,18 +350,21 @@ class Coordinator:
             raise Failed(f"the splice failed: {answer.get('failed', 'no answer')}")
         return (work / f"{step}-out.{self.fmt}").read_bytes(), answer["result"]
 
-    def _since(self, after: int | None) -> list[tuple[str, str]] | None:
-        """Who made each revision after *after* and its file, for a PowerPoint file, whose slides and
-        shapes are given names and numbers again (received/pptx_history.py)."""
-        if after is None or self.fmt != "pptx":
-            return None
-        made = {revision.number: revision.by for revision in self.revisions.list(limit=10**9)}
-        numbers = range(after + 1, self.revisions.current().number + 1)
-        lost = next((number for number in numbers if number not in made), None)
+    def _history(self, mode: str, number: int) -> dict[str, list]:
+        """For a splice of a PowerPoint file, whose slides and shapes are given names and numbers
+        again (received/pptx_history.py): the revisions before *number*, which o is, newest first,
+        as "earlier", or in file mode those made after *number*, which n0 is, as "since"."""
+        if self.fmt != "pptx":
+            return {}
+        kept = {revision.number: revision.by for revision in self.revisions.list(limit=10**9)}
+        if mode == "editor":
+            return {"earlier": [str(self.revisions.path(made)) for made in kept if made < number]}
+        since = range(number + 1, self.revisions.current().number + 1)
+        lost = next((made for made in since if made not in kept), None)
         if lost is not None:
             raise _Conflicted(f"revision {lost}, made since, is no longer kept, so it is not certain that the slides "
                               "and shapes are the same ones")
-        return [(made[number], str(self.revisions.path(number))) for number in numbers]
+        return {"since": [(kept[made], str(self.revisions.path(made))) for made in since]}
 
     def _checked(self) -> None:
         """Refuse every write once the received file is not the one imported: it is the file the
@@ -486,7 +494,7 @@ class Coordinator:
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             work = Path(folder)
             if base == current.number:
-                data, result = await self._splice(work, "save", now, n0, n1, "editor", known=known)
+                data, result = await self._splice(work, "save", now, n0, n1, "editor", base, known=known)
                 maps = result.get("maps") or {}
             else:
                 if self.revisions.find(base) is None or not self.revisions.path(base).is_file():
@@ -495,12 +503,13 @@ class Coordinator:
                                                             "was saved")
                 then = self.revisions.bytes(base)
                 # The editor's known ids are its own, for the first step; the second is between html-mcp's files.
-                step, first = await self._splice(work, "save", then, n0, n1, "editor", known=known)
+                step, first = await self._splice(work, "save", then, n0, n1, "editor", base, known=known)
                 try:
-                    data, result = await self._splice(work, "rebase", now, then, step, "file", after=base)
-                except _Conflicted as conflict:
-                    raise Conflict(self._keep_conflict(n1), str(conflict)) from None
+                    data, result = await self._splice(work, "rebase", now, then, step, "file", base)
+                except ReceivedFileError as refused:  # the save itself is good: only the later file is in its way
+                    raise Conflict(self._keep_conflict(n1), str(refused)) from None
                 maps = compose(first.get("maps") or {}, result.get("maps") or {})
+                result["notes"] = _notes(first, result)
         if data == now:
             await self._next_baseline(n1, maps)
             return {"revision": current.number, "blocks": [], "notes": result.get("notes", [])}
@@ -574,15 +583,18 @@ class Coordinator:
             file.write_bytes(then)
             answer = await self.host.edit(file, self.fmt, ops, work)
             n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
-            data, result = await self._splice(work, "agent", then, n0, n1, "editor", rewrites=answer.get("rewrites"))
+            data, first = await self._splice(work, "agent", then, n0, n1, "editor", revision,
+                                             rewrites=answer.get("rewrites"))
+            result = first
             current = self.revisions.current()
             now = then if current.number == revision else self.revisions.bytes(current.number)
             if current.number != revision:
                 # The owner's flush or another save came first: the batch goes onto it as a late save does.
                 try:
-                    data, result = await self._splice(work, "rebase", now, then, data, "file", after=revision)
+                    data, result = await self._splice(work, "rebase", now, then, data, "file", revision)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the agent's batch was not written") from None
+                result["notes"] = _notes(first, result)
         blocks = [str(block) for block in answer.get("blocks") or []]
         if data == now:
             return {"revision": current.number, "batch": None, "changed": [], "notes": result.get("notes", [])}
@@ -634,8 +646,7 @@ class Coordinator:
             now = self.revisions.bytes(current.number)
             with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
                 try:
-                    data, result = await self._splice(Path(folder), "undo", now, after, before, "file",
-                                                      after=made.number)
+                    data, result = await self._splice(Path(folder), "undo", now, after, before, "file", made.number)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the batch was not undone") from None
             if data == now:

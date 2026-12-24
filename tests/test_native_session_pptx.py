@@ -126,7 +126,8 @@ def gone(number: int):
 def box(words: str, x: int, turn: int = 0, number: int = 10):
     """A text box as the editor draws one, with the next free number."""
     return lambda root: root.find(f".//{tag('p:spTree')}").append(element(
-        f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="TextBox {number - 1}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+        f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="TextBox {number - 1}"/><p:cNvSpPr txBox="1"/>'
+        '<p:nvPr/></p:nvSpPr>'
         f'<p:spPr><a:xfrm{f" rot={chr(34)}{turn}{chr(34)}" if turn else ""}><a:off x="{x}" y="635000"/>'
         '<a:ext cx="1270000" cy="762000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
         f'<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>{words}</a:t></a:r></a:p>'
@@ -292,3 +293,68 @@ async def test_a_box_added_by_both_keeps_a_copy(tmp_path: Path) -> None:
     deck.parts, deck.base = asleep
     with pytest.raises(Conflict, match="s5"):
         await deck.owner(on(FIFTH, box("내 상자", 2540000)))
+
+
+CHART = "ppt/slides/slide6.xml"
+
+
+def told(data: bytes) -> dict:
+    """The parts, the lists of content types and relationships in any order."""
+    return {name: sorted(etree.tostring(kid) for kid in etree.fromstring(part))
+            if name.endswith((".rels", "[Content_Types].xml")) else part for name, part in parts_of(data).items()}
+
+
+async def test_what_the_owner_takes_back_after_an_autosave_is_saved(tmp_path: Path) -> None:
+    """Each of the owner's deletions is autosaved, then each Ctrl+Z is."""
+    deck = Deck(tmp_path)
+    await deck.owner(on(FIFTH, typed("기획", "계획")))
+    held = [(deck.parts, current_bytes(deck.of))]
+    for change in (without(CHART), on("ppt/slides/slide7.xml", gone(3)), without("ppt/slides/slide8.xml")):
+        await deck.owner(change)
+        held.append((deck.parts, current_bytes(deck.of)))
+    for parts, file in reversed(held[:-1]):
+        await deck.owner(lambda _, parts=parts: parts)
+        assert told(current_bytes(deck.of)) == told(file)
+
+
+async def test_a_copy_deleted_and_taken_back_is_saved(tmp_path: Path) -> None:
+    """The received file never held it, a revision did."""
+    deck = Deck(tmp_path)
+    await deck.owner(copy_of(CHART))
+    copied, file = deck.parts, current_bytes(deck.of)
+    await deck.owner(without(NEW))
+    await deck.owner(lambda _: copied)
+    now = parts_of(current_bytes(deck.of))
+    assert NEW in now and now == parts_of(file)
+
+
+async def test_a_late_save_and_an_overtaken_batch_keep_the_notes_of_both_steps(tmp_path: Path) -> None:
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(on("ppt/slides/slide2.xml", typed("지역혁신 ", "지역 ")))
+    deck.parts, deck.base = asleep
+    notes = (await deck.owner(on("ppt/slides/slide9.xml", lambda root: (
+        gone(3)(root), root.remove(root.find(tag("p:timing")))))))["notes"]
+    said = "slide 9 ('Content Placeholder 2'): deleted, and with it its animation"
+    assert notes.count(said) == 1 and sum("rewritten" in note for note in notes) == 1
+    batch = await deck.of._agent_edit(1, [on("ppt/slides/slide10.xml", gone(3))])
+    assert sum("a video or sound" in note for note in batch["notes"]) == 1
+
+
+async def test_a_late_save_refused_beside_the_later_file_keeps_a_copy(tmp_path: Path, monkeypatch) -> None:
+    """The save is right for the file it was made on, so whatever the second step refuses, it is kept."""
+    deck = Deck(tmp_path)
+    asleep = deck.parts, deck.base
+    await deck.agent(on(FIFTH, typed("기획", "계획")))
+    deck.parts, deck.base = asleep
+    splice = deck.of._splice
+
+    async def refusing(work, step, *args, **kwargs):
+        if step == "rebase":
+            raise ReceivedFileError("the written file would not hold the edit")
+        return await splice(work, step, *args, **kwargs)
+    monkeypatch.setattr(deck.of, "_splice", refusing)
+    now = current_bytes(deck.of)
+    with pytest.raises(Conflict, match="would not hold") as conflict:
+        await deck.owner(on(FIFTH, at(LINE, 111)))
+    assert conflict.value.path.is_file() and current_bytes(deck.of) == now
