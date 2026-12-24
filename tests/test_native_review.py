@@ -416,13 +416,18 @@ async def test_memos_that_go_with_hangul_words_are_named(opened) -> None:
     assert not any("went with" in note for note in answer["notes"]) and "MEMO" not in section(hangul.bytes)
 
 
-def test_an_accepted_deletion_names_its_memo(tmp_path: Path) -> None:
-    """The worker's decide, on words struck out with a memo among them."""
+def struck_memo() -> bytes:
+    """The tracked sample with a memo among the words struck out in it."""
     memo = ('<hp:ctrl><hp:fieldBegin id="77" type="MEMO" name="" editable="1" dirty="1"><hp:parameters cnt="1" name="">'
             '<hp:stringParam name="Author">이작성</hp:stringParam></hp:parameters><hp:subList><hp:p id="10" paraPrIDRef="0" '
             'styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>금액은?</hp:t></hp:run></hp:p></hp:subList></hp:fieldBegin></hp:ctrl>')
-    data = with_part(tracked_hwpx(), "Contents/section0.xml", (
+    return with_part(tracked_hwpx(), "Contents/section0.xml", (
         "지운말<hp:deleteEnd", f'지</hp:t>{memo}<hp:t>운</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="77"/></hp:ctrl><hp:t>말<hp:deleteEnd'))
+
+
+def test_an_accepted_deletion_names_its_memo(tmp_path: Path) -> None:
+    """The worker's decide, on words struck out with a memo among them."""
+    data = struck_memo()
     file, ids, out = tmp_path / "file.hwpx", tmp_path / "ids.json", tmp_path / "out.hwpx"
     file.write_bytes(data)
     ids.write_text("[1]")
@@ -838,6 +843,30 @@ async def test_a_copy_names_all_it_leaves_out(opened) -> None:
     lost = [hangul.thread(f"없는 글 {number}", ("human", "?")) for number in range(60)]
     copy, left = await hangul.copy(threads=True, proposals=True)
     assert copy == data and set(left) == {marked, *lost} and left[marked] == "its paragraph holds tracked changes"
+
+
+@needs_editors
+async def test_a_memo_deleted_by_a_decision_is_named_when_typing_was_saved_before_it(opened) -> None:
+    """Review of PR 3, 6. A decision's notes have no summary in front. Catches: the memo's taken for one
+    and dropped, as the decision is brought onto the typing the editor gave up for it."""
+    one = await opened(struck_memo(), "hwpx")
+    office, tell = one.coordinator, one.coordinator.broadcast
+    office.editor_open, office.flush_seconds = lambda: True, 30
+
+    async def page(message: dict) -> None:
+        await tell(message)
+        if message["type"] == "native-flush":
+            async def own() -> None:
+                async with office.lock:
+                    now = office.revisions.current()
+                    typed = with_part(one.bytes, "Contents/section0.xml", ("마지막 문단입니다.", "마지막 문단입니다. 덧붙임"))
+                    await office._written(typed, "owner", None, [], now)
+                office._flushes[message["token"]].set()
+            asyncio.ensure_future(own())
+    office.broadcast = page
+    answer = await one.post("review/decide", revision=1, ids=["k1"], accept=True)
+    assert answer["revision"] == 3 and "덧붙임" in section(one.bytes) and "MEMO" not in section(one.bytes)
+    assert "went with the deleted words: the memo '금액은?' by 이작성" in answer["notes"]
 
 
 def test_a_memo_that_cannot_be_named_does_not_cost_the_save(tmp_path: Path, monkeypatch) -> None:

@@ -838,7 +838,8 @@ class Coordinator:
                 # The owner's flush or another save came first: the batch goes onto it as a late save does.
                 try:
                     data, result = await self._splice(work, "rebase", now, then, data, "file", base.number)
-                    notes = _notes(notes, result.get("notes", []))
+                    # Not _notes: a decision's own have no summary in front.
+                    notes = list(dict.fromkeys([*notes, *result.get("notes", [])]))
                 except _Conflicted as conflict:
                     whose = "the agent's batch was not" if by == "agent" else "nothing was"
                     raise ReceivedFileError(f"{conflict}; {whose} written") from None
