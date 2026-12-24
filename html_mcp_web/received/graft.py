@@ -25,6 +25,9 @@ element n0 to n1 changes is a conflict: SpliceConflict names the block and nothi
 Where the schema gives an element's children an order and lets each stand once (a property list, a
 cell), a child added beside one the file gained since goes where the order has it; two of one kind
 are merged when they are property lists themselves, and are a conflict when they differ.
+The height of a Hangul table is no such change where it was only counted: rhwp raises it to what the
+text takes, and says in hp:cellSz when a person drags a row. One set so wins, on either side; of two
+counted ones the file's stays, and two set ones are a conflict.
 With *pristine* (the file as received), a written element that a reader cannot tell from the
 received element at the same path takes the received bytes, climbing to the outermost such
 ancestor, so typing a word and undoing it gives the received bytes back.
@@ -60,6 +63,7 @@ _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = 
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
 _W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
 _HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
+_HP_SZ, _HP_CELL_SZ = f"{{{HP}}}sz", f"{{{HP}}}cellSz"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
@@ -170,6 +174,22 @@ def _row_key(row: etree._Element) -> bytes:
     bare = copy.deepcopy(row)
     for address in bare.iterfind(f"{_HP_TC}/{_HP_CELL_ADDR}"):
         address.attrib.pop("rowAddr", None)
+    return canonical(bare, "hwpx")
+
+
+def _heights_set(before: etree._Element, after: etree._Element) -> bool:
+    """Whether somebody set a row's height between two versions of a Hangul table: a cell has a height
+    that none had (a new row takes its neighbour's), or as many cells share out the old ones anew."""
+    old, new = ([size.get("height") for size in table.iterfind(f"{_HP_TR}/{_HP_TC}/{_HP_CELL_SZ}")]
+                for table in (before, after))
+    return not set(new) <= set(old) or len(new) == len(old) and Counter(new) != Counter(old)
+
+
+def _uncounted(element: etree._Element) -> bytes:
+    """A Hangul element's canonical form without the heights of the tables in it, which are counted."""
+    bare = copy.deepcopy(element)
+    for size in bare.iterfind(f".//{_HP_TBL}/{_HP_SZ}"):
+        size.attrib.pop("height", None)
     return canonical(bare, "hwpx")
 
 
@@ -390,6 +410,9 @@ class _Graft:
         # The renumbered attributes this part's elements carry: (element tag or None, attribute).
         self.renumbered = [(tag or None, attribute) for tag, _, attribute in
                            (name.rpartition("@") for name in RENUMBERED.get(fmt, ()))]
+        #: The Hangul tables of o whose rows somebody gave another height since n0, as read before
+        #: anything is written into them.
+        self.heights_set: set[etree._Element] = set()
         self.used: dict[tuple[str | None, str], set[int]] = {name: set() for name in self.renumbered}
         self.cursor = dict.fromkeys(self.renumbered, 1)  # no id below it is free
         for element in edit.root.iter(etree.Element):
@@ -479,6 +502,8 @@ class _Graft:
         if not listed and (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
             self.whole(o, n0, n1)
             return
+        if o.tag == _HP_TBL and _heights_set(n0, o):
+            self.heights_set.add(o)
         kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
         keys_o, keys_0, keys_1 = ([self.o_key(kid) for kid in kids_o], [self.key(kid) for kid in kids_0],
                                   [self.key(kid) for kid in kids_1])
@@ -491,7 +516,7 @@ class _Graft:
         for k, i in _align(keys_o, keys_0, tags_o, tags_0):
             if k is not None and i is not None:
                 o_of[i] = kids_o[k]
-                if keys_o[k] == keys_0[i]:
+                if keys_o[k] == keys_0[i] or self.only_counted(kids_o[k], kids_0[i]):
                     exact.add(i)
             elif k is not None:
                 gained.append(kids_o[k])
@@ -509,7 +534,7 @@ class _Graft:
             if not self.allowed(o, n0, n1):
                 return
             self.retag(o, *merged)
-        wrote = merged is not None
+        wrote = merged is not None or o.tag == _HP_SZ  # all attributes: the file's height may stay
         # Where an insert goes. In editor mode: after the last of o's children placed so far. In
         # file mode: beside the o child standing for the n0 child before it or after it, whichever
         # is the same as n0's (unchanged since); next to the previous when both are and are
@@ -637,6 +662,11 @@ class _Graft:
         """The canonical form of o's element, to align o's children with n0's; o's tree changes as
         the walk writes, so it is not kept."""
         return _row_key(element) if element.tag == _HP_TR else canonical(element, self.fmt)
+
+    def only_counted(self, o: etree._Element, n0: etree._Element) -> bool:
+        """Whether *o* is *n0* but for the height of a Hangul table in it (see _uncounted)."""
+        return (self.mode == "file" and self.fmt == "hwpx" and o.find(f".//{_HP_TBL}") is not None
+                and _uncounted(o) == _uncounted(n0))
 
     # Paragraphs
 
@@ -800,7 +830,14 @@ class _Graft:
             before, after = n0.get(name), n1.get(name)
             if before == after or name in renumbered:
                 continue
-            if self.mode == "file" and o.get(name) != before:
+            if self.mode == "file" and name == "height" and o.tag == _HP_SZ and o.getparent().tag == _HP_TBL:
+                since = o.getparent() in self.heights_set
+                if not _heights_set(n0.getparent(), n1.getparent()):
+                    if since or o.get(name) != before:
+                        continue
+                elif since:
+                    raise self.conflict(o)
+            elif self.mode == "file" and o.get(name) != before:
                 raise self.conflict(o)
             if after is None:
                 attributes.pop(name, None)
