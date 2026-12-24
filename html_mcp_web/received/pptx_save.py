@@ -48,7 +48,7 @@ from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, Rec
 from html_mcp_web.received.pptx_history import Before, Since
 from html_mcp_web.received.pptx_rules import (A, P, Earlier, PptxRules, _shapes, _timings, copy_loses, held_by,
                                               lacks, listed, reordered, touched, unseen)
-from html_mcp_web.received.registry import _check_relationship, new_parts, sniffed
+from html_mcp_web.received.registry import _PICTURE_EXTENSIONS, _check_relationship, new_parts, sniffed
 from html_mcp_web.received.save import _NOTHING, Spliced, _appended, _editor_output, _listed, _parts
 from html_mcp_web.received.splice import PartEdit
 from html_mcp_web.received.wording import say
@@ -743,7 +743,10 @@ class _PptxSave:
                 author.attrib.pop("lastIdx", None)
         if canonical(bare[0], "opc") != canonical(bare[1], "opc"):
             raise ReceivedFileError(say("part changed", part=_AUTHORS))
-        self.written[_AUTHORS] = graft(*versions, _AUTHORS, "opc", self.mode).data
+        try:
+            self.written[_AUTHORS] = graft(*versions, _AUTHORS, "opc", self.mode).data
+        except SpliceConflict:  # slides with comments were copied on both sides
+            raise self.deck_changed() from None
 
     def lead_nowhere(self) -> None:
         """Take the relationships to a removed part out of the parts that stay."""
@@ -957,6 +960,9 @@ class _PptxSave:
                     self.removed.discard(part)  # it went with a slide that is deleted
                     return part
         if self.mode == "editor" and not self.before.picture(data):
+            kind, (stem, _, extension) = sniffed(data), name.rpartition(".")
+            if kind and extension.lower() not in _PICTURE_EXTENSIONS[kind]:
+                name = f"{stem}.{kind}"  # the editor goes by what the picture's file was called
             new_parts([], [], {name: data}, "docx")  # a plain name, a PNG, JPEG or GIF, not too large
         taken = {part.lower() for part in (*self.o_parts, *self.added)}
         number, extension = 1, name.rpartition(".")[2]

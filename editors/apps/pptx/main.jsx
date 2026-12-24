@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { PptxEditor, useFonts } from '@pptx-editor.dev/react';
 import { notesFieldText, notesSelection, selectNotes } from '@pptx-editor.dev/core/editor';
 import { installDrawingRenderers } from '@pptx-editor.dev/core/layout';
+import { elements, shapeTreeOf } from '@pptx-editor.dev/core/store';
+import { isAlternateContent } from '@pptx-editor.dev/core/cascade';
 import ko from '@pptx-editor.dev/i18n/ko';
 import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
@@ -63,11 +65,16 @@ window.addEventListener('compositionend', () => { drafts.composing = null; }, tr
 const UNWRITTEN = new Set(['insertChart', 'setChartData', 'setChartType', 'setChartFormat', 'setChartColor',
   'insertEquation', 'setEquation', 'setDiagramText', 'addDiagramShape', 'deleteDiagramShape',
   'addAnimation', 'removeAnimation', 'moveAnimation', 'setAnimationTiming', 'setTransition',
-  'setSlidesHidden', 'setSlideBackground', 'setSlideSize', 'applyLayout',
+  'setSlidesHidden', 'setSlideBackground', 'setSlideSize', 'applyLayout', 'setLockAspectRatio',
   'addComment', 'replyToComment', 'editComment', 'deleteComment', 'resolveComment', 'reopenComment']);
 // Nor does it write a chart, a SmartArt drawing or a film copied onto a slide, only copies of these kinds.
 const COPIED = ['text', 'picture', 'line', 'table', 'group'];
 const IN_POWERPOINT = '이 변경은 여기서 저장할 수 없습니다. PowerPoint에서 해 주세요.';
+
+// The pictures it writes (registry.py's _PICTURE_MAGIC and MAX_PICTURE_BYTES), by how their bytes begin.
+const PICTURE = /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a)/;
+const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
+const ONLY_THESE = '여기서는 32MB까지의 PNG, JPEG, GIF 그림만 넣을 수 있습니다. 다른 그림은 PowerPoint에서 넣어 주세요.';
 
 function guard(editor) {
   const { can, exec } = editor;
@@ -76,19 +83,31 @@ function guard(editor) {
   editor.exec = (command, options) => (refused(command) ? editor.reject(IN_POWERPOINT) : exec(command, options));
 }
 
-/** A check to run after each change: a copy the save cannot write is undone. Keys, the clipboard and a drag
- * copy without passing `guard`, so it goes by the slide: one never has more of these than when first seen. */
+/** How many elements in *element* PowerPoint keeps in two versions, such as a PDF as a picture. */
+const twofold = (element) => (isAlternateContent(element) ? 1 : 0)
+  + elements(element).reduce((sum, kid) => sum + twofold(kid), 0);
+
+/** A check to run after each change: a copy or a picture the save cannot write is undone. Keys, the
+ * clipboard and a drag copy without passing `guard`, so it goes by the slide: one never has more of these than
+ * when first seen. A picture may also come with a shape of another deck; the deck's own can all be written. */
 function copyGuard(editor) {
   const held = new Map(); // how many, by the slide's part
+  const pictures = () => [...editor.session.store.package.parts]
+    .filter(([name, { kind }]) => kind === 'binary' && name.startsWith('/ppt/media/')).map(([, { bytes }]) => bytes);
+  const own = pictures();
+  const written = (bytes) => (bytes.length <= MAX_PICTURE_BYTES && PICTURE.test(String.fromCharCode(...bytes.subarray(0, 8))))
+    || own.some((mine) => mine === bytes || (mine.length === bytes.length && mine.every((byte, at) => byte === bytes[at])));
   return () => {
     const { store, info } = editor.session;
     for (const part of held.keys()) if (!info.slides.some(({ partName }) => partName === part)) held.delete(part);
     const { part, shapes } = slideOf(store.package, editor.snapshot().currentSlide);
-    const count = [...eachShape(shapes, '')].filter(([, { kind }]) => !COPIED.includes(kind)).length;
+    const count = [...eachShape(shapes, '')].filter(([, { kind }]) => !COPIED.includes(kind)).length
+      + twofold(shapeTreeOf(store.package, part));
     if (!held.has(part)) held.set(part, count);
-    if (count <= held.get(part)) return;
+    const strange = !pictures().every(written);
+    if (count <= held.get(part) && !strange) return;
     editor.exec({ type: 'undo' });
-    editor.reject(IN_POWERPOINT);
+    editor.reject(strange ? ONLY_THESE : IN_POWERPOINT);
   };
 }
 

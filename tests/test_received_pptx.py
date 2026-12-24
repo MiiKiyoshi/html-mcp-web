@@ -661,6 +661,17 @@ def test_a_new_picture_is_added_with_its_type():
     assert parts_of(out)[target(out, 3, "rId2")] == png
 
 
+@pytest.mark.parametrize("kind, called, name", [("PNG", "jpeg", "image1.png"), ("JPEG", "png", "image1.jpeg")])
+def test_a_new_picture_is_named_by_its_bytes(kind, called, name):
+    """The editor names one by what its file was called."""
+    data = picture((1, 2, 3), kind)
+    out = edit(korean_pptx(), (slide(3), new_picture("rId2")),
+               (rels(3), linked("rId2", "image", f"../media/image1.{called}")), add=[(f"ppt/media/image1.{called}", data)])
+    parts = parts_of(out)
+    assert {part: held for part, held in parts.items() if held == data} == {f"ppt/media/{name}": data}
+    assert f'Target="../media/{name}"'.encode() in parts[rels(3)]
+
+
 def test_a_link_and_a_name_used_again_do_not_show_the_old_picture():
     """The editor forgets a picture deleted from its package, and gives its relationship's id and
     its part's name to the next one; the file keeps both for the old picture."""

@@ -3,6 +3,7 @@ dragging and the agent's batches in one file, a save the server refuses, comment
 and in the file, a slide deleted and brought back, and a deck of tens of megabytes."""
 from __future__ import annotations
 
+import base64
 import io
 import random
 import re
@@ -19,10 +20,11 @@ from lxml import etree  # noqa: E402
 from tests.chrome import MOD, SHIFT, not_in_safari  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
-from tests.received_pptx import commented, korean_pptx, parts_of, shape, tag  # noqa: E402
+from tests.received_pptx import commented, korean_pptx, parts_of, picture, shape, tag  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import BAND, HELD, INNER, Page, batch, received  # noqa: E402
 from tests.test_native_comments_browser import SELECTED, keys  # noqa: E402
+from tests.test_native_pptx_host import with_svg  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
 END, UP = "\ue010", "\ue013"
@@ -249,6 +251,69 @@ def test_a_chart_put_back_by_the_clipboard_is_said_and_undone(tmp_path: Path) ->
         wait_until(lambda: not differing(parts_of(data), deck.parts()), 20)
         deck.saved(3)
         assert page.run(BAND) == "" and page.run(PART, ".pptx-surface__slide [data-kind=chart]")
+
+
+# Pictures let go on the slide, as a clipboard with files, or a shape of another deck.
+PASTED = INNER + """const [type, held, clip] = arguments;
+  const data = new inner.DataTransfer();
+  if (clip) data.setData(clip, held);
+  else data.items.add(new inner.File([Uint8Array.from(atob(held), (one) => one.charCodeAt(0))], 'a', {type}));
+  inner.document.querySelector('.pptx-surface__input')
+    .dispatchEvent(new inner.ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));"""
+SHAPES = "application/x-pptx-editor+json"
+PICTURES = INNER + "return inner.document.querySelectorAll('.pptx-surface__slide [data-kind=picture]').length"
+ONLY = "여기서는 32MB까지의 PNG, JPEG, GIF 그림만 넣을 수 있습니다."
+
+
+@not_in_safari("its engine makes no clipboard with files for a page's event")
+def test_a_picture_goes_by_what_it_is_and_no_other_stops_a_save(tmp_path: Path) -> None:
+    """Review of PR 3, 2. Catches: a PNG whose file is called a JPEG, or a WebP called a PNG, taken by the editor
+    and refused by the server, with every save after it."""
+    from PIL import Image
+
+    webp = io.BytesIO()
+    Image.new("RGB", (30, 20), (9, 99, 9)).save(webp, "WEBP")
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        deck.turn_to(7, "현장 사진")
+        had = page.run(PICTURES)
+
+        def paste(type: str, data: bytes) -> None:
+            page.run(PASTED, type, base64.b64encode(data).decode())
+        paste("image/png", webp.getvalue())
+        wait_until(lambda: ONLY in page.run(INNER + "return inner.document.body.innerText"), 10)
+        assert page.run(PICTURES) == had and page.revision("Deck") == 1
+        paste("image/jpeg", picture((9, 9, 99), "PNG"))
+        wait_until(lambda: page.run(PICTURES) == had + 1, 10)
+        deck.saved(2)
+        new = {name: data for name, data in deck.parts().items() if name not in parts_of(korean_pptx())}
+        assert [name.rpartition(".")[2] for name in new] == ["png"]
+        assert page.run(BAND) == ""
+
+
+@not_in_safari("its engine sends no copy for an object chosen as a whole")
+def test_a_shape_with_a_picture_the_save_cannot_write_is_not_pasted(tmp_path: Path) -> None:
+    """Review of PR 3, 2: from another deck, copied in its editor. Catches: an SVG that comes in with a shape."""
+    svg, _ = with_svg(korean_pptx(), False)
+    with received(tmp_path, ("Other.pptx", svg), ("Deck.pptx", korean_pptx()), address="/?artifact=Other") as page:
+        deck = Deck(page)
+        deck.turn_to(7, "현장 사진")
+        deck.press_at(wait_until(lambda: page.run(PART, ".pptx-surface__slide [data-kind=picture]")))
+        page.run(INNER + """const [type] = arguments;
+          inner.document.addEventListener('copy', (e) => { inner.copied = e.clipboardData.getData(type); });""", SHAPES)
+        keys(page, "c", held=MOD)
+        copied = wait_until(lambda: page.run(INNER + "return inner.copied"))
+        page.browser.navigate(page.base + "/?artifact=Deck")
+        page.opened()
+        deck.turn_to(1, "연구개발팀")
+        had = page.run(PICTURES)
+        page.run(PASTED, "", copied, SHAPES)
+        wait_until(lambda: ONLY in page.run(INNER + "return inner.document.body.innerText"), 10)
+        assert page.run(PICTURES) == had
+        deck.write_after("지역혁신")
+        page.type("갹")
+        wait_until(lambda: "갹" in words_of(deck.parts()[SLIDE(1)]), 40)
+        assert page.run(BAND) == "" and not [name for name in deck.parts() if name.endswith(".svg")]
 
 
 def test_a_comment_on_a_slide_opens_at_its_slide(tmp_path: Path) -> None:
