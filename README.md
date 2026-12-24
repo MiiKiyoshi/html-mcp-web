@@ -147,6 +147,18 @@ sha256, offline after). Without them the page shows the file read only and says 
 - When the agent edits the file, what you typed is saved first and the editor opens the new file
   at the place you were reading. A bar under it says what changed, and its **Undo** takes that
   edit back.
+- **Changes** in the bar opens the file's tracked changes and comments in the sidebar. **Accept** or
+  **Reject** decides a change, or all of them, and **Undo** takes a decision back. A change that only
+  Word or Hangul can decide says so. **Reply** answers a comment in the file under your name, and in
+  a Word file **Resolve** closes it.
+- Struck-out words are not shown in the editor, and typing over them removes them. Decide a
+  paragraph's changes before you type in it.
+- Ask the agent for suggestions and it proposes changes for you to decide in the same list. A Word
+  file holds them as tracked changes at once. For a Hangul file they wait beside it until you accept
+  them, and one whose surroundings have changed since can only be rejected.
+- **Download a copy for sending…** in the ⋯ menu puts your open comments on the page into a copy of
+  the file, and for Hangul the agent's open proposals as tracked changes. What the agent and others
+  wrote is left out unless you tick it. Afterwards the page lists what could not go in.
 - **Versions…** in the ⋯ menu lists every version kept. **Restore** makes an old one the file as it
   is now, and that is a version too.
 - "Not saved" with a reason means that a change could not be written without risk to the rest of the
