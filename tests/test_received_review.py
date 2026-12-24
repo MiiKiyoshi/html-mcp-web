@@ -669,6 +669,95 @@ def test_a_proposal_in_a_hangul_file_marks_one_paragraph(edit, changes, words):
                                                  mode="editor").data)) == len(changes)
 
 
+FIELDS = tuple(f"{{{HP}}}{name}" for name in ("fieldBegin", "fieldEnd", "bookmark", "footNote", "endNote", "pic", "tbl",
+                                              "equation"))
+HANGUL_FILES = {
+    "sample": received.hangul_sample, "tracked": received.tracked_hwpx, "hidden": lambda: received.tracked_hwpx(hide=1),
+    "hard": received.hard_hwpx, "memos": lambda: spliced("answer_memo").data}
+
+
+def held(data: bytes) -> tuple:
+    """What an edit of a section must leave: its fields, memos, notes, bookmarks, pictures and tables."""
+    root = etree.fromstring(parts_of(data)[SECTION])
+    return [(node.tag, node.get("type"), node.get("id")) for node in root.iter(*FIELDS)], memos(data)
+
+
+@pytest.mark.parametrize("name", HANGUL_FILES)
+def test_every_proposal_and_decision_leaves_the_rest_of_the_file(name):
+    """Two words of each paragraph that has them once proposed changed, then each side of every change decided."""
+    module, o, wanted = tracking(), HANGUL_FILES[name](), 1 if name == "hard" else 3  # a long file
+    texts = [line(o, index) for index in range(len(etree.fromstring(parts_of(o)[SECTION])))]
+    proposed, written = o, []
+    for index, text in enumerate(texts):
+        for word in re.findall(r"[가-힣]{2,}", text):
+            try:
+                edit = {"part": SECTION, "paragraph": index, "old": word, "new": "새말"}
+                proposed = module.propose(proposed, [edit], "A")
+            except ReceivedFileError:
+                continue  # there twice, or across a mark
+            written.append(index)
+            break
+        if len(written) == wanted:
+            break
+    theirs = listed(o)
+    assert len(written) == wanted and changed_blocks(o, proposed, SECTION, "hwpx") == written
+    assert [entry for entry in listed(proposed) if entry[2] != "A"] == theirs and held(proposed) == held(o)
+    ours = [change.id for change in module.changes(proposed) if change.author == "A"]
+    assert len(ours) == 2 * len(written)
+    rejected = module.decide(proposed, ours, False)
+    assert [line(rejected, index) for index in range(len(texts))] == texts
+    assert listed(rejected) == theirs and held(rejected) == held(o)
+    for id in [change.id for change in module.changes(proposed)]:
+        for accept in (True, False):
+            out = module.decide(proposed, [id], accept)
+            assert listed(out) == [entry for entry in listed(proposed) if entry[0] != id] and held(out) == held(o)
+            assert sorted(zip_report(proposed, out)["changed"]) == [HEADER, SECTION]
+            assert len(changed_blocks(proposed, out, SECTION, "hwpx")) == 1
+
+
+def test_a_decision_leaves_the_entries_and_authors_of_every_other_change():
+    others = ('<hh:trackChange type="CharShape" date="2026-12-20T09:03:00Z" authorID="2" hide="0" id="8"/>'
+              '<hh:trackChange type="Insert" date="2026-12-20T09:01:30Z" authorID="2" hide="0" id="9"/>')
+    author = '<hh:trackChangeAuthor name="이검토" mark="1" color="#00FF00" id="2"/>'
+    parts = edited(parts_of(received.tracked_hwpx()), HEADER, "</hh:trackChanges>", others + "</hh:trackChanges>")
+    parts = edited(parts, HEADER, "</hh:trackChangeAuthors>", author + "</hh:trackChangeAuthors>")
+    out = tracking().decide(zipped(parts), [1, 2, 3], True)
+    assert others in parts_of(out)[HEADER].decode() and author in parts_of(out)[HEADER].decode()
+
+
+def test_a_header_written_without_somebody_elses_entry_is_refused(monkeypatch):
+    import hwpx
+
+    o, written = received.tracked_hwpx(), hwpx.HwpxDocument.to_bytes
+
+    def losing(self, *args, **options):
+        parts = parts_of(written(self, *args, **options))
+        return zipped({**parts, HEADER: re.sub(rb'<hh:trackChange [^>]*id="3"[^>]*/>', b"", parts[HEADER])})
+
+    monkeypatch.setattr(hwpx.HwpxDocument, "to_bytes", losing)
+    with pytest.raises(ReceivedFileError, match="something else"):
+        tracking().decide(o, [1], True)
+
+
+def test_a_memo_on_words_that_go_leaves_the_threads_too():
+    o = tracking().propose(spliced("answer_memo").data,
+                           [{"part": SECTION, "paragraph": 1, "old": "", "new": " 끝."}], "Agent")
+    entry = '<hh:trackChange type="Delete" date="2026-12-20T09:09:00Z" authorID="1" hide="0" id="90"/>'
+    parts = edited(parts_of(o), HEADER, "</hh:trackChanges>", entry + "</hh:trackChanges>")
+    parts = edited(parts, SECTION, "둘째 문단: </hp:t>", '둘째 문단: <hp:deleteBegin Id="90" TcId="90"/></hp:t>')
+    parts = edited(parts, SECTION, "<hp:t> 검토</hp:t>", '<hp:t><hp:deleteEnd Id="90" TcId="90"/> 검토</hp:t>')
+    o = zipped(parts)
+    assert len(memos(o)) == 2 and parts[THREADS].count(b"<he:memo ") == 1
+    accepted, rejected = (tracking().decide(o, [90], accept) for accept in (True, False))
+    assert memos(accepted) == [] and parts_of(accepted)[THREADS].count(b"<he:memo ") == 0
+    assert memos(rejected) == memos(o) and parts_of(rejected)[THREADS] == parts[THREADS]
+
+
+def test_no_proposal_and_no_decision_give_the_file_itself():
+    o = received.tracked_hwpx()
+    assert tracking().propose(o, [], "A") is o and tracking().decide(o, [], True) is o
+
+
 def test_a_proposal_shows_in_a_file_that_hides_its_changes():
     parts = parts_of(received.tracked_hwpx())
     config = re.search(r"<hh:trackchageConfig [^>]*>", parts[HEADER].decode()).group(0)
@@ -819,6 +908,21 @@ def test_a_picture_is_replaced_four_times():
                 '<Override ContentType="image/png" PartName="/word/media/image1.png"/></Types>')
     done = saved(o, n0, {**n1, "word/media/image1.png": png(9)}, known=known)
     assert shown_pictures(done.data) == [png(9)]
+
+
+@pytest.mark.parametrize("sample", [word_sample, review_docx, lambda: pictured_docx(3)])
+def test_every_picture_of_a_file_is_replaced_alone(sample):
+    o = sample()
+    n0 = as_editor_writes(o)
+    pictures = shown_pictures(o)
+    assert pictures
+    for which in range(len(pictures)):
+        done = saved(o, n0, replaced(n0, which, png(7)))
+        assert shown_pictures(done.data) == [*pictures[:which], png(7), *pictures[which + 1:]]
+        report = zip_report(o, done.data)
+        assert set(report["changed"]) <= {DOCUMENT, RELS, "[Content_Types].xml"} and len(report["added"]) == 1
+        before, after = (re.split(rb'(?<=r:embed=")\w+', parts_of(data)[DOCUMENT]) for data in (o, done.data))
+        assert before == after  # nothing but one link
 
 
 def test_two_pictures_replaced_between_two_saves_keep_their_own():

@@ -246,7 +246,7 @@ def decide(data: bytes, ids: list[int], accept: bool) -> bytes:
               for name, root in before.items()}
     joined = {name: {index + 1 for index in blocks} if any(
         mark.get("paraend") == "1" for mark in before[name].iter(*_MARKS)) else set() for name, blocks in marked.items()}
-    return _written(data, theirs, {name: marked[name] | joined[name] for name in before})
+    return _written(data, theirs, {name: marked[name] | joined[name] for name in before}, decided)
 
 
 def propose(data: bytes, edits: list[dict], author: str) -> bytes:
@@ -256,6 +256,8 @@ def propose(data: bytes, edits: list[dict], author: str) -> bytes:
     from hwpx.errors import HwpxError
     from hwpx.oxml import HwpxOxmlParagraph
 
+    if not edits:
+        return data
     touched: dict[str, set[int]] = {}
     with _open(data) as doc:
         sections = {section.part_name.lstrip("/"): section for section in doc.oxml.sections}
@@ -291,7 +293,7 @@ def propose(data: bytes, edits: list[dict], author: str) -> bytes:
                 raise ReceivedFileError(say("tracking differs"))
             touched.setdefault(part, set()).add(index)
         theirs = doc.to_bytes()
-    return _written(data, theirs, touched, proposing=True)
+    return _written(data, theirs, touched)
 
 
 def _place(block: etree._Element, old: str, where: str) -> tuple[etree._Element, int]:
@@ -342,12 +344,15 @@ def _block(element: etree._Element) -> int:
     return [kid for kid in node.getparent() if isinstance(kid.tag, str)].index(node)
 
 
-def _written(data: bytes, theirs: bytes, touched: dict[str, set[int]], proposing: bool = False) -> bytes:
+def _written(data: bytes, theirs: bytes, touched: dict[str, set[int]], decided: set[str] | None = None) -> bytes:
     """*data* with the header's lists of changes and authors and the blocks *touched* of each section as
-    python-hwpx wrote them in *theirs*, checked; only when *proposing* may the header's display setting change."""
+    python-hwpx wrote them in *theirs*, checked. The changes *decided* leave the header; with None a
+    proposal is written, which may add changes and set the header to show them."""
     from html_mcp_web.received.graft import graft
-    from html_mcp_web.received.save import fields_kept
+    from html_mcp_web.received.registry import MEMO_THREADS, merge_memos
+    from html_mcp_web.received.save import fields_kept, memo_ids
 
+    proposing = decided is None
     mine, made = _hangul(data), _hangul(theirs)
     out = {}
     for name in [HEADER, *(name for name, blocks in touched.items() if blocks)]:
@@ -355,10 +360,14 @@ def _written(data: bytes, theirs: bytes, touched: dict[str, set[int]], proposing
         out[name] = graft(received, received, wanted, name, "hwpx", "file").data
         before, after, meant = (parse_xml(part, name) for part in (received, out[name], wanted))
         if canonical(after, "hwpx") != canonical(meant, "hwpx") or not (
-                _lists_only(before, after, proposing) if name == HEADER else _blocks_only(before, after, touched[name])):
+                _header_kept(before, after, decided) if name == HEADER else _blocks_only(before, after, touched[name])):
             raise ReceivedFileError(say("tracking differs"))
         if name != HEADER:  # a decision may take whole fields and pictures with its words, never half a field
             fields_kept(received, out[name], *((None, None) if proposing else (received, out[name])), name)
+    if MEMO_THREADS in mine.names:  # a memo on words that went takes its place in the threads along
+        had, has = ({id for name in mine.sections
+                     for id in memo_ids(parse_xml(parts.get(name) or mine.read(name), name))} for parts in ({}, out))
+        out[MEMO_THREADS] = merge_memos(mine.read(MEMO_THREADS), None, None, had, has)
     return _packaged(data, {name: part for name, part in out.items() if part != mine.read(name)})
 
 
@@ -373,12 +382,24 @@ def _packaged(data: bytes, parts: dict[str, bytes]) -> bytes:
     return out
 
 
-def _lists_only(before: etree._Element, after: etree._Element, proposing: bool) -> bool:
-    """Whether two headers differ in the lists of changes and their authors alone."""
+def _header_kept(before: etree._Element, after: etree._Element, decided: set[str] | None) -> bool:
+    """Whether two headers differ in the lists of changes and their authors alone, and there only by the
+    changes *decided*, which left, or by changes added after the others (None): every other change
+    is there as it was, and so is its author."""
+    old, new = ([(entry.get("id"), canonical(entry, "hwpx")) for entry in root.iter(_CHANGE)]
+                for root in (before, after))
+    old = [entry for entry in old if entry[0] not in (decided or ())]
+    if (new[:len(old)] if decided is None else new) != old:
+        return False
+    named = {entry.get("authorID") for entry in after.iter(_CHANGE)}
+    mine, theirs = ({author.get("id"): canonical(author, "hwpx") for author in root.iter(_AUTHOR)}
+                    for root in (before, after))
+    if any(theirs.get(id) != author for id, author in mine.items() if id in named):
+        return False
     for root in (before, after):
         for found in list(root.iter(*_LISTS)):
             found.getparent().remove(found)
-        for setting in root.iter(f"{{{_HH}}}trackchageConfig") if proposing else ():
+        for setting in root.iter(f"{{{_HH}}}trackchageConfig") if decided is None else ():
             setting.attrib.pop("flags", None)
     return canonical(before, "hwpx") == canonical(after, "hwpx")
 
