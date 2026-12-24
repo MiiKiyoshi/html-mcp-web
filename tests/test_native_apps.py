@@ -1010,7 +1010,8 @@ def test_a_decks_words_are_told_found_and_marked(open_deck):
     assert held.said("selection")[-1]["quote"] == "지역혁신 연구사업 추진 계획을 검토한다\n자세한 내용은 사업 안내 참고\n둘째 줄\n예산 검토"
     held.enter()
     held.driver.find_element(By.CSS_SELECTOR, NOTES).click()
-    ActionChains(held.driver).key_down(Keys.CONTROL).send_keys("a").key_up(Keys.CONTROL).perform()
+    # All of them: by script, since the keys for it are not the same on a Mac.
+    held.driver.execute_script("getSelection().selectAllChildren(document.querySelector(arguments[0]))", NOTES)
     held.driver.switch_to.default_content()
     held.until(lambda: held.said("selection")[-1]["block"] == "s2.n")
     assert held.said("selection")[-1]["quote"] == "발표자 메모: 예산 표를 먼저 설명한다"
