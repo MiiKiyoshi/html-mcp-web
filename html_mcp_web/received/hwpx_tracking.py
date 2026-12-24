@@ -25,7 +25,7 @@ from lxml import etree
 
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.hwpx_import import HP
-from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml
+from html_mcp_web.received.package import Package, ReceivedFileError, cut, parse_xml
 from html_mcp_web.received.registry import HEADER
 from html_mcp_web.received.wording import say
 
@@ -45,8 +45,8 @@ _SETUP = (f"{{{HP}}}secPr", f"{{{HP}}}colPr")
 
 @dataclass
 class Change:
-    """One tracked change: its number (TcId), what it does, who made it and when, the words it holds, and
-    the first top-level paragraph (counted from 0 in *part*) that marks it."""
+    """One tracked change: its number (TcId), what it does, who made it and when, the words it holds (an
+    object by its name in brackets, a table by the words of its cells), and the first top-level paragraph (counted from 0 in *part*) that marks it."""
 
     id: int
     kind: Literal["insert", "delete", "other"]
@@ -113,6 +113,38 @@ def _pieces(p: etree._Element) -> Pieces:
         elif node in ends:
             opened.remove(ends[node])
     return out
+
+
+def shown_text(p: etree._Element) -> list[tuple[etree._Element | None, str]]:
+    """What the paragraph *p* itself shows, in order: (None, text) without its struck-out words, and (table, "")."""
+    nodes = [node for node, _ in _own(p) if node is None or node.tag not in _MARKS]
+    return [(node, "") if node is not None else (None, text) for node, (inside, text) in zip(nodes, _pieces(p))
+            if (node is None or node.tag == f"{{{HP}}}tbl") and not any(kind == "delete" for kind, _ in inside)]
+
+
+#: What a change holds beside words, by the name of its element.
+_OBJECTS = {"pic": "[picture]", "equation": "[equation]", "chart": "[chart]", "ole": "[embedded object]", "footNote": "[footnote]",
+            "endNote": "[endnote]", "header": "[header]", "footer": "[footer]", "bookmark": "[bookmark]", "pageNum": "[page number]",
+            "autoNum": "[number]", "newNum": "[number]", "indexmark": "[index mark]", "hiddenComment": "[hidden comment]",
+            **dict.fromkeys(("line", "rect", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "textart"), "[drawing]"),
+            **dict.fromkeys(("checkBtn", "radioBtn", "btn", "edit", "comboBox", "listBox", "scrollBar"), "[form]"),
+            "tab": "\t", "lineBreak": "\n", "nbSpace": " ", "fwSpace": " ", "hyphen": "-", "titleMark": "", "fieldEnd": "",
+            "colPr": "", "secPr": ""}
+
+
+def _named(node: etree._Element) -> str:
+    """How a change says it holds the element *node*."""
+    name = etree.QName(node).localname
+    if name == "ctrl":
+        return "".join(_named(kid) for kid in node.iterchildren(etree.Element))
+    if name == "fieldBegin":
+        return "[memo]" if node.get("type") == "MEMO" else "[field]"
+    if name == "tbl":
+        return "\n".join(" | ".join(
+            " ".join("".join(text if one is None else _named(one) for one, text in _own(p) if one is None or one.tag not in _MARKS)
+                     for p in cell.iterfind(f"{{{HP}}}subList/{_P}"))
+            for cell in row.iterchildren(f"{{{HP}}}tc")) for row in node.iterchildren(f"{{{HP}}}tr"))
+    return _OBJECTS.get(name, "[object]")
 
 
 def _said(pieces: Pieces, decided: set[str] = frozenset(), gone: str | None = None) -> Pieces:
@@ -196,10 +228,11 @@ def changes(data: bytes) -> list[Change]:
                             and (entry is None or (entry.get("type") or "").lower() not in _FORMATS))
                     change = found[name]
                     change.decidable = change.decidable and ended and change.kind == kind
-                for inside, text in _pieces(p):
+                nodes = [node for node, _ in own if node is None or node.tag not in _MARKS]
+                for node, (inside, text) in zip(nodes, _pieces(p)):
                     for name in {id for _, id in inside}:
-                        if name in found and not text.startswith("<{"):
-                            found[name].text += text
+                        if name in found:
+                            found[name].text += text if node is None else _named(node)
     return list(found.values())
 
 
@@ -219,7 +252,7 @@ def decide(data: bytes, ids: list[int], accept: bool) -> bytes:
         if id not in listed:
             raise ReceivedFileError(say("no change", id=str(id)))
         if not listed[id].decidable:
-            raise ReceivedFileError(say("change undecidable", id=str(id), text=listed[id].text[:40]))
+            raise ReceivedFileError(say("change undecidable", id=str(id), text=cut(listed[id].text, 40)))
     if not ids:
         return data
     decided, gone = {str(id) for id in ids}, "delete" if accept else "insert"
@@ -318,10 +351,10 @@ def _place(block: etree._Element, old: str, where: str) -> tuple[etree._Element,
         while (start := read.find(old, start + 1)) >= 0:
             found.append((p, seen[start:start + len(old)]))
     if len(found) != 1:
-        raise ReceivedFileError(say("proposal not once", where=where, old=old[:40], count=str(len(found))))
+        raise ReceivedFileError(say("proposal not once", where=where, old=cut(old, 40), count=str(len(found))))
     p, characters = found[0]
     if any(changed for _, _, changed in characters) or characters[-1][0] - characters[0][0] != len(old) - 1:
-        raise ReceivedFileError(say("proposal in change", where=where, old=old[:40]))
+        raise ReceivedFileError(say("proposal in change", where=where, old=cut(old, 40)))
     return p, characters[0][0]
 
 
