@@ -446,7 +446,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     choose(null);
     // Until the caret is back, a key would land at the file's start.
     focused = false;
-    away = settled !== null;
+    // The first file may take the focus, unless somebody is writing in the page around the frame.
+    const field = document.activeElement?.closest("input, textarea, [contenteditable]") ?? null;
+    if (field !== null) outside = field;
+    away = settled !== null || field !== null;
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
     marked(true);
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });

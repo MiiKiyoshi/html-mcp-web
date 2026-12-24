@@ -23,7 +23,7 @@ from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, review_docx, tracked_hwpx, word_docx  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402
-    BAND, COPY, EDIT, HELD, INNER, SHOWN, STRUCK, Page, batch, refuse)
+    BAND, COPY, EDIT, HELD, INNER, SHOWN, STRUCK, WRAP, Page, batch, refuse)
 from tests.test_native_browser import received as opened_as_told  # noqa: E402
 from tests.test_native_review import KIM, LEE, with_part  # noqa: E402
 from tests.test_received_save import parts_of as received_parts  # noqa: E402
@@ -202,6 +202,35 @@ def test_a_comment_in_the_file_is_answered(tmp_path: Path, fmt: str) -> None:
         wait_until(lambda: page.run(IDLE) and "Taken back." in page.run(SAID), 60)
         assert not any("고쳤어요" in said for row in page.run(COMMENTS) for said in row["said"])
         assert len(page.run(COMMENTS)) == (3 if fmt == "docx" else 2)
+
+
+def test_an_answer_goes_on_while_the_editor_opens(tmp_path: Path, fmt: str) -> None:
+    """The first opening of the file, which the panel does not wait for. Catches: an editor that takes the
+    focus as it opens, the next words of the answer written into the file."""
+    data = review_docx() if fmt == "docx" else hangul_sample()
+    with received(tmp_path, (f"Letter.{fmt}", data)) as page:
+        if fmt == "hwpx":
+            batch(page, [{"op": "comment_in_file", "block": "b2", "find": "예산", "text": "지표를 숫자로 써 주세요"}])
+            page.opened()
+        revision = page.revision()
+        page.press('#native-switch [data-native-view="read"]')
+        page.browser.navigate(page.base + "/")
+        page.run(WRAP)
+        wait_until(lambda: page.run(COUNT) > 0, 60)
+        page.press("#native-review-btn")
+        wait_until(lambda: page.run(COMMENTS), 30)
+        page.run("window.stop = {path: 'native/file', how: 'hold'}")
+        page.press('#native-switch [data-native-view="edit"]')
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
+        on_row(page, "지표를 숫자로", "Reply")
+        page.type("고쳤")
+        page.run("window.release()")
+        page.opened()
+        time.sleep(1)
+        page.browser.actions("key", "keyboard").key_down("o").key_up("o").key_down("k").key_up("k").perform()
+        time.sleep(3)
+        assert page.run("return document.querySelector('#tab-changes textarea').value") == "고쳤ok"
+        assert page.revision() == revision
 
 
 def test_a_comment_in_a_word_file_is_resolved(tmp_path: Path) -> None:
