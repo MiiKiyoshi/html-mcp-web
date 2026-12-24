@@ -2,8 +2,9 @@
 // messages (editors/apps/protocol.js), and every save. The file is the owner's: what is typed is
 // written, kept as a conflict copy, or said to be unsaved, and never dropped in silence.
 //
-// The editor is asked for its bytes (`flush`) 1.5 s after the last change, when the page is hidden
-// or the frame loses the focus, on Ctrl+S or Cmd+S, and when the server asks before an agent's
+// The editor is asked for its bytes (`flush`) 1.5 s after the last change, 12 s after the first one
+// not saved where the typing goes on without a pause (once no syllable is being composed), when the
+// page is hidden or the frame loses the focus, on Ctrl+S or Cmd+S, and when the server asks before an agent's
 // batch, whose token the save then carries. The bytes go to native/save with the revision, its
 // sha256 and the key of the editor's previous output (`kept`), from which the server finds what
 // changed. Loads and saves run one after another (`inTurn`), so none reads a document half loaded.
@@ -14,14 +15,19 @@
 //   knows if it wrote them.
 // - When the file has moved on (a save answered `rebased`, a revision by anyone else), the frame
 //   is held still, what was typed until then is saved, and the file is loaded again (`follow`).
-//   What cannot be saved keeps the editor as it is, and the bar says why.
+//   What cannot be saved keeps the editor as it is, and the bar says why. The server keeps the bytes
+//   of a refused save as a copy until this opening of the file (`session`) saves.
+// - The reader types on after a load: the editor puts the caret back where its paragraph is known,
+//   and the frame is given the focus it had. Where it is not, the keys go nowhere (`rests`).
+// - The file is asked for until it comes, with a limit on a server that goes silent.
 // - Another file imported under the name starts again at revision 1. It is told by the sha256, and
 //   loaded in the same way; the server keeps a save of the file before it as a conflict copy.
 //
 // nativeEditor takes alias and format ("docx" or "hwpx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null), problem(message) or problem(null),
-// conflict(name, at, why), a version kept as a copy just now, batch(message) after an agent's batch or batch(null), notice(words, name),
+// disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
+// version kept as a copy just now, copies(), one of a refused save that the editor holds no more, batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
 // send(message)); and fetchJson. It gives alias and format;
@@ -29,8 +35,10 @@
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
 // frame; heard(message), a native-* message of the server's; known(revision, sha256), a revision the
-// file is said to be at; connected() and lost(), the socket's; reload(), undoLast(), undo(batch) and
-// restore(revision, sha256); unsaved(); and point(block, offset), a paragraph shown and marked a
+// file is said to be at; connected() and lost(), the socket's; look(), the server asked whether the
+// working file holds the last revision; reload(), undoLast(), undo(batch) and
+// restore(revision, sha256); unsaved(); redraw(), the bar told again how it stands; rests(), whether the keys pressed in the page are meant for
+// the editor, which cannot have them now; and point(block, offset), a paragraph shown and marked a
 // moment.
 
 // Where a tab keeps that this artifact's editor is being loaded. An iPad short of memory ends the
@@ -38,6 +46,8 @@
 export const loadingKey = (alias) => `html-mcp-native-loading:${alias}`;
 
 const PAUSE_MS = 1500;
+// The longest a change waits for that pause.
+const MOST_MS = 12000;
 // How long until a save whose answer did not come is sent again, doubled each time up to a minute.
 const AGAIN_MS = 5000;
 const AGAIN_MOST_MS = 60000;
@@ -46,6 +56,8 @@ const START_MS = 180000;
 const LOAD_MS = 120000;
 const FLUSH_MS = 30000;
 const SAVE_MS = 180000;
+// The longest the server may send nothing while the file is fetched.
+const SILENT_MS = 20000;
 // The Hangul editor's page looks for a change twice a second: a key this recent may be one it has
 // not said yet.
 const UNSEEN_MS = 700;
@@ -53,8 +65,8 @@ const PROTOCOL = 1;
 const APPS = { docx: "docx", hwpx: "hwp" };
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
-// A save's name, 32 hexadecimal digits; crypto.randomUUID is not there over plain http.
-const saveId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+// The name of a save, or of an opening of the file, 32 hexadecimal digits; crypto.randomUUID is not there over plain http.
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const same = (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]);
 
@@ -82,6 +94,12 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let behind = false;
   // Why what the editor holds was kept as a conflict copy instead of written, or null.
   let clash = null;
+  // This opening of the file, and whether the server keeps a copy of a save refused in it.
+  let session = null;
+  let copied = false;
+  // Why the working file lacks what was saved, or null, and how often the server has said.
+  let unwritten = null;
+  let news = 0;
   // The agent's lock, numbered so that an unlock ends its own and none that came after it.
   let locked = false;
   let locks = 0;
@@ -89,12 +107,21 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // Where the focus was when the frame was held, and the field typed in last.
   let focused = false;
   let caret = null;
+  // From when the frame that had the focus was held, until the reader goes elsewhere in the page.
+  let resting = false;
   let lastKey = 0;
   // The words chosen in the editor, and where on the screen the pointer was let go last, until a
   // key or a scroll.
   let chosen = null;
   let pointer = null;
   let timer = null;
+  // The end of the longest wait for a pause, whether it passed while a syllable was composed, and
+  // whether one is.
+  let limit = null;
+  let overdue = false;
+  let composing = false;
+  // The fetch of the file under way.
+  let fetching = null;
   let again = AGAIN_MS;
   let marks = [];
   // Where in the document the reader was when the editor said so last, before each save at the latest.
@@ -195,7 +222,19 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (kept === null) return;
     dirty = true;
     later(PAUSE_MS);
+    limit ??= setTimeout(due, MOST_MS);
     draw();
+  }
+
+  function due() {
+    overdue = composing;
+    if (!overdue) settle();
+  }
+
+  // Between two syllables one ends and the next begins at once.
+  function composed() {
+    composing = false;
+    if (overdue) setTimeout(() => { if (overdue && !composing) settle(); });
   }
 
   function later(wait) {
@@ -221,6 +260,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       win.addEventListener("pointerup", (event) => pointed(onScreen(win, event.clientX, event.clientY)), true);
       win.addEventListener("wheel", () => pointed(null), { capture: true, passive: true });
       win.addEventListener("focusin", (event) => { caret = event.target; });
+      win.addEventListener("compositionstart", () => { composing = true; }, true);
+      // Word's editor tells of a syllable once it is done: until then its letters are no pause.
+      win.addEventListener("compositionupdate", () => { if (dirty && !saving) later(PAUSE_MS); }, true);
+      win.addEventListener("compositionend", composed, true);
       win.addEventListener("blur", () => { if (dirty) settle(); });
       // The studio asks the reader to stay for a document it did not save itself, which this page
       // saves. Its listener is there first, so its event asks only while something is unsaved.
@@ -258,6 +301,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const held = words !== null || view !== "edit";
     if (held && !frame.inert) {
       focused = document.activeElement === frame;
+      resting = focused && words !== null;
       frame.inert = true;
       frame.blur();
     } else if (!held && frame.inert) {
@@ -268,15 +312,22 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   }
 
   // The focus given back to the field typed in, which an editor just unlocked takes a moment to
-  // let have it, unless it has gone elsewhere in the page.
+  // let have it, unless it has gone elsewhere in the page. Word's is made anew with each file.
   function refocus(tries = 20) {
-    if (closed || frame.inert || !caret?.isConnected || ![document.body, frame].includes(document.activeElement)) return;
+    if (closed || frame.inert || ![document.body, frame].includes(document.activeElement)) return;
+    if (!caret?.isConnected) caret = frame.contentDocument.querySelector('.docx-pages[contenteditable="true"]');
+    if (caret === null) return;
     frame.contentWindow.focus();
     caret.focus();
     if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 50);
   }
 
+  function elsewhere(event) {
+    if (event.target !== frame) resting = false;
+  }
+
   function hold(words) {
+    if (closed) return;
     holding = words;
     freeze();
   }
@@ -314,25 +365,57 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const text = await response.text().catch(unreached);
     let said;
     try { said = JSON.parse(text); } catch { said = { error: text || `${response.status} ${response.statusText}` }; }
-    if (response.status >= 500) throw Object.assign(new Error(`${said.error}; it is tried again`), { again: true });
+    if (said.kept !== undefined) copied = true;
+    if (response.status >= 500) throw Object.assign(new Error(`${said.error}; it is tried again`), { again: true, kept: said.kept });
     return { ok: response.ok, said };
   }
+
+  // What *read* makes of the server's answer at *path*, given up once the server has been silent for
+  // too long, or the file is left. *read* is given what to call as each part comes.
+  async function asked(path, read) {
+    const control = new AbortController();
+    fetching = control;
+    let clock = null;
+    const heard = () => {
+      clearTimeout(clock);
+      clock = setTimeout(() => control.abort(), SILENT_MS);
+    };
+    heard();
+    try {
+      const response = await reach(path, { cache: "no-store", signal: control.signal });
+      if (!response.ok) throw new Error(await response.text().catch(unreached));
+      return await read(response, heard);
+    } finally {
+      clearTimeout(clock);
+      if (fetching === control) fetching = null;
+      if (closed) throw new Error("the editor was closed");
+    }
+  }
+
+  const stateNow = () => asked("state", (response) => response.json().catch(unreached));
 
   // The file as the server has it now.
   async function fetched() {
     const known = latest;
-    const response = await reach("file?editor", { cache: "no-store" });
-    if (!response.ok) throw new Error(await response.text());
-    const revision = Number(response.headers.get("X-Revision"));
-    const sha256 = response.headers.get("X-Sha256");
-    return { known, revision, sha256, bytes: new Uint8Array(await response.arrayBuffer().catch(unreached)) };
+    return asked("file?editor", async (response, heard) => {
+      const parts = [];
+      for (const reader = response.body.getReader(); ;) {
+        const { done, value } = await reader.read().catch(unreached);
+        if (done) break;
+        parts.push(value);
+        heard();
+      }
+      return { known, revision: Number(response.headers.get("X-Revision")), sha256: response.headers.get("X-Sha256"),
+        bytes: new Uint8Array(await new Blob(parts).arrayBuffer()) };
+    });
   }
 
   async function load({ known, revision, sha256, bytes }) {
     const reader = place;
+    const typed = focused;
     kept = null;
     choose(null);
-    // The caret does not come back with the file, and a key would land at its start.
+    // Until the caret is back, a key would land at the file's start.
     focused = false;
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
     marked(true);
@@ -342,6 +425,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null };
     settled = baseline;
     unsure = null;
+    session = newId();
+    if (copied) bar.copies();
+    copied = false;
+    composing = false;
     clash = null;
     dirty = false;
     behind = false;
@@ -349,7 +436,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     // What the file is at now, unless a later revision was heard of meanwhile.
     if (latest === known) latest = revision;
     watch();
-    if (reader !== null) send({ ...reader, type: "view" });
+    if (reader !== null) {
+      const viewed = answer("viewed", FLUSH_MS, "the editor did not answer");
+      send({ ...reader, type: "view" });
+      focused = await viewed.then(({ caret: back }) => typed && back, () => false);
+    }
     if (marks.length > 0) send({ type: "highlight", blocks: marks });
     marks = [];
     // The first save asks for it again when this one fails.
@@ -368,7 +459,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     const lost = kept;
     kept = { ...lost.before, key: null };
     try {
-      await write(lost.bytes, null, lost.id);
+      await write(lost.bytes, null, lost.id, null);
     } catch (error) {
       kept = lost;
       throw error;
@@ -376,18 +467,22 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   }
 
   // The editor's bytes now, as a save the server answers or a conflict copy it keeps.
-  async function write(bytes, token, id = saveId()) {
+  async function write(bytes, token, id = newId(), mine = session) {
     for (let asked = false; ; asked = true) {
       unsure = { bytes, id };
       if (kept.key === null) await baselineKey();
       const query = new URLSearchParams({
-        base: kept.revision, sha256: kept.sha256, baseline: kept.key, id, ...(token ? { token } : {}) });
+        base: kept.revision, sha256: kept.sha256, baseline: kept.key, id,
+        ...(mine ? { session: mine } : {}), ...(token ? { token } : {}) });
       const { ok, said } = await post(`save?${query}`, bytes);
       if (ok) {
         kept = { bytes, revision: said.revision, sha256: said.sha256, key: said.baseline, id,
           before: said.rebased ? kept.before ?? kept : null };
         latest = Math.max(latest, said.revision);
         if (said.rebased) behind = true;
+        if (mine) copied = false;
+        // The socket tells it, where it is open.
+        if (!socket.open()) disk(said.behind);
         break;
       }
       if (said.need === "baseline" && !asked) {
@@ -401,23 +496,24 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         clash = said.replaced ? "this file was replaced by another meanwhile" : "someone changed this paragraph meanwhile";
         bar.conflict(said.conflict, said.at, clash);
         behind = true;
+        if (mine) copied = false;
         break;
       }
       unsure = null;
-      throw new Error(said.refused ?? said.error);
+      throw Object.assign(new Error(said.refused ?? said.error), { kept: said.kept });
     }
     unsure = null;
     settled = bytes;
   }
 
   // Everything typed until now written. A flush the server asked for is answered though nothing
-  // changed: its batch waits for the token.
+  // changed: its batch waits for the token. So is a save after a refused one, whose copy it takes away.
   async function put(token = null) {
     if (unsure !== null) await write(unsure.bytes, null, unsure.id);
     const flushed = answer("save", FLUSH_MS, "the editor did not answer");
     send({ type: "flush" });
     const { bytes } = await flushed;
-    if (token !== null || !same(bytes, settled)) await write(bytes, token);
+    if (token !== null || copied || !same(bytes, settled)) await write(bytes, token);
     problem = null;
     again = AGAIN_MS;
   }
@@ -433,6 +529,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function save(token) {
     if (kept === null) return;
     clearTimeout(timer);
+    clearTimeout(limit);
+    limit = null;
+    overdue = false;
     saving = true;
     draw();
     try {
@@ -483,9 +582,29 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
 
   function draw() {
     if (closed || kept === null) return;
-    bar.problem(problem?.message ?? null);
+    bar.problem(problem === null ? null : why());
     if (saving || (dirty && problem === null)) bar.status("Saving…", "saving");
-    else bar.status(problem === null ? "Saved" : "Not saved", problem === null ? "saved" : "unsaved");
+    else if (problem !== null) bar.status("Not saved", "unsaved");
+    else bar.status(unwritten === null ? "Saved" : "Not in the file", unwritten === null ? "saved" : "unsaved");
+  }
+
+  // The problem, and where the words are besides the editor.
+  function why() {
+    return problem.kept === undefined ? problem.message
+      : `${problem.message}. A copy of the file with your changes is kept under Versions`;
+  }
+
+  function disk(message) {
+    if (closed) return;
+    unwritten = message;
+    bar.disk(message);
+    draw();
+  }
+
+  async function look() {
+    const before = news;
+    const state = await fetchJson(`${base}/state`);
+    if (news === before) disk(state.behind);
   }
 
   // ----- Opening and closing -----
@@ -495,7 +614,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   }
 
   async function start() {
-    const state = await fetchJson(`${base}/state`);
+    const state = await stateNow();
     if (state.editors === null) throw new Error(state.reason);
     if (state.disk !== null) bar.notice(state.disk, null);
     source = `/_editors/${state.editors}/apps/${APPS[format]}/`;
@@ -508,11 +627,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (version !== PROTOCOL) throw new Error("the installed editors are of another version; run html-mcp-web editors fetch");
     watch();
     await load(await fetched());
-    tell(true);
   }
 
   // The editor cannot be had: the page shows the file read only and says why.
   function shut(error) {
+    if (closed) return;
     source = null;
     kept = null;
     clearTimeout(timer);
@@ -527,8 +646,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     hold("Opening the file…");
     bar.status("Opening…", "opening");
     try {
-      if (source === null || hung) await start();
-      else await load(await fetched());
+      await opened();
+      if (closed) return;
+      tell(true);
     } catch (error) {
       // A reload the server did not answer leaves the editor as it was.
       if (kept === null) shut(error);
@@ -536,6 +656,23 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     }
     hold(null);
     draw();
+  }
+
+  // The file in the editor. With none in it there is nothing to go on with, so a server that does not
+  // answer is asked again, until it does or another artifact is chosen.
+  async function opened() {
+    for (let pause = AGAIN_MS; ; pause = Math.min(2 * pause, AGAIN_MOST_MS)) {
+      try {
+        if (source === null || hung) await start();
+        else await load(await fetched());
+        return;
+      } catch (error) {
+        if (closed || kept !== null || !error.again) throw error;
+      }
+      hold("The server does not answer; it is tried again…");
+      await new Promise((done) => { setTimeout(done, pause); });
+      if (closed) return;
+    }
   }
 
   // One no newer than the editor's, of other bytes, is late news, or of another file that has the
@@ -547,7 +684,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     latest = Math.max(latest, revision);
     inTurn(async () => {
       if (kept !== null && sha256 !== undefined && other(said)) {
-        const now = await fetchJson(`${base}/state`);
+        const now = await stateNow();
         if (other(now)) {
           latest = now.revision;
           behind = true;
@@ -574,6 +711,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   document.addEventListener("visibilitychange", hidden);
   window.addEventListener("beforeunload", leaving);
   window.addEventListener("pagehide", left);
+  document.addEventListener("pointerdown", elsewhere, true);
+  document.addEventListener("focusin", elsewhere);
 
   return {
     alias,
@@ -588,11 +727,15 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       if (closed) return;
       closed = true;
       clearTimeout(timer);
+      clearTimeout(limit);
+      fetching?.abort();
       stopWaiting(new Error("the editor was closed"));
       window.removeEventListener("message", receive);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("pagehide", left);
+      document.removeEventListener("pointerdown", elsewhere, true);
+      document.removeEventListener("focusin", elsewhere);
       left();
       if (source !== null) tell(false);
       startFrame(null);
@@ -603,24 +746,29 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       return problem === null;
     }),
     // Before the page goes to another artifact: everything typed saved, the frame held from then
-    // on. It answers null, or why something is not in the file.
+    // on. It answers null, or why something is not in the file. A fetch under way is not waited for:
+    // before the editor has the file nothing can be unsaved.
     leave() {
-      if (kept !== null) hold("Saving…");
+      if (kept === null) return Promise.resolve(null);
+      hold("Saving…");
+      fetching?.abort();
       return inTurn(async () => {
         if (kept === null) return null;
         hold("Saving…");
         await saveAll();
-        const why = problem?.message
-          ?? (clash === null ? null : `${clash}; your version is kept as a file`);
-        if (why === null) return null;
+        const reason = problem !== null ? why() : clash === null ? null : `${clash}; your version is kept as a file`;
+        if (reason === null) return null;
         hold(null);
         await follow();
-        return why;
+        return reason;
       });
     },
     // Not left after all: the reader chose the file shown again.
     stay: () => hold(null),
     keydown,
+    look,
+    redraw: draw,
+    rests: () => resting,
     unsaved,
     point(block, offset) {
       if (kept === null) return;
@@ -652,6 +800,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
           bar.batch(null);
         }
         known(message.revision);
+      } else if (message.type === "native-behind") {
+        news += 1;
+        disk(message.message);
       } else if (message.type === "native-disk-refused") {
         bar.notice(message.message, message.conflict ?? null);
       }
@@ -659,6 +810,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     known,
     connected() {
       if (kept !== null) tell(true);
+      look().catch((error) => console.error(error));
       if (problem?.again) settle();
     },
     // No unlock is heard while the socket is closed; a save that meets the batch is rebased on it.

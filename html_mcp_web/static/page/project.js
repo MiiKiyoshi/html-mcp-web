@@ -6,7 +6,7 @@
 //
 // createProject takes nothing. It gives leaving(listener), which hands in a function called just
 // before the page reloads for other code; reloading(save), which hands in one whose promise that
-// reload waits for, whatever it comes to; the readers project(), the description; alias(), the
+// reload waits for, asked again at the next description should it fail; the readers project(), the description; alias(), the
 // artifact shown, null before the first description; artifact(), the shown artifact's
 // description as last taken; revision(), the revision of it the page shows; base(), the route of
 // its calls, null before there is one; url(), the address of the revision shown; and, for
@@ -65,11 +65,10 @@ export function createProject() {
     if ((description.static ?? null) !== servedStatic()) {
       if (goes) return false;
       goes = true;
-      saved().catch(() => {}).then(() => {
-        goes = false;
+      saved().then(() => {
         leaving.tell();
         location.reload();
-      });
+      }).catch((error) => console.error(error)).then(() => { goes = false; });
       return false;
     }
     described = description;

@@ -81,6 +81,8 @@ LEAVES = """const windows = (win) => [win, ...Array.from({length: win.frames.len
     const event = win.document.createEvent('BeforeUnloadEvent');
     event.initEvent('beforeunload', false, true);
     return win.dispatchEvent(event); });"""
+#: What the band says besides of a refused save.
+COPY = ". A copy of the file with your changes is kept under Versions"
 LOADS = "return window.calls.filter((call) => call === 'file').length"
 # The page's own fetch, wrapped so a test can stop what it names: 'hold' keeps the answer back until
 # release(), and 'fail' has no answer come though the server had the request.
@@ -94,7 +96,10 @@ WRAP = """
     const how = window.stop !== null && String(url).includes(window.stop.path) ? window.stop.how : null;
     const answer = await real(url, options);
     if (how === 'fail') throw new TypeError('Failed to fetch');
-    if (how === 'hold') await new Promise((go) => window.waiting.push(go));
+    if (how === 'hold') await new Promise((go, stop) => {
+      window.waiting.push(go);
+      options?.signal?.addEventListener('abort', () => stop(options.signal.reason));
+    });
     return answer;
   };
   window.release = () => { window.stop = null; window.waiting.splice(0).forEach((go) => go()); };"""
@@ -237,12 +242,13 @@ def batch(page: Page, ops: list[dict], alias: str = "Letter") -> dict:
 
 
 def refuse(page: Page, message: str):
-    """Every save's splice refused with *message*, until the function answered is called."""
+    """Every save of a change refused with *message*, until the function answered is called."""
     coordinator = page.coordinator()
     real = coordinator.child
 
     async def child(job: dict) -> dict:
-        return {"refused": message} if job["do"] == "splice" else await real(job)
+        changed = job["do"] == "splice" and Path(job["n0"]).read_bytes() != Path(job["n1"]).read_bytes()
+        return {"refused": message} if changed else await real(job)
 
     coordinator.child = child
 
@@ -448,8 +454,10 @@ def test_a_refused_save_says_why_and_keeps_the_file(tmp_path: Path, fmt: str) ->
         allow = refuse(page, message)
         page.click(fmt)
         page.type("햔")
-        wait_until(lambda: page.run(BAND) == f"Not saved: {message}", 20)
+        wait_until(lambda: page.run(BAND) == f"Not saved: {message}{COPY}", 20)
         assert page.status() == "Not saved"
+        kept = list(page.coordinator().conflicts.iterdir())
+        assert len(kept) == 1 and "햔" in entries(kept[0].read_bytes())[MAIN[fmt]][1].decode("utf-8")
         assert page.run("return [document.querySelectorAll('#native-band img').length, window.ran ?? null]") == [0, None]
         assert page.file() == data
         # A page left now would lose it: the browser is asked to warn.
@@ -458,13 +466,18 @@ def test_a_refused_save_says_why_and_keeps_the_file(tmp_path: Path, fmt: str) ->
         # Undone, the editor holds the file as it was, and there is nothing to write.
         wait_until(lambda: (page.status(), page.run(BAND)) == ("Saved", ""), 20)
         assert page.file() == data and page.revision() == 1
+        assert not list(page.coordinator().conflicts.iterdir())
 
         page.type("귤")
         wait_until(lambda: page.run(BAND).startswith("Not saved"), 20)
         allow()
         with page.reloading():
             page.button("#native-band", "Reload file")
-        assert page.run(BAND) == "" and page.file() == data and page.revision() == 1
+        # The editor holds the words no more: the copy does, and is told of as any other.
+        wait_until(lambda: page.run(BAND).startswith("A version of this file with changes that are not in it is kept"))
+        page.button("#native-band", "Dismiss")
+        wait_until(lambda: page.run(BAND) == "")
+        assert page.file() == data and page.revision() == 1
         page.click(fmt)
         page.type("냑")
         page.saved("냑")
@@ -485,12 +498,12 @@ def test_an_agents_batch_leaves_a_refused_save_in_the_editor(tmp_path: Path) -> 
         coordinator._save = refused
         page.click("docx")
         page.type("햔")
-        wait_until(lambda: page.run(BAND) == "Not saved: b1: not this", 20)
+        wait_until(lambda: page.run(BAND) == f"Not saved: b1: not this{COPY}", 20)
         agent(page, "docx", *OTHER["docx"], "outlay")
         wait_until(lambda: page.run(HELD) == "", 20)
         time.sleep(1)
         shown = page.run(INNER + "return inner.document.body.innerText")
-        assert "햔" in shown and "outlay" not in shown and page.run(BAND) == "Not saved: b1: not this"
+        assert "햔" in shown and "outlay" not in shown and page.run(BAND) == f"Not saved: b1: not this{COPY}"
         # Once it can be saved, both are in the file, and the editor shows both.
         coordinator._save = real
         page.click("docx")
@@ -629,7 +642,7 @@ def test_another_artifact_is_shown_once_the_typing_is_saved(tmp_path: Path, fmt:
         page.press(".artifact-tab[data-alias=Other]")
         wait_until(lambda: page.run("return window.asked.length") == 1, 30)
         assert page.run("return window.asked[0]") == (
-            "Your last changes to Letter are not in the file: b1: not this. Go on without them?")
+            f"Your last changes to Letter are not in the file: b1: not this{COPY}. Go on without them?")
         assert page.run(shown) == "Letter" and page.run(HELD) == ""
         page.press(".artifact-tab[data-alias=Other]")
         wait_until(lambda: page.run(shown) == "Other", 30)
@@ -690,7 +703,7 @@ def test_versions_restore_an_old_revision(tmp_path: Path, fmt: str) -> None:
         rows = "return [...document.querySelectorAll('#native-versions-list li')].map((row) => row.textContent)"
         listed = wait_until(lambda: page.run(rows))
         assert [row.split(".")[0] for row in listed] == ["4", "3", "2", "1"]
-        assert "You" in listed[0] and listed[0].endswith("Now") and "As received" in listed[3]
+        assert "Edited on the page" in listed[0] and listed[0].endswith("Now") and "As received" in listed[3]
         with page.reloading():
             page.run("""[...document.querySelectorAll('#native-versions-list li')].find((row) => row.textContent.startsWith('2.'))
               .querySelector('button').click()""")
@@ -1116,7 +1129,8 @@ def test_a_document_opened_inside_the_editor_is_never_saved_over_the_file(tmp_pa
         page.click("docx", "Dear old reader")
         page.type("9")
         page.saved("9")
-        assert "Old title" in page.text() and "Clause" not in page.text() and page.run(BAND) == ""
+        assert "Old title" in page.text() and "Clause" not in page.text()
+        wait_until(lambda: page.run(BAND).startswith("A version of this file with changes that are not in it is kept"))
 
 
 CLASH = "Not saved: someone changed this paragraph meanwhile. Your version is kept"
@@ -1301,3 +1315,250 @@ async def deafen(server) -> None:
     server.broadcast = nobody
     for coordinator in server.natives.values():
         coordinator.broadcast = nobody
+
+
+def newer_code(page: Page) -> None:
+    """The page told that the server serves other code than it runs."""
+    page.on_server(page.shared.review.broadcast({"type": "state", **page.shared.review.project_state(), "static": "newer"}))
+
+
+def test_newer_code_waits_for_a_refused_save(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 1. Catches: the page loaded again for the server's newer code over words that could
+    not be saved, which an iPad does without asking; a page that never takes the newer code after."""
+    with received(tmp_path, letter(fmt)) as page:
+        allow = refuse(page, "b1: not this")
+        page.run("window.here = 1")
+        page.click(fmt)
+        page.type("햔")
+        wait_until(lambda: page.status() == "Not saved", 20)
+        # What the page asks before it goes cannot hold it here, as on an iPad.
+        page.run("""window.addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);
+          BeforeUnloadEvent.prototype.preventDefault = () => {};
+          Object.defineProperty(BeforeUnloadEvent.prototype, 'returnValue', {set() {}, configurable: true});""")
+        newer_code(page)
+        wait_until(lambda: page.run(BAND) == (
+            f"Not saved: b1: not this{COPY}. A newer version of this page waits until this is saved"), 20)
+        time.sleep(2)
+        assert page.run("return window.here") == 1 and page.status() == "Not saved"
+        allow()
+        page.type("귤")
+        wait_until(lambda: page.run("return window.here ?? null") is None, 30)
+        page.opened()
+        assert "햔귤" in page.text() and page.run(BAND) == ""
+        assert not list(page.coordinator().conflicts.iterdir())
+
+
+def test_a_refused_save_outlives_its_page(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 1. The tab closed or loaded again, which an iPad does not ask about. Catches: the
+    words nowhere; the reader not told where they are."""
+    with received(tmp_path, letter(fmt)) as page:
+        refuse(page, "b1: not this")
+        page.click(fmt)
+        page.type("햔")
+        wait_until(lambda: page.status() == "Not saved", 20)
+        page.browser.navigate("about:blank")
+        page.browser.navigate(page.base)
+        wait_until(lambda: page.run(BAND).startswith("A version of this file with changes that are not in it is kept"), 30)
+        kept = list(page.coordinator().conflicts.iterdir())
+        assert len(kept) == 1 and "햔" in entries(kept[0].read_bytes())[MAIN[fmt]][1].decode("utf-8")
+
+
+def test_a_file_that_could_not_be_written_is_not_called_saved(tmp_path: Path, monkeypatch) -> None:
+    """Review 1b, 2. The working file held open by Word on Windows. Catches: a bar that says Saved while
+    document.docx has the old words, in Edit, in Read and after the page is loaded again; the message
+    left after the file has them."""
+    from html_mcp_web.native import session
+
+    real, held = session.write_atomically, []
+
+    def write(path, data, *given, **named):
+        if held and Path(path).name == "document.docx":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, data, *given, **named)
+    monkeypatch.setattr(session, "write_atomically", write)
+    monkeypatch.setattr(session, "AGAIN_SECONDS", 0.2)
+    monkeypatch.setattr(session, "AGAIN_MOST_SECONDS", 1.0)
+    with received(tmp_path, letter("docx")) as page:
+        held.append(True)
+        page.click("docx")
+        page.type("햔")
+        words = ("Version 2 is kept, but document.docx could not be written (Permission denied). "
+                 "Close it in other programs; it is tried again")
+        wait_until(lambda: (page.status(), page.run(BAND)) == ("Not in the file", words), 20)
+        assert page.revision() == 2 and page.coordinator().document.read_bytes() == word_sample()
+        page.press("#native-switch [data-native-view=read]")
+        time.sleep(1)
+        assert page.run(BAND) == words
+        page.browser.navigate(page.base)
+        wait_until(lambda: page.run(BAND) == words, 60)
+        held.clear()
+        wait_until(lambda: page.run(BAND) == "", 20)
+        assert "햔" in page.text()
+        page.press("#native-switch [data-native-view=edit]")
+        page.opened()
+
+
+def test_typing_goes_on_after_the_agents_edit(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 3. Catches: the words typed after the editor has the agent's edit dropped, or put
+    elsewhere than where the caret was."""
+    find, block = OTHER[fmt]
+    with received(tmp_path, letter(fmt)) as page:
+        page.click(fmt)
+        page.type("햔")
+        page.saved("햔")
+        with page.reloading():
+            agent(page, fmt, find, block, "새낱말")
+        wait_until(lambda: page.run(INNER + "return inner.document.hasFocus() && inner.document.activeElement !== inner.document.body"), 5)
+        page.type("귤r")
+        page.saved("햔귤r")
+        assert "새낱말" in page.text()
+
+
+def test_keys_meant_for_the_editor_never_work_the_comments(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 3. Letters typed while the agent edits, and after its edit took the paragraph the
+    caret was in. Catches: R resolving the comment whose card was opened last, A archiving it."""
+    with received(tmp_path, letter(fmt)) as page:
+        anchor = {"kind": "text", "quote": "nowhere", "prefix": "", "suffix": "", "start": {"path": [0], "offset": 0},
+                  "end": {"path": [0], "offset": 0}, "artifact_digest": ""}
+        page.run("""return fetch('/artifacts/Letter/comments', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({anchor: arguments[0], text: 'Is this right?'})}).then((answer) => answer.text())""", anchor)
+        wait_until(lambda: page.run("return document.querySelector('#comments-list .cmt') !== null"))
+        card = "document.querySelector('#comments-list .cmt .cmt-head').click()"
+        page.run(card)
+
+        def cards() -> list:
+            with urllib.request.urlopen(f"{page.base}/artifacts/Letter/comments") as reply:
+                said = json.loads(reply.read())
+            return [one["status"] for one in (said["comments"] if isinstance(said, dict) else said)]
+        before = cards()
+        page.click(fmt)
+        page.type("갹")
+        page.saved("갹")
+        page.on_server(page.coordinator().broadcast({"type": "native-lock", "alias": "Letter"}))
+        wait_until(lambda: page.run(HELD) == "The agent is editing…")
+        keys = page.browser.actions("key", "keyboard")
+        for letter_ in "rac":
+            keys.key_down(letter_).key_up(letter_).pause(30)
+        keys.perform()
+        time.sleep(0.5)
+        assert cards() == before and not page.run("return document.querySelector('dialog[open]') !== null")
+        page.on_server(page.coordinator().broadcast({"type": "native-unlock", "alias": "Letter"}))
+        wait_until(lambda: page.run(HELD) == "")
+        # The caret's own paragraph is written anew.
+        line = next(line for line in page.on_server(page.coordinator().read(None, None))["text"].splitlines() if "갹" in line)
+        at, word = line.split()[0], re.search(r"[가-힣A-Za-z]*갹[가-힣A-Za-z]*", line)[0]
+        with page.reloading():
+            agent(page, fmt, word, at, "다른 말")
+        revision = page.revision()
+        keys = page.browser.actions("key", "keyboard")
+        for letter_ in "rac":
+            keys.key_down(letter_).key_up(letter_).pause(30)
+        keys.perform()
+        time.sleep(2.5)
+        assert cards() == before and page.revision() == revision
+        # The reader goes elsewhere in the page, and the keys work the list again.
+        page.press("#native-status")
+        page.browser.actions("key", "keyboard").key_down("c").key_up("c").perform()
+        wait_until(lambda: page.run("return document.querySelector('dialog[open]') !== null"))
+
+
+def test_an_artifact_taken_out_while_typed_in_is_told_of(tmp_path: Path) -> None:
+    """Review 1b, 6. Catches: the last words gone with the editor as the page goes to another
+    artifact, without a word to the reader."""
+    with received(tmp_path, letter("docx"), ("Other.docx", word_docx("<w:p><w:r><w:t>Other file</w:t></w:r></w:p>")),
+                  address="/?artifact=Letter") as page:
+        page.click("docx")
+        page.run("window.stop = {path: 'native/save', how: 'hold'}")
+        page.type("햔")
+        remove_artifact(tmp_path / ".html-mcp-web.yaml", "Letter", tmp_path / "artifacts/Letter")
+        said = "Letter is not in the project any more. What you typed last may not be in its file"
+        wait_until(lambda: page.run(BAND) == said, 30)
+        page.run("window.release()")
+        page.opened()
+        assert page.run("return document.querySelector('.artifact-tab.active').dataset.alias") == "Other"
+        assert page.run(BAND) == said
+        page.button("#native-band", "Dismiss")
+        assert page.run(BAND) == ""
+
+
+def test_typing_without_a_pause_is_saved_meanwhile(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 7. Catches: nothing saved for as long as the reader types on."""
+    with received(tmp_path, letter(fmt)) as page:
+        page.click(fmt)
+        started = time.monotonic()
+        while page.revision() == 1:
+            assert time.monotonic() - started < 16
+            page.type("x")
+            time.sleep(0.5)
+        assert time.monotonic() - started > 8
+        page.type("y")
+        page.saved("xy")
+
+
+@not_in_safari("its driver has no input method")
+def test_a_syllable_being_composed_is_not_cut_by_the_save(tmp_path: Path, fmt: str) -> None:
+    """Review 1b, 7. Catches: the save of long typing made in the middle of a syllable, or put off until
+    the next pause because of one."""
+    with received(tmp_path, letter(fmt)) as page:
+        page.run(INNER + """window.composing = false; window.flushes = [];
+          inner.addEventListener('compositionstart', () => { window.composing = true; }, true);
+          inner.addEventListener('compositionend', () => { window.composing = false; }, true);
+          document.querySelector('#native-frame').contentWindow.addEventListener('message', (event) => {
+            if (event.data.type === 'flush') window.flushes.push(window.composing); });""")
+
+        def compose(step: str) -> None:
+            page.browser.driver.execute_cdp_cmd("Input.imeSetComposition", {
+                "text": step, "selectionStart": len(step), "selectionEnd": len(step)})
+        page.click(fmt)
+        for _ in range(3):
+            compose("ㅎ")
+            page.browser.driver.execute_cdp_cmd("Input.insertText", {"text": "한"})
+        # One syllable for longer than a change may wait, its letters less than a pause apart.
+        started = time.monotonic()
+        while time.monotonic() - started < 14:
+            for step in "하한":
+                compose(step)
+                time.sleep(0.5)
+        assert page.run("return window.composing")
+        assert page.run("return window.flushes") == []
+        page.browser.driver.execute_cdp_cmd("Input.insertText", {"text": "글"})
+        # At once, sooner than the pause in typing would have it.
+        wait_until(lambda: page.run("return window.flushes").count(False) >= 1, 1.4)
+        page.saved("한한한글")
+
+
+#: The page's wait for a silent server made short.
+IMPATIENT = """const later = window.setTimeout.bind(window);
+  window.setTimeout = (call, wait, ...given) => later(call, wait === 20000 ? 700 : wait === 5000 ? 1000 : wait, ...given);"""
+
+
+def test_a_server_that_does_not_send_the_file_is_asked_again(tmp_path: Path) -> None:
+    """Review 1b, 8. Catches: the editor held for as long as the browser keeps the connection; another
+    artifact that cannot be chosen meanwhile; a file that never opens after."""
+    other = ("Other.docx", word_docx("<w:p><w:r><w:t>Other file</w:t></w:r></w:p>"))
+    with received(tmp_path, letter("docx"), other, address="/?artifact=Letter") as page:
+        shown = "return document.querySelector('.artifact-tab.active').dataset.alias"
+        page.run(IMPATIENT)
+        page.run("window.stop = {path: 'native/file', how: 'hold'}")
+        agent(page, "docx", *OTHER["docx"], "outlay")
+        wait_until(lambda: page.run(BAND) == "Not saved: the server did not answer; it is tried again", 20)
+        # The editor can be typed in between two tries, and has the file once the server sends it.
+        wait_until(lambda: page.run(HELD) == "", 5)
+        page.run("window.release()")
+        wait_until(lambda: "outlay" in page.run(INNER + "return inner.document.body.innerText"), 30)
+        page.opened()
+        assert page.run(BAND) == ""
+
+        page.run("window.stop = {path: 'Other/native/file', how: 'hold'}")
+        page.press(".artifact-tab[data-alias=Other]")
+        wait_until(lambda: page.run(HELD) == "The server does not answer; it is tried again…", 60)
+        page.press(".artifact-tab[data-alias=Letter]")
+        wait_until(lambda: page.run(shown) == "Letter", 3)
+        page.opened()
+        assert page.run(BAND) == "" and "Dear" in page.run(INNER + "return inner.document.body.innerText")
+        page.press(".artifact-tab[data-alias=Other]")
+        wait_until(lambda: page.run(HELD) == "The server does not answer; it is tried again…", 60)
+        page.run("window.release()")
+        page.opened()
+        assert page.run(shown) == "Other" and page.coordinator("Other").editor_open()
+        assert "Other file" in page.run(INNER + "return inner.document.body.innerText")
