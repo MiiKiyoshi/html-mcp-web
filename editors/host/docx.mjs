@@ -11,7 +11,8 @@ import { XMLParser } from 'fast-xml-parser';
 import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf as wordsOf } from './blocks-docx.mjs';
 import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
-import { readParts } from './zip.mjs';
+import { changesOf, commentsOf, decidable, decide, entries, marked, threadOf } from './review.mjs';
+import { attribute, readParts } from './zip.mjs';
 
 const ATOM = '￼';
 const TICKED = /[☒☑✓✔✗✘]/;
@@ -25,6 +26,7 @@ const kidsOf = (node) => (node && node[tagOf(node)]) || [];
 const valueOf = (node, name) => node?.[':@']?.[name] ?? null;
 const childOf = (node, tag) => kidsOf(node).find((kid) => tagOf(kid) === tag);
 const on = (value) => !['0', 'false', 'off'].includes(String(value));
+const now = () => `${new Date().toISOString().slice(0, 19)}Z`;
 const textOf = (node) => kidsOf(node).map((kid) => kid['#text'] ?? '').join('');
 
 /**
@@ -129,11 +131,23 @@ function wordForms(bytes) {
   return { paragraphs, controls };
 }
 
+/** Whether the file asks for what is typed in it to be tracked (w:trackRevisions in its settings). */
+function tracks(bytes) {
+  const settings = readParts(bytes, (name) => name === 'word/settings.xml').get('word/settings.xml') ?? '';
+  const found = /<w:trackRevisions\b[^>]*>/.exec(settings);
+  return found !== null && on(attribute(found[0], 'w:val') ?? '1');
+}
+
+function hostOf(bytes) {
+  const opened = createServerAutomationHost(new Uint8Array(bytes));
+  if (!opened.ok) throw new Refusal(`the Word editor cannot open the file: ${String(opened.error?.message ?? opened.reason ?? 'refused').slice(0, 200)}`);
+  return opened.host;
+}
+
 class Word {
   constructor(bytes) {
-    const opened = createServerAutomationHost(new Uint8Array(bytes));
-    if (!opened.ok) throw new Refusal(`the Word editor cannot open the file: ${String(opened.error?.message ?? opened.reason ?? 'refused').slice(0, 200)}`);
-    this.host = opened.host;
+    this.bytes = bytes;
+    this.host = hostOf(bytes);
     Object.assign(this, asking(this.host)); // this.ask and this.each
     ({ paragraphs: this.xml, controls: this.known } = wordForms(bytes));
     this.xmlOf = new Map();
@@ -314,15 +328,37 @@ class Word {
     else blocks.changed.add(target.entry);
   }
 
-  /** Applies *ops*, all of them or none (a refusal leaves the document unsaved). */
-  edit(ops) {
+  /** The ref of each paragraph now, by its handle's. */
+  refs() {
+    return new Map(paragraphsOf(blocksOf(this)).map(({ ref, handle }) => [handle.ref, ref]));
+  }
+
+  /** The file's tracked changes and comments, as the review job answers them. */
+  review() {
+    const refs = this.refs();
+    const changes = changesOf(this, refs);
+    const free = changes.length ? decidable(() => asking(hostOf(this.bytes)), changes, this) : new Set();
+    return { changes: entries(changes).map((change) => ({ ...change, decidable: free.has(change.id) })),
+      comments: entries(commentsOf(this, refs)), tracking: tracks(this.bytes) };
+  }
+
+  /** Applies *ops*, all of them or none (a refusal leaves the document unsaved). Comments and
+   * proposals are signed *author*. */
+  edit(ops, author) {
     const walked = this.walk();
     const blocks = new Blocks(walked.blocks);
     const rewrites = [];
+    // The names of changes and comments are the file's as read, whatever the batch does to it.
+    const changes = ops.some((op) => op.op === 'decide_changes') ? changesOf(this, this.refs()) : [];
+    const comments = ops.some((op) => op.comment) ? commentsOf(this, this.refs()) : [];
     ops.forEach((op, index) => {
       const at = label(op, index);
+      // The editor names changes anew after other operations, so a decision could meet the wrong one.
+      if (op.op === 'decide_changes' && index > 0 && ops[index - 1].op !== 'decide_changes') {
+        throw new Refusal(`${at}: decide changes before the other operations of the batch`);
+      }
       try {
-        this[op.op](op, { at, blocks, rewrites, number: index + 1 });
+        this[op.op](op, { at, blocks, rewrites, changes, comments, author, number: index + 1 });
       } catch (error) {
         if (error instanceof Refusal) throw error;
         throw new Refusal(`${at}: the editor refused it: ${String(error?.message ?? error).slice(0, 200)}`);
@@ -495,5 +531,79 @@ class Word {
     if (op.size) font.size = op.size;
     this.ask({ op: 'setFont', span: this.span(target.handle, place[0], place[1]), font });
     this.changed(blocks, target);
+  }
+
+  /** The words an operation names in a block: {target, span}; all of the block's without *find*. */
+  words(op, at, blocks) {
+    const target = this.paragraph(blocks, op.block, at);
+    const text = this.text(target.handle);
+    const place = op.find === undefined || op.find === null ? [0, text.length] : nthPlace(text, op.find, op.nth ?? 1);
+    if (!place) throw new Refusal(`${at}: ${quote(op.find)} is not in the block${(op.nth ?? 1) > 1 ? ` ${op.nth} times` : ''}`);
+    if (place[1] === place[0]) throw new Refusal(`${at}: ${op.block} holds no text`);
+    return { target, text, place, span: this.span(target.handle, place[0], place[1]) };
+  }
+
+  /** Proposals: tracked changes, which leave the words as they are until someone decides. */
+  propose_replace(op, { at, blocks, author }) {
+    const { target, text, place, span } = this.words(op, at, blocks);
+    this.guard(target.handle, text, place[0], place[1], at, op.block);
+    this.ask(op.with === '' ? { op: 'proposeDeletion', span, author } : { op: 'proposeReplacement', span, text: op.with, author });
+    this.changed(blocks, target);
+  }
+
+  propose_insert(op, { at, blocks, author }) {
+    const target = this.paragraph(blocks, op.block, at);
+    const end = this.text(target.handle).length;
+    this.ask({ op: 'proposeInsertion', span: this.span(target.handle, end, end), text: op.text, where: 'After', author });
+    this.changed(blocks, target);
+  }
+
+  propose_delete(op, context) {
+    this.propose_replace({ ...op, with: '' }, context);
+  }
+
+  comment_in_file(op, { at, blocks, author }) {
+    const { target, span } = this.words(op, at, blocks);
+    this.ask({ op: 'insertComment', span, text: op.text, author, date: now() });
+    this.changed(blocks, target);
+  }
+
+  reply_in_file(op, { at, blocks, comments, author }) {
+    const { root } = threadOf(comments, op.comment, at);
+    this.ask({ op: 'replyToComment', comment: root.handle, text: op.text, author, date: now() });
+    if (root.block) blocks.touch(root.block);
+  }
+
+  resolve_in_file(op, { at, comments }) {
+    const { root, comment } = threadOf(comments, op.comment, at);
+    if (comment !== root) throw new Refusal(`${at}: ${comment.id} is a reply; resolve ${root.id}, the comment it answers`);
+    this.ask({ op: 'setCommentResolved', comment: root.handle, resolved: op.resolved });
+  }
+
+  delete_comment(op, { at, blocks, comments, number }) {
+    const { root, comment } = threadOf(comments, op.comment, at);
+    this.ask({ op: 'deleteComment', comment: comment.handle });
+    comment.doneBy = number;
+    if (root.block) blocks.touch(root.block);
+  }
+
+  decide_changes(op, { at, blocks, changes, number }) {
+    if (op.changes === 'all' && !changes.length) throw new Refusal(`${at}: the editor finds no tracked changes in the file`);
+    const chosen = decide(this, changes, op.changes, op.accept, at);
+    if (op.changes === 'all' && marked(this.export())) throw new Refusal(`${at}: the file holds a tracked change the editor does not name; decide the others by their ids`);
+    // It may have joined, taken away or left whole paragraphs, rows and tables, each under its handle.
+    const known = new Map(blocks.live.map((entry) => [entry.handle.ref, entry]));
+    blocks.settle(blocksOf(this).blocks.map(({ handle, table }) => {
+      const entry = known.get(handle.ref) ?? { kind: table ? 't' : 'p', handle, rows: table && new Rows(0) };
+      if (table) {
+        const rows = new Map(entry.rows.live.map((row) => [row.handle.ref, row]));
+        entry.rows.settle(table.rows.map((row) => rows.get(row.handle.ref) ?? { handle: row.handle }), number);
+      }
+      return entry;
+    }), number);
+    for (const change of chosen) {
+      change.doneBy = number;
+      for (const ref of change.blocks) blocks.touch(ref);
+    }
   }
 }

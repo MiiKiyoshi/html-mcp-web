@@ -8,6 +8,10 @@
     html, body, #editor { margin: 0; height: 100%; }
     /* The lines around menu rows main.jsx leaves out. */
     [role=menu] > [role=separator]:last-child, [role=menu] > [role=separator] + [role=separator] { display: none; }
+    button.replace-picture { position: fixed; right: 28px; bottom: 44px; z-index: 10; padding: 8px 14px; border: 1px solid #c4c7c5; border-radius: 6px;
+      background: #fff; color: #1f1f1f; font: 500 14px/1.2 system-ui, sans-serif; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); cursor: pointer; }
+    button.replace-picture:hover { background: #f1f3f4; }
+    button.replace-picture[hidden] { display: none; }
   </style>
 </head>
 <body>
