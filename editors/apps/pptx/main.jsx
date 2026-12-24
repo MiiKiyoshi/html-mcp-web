@@ -9,6 +9,7 @@ import ko from '@pptx-editor.dev/i18n/ko';
 import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@pptx-editor.dev/core/styles/editor.css';
+import { eachShape, slideCount, slideOf } from '../../host/blocks-pptx.mjs';
 import { chartRenderer } from '../../shared/pptx-charts.mjs';
 import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from '../protocol.js';
 import { selectionTeller, tellPlace } from '../selection.js';
@@ -64,6 +65,8 @@ const UNWRITTEN = new Set(['insertChart', 'setChartData', 'setChartType', 'setCh
   'addAnimation', 'removeAnimation', 'moveAnimation', 'setAnimationTiming', 'setTransition',
   'setSlidesHidden', 'setSlideBackground', 'setSlideSize', 'applyLayout',
   'addComment', 'replyToComment', 'editComment', 'deleteComment', 'resolveComment', 'reopenComment']);
+// Nor does it write a chart, a SmartArt drawing or a film copied onto a slide, only copies of these kinds.
+const COPIED = ['text', 'picture', 'line', 'table', 'group'];
 const IN_POWERPOINT = '이 변경은 여기서 저장할 수 없습니다. PowerPoint에서 해 주세요.';
 
 function guard(editor) {
@@ -71,6 +74,22 @@ function guard(editor) {
   const refused = ({ type, view }) => UNWRITTEN.has(type) || (type === 'setPresentationView' && view === 'slideMaster');
   editor.can = (command, options) => (refused(command) ? { ok: false, reason: IN_POWERPOINT } : can(command, options));
   editor.exec = (command, options) => (refused(command) ? editor.reject(IN_POWERPOINT) : exec(command, options));
+}
+
+/** A check to run after each change: a copy the save cannot write is undone. Keys, the clipboard and a drag
+ * copy without passing `guard`, so it goes by the slide: one never has more of these than when first seen. */
+function copyGuard(editor) {
+  const held = new Map(); // how many, by the slide's part
+  return () => {
+    const { store, info } = editor.session;
+    for (const part of held.keys()) if (!info.slides.some(({ partName }) => partName === part)) held.delete(part);
+    const { part, shapes } = slideOf(store.package, editor.snapshot().currentSlide);
+    const count = [...eachShape(shapes, '')].filter(([, { kind }]) => !COPIED.includes(kind)).length;
+    if (!held.has(part)) held.set(part, count);
+    if (count <= held.get(part)) return;
+    editor.exec({ type: 'undo' });
+    editor.reject(IN_POWERPOINT);
+  };
 }
 
 /** Put what is only drafted into the deck, by taking the focus out of its box for a moment. */
@@ -177,6 +196,8 @@ function Editor() {
   function watch(editor, loadId, key) {
     let { revision, currentSlide } = editor.snapshot();
     let timer = null;
+    const checkCopies = copyGuard(editor);
+    if (slideCount(editor.session.store.package)) checkCopies();
     const soon = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -198,7 +219,11 @@ function Editor() {
       }
       if (now.revision !== revision) post('dirty');
       if (now.currentSlide !== currentSlide) tellPlace(words.current.viewing);
-      if (now.revision !== revision || now.currentSlide !== currentSlide) setNoted(words.current.noted());
+      if (now.revision !== revision || now.currentSlide !== currentSlide) {
+        setNoted(words.current.noted());
+        // Once the change is through, and before anything can ask for a save.
+        if (slideCount(editor.session.store.package)) queueMicrotask(checkCopies);
+      }
       ({ revision, currentSlide } = now);
       // Words of SmartArt are written neither: the drawing is chosen as a whole.
       if (now.selection.diagramNode) editor.setSelection({ kind: 'shapes', nodeIds: [now.selection.nodeId] });

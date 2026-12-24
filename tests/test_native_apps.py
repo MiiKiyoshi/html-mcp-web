@@ -992,3 +992,22 @@ def test_what_a_save_cannot_write_is_not_offered(open_deck):
     time.sleep(1)
     assert "새 글" not in held.shown() and not held.said("dirty")
     assert held.flush() == held.baseline
+
+
+@needs_editors
+@needs_browser
+def test_a_copied_chart_is_undone_and_a_copied_picture_kept(open_deck):
+    """The server writes no second chart or SmartArt drawing into the file: a copy of one would end the
+    saves too, so it is undone. A copied picture it writes."""
+    held = open_deck(korean_pptx())
+    for slide, title, copied in ((6, "분기별 매출", False), (8, "추진 절차", False), (7, "현장 사진", True)):
+        held.turn_to(slide, title)
+        held.enter()
+        frame = held.driver.find_element(By.CSS_SELECTOR, ".pptx-surface__slide :is([data-kind=chart], [data-kind=frame], [data-kind=picture])")
+        ActionChains(held.driver).move_to_element(frame).click().perform()
+        for key in "dcv":
+            ActionChains(held.driver).key_down(Keys.CONTROL).send_keys(key).key_up(Keys.CONTROL).perform()
+            time.sleep(0.5)
+        held.driver.switch_to.default_content()
+        kept = held.flush() == held.baseline
+        assert kept != copied, title
