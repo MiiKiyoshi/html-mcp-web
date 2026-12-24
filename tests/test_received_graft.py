@@ -605,3 +605,15 @@ def test_a_paragraph_moved_in_a_long_part_is_removed_and_added_alone():
     result = graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
     assert sorted(placed.kind for placed in result.placed) == ["added", "removed"]
     assert same(tree(result.data), tree(n1), "docx")
+
+
+def test_a_mark_put_back_between_two_texts_of_one_run_splits_the_run():
+    """A comment's end between words the editor had joined into one run goes between them."""
+    run = "<w:r><w:t xml:space='preserve'>one </w:t></w:r>"
+    n0 = word_part([f"<w:p w14:paraId='1A000001'>{run}<w:r><w:t>three</w:t></w:r></w:p>"])
+    n1 = word_part([f"<w:p w14:paraId='1A000001'>{run}<w:bookmarkStart w:id='1' w:name='b'/>"
+                    "<w:r><w:t xml:space='preserve'>two </w:t></w:r><w:bookmarkEnd w:id='1'/><w:r><w:t>three</w:t></w:r></w:p>"])
+    out = etree.fromstring(graft(n0, n0, n1, "word/document.xml", "docx", "file").data)
+    kinds = [etree.QName(node).localname if node.tag != f"{{{W}}}t" else node.text for node in out.iter(
+        f"{{{W}}}t", f"{{{W}}}bookmarkStart", f"{{{W}}}bookmarkEnd")]
+    assert kinds == ["one ", "bookmarkStart", "two ", "bookmarkEnd", "three"]

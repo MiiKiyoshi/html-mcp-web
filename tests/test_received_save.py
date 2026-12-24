@@ -1278,10 +1278,9 @@ def test_a_word_picture_deleted_with_its_only_image_is_written():
 
 
 def test_another_part_the_editor_took_is_still_refused():
-    comments = f'<w:comments xmlns:w="{W}"><w:comment w:id="1"><w:p/></w:comment></w:comments>'.encode()
-    o = zipped({**parts_of(word_sample()), "word/comments.xml": comments})
+    o = zipped({**parts_of(word_sample()), "word/people.xml": f'<w:people xmlns:w="{W}"/>'.encode()})
     n0 = as_editor_writes(o)
     n1 = {name: data for name, data in edited(n0, DOCUMENT, "plain ending", "changed ending").items()
-          if name != "word/comments.xml"}
-    with pytest.raises(ReceivedFileError, match="^the editor took word/comments.xml out of the file, "):
+          if name != "word/people.xml"}
+    with pytest.raises(ReceivedFileError, match="^the editor took word/people.xml out of the file, "):
         saved(o, n0, n1)

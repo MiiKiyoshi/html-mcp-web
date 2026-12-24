@@ -28,6 +28,26 @@ PHRASES: dict[str, str] = {
     "tracked change lost": "{where}: the save would lose or change a tracked change there, which the editor does not "
                            "show; accept or reject it in Hangul first; nothing was saved",
     "text lost": "{where}: the save would lose {what}, which the editor does not show; nothing was saved",
+    "review differs": "{part}: the save would write other words, tracked changes or comments than the editor shows; "
+                      "nothing was saved",
+    "review lost": "{part}: the save would lose a tracked change, comment, bookmark, field or picture the editor does "
+                   "not show; nothing was saved",
+    "went along": "went with the deleted words: {things}",
+    "gone: ins": "the insertion '{text}' by {author}",
+    "gone: del": "the deletion '{text}' by {author}",
+    "gone: moveFrom": "the moved words '{text}' by {author}",
+    "gone: moveTo": "the moved words '{text}' by {author}",
+    "gone: rPrChange": "the format change of '{text}' by {author}",
+    "gone: pPrChange": "the format change of '{text}' by {author}",
+    "gone: comment": "the comment '{text}' by {author}",
+    "gone: bookmark": "the bookmark '{name}'",
+    "gone: more": "and {count} more",
+    "comment": "comment {id}",
+    "comment holds": "comment {id}: the editor put {what} into it, which html-mcp cannot write into the file yet; "
+                     "nothing was saved",
+    "comment number": "the editor added comment {id}, a number another comment of the file has since; nothing was "
+                      "saved",
+    "comment not in file": "the editor changed comment {id}, which the file does not have; nothing was saved",
     # The package.
     "part changed": "the editor changed {part}, which html-mcp cannot write into the file yet; nothing was saved",
     "part taken": "the editor took {part} out of the file, which html-mcp cannot write yet; nothing was saved",

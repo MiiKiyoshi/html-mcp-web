@@ -68,6 +68,7 @@ _SECTION = "Contents/section0.xml"
 _MANIFEST = "Contents/content.hpf"
 _CONTENT_TYPES = "[Content_Types].xml"
 _WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
+_WORD_COMMENTS = ("word/comments.xml", "word/commentsExtended.xml")
 #: Word's content parts by the end of their content type.
 _WORD_CONTENT = (".main+xml", ".header+xml", ".footer+xml", ".footnotes+xml", ".endnotes+xml")
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -96,7 +97,7 @@ _XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 def _reference(name: str, fmt: str) -> bool:
     if fmt == "hwpx":
         return name in (_HEADER, _MANIFEST)
-    return name == _CONTENT_TYPES or name in _WORD_TABLES or name.lower().endswith(".rels")
+    return name == _CONTENT_TYPES or name in (*_WORD_TABLES, *_WORD_COMMENTS) or name.lower().endswith(".rels")
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,7 @@ class _Save:
         self.placed: dict[str, list[Placed]] = {}
         self.refs: dict[str, dict[str, set[str]]] = {}
         self.notes: list[str] = []
+        self.gone: list[str] = []  # the review marks that went with what was deleted (review.went_along)
 
     def content_parts(self, file: Package) -> list[str]:
         """The parts the graft writes, in the file's order: Hangul's sections; Word's main
@@ -199,6 +201,10 @@ class _Save:
                 marks_kept(self.o_parts[name], self.written[name], name, undone)
                 texts_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
                            self.n1_parts.get(name), name)
+        if self.gone:
+            from html_mcp_web.received.review import note
+
+            self.notes.append(note(self.gone))
         if kept:
             self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
                               f"changes {'it' if len(kept) == 1 else 'them'} on its own")
@@ -226,10 +232,11 @@ class _Save:
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
             if after is None:
-                if self.mode == "file" or name in self.dropped_pictures():
+                if self.mode == "file" or name in self.dropped_pictures() or name in _WORD_COMMENTS:
                     # a part the save being undone added: its relationships stay, so it does too; a
                     # picture the editor dropped with the picture deleted: its item (Hangul) or its
-                    # relationship (Word) stays, so it does too
+                    # relationship (Word) stays, so it does too;
+                    # the comments' parts, which the editor drops with the last comment, stay empty
                     continue
                 raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
@@ -266,7 +273,8 @@ class _Save:
     def merge(self, maps: Maps, added: dict[str, bytes]) -> Maps:
         """The reference tables merged; the maps from the editor's ids to the file's. A change to
         a table that cannot be written is refused naming the block the edit was made in."""
-        from html_mcp_web.received.registry import TableRefused, merge_docx_tables, merge_header, merge_manifest
+        from html_mcp_web.received.registry import (TableRefused, merge_comments, merge_docx_tables, merge_header,
+                                                    merge_manifest)
 
         try:
             if self.fmt == "hwpx":
@@ -291,7 +299,15 @@ class _Save:
             raise ReceivedFileError(say("table changed", where=where, what=error.what, part=shown(error.part))) \
                 from None
         self.written.update(changed)
+        comments = merge_comments({**self.o_parts, **changed}, self.n0_parts, self.n1_parts, self.mode)
+        for name, data in comments.items():
+            (added if name in added else self.written)[name] = self.as_received(name, data)
         return maps
+
+    def as_received(self, name: str, data: bytes) -> bytes:
+        """*data*, or the pristine file's bytes of the part when a reader cannot tell the two apart."""
+        pristine = self.pristine_part(name)
+        return pristine if pristine is not None and self.same(name, pristine, data) else data
 
     def first_changed_block(self) -> str | None:
         """The first top-level block of the content parts that the editor's two outputs differ in,
@@ -322,6 +338,7 @@ class _Save:
         return None
 
     def graft(self, name: str, maps: Maps) -> None:
+        from html_mcp_web.received import review
         from html_mcp_web.received.graft import graft, too_large
         from html_mcp_web.received.rules import DocxRules, HwpxRules
 
@@ -341,6 +358,21 @@ class _Save:
             self.written[name] = grafted.data
             self.placed[name] = grafted.placed
             self.refs[name] = grafted.new_refs
+            if self.fmt == "docx":
+                review.kept(self.o_parts[name], grafted.data, before, after, name)
+                if self.mode == "editor" and grafted.edited:
+                    was = grafted.edited[0][0].getroottree().getroot()
+                    self.gone += review.went_along(grafted.edited, was, parse_xml(after, name), self.comments())
+
+    def comments(self) -> dict[str, tuple[str, str]]:
+        """The author and text of each comment the editor had before the edit, by its id."""
+        name = _WORD_COMMENTS[0]
+        parts = self.n0_parts if name in self.n0_parts else self.o_parts
+        if name not in parts:
+            return {}
+        return {entry.get(f"{{{_W}}}id", ""): (entry.get(f"{{{_W}}}author", ""),
+                                               "".join(entry.itertext(f"{{{_W}}}t")))
+                for entry in parse_xml(parts[name], name).iter(f"{{{_W}}}comment")}
 
     def dropped_pictures(self) -> frozenset[str]:
         """The picture parts the editor's output had before the edit and not after."""
@@ -498,7 +530,11 @@ class _Save:
         if self.fmt == "hwpx":
             raise ReceivedFileError("a Hangul table row is deleted by the editor, not rewritten by html-mcp; "
                                     "nothing was saved")
+        from lxml import etree
+
+        from html_mcp_web.received import review
         from html_mcp_web.received.docx_import import W
+        from html_mcp_web.received.registry import without_comments
         from html_mcp_web.received.rules import DocxRules
 
         name = self.main
@@ -528,7 +564,15 @@ class _Save:
         if rules.decide(row, row, None, name) != "copy":
             raise ReceivedFileError(f"{where}: deleting it would take {rules.what(row, row, None)} with it, which "
                                     "html-mcp cannot write into the file yet; nothing was saved")
+        half = review.halves(row)
+        if half is not None:
+            raise ReceivedFileError(f"{where} holds one end of {half} whose other end is outside it, which html-mcp "
+                                    "does not cut; nothing was saved")
+        self.gone += review.went_along([(row, None)], edit.root, etree.Element("none"), self.comments())
+        commented = {mark.get(f"{{{W}}}id") for mark in row.iter(f"{{{W}}}commentReference")}
         edit.remove(row)
+        if commented:
+            self.written.update(without_comments({**self.o_parts, **self.written}, commented))
         return name
 
     # The checks and the package
@@ -549,6 +593,8 @@ class _Save:
                     or name == self.main or name.startswith("BinData/")}
 
         had = set(unresolved(subset(self.o_parts), self.fmt))
+        if self.mode == "file":  # what is put back may name what the received file has not either
+            had |= set(unresolved(subset(self.n1_parts), self.fmt))
         # A hyperlink's bookmark is checked where the save wrote the link: one the owner deleted
         # leaves the file's own links to it as Word does.
         anchors = {f"{name} w:anchor={value}" for name, refs in self.refs.items() for value in refs.get("w:anchor", ())}

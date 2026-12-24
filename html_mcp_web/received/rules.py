@@ -15,19 +15,24 @@ A write point is judged with what is above it and below it. Above: a refused ele
 the way up (a section's settings, a drawing, an equation) refuses, so does a rewritten one that
 rewrite() cannot write, and otherwise the write point's own tag must be one the format copies, or
 sit inside a property list it copies whole (w:pPr, w:rPr). Below: the subtree a copy writes or
-removes must hold the refused elements, and the guarded ones (note and comment references,
-tracked changes, simple fields, subdocuments; Hangul notes and fields), as the editor had them:
+removes must hold the refused elements, and the guarded ones (note references, tracked table and
+section changes, simple fields, subdocuments; Hangul notes and fields), as the editor had them:
 none inserted, no refused one deleted, none changed from n0 to n1 (a guarded one by its tag and
 attributes), and none the editor dropped from the file's or added on its own (o against n0, by
 tag), which a paragraph written whole from n1 would lose or gain. Changes are compared with n0,
 not with o, because a retag writes none of the subtree and the editors redraw a picture they did
 not touch (rhwp adds hp:effects and hp:outMargin to every hp:pic).
 
+The review marks (a Word file's tracked insertions, deletions, moves and format changes, and its
+comments' marks) are copied like text: made, changed or taken away by the owner's proposal,
+decision or comment. The last comparison holds for them too: one the editor did not show, or made
+on its own, is not lost or gained by a paragraph written whole.
+
 A new picture (an inline Word picture whose one link is its image; a Hangul hp:pic of an image
 the package holds), a new Word table and a Word hyperlink (to an outside address or a bookmark)
 are copied like a new paragraph. A guarded element may enter an inserted paragraph only when the
-same element leaves the paragraph before it in the same save: Enter pressed before a field, a
-note reference or a comment moves it into the new paragraph (moved() is told each paragraph the
+same element leaves the paragraph before it in the same save: Enter pressed before a field or a
+note reference moves it into the new paragraph (moved() is told each paragraph the
 inserts follow; the graft writes the moved element with the file's attributes, see moving()).
 
 One Rules serves one graft: a Hangul table whose row count changed, and the guarded elements a
@@ -80,6 +85,9 @@ class Rules(Protocol):
         """The paragraph the next inserts follow, as the file, the editor before and after have it
         (None when they follow none): the guarded elements it gives up may enter them."""
 
+    def within(self, o: etree._Element, n0: etree._Element, n1: etree._Element) -> None:
+        """The paragraph the next writes are in, as the file, the editor before and after have it."""
+
     def moving(self, n1: etree._Element) -> list[tuple[etree._Element, etree._Element | None, etree._Element]]:
         """For the insert *n1* decide() just let take moved elements: each one (n1's element) with
         the file's and the editor's element before the edit, whose attributes the graft merges."""
@@ -111,9 +119,12 @@ class _Rules:
     #: The refused tags, each with what a refusal calls it (a wording.PHRASES key).
     refused: dict[str, str]
     #: The tags a copy may write only as the editor already had them, each with what a refusal
-    #: calls it: references to notes and comments, tracked changes, fields and content brought
-    #: in from elsewhere, whose other half a copy does not write.
+    #: calls it: references to notes, fields and content brought in from elsewhere, whose other
+    #: half a copy does not write.
     guarded: dict[str, str] = {}
+    #: The tags of review marks, which a copy makes, changes or takes away, but only where the
+    #: editor showed the file's, each with what a refusal calls it.
+    review: dict[str, str] = {}
     #: The paragraph tag.
     paragraph: str
 
@@ -122,6 +133,8 @@ class _Rules:
         #: with the file's element (None when the file's and the editor's do not pair) and n0's.
         self.credit: list[tuple[tuple, etree._Element | None, etree._Element]] = []
         self.credit_from: etree._Element | None = None
+        #: Whether the paragraph being written keeps all its guarded elements (within()).
+        self.staying = False
         #: The guarded elements an insert took from a paragraph, by n0's paragraph: its own
         #: write points may then give them up.
         self.departed: dict[etree._Element, Counter] = {}
@@ -167,6 +180,8 @@ class _Rules:
             return special
         if n1 is None and self.departing(o, n0):
             return "copy", ""
+        if element.tag in self.guarded and self.staying:
+            return "copy", ""
         holder = next((node for node in chain if node.tag in self.copied), None)
         if holder is not None and (holder is element or holder.tag in self.properties):
             inside = self.refused_inside(o, n0, n1)
@@ -174,7 +189,7 @@ class _Rules:
         inner = next(element.iter(*self.refused, *self.guarded), None) if element.tag == _hp("ctrl") else None
         if inner is not None:  # a Hangul control is named by what it holds
             return "refuse", say({**self.refused, **self.guarded}[inner.tag])
-        return "refuse", thing(element)
+        return "refuse", say(self.guarded[element.tag]) if element.tag in self.guarded else thing(element)
 
     def special(self, o, n0, n1, element, chain) -> tuple[Answer, str] | None:
         """The answer for the format's own classes, or None to judge by tag."""
@@ -230,7 +245,11 @@ class _Rules:
 
     # Moved guarded elements
 
+    def within(self, o, n0, n1) -> None:
+        return None
+
     def moved(self, o, n0, n1) -> None:
+        self.staying = False
         self.credit, self.credit_from = [], n0
         if n0 is None or n1 is None or n0.tag != self.paragraph:
             return
@@ -302,9 +321,15 @@ class _Rules:
         and out of that paragraph when an insert took it."""
         for tags, key in ((self.refused, lambda element: canonical(element, self.fmt)), (self.guarded, self.start_tag)):
             find = self.outermost if tags is self.refused else self.every
+            if tags is self.guarded and o is not None and n1 is not None and self.review:
+                differing = _differing(self.every(o, self.review), self.every(n0, self.review), lambda node: node.tag)
+                if differing is not None:
+                    return say(self.review[differing.tag])
             if o is None:  # an insert may carry none, but what left the paragraph before
                 found = [node for node in find(n1, tags) if not (tags is self.refused and self.new_object(node))]
                 if found and tags is self.guarded:
+                    if self.staying:
+                        continue
                     taken = self.entering(n1)
                     if taken is not None:
                         self.pending.append(lambda n1=n1, taken=taken: self.take(n1, taken))
@@ -467,6 +492,7 @@ _PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 _INLINE = frozenset((f"{{{_WP}}}extent", f"{{{_WP}}}effectExtent", f"{{{_WP}}}docPr", f"{{{_WP}}}cNvGraphicFramePr",
                      f"{{{_A}}}graphic"))
 _HYPERLINK = _w("hyperlink")
+_TR_PR, _ROW_MARKS = _w("trPr"), (_w("ins"), _w("del"))
 #: A hyperlink's settings a save writes: its target (a relationship, or a bookmark of the
 #: document), whether it is kept in the history, and its tip.
 _HYPERLINK_SETTINGS = frozenset((f"{{{R}}}id", _w("anchor"), _w("history"), _w("tooltip")))
@@ -540,28 +566,48 @@ class DocxRules(_Rules):
 
     fmt = "docx"
     paragraph = _w("p")
-    copied = frozenset(_w(name) for name in ("p", "r", "t", "tab", "br", "cr", "sym", "noBreakHyphen", "softHyphen",
-                                              "rPr", "pPr", "tr", "tc", "sdtContent"))
+    review = {**{_w(name): "a comment" for name in ("commentReference", "commentRangeStart", "commentRangeEnd")},
+              **{_w(name): "a tracked change" for name in (
+                  "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "moveFromRangeStart",
+                  "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd")}}
+    copied = frozenset((*(_w(name) for name in ("p", "r", "t", "delText", "tab", "br", "cr", "sym", "noBreakHyphen",
+                                                "softHyphen", "rPr", "pPr", "tr", "tc", "sdtContent", "comment",
+                                                "annotationRef", "proofErr",
+                                                "lastRenderedPageBreak")), *review))
     properties = frozenset((_w("rPr"), _w("pPr")))
     refused = {_w("sectPr"): "the section settings", _w("drawing"): "a drawing",
                f"{{{_MC}}}AlternateContent": "a drawing", _w("pict"): "a drawing", _w("object"): "an embedded object",
                f"{{{_MATH}}}oMath": "an equation", f"{{{_MATH}}}oMathPara": "an equation"}
     guarded = {**{_w(name): "a note reference" for name in ("footnoteReference", "endnoteReference")},
-               **{_w(name): "a comment" for name in ("commentReference", "commentRangeStart", "commentRangeEnd")},
-               # Every revision mark of WordprocessingML: a new table or paragraph brings none in.
+               # The other revision marks of WordprocessingML: a table's, a section's and custom XML's.
                **{_w(name): "a tracked change" for name in (
-                   "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "sectPrChange", "tblPrChange",
-                   "tblPrExChange", "trPrChange", "tcPrChange", "tblGridChange", "numberingChange", "cellIns",
-                   "cellDel", "cellMerge", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart",
-                   "moveToRangeEnd", "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart",
-                   "customXmlDelRangeEnd", "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
-                   "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd")},
-               **{_w(name): "a field" for name in ("fldSimple", "fldChar", "instrText")},
+                   "sectPrChange", "tblPrChange", "tblPrExChange", "trPrChange", "tcPrChange", "tblGridChange",
+                   "numberingChange", "cellIns", "cellDel", "cellMerge", "customXmlInsRangeStart",
+                   "customXmlInsRangeEnd", "customXmlDelRangeStart", "customXmlDelRangeEnd",
+                   "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd", "customXmlMoveToRangeStart",
+                   "customXmlMoveToRangeEnd")},
+               **{_w(name): "a field" for name in ("fldSimple", "fldChar", "instrText", "delInstrText")},
                _w("dataBinding"): "a content control's data binding",
                _w("subDoc"): "a subdocument", _w("altChunk"): "imported content"}
 
     def new_object(self, element):
         return element.tag == _w("drawing") and _inline_picture(element)
+
+    def within(self, o, n0, n1):
+        """A paragraph with the same fields and notes in the same order before and after may move them
+        between its runs and tracked changes: accepting an insertion that holds a field takes it
+        out, proposing its deletion strikes it out, accepting a format change writes its run anew."""
+        mine, before, after = (self.every(side, self.guarded) for side in (o, n0, n1))
+        self.staying = ([self.key(node)[0] for node in mine] == [self.key(node)[0] for node in before]
+                        and [self.key(node) for node in before] == [self.key(node) for node in after])
+
+    def key(self, element):
+        """As _Rules', but a field's instruction is the same one struck out."""
+        if element.tag != _w("delInstrText"):
+            return super().key(element)
+        plain = etree.Element(_w("instrText"), dict(element.attrib))
+        plain.text = element.text
+        return super().key(plain)
 
     def picture(self, element):
         return element.tag == _w("drawing") and _embedded_picture(element)
@@ -589,6 +635,8 @@ class DocxRules(_Rules):
         boxes = n1.iter(_SDT) if o is not None and n1 is not None else ()
         if any(_content_box(box) and not _glyph_only(box) for box in boxes):
             return "refuse", say("a check box")
+        if element.tag == _TR_PR and self.row_marks_only(o, n0, n1):
+            return "copy", ""
         if element.tag == _HYPERLINK:  # a link made, re-aimed or taken off; its target is checked with the package
             if n1 is not None and (set(n1.attrib) - _HYPERLINK_SETTINGS or n1.find(f".//{_w('t')}") is None
                                    or n1.get(f"{{{R}}}id") is None and n1.get(_w("anchor")) is None):
@@ -599,6 +647,15 @@ class DocxRules(_Rules):
             inside = self.refused_inside(o, n0, n1)
             return ("refuse", inside) if inside else ("copy", "")
         return None
+
+    @staticmethod
+    def row_marks_only(o, n0, n1) -> bool:
+        """Whether a table row's settings change by its tracked insertion or deletion alone, and hold
+        nothing else the editor did not show (an editor leaves <w:trPr/> of an accepted row)."""
+        def others(settings):
+            return [canonical(kid, "docx") for kid in settings if isinstance(kid.tag, str) and kid.tag not in _ROW_MARKS] \
+                if settings is not None else []
+        return others(o) == others(n0) == others(n1)
 
     def whole(self, old, o):
         """Each content-control check box in *o*, written whole from n1, drawn again in the file's

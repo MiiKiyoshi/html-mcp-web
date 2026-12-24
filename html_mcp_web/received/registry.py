@@ -5,7 +5,7 @@ An editor that gives text a look the file has not defined (a new character shape
 style in Word) or adds a picture writes a new entry into a table of its own output. merge_header
 and merge_docx_tables append each entry n1 has and n0 had not to the received file's table, under
 an id the file does not use, and keep every other byte as received; an entry n0 had that n1
-changes is refused. new_parts gives the parts n1 adds; remap() rewrites the ids the editor's
+changes is refused. merge_comments writes Word's comments and their threads by their ids. new_parts gives the parts n1 adds; remap() rewrites the ids the editor's
 elements refer by into the file's; unresolved() lists the references that name nothing.
 
 The maps run from the editor's id to the file's, by kind: "charPr", "paraPr", "borderFill" and
@@ -29,7 +29,7 @@ from urllib.parse import unquote
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
-from html_mcp_web.received.docx_import import R, W
+from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit
 from html_mcp_web.received.wording import say
@@ -60,15 +60,19 @@ _PROGRAMS = frozenset(("bin", "exe", "dll", "com", "bat", "cmd", "js", "jse", "v
 #: The relationships a save may add, by type: the parts phase 1 merges or adds. An external target
 #: is allowed only to a hyperlink (http, https, mailto): Word fetches a linked image whenever the
 #: file is opened.
-_NEW_RELATIONSHIPS = {f"{_OFFICE_RELS}/{name}" for name in ("image", "hyperlink", "numbering", "styles", "header",
-                                                             "footer")}
+_COMMENT_LINKS = (f"{_OFFICE_RELS}/comments",
+                  "http://schemas.microsoft.com/office/2011/relationships/commentsExtended")
+_NEW_RELATIONSHIPS = {*(f"{_OFFICE_RELS}/{name}" for name in ("image", "hyperlink", "numbering", "styles", "header",
+                                                              "footer")), *_COMMENT_LINKS}
 #: The relationships a part has at most one of: a second would leave Word to pick between them.
-_ONCE = {f"{_OFFICE_RELS}/{name}" for name in ("numbering", "styles")}
+_ONCE = {*(f"{_OFFICE_RELS}/{name}" for name in ("numbering", "styles")), *_COMMENT_LINKS}
 _EXTERNAL_SCHEMES = {f"{_OFFICE_RELS}/hyperlink": ("http://", "https://", "mailto:")}
 #: What the part a relationship of each type names must be, by its content type.
 _TARGET_TYPES = {f"{_OFFICE_RELS}/{name}": (lambda content, suffix=suffix: content.endswith(suffix))
                  for name, suffix in (("header", ".header+xml"), ("footer", ".footer+xml"),
-                                      ("numbering", ".numbering+xml"), ("styles", ".styles+xml"))}
+                                      ("numbering", ".numbering+xml"), ("styles", ".styles+xml"),
+                                      ("comments", ".comments+xml"))}
+_TARGET_TYPES[_COMMENT_LINKS[1]] = lambda content: content.endswith(".commentsExtended+xml")
 _TARGET_TYPES[f"{_OFFICE_RELS}/image"] = lambda content: content in _PICTURE_TYPES.values()
 #: The pictures a save adds, by the kind their bytes say (how they begin): the content type and
 #: the extensions of each. Nothing else is a picture a save adds, whatever its name (svg, emf, wmf
@@ -83,6 +87,12 @@ _BIN_DATA = "BinData/"
 HWPX_CONTENT = "Contents/content.hpf"
 _OPF = "http://www.idpf.org/2007/opf/"
 
+#: Word's comments, and the thread and state of each (w15:commentEx, by the w14:paraId of the
+#: comment's last paragraph).
+COMMENTS, COMMENTS_EXTENDED = COMMENT_PARTS = ("word/comments.xml", "word/commentsExtended.xml")
+_W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+_PARA_ID, _EX, _EX_ID, _EX_PARENT = (f"{{{W14}}}paraId", f"{{{_W15}}}commentEx", f"{{{_W15}}}paraId",
+                                     f"{{{_W15}}}paraIdParent")
 _STYLES, _NUMBERING, _CONTENT_TYPES = "word/styles.xml", "word/numbering.xml", "[Content_Types].xml"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -483,7 +493,7 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     free rId), and [Content_Types].xml what a part new_parts takes needs. An entry n0 has that n1
     changed, or any other change to these parts, is refused; an entry n0 already had that the file
     lacks is the editor's own and is left out. A new relationship must be of a kind a save makes
-    (image, hyperlink, numbering, styles, header, footer) and name a part of the package of that
+    (image, hyperlink, numbering, styles, header, footer, comments) and name a part of the package of that
     kind, or be a hyperlink to an http(s) or mailto address; a new part needs a content type. Only
     the parts that change are returned; a part n1 adds whole is new_parts', not merged here."""
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
@@ -535,6 +545,8 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
             last = table.edit.root.findall(relationship)
             kinds = [entry.get("Type") for entry in last]
             for new in table.fresh_entries(relationship, "Id", kind, maps, _next_rid):
+                if new.get("Type") in _COMMENT_LINKS and new.get("Type") in kinds:
+                    continue  # the editor dropped the part with its last comment; the file's stayed
                 _check_relationship(name, new, parts, content_type, kinds)
                 kinds.append(new.get("Type"))
                 pending.append((table, new, last, []))
@@ -562,6 +574,205 @@ def merge_docx_tables(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_
     if types is not None:
         changed[_CONTENT_TYPES] = types
     return changed, {kind: ids for kind, ids in maps.items() if ids}
+
+
+def merge_comments(o_parts: dict[str, bytes], n0_parts: dict[str, bytes], n1_parts: dict[str, bytes],
+                   mode: str = "editor") -> dict[str, bytes]:
+    """Word's comments.xml and commentsExtended.xml with n0 to n1's change, by w:id and w15:paraId:
+    new comments appended, changed ones written as a paragraph's text is, gone ones removed, and
+    every other entry's bytes kept. Only the parts that change are returned; one the file has not
+    is n1's (new_parts'), in the file's styles.
+
+    An editor drops both parts with the last comment and makes them again with the next: the file
+    keeps them, empty between. A new comment under a number the file uses since is refused, in
+    file mode so is a comment changed since (graft.SpliceConflict). A thread names a comment by its
+    last paragraph's w14:paraId, the file's own where it has one, else the editor's is written."""
+    from html_mcp_web.received.graft import SpliceConflict, _Graft
+    from html_mcp_web.received.rules import DocxRules
+
+    if all(n0_parts.get(name) == n1_parts.get(name) for name in COMMENT_PARTS):
+        return {}
+
+    def entries(parts: dict[str, bytes], name: str, tag: str, id_name: str) -> dict[str, etree._Element]:
+        return {kid.get(id_name, ""): kid for kid in parse_xml(parts[name], name) if kid.tag == tag} \
+            if name in parts else {}
+
+    def last(comment: etree._Element) -> etree._Element | None:
+        return next((p for p in reversed(comment) if p.tag == _w("p")), None)
+
+    style_ids = {style.get(_w("styleId")) for style in parse_xml(o_parts[_STYLES], _STYLES).iter(_w("style"))} \
+        if _STYLES in o_parts else set()
+    comment = _w("comment")
+    before, after = (entries(parts, COMMENTS, comment, _w("id")) for parts in (n0_parts, n1_parts))
+    added = COMMENTS not in o_parts
+    if added and before:  # comments the editor shows and the file has not under this name
+        raise ReceivedFileError(say("part not in file", part=COMMENTS))
+    if added and not after:
+        return {}
+    edit = PartEdit(n1_parts[COMMENTS] if added else o_parts[COMMENTS], COMMENTS)
+    mine = {kid.get(_w("id"), ""): kid for kid in edit.root if kid.tag == comment}
+    work = _Graft(edit, "docx", mode, DocxRules() if mode == "editor" else None)
+
+    def checked(id: str, entry: etree._Element) -> None:
+        inside = DocxRules().refused_inside(None, None, entry)
+        if inside:
+            raise ReceivedFileError(say("comment holds", id=id, what=inside))
+
+    def in_the_files_styles(entry: etree._Element) -> bool:
+        gone = [style for style in entry.iter(_w("pStyle"), _w("rStyle")) if style.get(_w("val")) not in style_ids]
+        for style in gone:
+            settings = style.getparent()
+            settings.remove(style)
+            if not len(settings):
+                settings.getparent().remove(settings)
+        return bool(gone)
+
+    wrote = False
+    if added:
+        for id, entry in mine.items():
+            if mode == "editor":
+                checked(id, entry)
+            if in_the_files_styles(entry):
+                edit.changed(entry)
+                wrote = True
+    else:
+        previous = None  # the comment of the file before the next new one, in n1's order
+        for id, entry in after.items():
+            if id in before:
+                if canonical(before[id], "docx") != canonical(entry, "docx"):
+                    if id not in mine:
+                        raise ReceivedFileError(say("comment not in file", id=id))
+                    if mode == "file" and canonical(mine[id], "docx") != canonical(before[id], "docx"):
+                        raise SpliceConflict(say("comment", id=id), "".join(entry.itertext(_w("t"))))
+                    work.stack.append((mine[id], before[id], entry))
+                    while work.stack:
+                        work.frame(*work.stack.pop())
+                    wrote = True
+            elif id in mine:
+                raise ReceivedFileError(say("comment number", id=id))
+            else:
+                if mode == "editor":
+                    checked(id, entry)
+                new = copy.deepcopy(entry)
+                new.tail = None
+                in_the_files_styles(new)
+                if previous is not None:
+                    previous.addnext(new)
+                else:
+                    edit.root.append(new) if mode == "editor" or not len(edit.root) else edit.root.insert(0, new)
+                edit.added(new)
+                mine[id] = new
+                wrote = True
+            previous = mine.get(id, previous)
+        for id, entry in before.items():
+            if id not in after and id in mine:
+                if mode == "file" and canonical(mine[id], "docx") != canonical(entry, "docx"):
+                    raise SpliceConflict(say("comment", id=id), "".join(entry.itertext(_w("t"))))
+                edit.remove(mine.pop(id))
+                wrote = True
+
+    # The threads. The file's name for each of the editor's paragraph ids, and the comment it is.
+    out = {}
+    names: dict[str, str] = {}
+    owner: dict[str, etree._Element] = {}
+    for theirs in (before, after):
+        for id, entry in theirs.items():
+            p, own = last(entry), last(mine[id]) if id in mine else None
+            if p is not None and p.get(_PARA_ID) is not None:
+                kept = own.get(_PARA_ID) if own is not None else None
+                names[p.get(_PARA_ID)] = kept or p.get(_PARA_ID)
+                if own is not None and kept is None:
+                    owner[p.get(_PARA_ID)] = own
+
+    def named(entry: etree._Element) -> etree._Element:
+        """*entry* by the file's paragraph ids, each written into the comment that has none."""
+        nonlocal wrote
+        new = copy.deepcopy(entry)
+        new.tail = None
+        for name in (_EX_ID, _EX_PARENT):
+            value = new.get(name)
+            if value is None:
+                continue
+            new.set(name, names.get(value, value))
+            if value in owner:
+                p = owner.pop(value)
+                p.set(_PARA_ID, value)
+                if edit.received_path(p) is not None:
+                    edit.retagged(p)
+                wrote = True
+        return new
+
+    before, after = (entries(parts, COMMENTS_EXTENDED, _EX, _EX_ID) for parts in (n0_parts, n1_parts))
+    if COMMENTS_EXTENDED in o_parts:
+        threads = PartEdit(o_parts[COMMENTS_EXTENDED], COMMENTS_EXTENDED)
+        mine_ex = {kid.get(_EX_ID, ""): kid for kid in threads.root if kid.tag == _EX}
+        moved = False
+        previous = None
+        for id, entry in after.items():
+            own = mine_ex.get(names.get(id, id))
+            if id not in before:
+                if own is not None:
+                    raise ReceivedFileError(say("comment number", id=id))
+                own = named(entry)
+                if previous is not None:
+                    previous.addnext(own)
+                else:
+                    threads.root.append(own) if mode == "editor" or not len(threads.root) \
+                        else threads.root.insert(0, own)
+                threads.added(own)
+                moved = True
+            elif canonical(before[id], "opc") != canonical(entry, "opc"):
+                if own is None:
+                    raise ReceivedFileError(say("comment not in file", id=id))
+                if mode == "file" and dict(own.attrib) != dict(before[id].attrib):
+                    raise SpliceConflict(say("comment", id=id), "")
+                new = named(entry)
+                for name in {*before[id].attrib, *entry.attrib}:
+                    if before[id].get(name) == entry.get(name):
+                        continue
+                    if entry.get(name) is None:
+                        own.attrib.pop(name, None)
+                    else:
+                        own.set(name, new.get(name))
+                threads.retagged(own)
+                moved = True
+            previous = own if own is not None else previous
+        for id in before:
+            if id not in after and names.get(id, id) in mine_ex:
+                threads.remove(mine_ex[names.get(id, id)])
+                moved = True
+        if moved:
+            out[COMMENTS_EXTENDED] = threads.to_bytes()
+    elif after and not before:
+        threads = PartEdit(n1_parts[COMMENTS_EXTENDED], COMMENTS_EXTENDED)
+        for own in [kid for kid in threads.root if kid.tag == _EX]:
+            new = named(own)
+            if dict(new.attrib) != dict(own.attrib):
+                for name, value in new.attrib.items():
+                    own.set(name, value)
+                threads.retagged(own)
+        out[COMMENTS_EXTENDED] = threads.to_bytes()
+    elif {id: dict(entry.attrib) for id, entry in before.items()} != {id: dict(entry.attrib) for id, entry in after.items()}:
+        raise ReceivedFileError(say("part not in file", part=COMMENTS_EXTENDED))
+    if wrote or added:
+        out[COMMENTS] = edit.to_bytes()
+    return out
+
+
+def without_comments(parts: dict[str, bytes], ids: set[str]) -> dict[str, bytes]:
+    """The comments parts of *parts* without the comments *ids* and their threads; those that change."""
+    out, ends = {}, set()
+    for name, tag, id_name, gone in ((COMMENTS, _w("comment"), _w("id"), ids), (COMMENTS_EXTENDED, _EX, _EX_ID, ends)):
+        if name not in parts:
+            continue
+        edit = PartEdit(parts[name], name)
+        found = [kid for kid in edit.root if kid.tag == tag and kid.get(id_name) in gone]
+        for kid in found:
+            ends.update(p.get(_PARA_ID) for p in kid.iter(_w("p")) if p.get(_PARA_ID) is not None)
+            edit.remove(kid)
+        if found:
+            out[name] = edit.to_bytes()
+    return out
 
 
 def _content_type_of(o_parts: dict[str, bytes], n1_parts: dict[str, bytes]):
@@ -688,8 +899,8 @@ def new_parts(o_names: list[str], n0_names: list[str], n1: dict[str, bytes],
     before, file = set(n0_names), {name.lower() for name in o_names}
     out = {}
     for name, data in n1.items():
-        if name in before or name in _NEVER_TAKEN:
-            continue
+        if name in before or name in _NEVER_TAKEN or fmt == "docx" and name in COMMENT_PARTS and name in o_names:
+            continue  # (a comments part the file kept when its last comment went: merge_comments's)
         lowered = name.lower()
         base = lowered.rpartition("/")[2]
         extension = base.rpartition(".")[2] if "." in base else ""
@@ -792,8 +1003,10 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
     shape's font of each language (hh:fontRef, an id of the header's fonts of that language).
     docx: r:id and r:embed (a relationship of the part; a hyperlink's of type hyperlink, a
     picture's image), w:numId (a w:num of word/numbering.xml, or 0 for none), w:rStyle, w:pStyle
-    and w:tblStyle (a w:style of word/styles.xml), and a hyperlink's w:anchor (a bookmark of any
-    of *parts*, or Word's _top), in every XML part."""
+    and w:tblStyle (a w:style of word/styles.xml), a hyperlink's w:anchor (a bookmark of any
+    of *parts*, or Word's _top), a w:commentReference's w:id (a comment of word/comments.xml) and
+    a w15:commentEx's w15:paraId and w15:paraIdParent (a comment's last paragraph), in every XML
+    part."""
     out: dict[str, None] = {}
     if fmt == "hwpx":
         header = parse_xml(parts[HEADER], HEADER) if HEADER in parts else None
@@ -833,6 +1046,9 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
     style_ids = ids(_STYLES, _w("style"), _w("styleId"))
     trees = {name: parse_xml(data, name) for name, data in parts.items()
              if name.endswith(".xml") and name != _CONTENT_TYPES}
+    comments = list(trees[COMMENTS].iter(_w("comment"))) if COMMENTS in trees else []
+    comment_ids = {comment.get(_w("id")) for comment in comments}
+    comment_ends = {([*comment.iter(_w("p"))] or [comment])[-1].get(_PARA_ID) for comment in comments}
     bookmarks = {mark.get(_w("name")) for root in trees.values() for mark in root.iter(_w("bookmarkStart"))}
     for name, root in trees.items():
         folder, _, base = name.rpartition("/")
@@ -852,6 +1068,13 @@ def unresolved(parts: dict[str, bytes], fmt: str) -> list[str]:
                 value = node.get(_w("val"))
                 if value is not None and value not in (numbers if kind == "numId" else style_ids):
                     out[f"{name} {shown_name}={value}"] = None
+            if node.tag == _w("commentReference") and node.get(_w("id")) not in comment_ids:
+                out[f"{name} w:commentReference={node.get(_w('id'))}"] = None
+            if node.tag == _EX:
+                for attribute in (_EX_ID, _EX_PARENT):
+                    value = node.get(attribute)
+                    if value is not None and value not in comment_ends:
+                        out[f"{name} w15:{etree.QName(attribute).localname}={value}"] = None
             if node.tag == _w("hyperlink"):
                 value = node.get(_w("anchor"))
                 if value is not None and value not in bookmarks and value not in _BUILT_IN_BOOKMARKS:
