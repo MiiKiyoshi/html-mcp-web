@@ -21,6 +21,8 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
   revision's bytes, so the agent's refs hold; the result is spliced in editor mode and, when the
   file moved meanwhile, onto the current file in file mode as a late save is. The editor is told
   to unlock whatever happens.
+- The owner's decisions on tracked changes and comments in the file (review.py) go the way an agent
+  batch does, as revisions by the owner whose batch starts with "review-".
 - An undo of a batch is the file-mode splice that takes the batch back; a restore writes an old
   revision's bytes as a new revision.
 - A file copied over document.<ext> is taken as a revision by "disk" once it opens and passes the
@@ -704,24 +706,49 @@ class Coordinator:
 
     # The agent
 
-    async def agent_edit(self, revision: int, ops: list[dict], sha256: str | None = None) -> dict:
-        """Apply the agent's batch *ops*, made on *revision*, whose sha256 is given, as the module says."""
+    def fresh(self, revision: int, sha256: str | None = None) -> Revision:
+        """The current revision, which *revision*, of the sha256 given, must be."""
         current = self.revisions.current()
         if revision != current.number or sha256 not in (None, current.sha256):
             raise Stale(current.number, revision if revision != current.number else None)
+        return current
+
+    async def shown(self, data: bytes) -> bytes:
+        """The file *data* as the editor and the host are given it: a Hangul file's struck-out words hidden."""
+        from html_mcp_web.native.review import display
+
+        return await display(self.child, data) if self.fmt == "hwpx" else data
+
+    async def agent_edit(self, revision: int, ops: list[dict], sha256: str | None = None, *, author: str = "Agent",
+                         by: str = "agent") -> dict:
+        """Apply the agent's batch *ops*, made on *revision*, whose sha256 is given, as the module says; or
+        with *by* "owner" the owner's, *author* the name its comments get."""
+        self.fresh(revision, sha256)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
+
+        async def edited(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
+            return await self.edited(work, then, ops, author)
+
+        return await self.batch(revision, sha256, edited, by)
+
+    async def batch(self, revision: int, sha256: str | None,
+                    make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str) -> dict:
+        """Write what *make* makes of the bytes of *revision* in a work folder ((the file, the refs of the
+        blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile."""
+        current = self.fresh(revision, sha256)
         token = uuid.uuid4().hex
         flushed = self._flushes[token] = asyncio.Event()
         await self.broadcast({"type": "native-flush", "alias": self.alias, "token": token})
         self._locks += 1
-        await self.broadcast({"type": "native-lock", "alias": self.alias})
+        # Whose work the editor waits for, when it is not the agent's.
+        await self.broadcast({"type": "native-lock", "alias": self.alias, **({"by": by} if by == "owner" else {})})
         try:
             if self.editor_open():
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(flushed.wait(), self.flush_seconds)
             async with self.lock:
-                return await self._agent_edit(current, ops)
+                return await self._batch(current, make, by)
         finally:
             self._flushes.pop(token, None)
             self._locks -= 1
@@ -729,19 +756,25 @@ class Coordinator:
             if not self._locks:
                 await self.broadcast({"type": "native-unlock", "alias": self.alias})
 
-    async def _agent_edit(self, base: Revision, ops: list[dict]) -> dict:
+    async def edited(self, work: Path, then: bytes, ops: list[dict], author: str) -> tuple[bytes, list[str], list[str]]:
+        """The file *then* with the host's edit *ops* spliced in, the refs of the blocks it wrote, its notes."""
+        file = work / f"file.{self.fmt}"
+        file.write_bytes(await self.shown(then))
+        answer = await self.host.edit(file, self.fmt, ops, work, author=author)
+        n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
+        mode = "decision" if any(op.get("op") == "decide_changes" for op in ops) else "agent"
+        data, result = await self._splice(work, "agent", then, n0, n1, mode, rewrites=answer.get("rewrites"))
+        return data, [str(block) for block in answer.get("blocks") or []], result.get("notes", [])
+
+    async def _batch(self, base: Revision, make: Callable, by: str) -> dict:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._checked)
         await self._take_disk()
         then = self.revisions.bytes(base.number)
-        batch = uuid.uuid4().hex[:12]
+        batch = f"{'review-' if by == 'owner' else ''}{uuid.uuid4().hex[:12]}"
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             work = Path(folder)
-            file = work / f"file.{self.fmt}"
-            file.write_bytes(then)
-            answer = await self.host.edit(file, self.fmt, ops, work)
-            n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
-            data, result = await self._splice(work, "agent", then, n0, n1, "editor", rewrites=answer.get("rewrites"))
+            data, blocks, notes = await make(work, then)
             self._same_file(base.number, base.sha256)
             current = self.revisions.current()
             now = then if current == base else self.revisions.bytes(current.number)
@@ -749,15 +782,16 @@ class Coordinator:
                 # The owner's flush or another save came first: the batch goes onto it as a late save does.
                 try:
                     data, result = await self._splice(work, "rebase", now, then, data, "file")
+                    notes = list(dict.fromkeys([*notes, *result.get("notes", [])]))
                 except _Conflicted as conflict:
-                    raise ReceivedFileError(f"{conflict}; the agent's batch was not written") from None
-        blocks = [str(block) for block in answer.get("blocks") or []]
+                    whose = "the agent's batch was not" if by == "agent" else "nothing was"
+                    raise ReceivedFileError(f"{conflict}; {whose} written") from None
         if data == now:
             return {"revision": current.number, "sha256": current.sha256, "batch": None, "changed": [],
-                    "notes": result.get("notes", [])}
-        written = await self._written(data, "agent", batch, blocks, current, result.get("notes"))
+                    "notes": notes}
+        written = await self._written(data, by, batch, blocks, current, notes)
         return {"revision": written.number, "sha256": written.sha256, "batch": batch, "changed": blocks,
-                "notes": [*result.get("notes", []), *([self.behind] if self.behind else [])]}
+                "notes": [*notes, *([self.behind] if self.behind else [])]}
 
     async def read(self, find: str | None, blocks: str | None) -> dict:
         """The current revision as the agent reads it: {"revision", "text"}."""
@@ -766,7 +800,7 @@ class Coordinator:
         current = self.revisions.current()
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"file.{self.fmt}"
-            file.write_bytes(self.revisions.bytes(current.number))
+            file.write_bytes(await self.shown(self.revisions.bytes(current.number)))
             answer = await self.host.read(file, self.fmt, find, blocks)
         return {"revision": current.number, "sha256": current.sha256, "text": answer["text"]}
 
@@ -777,18 +811,20 @@ class Coordinator:
         current = self.revisions.current()
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"file.{self.fmt}"
-            file.write_bytes(self.revisions.bytes(current.number))
+            file.write_bytes(await self.shown(self.revisions.bytes(current.number)))
             at = await self.host.locate(file, self.fmt, quote, prefix, suffix)
         return {"revision": current.number, "at": at}
 
     # Undo, restore, the file on disk
 
     async def undo(self, batch: str) -> dict:
-        """Take the agent's batch *batch* back, by a file-mode splice; a place changed since refuses."""
+        """Take the batch *batch*, the agent's or a decision of the owner's, back by a file-mode splice; a
+        place changed since refuses."""
         async with self.lock:
             await self._take_disk()
             history = self.revisions.list(limit=10**9)
-            made = next((revision for revision in history if revision.by == "agent" and revision.batch == batch), None)
+            made = next((revision for revision in history if revision.batch == batch and (
+                revision.by == "agent" or revision.by == "owner" and batch.startswith("review-"))), None)
             if made is None:
                 raise ReceivedFileError(f"no batch {str(batch)[:40]!r} of the agent's is kept; nothing was undone")
             if any(revision.by == "undo" and revision.batch == batch for revision in history):

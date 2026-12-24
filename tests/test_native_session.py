@@ -73,7 +73,7 @@ class StubHost:
         self.refuse: str | None = None
         self.edited: list[bytes] = []
 
-    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path) -> dict:
+    async def edit(self, path: Path, fmt: str, ops: list[dict], workdir: Path, author: str = "Agent") -> dict:
         data = Path(path).read_bytes()
         self.edited.append(data)
         if self.refuse:
@@ -679,7 +679,7 @@ async def test_a_file_copied_over_document_becomes_a_revision(tmp_path: Path) ->
 
 
 @needs_browser  # the build pours the pages in one
-@pytest.mark.parametrize("way", ["agent", "owner", "disk"])
+@pytest.mark.parametrize("way", ["decided", "owner", "disk"])
 async def test_the_read_page_builds_once_struck_out_words_are_gone(tmp_path: Path, way: str) -> None:
     """Catches: the page Read shows, made from the file as it is now, held against the file as it was
     received, by which a tracked deletion that went for good stopped every build after it."""
@@ -695,8 +695,8 @@ async def test_the_read_page_builds_once_struck_out_words_are_gone(tmp_path: Pat
     await asyncio.to_thread(build, content, page, skin)
     assert "struck out" in page.read_text("utf-8")
     o = current_bytes(coordinator)
-    if way == "agent":
-        await coordinator.agent_edit(1, [{"find": line, "with": "", "block": "b1"}])
+    if way == "decided":
+        await coordinator.agent_edit(1, [{"op": "decide_changes", "find": line, "with": "", "block": "b1"}])
     elif way == "owner":
         await coordinator.save(edit(o, line, ""), 1, await coordinator.baseline(o))
     else:

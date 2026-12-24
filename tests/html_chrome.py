@@ -11,6 +11,7 @@ Run by the CI as python -m tests.html_chrome before the tests."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import http.server
 import subprocess
@@ -21,6 +22,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import url2pathname
 
+import psutil
 import pytest
 from selenium import webdriver
 
@@ -41,6 +43,8 @@ else:
 # the page loading and asking for it, and the outcome reaching the page or the state.
 LAYOUT_CHECK_SECONDS = HtmlReviewServer.LAYOUT_CHECK_SECONDS
 CHECK_MARGIN = 15.0
+# How long a closing Chrome's driver is waited for, for each of its answers.
+CLOSE_SECONDS = 15.0
 # What a test waiting for the review page to say "ready" reports when it does not: the status
 # the page shows, and each artifact's layout check and error as the server has them.
 READY_SEEN = """
@@ -75,6 +79,10 @@ class Chrome(chrome.Chrome):
     def __init__(self, downloads: Path | None = None, touch: bool = False, user_agent: str | None = None,
                  fullscreen: bool = True):
         super().__init__(downloads, touch)
+        if downloads is None:
+            # A test that names no folder reads no file it downloads: Chrome would leave it in the
+            # Downloads folder of whoever runs the tests.
+            self.driver.execute_cdp_cmd("Browser.setDownloadBehavior", {"behavior": "deny"})
         if user_agent is not None:
             self.user_agent(user_agent)
         if not fullscreen:
@@ -102,6 +110,17 @@ class Chrome(chrome.Chrome):
         if EDGE:
             return webdriver.Edge(options=options, service=webdriver.EdgeService(env=environment, popen_kw=alone))
         return webdriver.Chrome(options=options, service=webdriver.ChromeService(env=environment, popen_kw=alone))
+
+    def end(self) -> None:
+        """Close Chrome as the review tools do, but wait for each answer of its driver no longer
+        than CLOSE_SECONDS: on a GitHub Mac, Chrome now and then never answered its Close after a
+        download, and the test failed at its time limit with everything it checks already checked.
+        A Chrome that is still there after its driver has ended is stopped."""
+        self.driver.command_executor.client_config.timeout = CLOSE_SECONDS
+        super().end()
+        for pid in self.ending["running"]:
+            with contextlib.suppress(psutil.Error):
+                psutil.Process(pid).kill()
 
     def out_of_sight(self, hidden: bool) -> None:
         """Take the page out of sight, as a tab behind another is, or bring it back. Every tab

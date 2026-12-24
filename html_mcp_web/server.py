@@ -1065,6 +1065,7 @@ class HtmlReviewServer:
     def add_native(self, alias: str, folder: Path | None = None, fmt: str | None = None) -> Any:
         """The coordinator of the native artifact *alias*, made now; None when its files cannot be
         read (the artifact then reports nothing native)."""
+        from .native.review import announcing
         from .native.revisions import Revisions
         from .native.session import Coordinator
         from .received.package import ReceivedFileError
@@ -1076,7 +1077,7 @@ class HtmlReviewServer:
                 fmt = read_record(folder).format
             coordinator = Coordinator(
                 alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host, self.native_child,
-                self.broadcast,
+                announcing(self.broadcast),
                 editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
         except (ReceivedFileError, OSError, ValueError) as error:
             # A record or revisions that cannot be read, or a folder outside the project.
@@ -1936,7 +1937,7 @@ class HtmlReviewServer:
             raise web.HTTPServiceUnavailable(text=editors["reason"] or f"{runtime.alias}'s file cannot be read")
         app = "hwp" if coordinator.fmt == "hwpx" else "docx"
         url = f"http://127.0.0.1:{self.config.port}/_editors/{editors['editors']}/apps/{app}/"
-        address = f"{artifact_address(runtime.alias)}/native/file"
+        address = f"{artifact_address(runtime.alias)}/native/file?for=editor"
         stop: dict[str, Callable[[], None]] = {}
         try:
             async with self.pdf_lock:

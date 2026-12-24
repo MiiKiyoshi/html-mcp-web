@@ -9,6 +9,9 @@
 // {picture}, {chart}, {drawing}, {equation}, {footnote}, {table} (a table inside a paragraph
 // beside the one the block is), {form} (a Hangul form object in a cell or a header).
 //
+// Words of a Word file that are in a tracked change stand in {deleted: …}, {inserted: …}, {moved away: …}
+// or {moved here: …}, and a paragraph's own end or a table row's cell in one round a ¶ at the line's end.
+//
 // Every piece of the document's own text (a paragraph's, a style's, a field's name and value)
 // goes through escape(), so the document cannot write a line, a ref or a mark of its own: a line
 // end, a control or bidi character is written as an escape, and the characters the markup is
@@ -41,10 +44,20 @@ export function escape(text) {
 /**
  * One paragraph's text as markup. *chars* is the paragraph's text; *looks(i)* the character's
  * {bold, italic, underline}; *marks* [{at, end, shown}] stand for chars[at, end) (end = at for a
- * mark that holds no text), in order.
+ * mark that holds no text), in order; *tracks* [{start, end, word}] the stretches in a tracked change,
+ * in order. A mark takes the change it begins in, unless it says one itself (*word*, null for none).
  */
-export function inline(chars, looks, marks) {
+export function inline(chars, looks, marks, tracks = []) {
   const pieces = [];
+  let within = null;
+  const wordAt = (index) => tracks.find(({ start, end }) => start <= index && index < end)?.word ?? null;
+  const into = (word) => {
+    if (word === within) return;
+    close();
+    if (within !== null) pieces.push('}');
+    if (word !== null) pieces.push(`{${word}: `);
+    within = word;
+  };
   let open = { bold: false, italic: false, underline: false };
   let at = 0;
   const close = () => {
@@ -55,6 +68,7 @@ export function inline(chars, looks, marks) {
   };
   const text = (from, to) => {
     for (let index = from; index < to; index += 1) {
+      if (tracks.length) into(wordAt(index));
       const look = looks(index);
       if (look.bold !== open.bold || look.italic !== open.italic || look.underline !== open.underline) {
         close();
@@ -70,11 +84,13 @@ export function inline(chars, looks, marks) {
     if (mark.at < at) continue;
     text(at, mark.at);
     close();
+    if (tracks.length) into(mark.word === undefined ? wordAt(mark.at) : mark.word);
     pieces.push(mark.shown);
     at = Math.max(mark.end, mark.at);
   }
   text(at, chars.length);
   close();
+  into(null);
   return pieces.join('');
 }
 

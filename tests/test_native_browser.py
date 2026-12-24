@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import re
 import shutil
@@ -82,6 +83,8 @@ LEAVES = """const windows = (win) => [win, ...Array.from({length: win.frames.len
     event.initEvent('beforeunload', false, true);
     return win.dispatchEvent(event); });"""
 #: What the band says besides of a refused save.
+#: What the page says before its reader types in a file with struck-out words.
+STRUCK = "Struck-out words are not shown here. Decide a paragraph's changes before typing in it."
 COPY = ". A copy of the file with your changes is kept under Versions"
 LOADS = "return window.calls.filter((call) => call === 'file').length"
 # The page's own fetch, wrapped so a test can stop what it names: 'hold' keeps the answer back until
@@ -190,7 +193,9 @@ class Page:
 
 @contextmanager
 def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address: str = "/", config=None,
-             native: bool = True, **browser):
+             native: bool = True, told: bool = True, **browser):
+    """The project's page with *files* in it; unless *told* is false, its reader has closed the notice of
+    struck-out words, which the Word sample has."""
     port = available_port()
     config_path = root / ".html-mcp-web.yaml"
     for name, data in files:
@@ -204,6 +209,12 @@ def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address
         window = launch(**browser)
         window.set_window_rect(width=1500, height=1000)
         page = Page(window, f"http://127.0.0.1:{port}", shared, root)
+        if told:
+            window.navigate(page.base + "/static/shared/look-early.js")
+            for name, _ in files:
+                page.run("localStorage.setItem(arguments[0], arguments[1])", f"htmlMcpNativeTold:{Path(name).stem}", STRUCK)
+            if KIND == "chrome":
+                window.console_errors()  # that address has no icon
         window.navigate(page.base + address)
         if opened:
             page.opened()
@@ -1631,3 +1642,128 @@ def test_a_server_that_does_not_send_the_file_is_asked_again(tmp_path: Path) -> 
         page.opened()
         assert page.run(shown) == "Other" and page.coordinator("Other").editor_open()
         assert "Other file" in page.run(INNER + "return inner.document.body.innerText")
+
+
+# A clipboard with a file, or with HTML and its words, let go on the Hangul editor.
+PASTED = HANDLES["hwpx"] + """const [type, held, html] = arguments;
+  const data = new studio.DataTransfer();
+  if (html) { data.setData('text/html', html); data.setData('text/plain', 'pasted as plain words'); }
+  else data.items.add(new studio.File([Uint8Array.from(atob(held), (one) => one.charCodeAt(0))], 'a', {type}));
+  input.focus();
+  studio.document.activeElement.dispatchEvent(
+    new studio.ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));"""
+# The second paragraph, the pictures the document holds, how often Ctrl+Z works, and the words selected.
+HELD_IN = HANDLES["hwpx"] + """const chosen = input.getSelection();
+  return [deps.wasm.getTextRange(0, 1, 0, 200), JSON.parse(deps.wasm.borrowDocumentHandle().getBinDataList()).length,
+    input.history.undoStack.length, chosen && [chosen.start.charOffset, chosen.end.charOffset]]"""
+# What the editor said of a picture, once.
+ONLY = "여기서는 32MB까지의 PNG, JPEG, GIF 그림만 넣을 수 있습니다. 다른 그림은 한글에서 넣어 주세요."
+SAID = HANDLES["hwpx"] + """const found = [...studio.document.querySelectorAll('[role=status]')]
+    .filter((one) => one.textContent === arguments[0]);
+  found.forEach((one) => one.remove()); return found.length"""
+
+
+def drawn(kind: str) -> bytes:
+    """A small picture of *kind*."""
+    from PIL import Image
+
+    if kind == "SVG":
+        return (b'<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">'
+                b'<rect width="30" height="20" fill="green"/></svg>')
+    out = io.BytesIO()
+    Image.new("RGB", (30, 20), (9, 99, 9)).save(out, kind)
+    return out.getvalue()
+
+
+def pictures(page: Page) -> dict[str, bytes]:
+    """The pictures the file has and the sample had not, by name."""
+    had = entries(hangul_sample())
+    return {name: data for name, (_, data) in entries(page.file()).items() if name not in had}
+
+
+@not_in_safari("its engine makes no clipboard with files for a page's event")
+def test_a_picture_goes_into_a_hangul_file_by_what_it_is_and_no_other_stops_a_save(tmp_path: Path) -> None:
+    """Catches: a WebP, BMP or SVG taken by the editor and refused by the server with every save after it;
+    the words selected or just typed lost with the picture, or a step of Ctrl+Z left that takes back what
+    never was; a PNG whose file was called a JPEG refused."""
+    with received(tmp_path, letter("hwpx")) as page:
+        page.click("hwpx")
+        for type, kind in (("image/jpeg", "WEBP"), ("image/webp", "WEBP"), ("image/bmp", "BMP"),
+                           ("image/svg+xml", "SVG")):
+            page.type("귤")  # and at once, before the studio has laid the page out again
+            page.run(HANDLES["hwpx"] + "deps.selectTextRange({section: 0, paragraph: 1, charOffset: 0, length: 5})")
+            was = page.run(HELD_IN)
+            assert was[3] == [0, 5]
+            page.run(PASTED, type, base64.b64encode(drawn(kind)).decode(), "")
+            wait_until(lambda: page.run(SAID, ONLY), 10)
+            assert page.run(HELD_IN) == was, kind
+            page.run(HANDLES["hwpx"] + "input.cursor.clearSelection()")
+        wait_until(lambda: page.text().count("귤") == 4 and page.status() == "Saved", 30)
+        assert pictures(page) == {} and page.run(BAND) == ""
+        words = page.run(HELD_IN)[0]
+        page.run(HANDLES["hwpx"] + "input.performUndo()")
+        undone = page.run(HELD_IN)[0]
+        assert undone.count("귤") < 4 and undone.replace("귤", "") == words.replace("귤", "")
+
+        for type, count in (("image/jpeg", 1), ("image/png", 2)):
+            page.run(PASTED, type, base64.b64encode(drawn("PNG")).decode(), "")
+            wait_until(lambda: len(pictures(page)) == count and page.status() == "Saved", 30)
+        assert {name.rpartition(".")[2] for name in pictures(page)} == {"png"}
+        page.run(HANDLES["hwpx"] + "deps.wasm.insertText(0, 1, 0, '햔'); deps.eventBus.emit('document-mutated')")
+        page.saved("햔")
+        assert page.run(BAND) == "" and page.run(SAID, ONLY) == 0
+        with page.reloading():
+            agent(page, "hwpx", *OTHER["hwpx"], "새낱말")
+        assert len(pictures(page)) == 2
+
+
+@not_in_safari("its engine makes no clipboard with files for a page's event")
+def test_a_picture_dropped_on_a_hangul_file_that_a_save_cannot_write_is_not_put_in(tmp_path: Path) -> None:
+    with received(tmp_path, letter("hwpx")) as page:
+        page.click("hwpx")
+        was = page.run(HELD_IN)
+        drop = HANDLES["hwpx"] + """const data = new studio.DataTransfer();
+          data.items.add(new studio.File([Uint8Array.from(atob(arguments[0]), (one) => one.charCodeAt(0))], arguments[1]));
+          const at = studio.document.querySelector('canvas.document-page-canvas').getBoundingClientRect();
+          studio.document.getElementById('scroll-container').dispatchEvent(new studio.DragEvent('drop',
+            {dataTransfer: data, clientX: at.left + at.width / 3, clientY: at.top + at.height / 6,
+              bubbles: true, cancelable: true}));"""
+        agree = HANDLES["hwpx"] + """const button = studio.document.querySelector('.dialog-btn-primary');
+          button?.click(); return Boolean(button)"""
+        page.run(drop, base64.b64encode(drawn("WEBP")).decode(), "a.webp")
+        wait_until(lambda: page.run(agree), 10)
+        wait_until(lambda: page.run(SAID, ONLY), 10)
+        assert page.run(HELD_IN)[:3] == was[:3]
+        page.run(drop, base64.b64encode(drawn("PNG")).decode(), "a.jpg")
+        wait_until(lambda: page.run(agree), 10)
+        wait_until(lambda: [name.rpartition(".")[2] for name in pictures(page)] == ["png"], 30)
+        assert page.run(BAND) == ""
+
+
+@not_in_safari("its engine makes no clipboard with files for a page's event")
+def test_a_picture_pasted_with_words_into_a_hangul_file_is_judged_alike(tmp_path: Path) -> None:
+    """Catches: a picture that comes in with HTML or with Hangul's own model of a document; the words of a
+    refused paste put in without it, over the words selected."""
+    def html(type: str, kind: str) -> str:
+        return f'<p>붙인 말</p><p><img src="data:{type};base64,{base64.b64encode(drawn(kind)).decode()}"></p>'
+
+    with received(tmp_path, letter("hwpx")) as page:
+        page.click("hwpx")
+        page.run(HANDLES["hwpx"] + "deps.selectTextRange({section: 0, paragraph: 1, charOffset: 0, length: 5})")
+        was = page.run(HELD_IN)
+        for type, kind in (("image/webp", "WEBP"), ("image/png", "SVG")):
+            page.run(PASTED, "", "", html(type, kind))
+            wait_until(lambda: page.run(SAID, ONLY), 10)
+            assert page.run(HELD_IN) == was
+        # No sample of the model Hangul copies is at hand: the engine's call is stood in for, its way is not.
+        page.run(HANDLES["hwpx"] + """const bytes = Uint8Array.from(atob(arguments[0]), (one) => one.charCodeAt(0));
+          deps.wasm.pasteHwpJson = (sec, para, at) => {
+            deps.wasm.insertPicture(sec, para, at, '', bytes, 3000, 2000, 30, 20, 'jpg');
+            return JSON.stringify({ok: true, paraIdx: para, charOffset: at}); };""",
+                 base64.b64encode(drawn("WEBP")).decode())
+        page.run(PASTED, "", "", '<p>붙인 말</p><!--[data-hwpjson]{"bo":[]}-->')
+        wait_until(lambda: page.run(SAID, ONLY), 10)
+        assert page.run(HELD_IN) == was
+        page.run(PASTED, "", "", html("image/jpeg", "PNG"))
+        page.saved("붙인 말")
+        assert [name.rpartition(".")[2] for name in pictures(page)] == ["png"] and page.run(BAND) == ""
