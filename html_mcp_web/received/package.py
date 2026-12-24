@@ -1,4 +1,4 @@
-"""Read a received .docx, .hwpx or .hwp under python-hwpx's input guards.
+"""Read a received .docx, .hwpx, .pptx or .hwp under python-hwpx's input guards.
 
 A received file is hostile input. The archive is opened through python-hwpx's ArchiveReader,
 which refuses unsafe member names, repeated names, encrypted members and sizes or ratios
@@ -41,6 +41,10 @@ MAX_PACKAGE_XML_TAGS = 2_500_000
 OLE_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 HWPX_MIMETYPE = b"application/hwp+zip"
 DOCX_MAIN = "word/document.xml"
+PPTX_MAIN = "ppt/presentation.xml"
+#: The content type of a .pptx's main part. A .pptm, .potx or .ppsx has another and is not received.
+_PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+_OFFICE_RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 CONTENT_TYPES = "[Content_Types].xml"
 HWPX_CONTENT = "Contents/content.hpf"
 NOT_RECEIVABLE = "not a .docx, .hwpx or .hwp file"
@@ -112,14 +116,14 @@ def _refuse_other_encodings(data: bytes, part: str) -> None:
 
 
 def sniff(data: bytes) -> str:
-    """"hwp", "hwpx" or "docx": what the received bytes are."""
+    """"hwp", "hwpx", "docx" or "pptx": what the received bytes are."""
     if data[:8] == OLE_MAGIC:
         return "hwp"
     return Package(data).format
 
 
 class Package:
-    """A received .docx or .hwpx: its entries read once each under one budget, its XML parts
+    """A received .docx, .hwpx or .pptx: its entries read once each under one budget, its XML parts
     parsed once each."""
 
     def __init__(self, data: bytes):
@@ -156,6 +160,10 @@ class Package:
                 _local(item) == "Override" and item.get("PartName") == f"/{DOCX_MAIN}"
                 for item in self.xml(CONTENT_TYPES)):
             self.format = "docx"
+        elif CONTENT_TYPES in self.names and any(
+                _local(item) == "Override" and item.get("PartName") == f"/{PPTX_MAIN}"
+                and item.get("ContentType") == _PPTX_TYPE for item in self.xml(CONTENT_TYPES)):
+            self.format = "pptx"
         else:
             raise ReceivedFileError(NOT_RECEIVABLE)
         self.main = ""
@@ -170,6 +178,11 @@ class Package:
             if DOCX_MAIN not in package.names:
                 raise ReceivedFileError(f"{DOCX_MAIN} is missing from the received file")
             package.sections = [DOCX_MAIN]
+        elif package.format == "pptx":
+            if PPTX_MAIN not in package.names:
+                raise ReceivedFileError(f"{PPTX_MAIN} is missing from the received file")
+            package.main, package.sections = PPTX_MAIN, package._slides()
+            return package
         else:
             package.sections = package._spine_sections()
         package.main = package.sections[0]
@@ -234,13 +247,25 @@ class Package:
             raise ReceivedFileError(f"{HWPX_CONTENT} names no section")
         return sections
 
+    def _slides(self) -> list[str]:
+        """A .pptx's slide parts in the order they are shown."""
+        links = self.relationships(PPTX_MAIN)
+        slides = []
+        for listed in self.xml(PPTX_MAIN):
+            for item in listed if _local(listed) == "sldIdLst" else ():
+                _, target, external = links.get(item.get(f"{{{_OFFICE_RELS}}}id"), ("", "", True))
+                if external or target not in self.names:
+                    raise ReceivedFileError(f"{PPTX_MAIN} names a slide the file does not hold")
+                slides.append(target)
+        return slides
+
     def relationships(self, part: str) -> dict[str, tuple[str, str, bool]]:
-        """A .docx part's relationships: each id's type, its target and whether that target is
+        """A .docx or .pptx part's relationships: each id's type, its target and whether that target is
         external. An internal target is resolved against the part's folder and kept inside the
         package; an external one is only named. Nothing for a part with none or an .hwpx."""
         folder, base = posixpath.split(part)
         rels = posixpath.join(folder, "_rels", f"{base}.rels")
-        if self.format != "docx" or rels not in self.names:
+        if self.format == "hwpx" or rels not in self.names:
             return {}
         found: dict[str, tuple[str, str, bool]] = {}
         for item in self.xml(rels):

@@ -124,6 +124,27 @@ PHRASES: dict[str, str] = {
     "a content type": "the content type of {part}",
     "the picture list": "the file's details or its list of parts",
     "unknown": "something a save does not know ({tag})",
+    # PowerPoint: where a change is, and what it is.
+    "slide": "slide {number}",
+    "notes of": "the notes of slide {number}",
+    "would lose": "{where}: the file holds {tag} there, which the editor does not keep, so this edit would lose it; "
+                  "nothing was saved",
+    "would differ": "{where}: the written file would not hold the edit as the editor made it; nothing was saved",
+    "shape id taken": "{where}: the editor gave a shape the number {id}, which another shape of the file has; "
+                      "nothing was saved",
+    "powerpoint reopen": "the written PowerPoint file does not reopen in python-pptx ({why}); nothing was saved",
+    "slide count": "the written PowerPoint file has {found} slides, not {expected}; nothing was saved",
+    "why: powerpoint part": "a part a save cannot add to a PowerPoint file yet",
+    "the slide's settings": "the slide's settings",
+    "the slide's background": "the slide's background",
+    "the slide's transition": "the slide's transition",
+    "the slide's colours": "the slide's colours",
+    "an animation": "an animation",
+    "a shape's settings": "a shape's settings",
+    "an equation box": "an equation box",
+    "a SmartArt drawing": "a SmartArt drawing",
+    "an ink drawing": "an ink drawing",
+    "a two-version drawing": "a drawing PowerPoint keeps in two versions",
 }
 
 
