@@ -15,7 +15,8 @@ given as is, or as the path of a JSON file holding it, so a long batch need not 
 line; or null), and writes the file to "out". Four more read the working file "file" for its review
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
-changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). The process is given no input, as every process the
+changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
+writes to "out" the file "file" as a copy for sending holds it (sending.py). The process is given no input, as every process the
 package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
 true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
 place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
@@ -57,7 +58,7 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
                              known=loaded("known"))
     write_bytes_atomically(out, spliced.data)
     notes = spliced.notes
-    if out.suffix == ".hwpx" and job["mode"] == "editor":
+    if out.suffix == ".hwpx" and job["mode"] != "file":
         from html_mcp_web.received.review import memos_gone
 
         # The save is good and written: a memo that cannot be read costs its note, not the save.
@@ -98,13 +99,18 @@ def _blocks(data: bytes) -> list[tuple[str, int, Any]]:
 
 
 def rewrite(job: dict[str, Any]) -> dict[str, Any]:
-    """The Hangul file "file" as the job "display", "decide" or "propose" leaves it, written to "out"."""
+    """The file "file" as the job "clean", or for a Hangul file "display", "decide" or "propose", leaves it,
+    written to "out"."""
     from html_mcp_web.config import write_bytes_atomically
     from html_mcp_web.received import hwpx_tracking
     from html_mcp_web.received.review import memos_gone
 
     data, notes = Path(job["file"]).read_bytes(), []
-    if job["do"] == "display":
+    if job["do"] == "clean":
+        from html_mcp_web.received.sending import cleaned
+
+        out, notes = cleaned(data)
+    elif job["do"] == "display":
         out = hwpx_tracking.display(data)
     elif job["do"] == "decide":
         out = hwpx_tracking.decide(data, json.loads(Path(job["ids"]).read_text("utf-8")), job["accept"])
@@ -148,7 +154,7 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
         if job["do"] == "tracking":
             return {"result": tracking(job)}
-        if job["do"] in ("display", "decide", "propose"):
+        if job["do"] in ("clean", "display", "decide", "propose"):
             return {"result": rewrite(job)}
         if job["do"] == "check":
             return {"result": check(job)}
