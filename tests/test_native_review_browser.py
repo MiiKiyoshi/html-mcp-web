@@ -344,8 +344,8 @@ def test_a_change_that_moved_is_not_guessed(tmp_path: Path) -> None:
         before = page.file()
         on_row(page, "산학 연구", "Accept")
         time.sleep(1)
-        page.run("window.release()")
-        wait_until(lambda: "nothing was done" in page.run(SAID).lower(), 60)
+        # Each time anew: an answer still on its way at the first is held when it comes.
+        wait_until(lambda: "nothing was done" in page.run("window.release(); " + SAID).lower(), 60)
         assert page.file() == before
         decided(page, 6)
 
