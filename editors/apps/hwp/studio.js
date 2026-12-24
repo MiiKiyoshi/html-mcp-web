@@ -1,0 +1,279 @@
+// The rhwp-studio in this page's frame, spoken to on the same origin: what its message API does not
+// give a host. The API names a selected paragraph and not the words, selects whole body paragraphs
+// only, and tells of no change. The studio itself keeps the parts used here for its plugins
+// (rhwpStudio.plugins.deps); `cursor`, `viewportManager`, `virtualScroll` and `container` are its
+// input handler's own. build.mjs pins the studio, and tests/test_native_apps.py fails where one of
+// these is gone.
+import { blocksOf, paragraphsOf } from '../../host/blocks-hwp.mjs';
+import { place, quoted } from '../../host/words.mjs';
+
+const MARK_MS = 4000;
+const SHOWN = new Set(['fn', 'en', 'eqed', 'gso', 'form']); // the controls the page's text shows
+
+// rhwp counts characters; a string here counts UTF-16 units.
+const units = (text, characters) => [...text].slice(0, characters).join('').length;
+const characters = (text, offset) => [...text.slice(0, offset)].length;
+
+/** The studio in *frame* (its window), with: edits(), which grows with every change to the document;
+ * certain(), which grows with those the studio is sure of; swapped(), true once the studio opened a
+ * document this page did not send (opening() says it is about to). */
+export function studio(frame) {
+  const { wasm, eventBus, getInputHandler, selectTextRange } = frame.rhwpStudio.plugins.deps;
+  const doc = () => wasm.borrowDocumentHandle();
+  const ask = (name, ...args) => JSON.parse(doc()[name](...args));
+  let certain = 0;
+  let edits = 0;
+  let expected = false;
+  let swapped = false;
+  let model = null;
+  let marks = null;
+
+  eventBus.on('document-mutated', () => { certain += 1; edits += 1; });
+  // Moving a picture, a table's borders and several dialogs announce their edit with this alone,
+  // and so does a redraw that changed nothing.
+  eventBus.on('document-changed', () => { edits += 1; });
+  eventBus.on('document-swapped', () => { swapped = !expected; expected = false; edits += 1; });
+  eventBus.on('zoom-changed', () => frame.requestAnimationFrame(() => draw()));
+
+  /** The document's blocks and paragraphs as they are now. */
+  function read() {
+    if (model?.edits !== edits) {
+      const found = blocksOf(doc());
+      model = { edits, found, paragraphs: paragraphsOf(found) };
+    }
+    return model;
+  }
+
+  // ---------------------------------------------------------------- where things are on the pages
+  /** Pages and rectangles of the words from *from* to *to* (characters) of a paragraph. */
+  function rectsOf(paragraph, from, to) {
+    const { sec, para, control, cell, inner, line } = paragraph;
+    if (line) {
+      const pages = doc().pageCount();
+      for (let page = 0; page < pages; page += 1) {
+        let rects = [];
+        try { rects = ask('getSelectionRectsInHeaderFooter', sec, line.header, line.applyTo, page, para, from, para, to); } catch { /* not on this page */ }
+        if (rects.length) return rects;
+      }
+      return [];
+    }
+    if (control !== undefined) return ask('getSelectionRectsInCell', sec, para, control, cell, inner, from, inner, to);
+    return ask('getSelectionRects', sec, para, from, para, to);
+  }
+
+  function rectsOfParagraph(paragraph) {
+    const length = [...paragraph.text].length;
+    const rects = length ? rectsOf(paragraph, 0, length) : [];
+    if (rects.length || paragraph.line) return rects;
+    const { sec, para, control, cell, inner } = paragraph;
+    const caret = control === undefined ? ask('getCursorRect', sec, para, 0) : ask('getCursorRectInCell', sec, para, control, cell, inner, 0);
+    return [{ ...caret, width: caret.height }]; // an empty paragraph: a square where its text would start
+  }
+
+  function rectsOfBlock(ref) {
+    const { found, paragraphs } = read();
+    const table = found.blocks.find((block) => block.ref === ref && block.table);
+    if (table) {
+      return ask('getTableCellBboxes', table.sec, table.para, table.table.control)
+        .map(({ pageIndex, x, y, w, h }) => ({ pageIndex, x, y, width: w, height: h }));
+    }
+    const paragraph = paragraphs.find((one) => one.ref === ref);
+    return paragraph ? rectsOfParagraph(paragraph) : [];
+  }
+
+  /** Scroll a rectangle to the middle of the view, if it is out of it or *always*. */
+  function show(rect, always = true) {
+    if (!rect) return;
+    const { container, virtualScroll, viewportManager } = getInputHandler();
+    const zoom = viewportManager.getZoom();
+    const top = virtualScroll.getPageOffset(rect.pageIndex) + rect.y * zoom;
+    const inView = top >= container.scrollTop && top + rect.height * zoom <= container.scrollTop + container.clientHeight;
+    if (always || !inView) container.scrollTop = Math.max(0, top - container.clientHeight / 2);
+  }
+
+  // ---------------------------------------------------------------- marks: drawn over the pages
+  function clear() {
+    if (marks === null) return;
+    clearTimeout(marks.timer);
+    marks.layer.remove();
+    marks = null;
+  }
+
+  function draw() {
+    if (marks === null) return;
+    const { virtualScroll, viewportManager } = getInputHandler();
+    const content = frame.document.getElementById('scroll-content');
+    if (marks.edits !== edits) Object.assign(marks, { edits, rects: marks.find() });
+    const zoom = viewportManager.getZoom();
+    marks.layer.replaceChildren(...marks.rects.map((rect) => {
+      const box = frame.document.createElement('div');
+      box.style.cssText = `position:absolute;background:rgba(255,196,0,.35);left:${virtualScroll.getPageLeftResolved(rect.pageIndex, content.clientWidth) + rect.x * zoom}px;`
+        + `top:${virtualScroll.getPageOffset(rect.pageIndex) + rect.y * zoom}px;width:${rect.width * zoom}px;height:${rect.height * zoom}px`;
+      return box;
+    }));
+    if (marks.layer.parentNode !== content) content.append(marks.layer);
+  }
+
+  function mark(find) {
+    clear();
+    const layer = frame.document.createElement('div');
+    layer.className = 'html-mcp-marks';
+    layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:4';
+    marks = { layer, find, rects: [], edits: null, timer: setTimeout(clear, MARK_MS) };
+    draw();
+  }
+
+  // ---------------------------------------------------------------- the owner's selection
+  /** The selection as {key, start, end} among read().paragraphs, *exact* false where the studio
+   * selects words read_document does not show as a paragraph of its own; null for none. */
+  function selection() {
+    const input = getInputHandler();
+    const { cursor } = input ?? {};
+    if (!cursor || !doc()) return null;
+    const at = (test) => read().paragraphs.findIndex(test);
+    const whole = (number, last = number) => ({ start: { number, offset: 0 }, end: { number: last, offset: read().paragraphs[last].text.length } });
+    const point = (number, offset) => ({ number, offset: units(read().paragraphs[number].text, offset) });
+    // The paragraph a place in it is named by: its first cell when it is a table without text.
+    const holder = (sec, para) => at((one) => !one.line && one.sec === sec && one.para === para);
+    const inexact = (key, sec, para) => {
+      const number = holder(sec, para);
+      return number < 0 ? null : { key, exact: false, ...whole(number) };
+    };
+
+    const header = cursor.getHeaderFooterSelectionOrdered();
+    if (header) {
+      const { start, end } = header;
+      const key = JSON.stringify([start, end]);
+      const number = (one) => at(({ line, sec, para }) => line && sec === one.sectionIdx && line.header === one.isHeader
+        && line.applyTo === one.applyTo && para === one.paraIdx);
+      const [first, last] = [number(start), number(end)];
+      if (first < 0 || last < 0 || (first === last && start.charOffset === end.charOffset)) return null;
+      return { key, exact: true, start: point(first, start.charOffset), end: point(last, end.charOffset) };
+    }
+    const note = cursor.getFootnoteSelectionOrdered();
+    if (note) {
+      if (note.start.fnParaIdx === note.end.fnParaIdx && note.start.charOffset === note.end.charOffset) return null;
+      return inexact(JSON.stringify(note), cursor.fnSectionIdx, cursor.fnParaIdx);
+    }
+    if (input.isInSeparateCaretSpace()) return null;
+
+    if (input.isInCellSelectionMode()) {
+      const table = cursor.getCellTableContext();
+      const cells = cursor.getResolvedCellSelection()?.cellIndices ?? [];
+      if (!table || !cells.length) return null;
+      const key = JSON.stringify([table, cells]);
+      const numbers = read().paragraphs.flatMap((one, number) => (one.control === table.ci && one.sec === table.sec && one.para === table.ppi
+        && cells.includes(one.cell) ? [number] : []));
+      if (!numbers.length || table.cellPath?.length > 1) return inexact(key, table.sec, table.ppi);
+      // Cells side by side in reading order are words in a row; a column of several is not.
+      const together = numbers.at(-1) - numbers[0] === numbers.length - 1;
+      const first = numbers.filter((number) => read().paragraphs[number].cell === read().paragraphs[numbers[0]].cell);
+      return { key, exact: together, ...whole(numbers[0], together ? numbers.at(-1) : first.at(-1)) };
+    }
+
+    const chosen = input.getSelection();
+    if (!chosen) return null;
+    const { start, end } = chosen;
+    const key = JSON.stringify([start, end]);
+    const same = ['sectionIndex', 'paragraphIndex', 'charOffset', 'cellIndex', 'cellParaIndex'].every((name) => start[name] === end[name])
+      && JSON.stringify(start.cellPath) === JSON.stringify(end.cellPath);
+    if (same) return null;
+    const numberOf = (one) => (one.parentParaIndex === undefined
+      ? at(({ line, sec, para, cell }) => !line && cell === undefined && sec === one.sectionIndex && para === one.paragraphIndex)
+      : at((other) => other.sec === one.sectionIndex && other.para === one.parentParaIndex && other.control === one.controlIndex
+        && other.cell === one.cellIndex && other.inner === one.cellParaIndex));
+    const within = start.isTextBox || end.isTextBox || start.cellPath?.length > 1 || end.cellPath?.length > 1;
+    let [first, last] = within ? [-1, -1] : [numberOf(start), numberOf(end)];
+    if (!within && start.parentParaIndex === undefined && end.parentParaIndex === undefined) {
+      // A table's paragraph with no text is not a place words stand at: the selection starts at its
+      // first cell, and ends before it.
+      if (first < 0) first = holder(start.sectionIndex, start.paragraphIndex);
+      if (last < 0) {
+        last = holder(end.sectionIndex, end.paragraphIndex) - 1;
+        if (first >= 0 && last >= first) return { key, exact: true, start: point(first, start.charOffset), end: whole(last).end };
+      }
+    }
+    if (first < 0 || last < first) return inexact(key, start.sectionIndex, start.parentParaIndex ?? start.paragraphIndex);
+    return { key, exact: true, start: point(first, start.charOffset), end: point(last, end.charOffset) };
+  }
+
+  /** The words of selection()'s answer, as the page is told them; null when they are blank. */
+  function words({ exact, start, end }) {
+    const { found, paragraphs } = read();
+    // Its two ends with the places an object stands in them: the quote's context stops there.
+    const cut = (paragraph) => {
+      const block = paragraph.line || paragraph.cell !== undefined ? null : found.blocks.find(({ ref }) => ref === paragraph.ref);
+      const shown = block?.controls.filter(({ ctrlId }) => SHOWN.has(ctrlId)) ?? [];
+      if (!shown.length) return paragraph;
+      const places = ask('getControlTextPositions', paragraph.sec, paragraph.para);
+      return { ...paragraph, cuts: new Set(shown.map(({ controlIndex }) => units(paragraph.text, places[controlIndex] ?? 0))) };
+    };
+    const ends = [...paragraphs];
+    for (const { number } of [start, end]) ends[number] = cut(paragraphs[number]);
+    const said = quoted(ends, start, end);
+    return said.quote.trim() ? { ...said, exact } : null;
+  }
+
+  return {
+    edits: () => edits,
+    certain: () => certain,
+    swapped: () => swapped,
+    opening() { expected = true; swapped = false; clear(); },
+    selection,
+    words,
+
+    /** Select the words of *quote* in *block* and show them; the block alone where it lacks them. */
+    find({ quote, prefix, suffix, block }) {
+      const { paragraphs } = read();
+      const found = place(paragraphs, quote, prefix, suffix, block ?? null);
+      if (found === null) {
+        if (block) show(rectsOfBlock(block)[0]);
+        return;
+      }
+      const first = paragraphs[found.start.number];
+      const last = paragraphs[found.end.number];
+      const from = characters(first.text, found.start.offset);
+      const to = characters(last.text, found.end.offset);
+      const input = getInputHandler();
+      if (first.line || last.line) { // the studio selects these only while it edits headers
+        const till = first === last ? to : [...first.text].length;
+        show(rectsOf(first, from, till)[0]);
+        mark(() => rectsOf(first, from, till));
+        return;
+      }
+      // As the studio's own undo leaves a header or a note for the body.
+      if (input.cursor.isInHeaderFooter()) {
+        input.cursor.exitHeaderFooterMode();
+        eventBus.emit('headerFooterModeChanged', 'none');
+      }
+      if (input.cursor.isInFootnote()) {
+        input.cursor.exitFootnoteMode();
+        eventBus.emit('footnoteModeChanged', false);
+      }
+      const { sec: section, para, control, cell, inner } = first;
+      const length = (first === last ? to : [...first.text].length) - from;
+      selectTextRange({ section, paragraph: para, charOffset: from, length,
+        ...(control === undefined ? {} : { cell: { parentPara: para, controlIndex: control, cellIndex: cell, cellPara: inner } }) });
+      if (first !== last && control === undefined && last.control === undefined) {
+        input.cursor.selectRange({ sectionIndex: section, paragraphIndex: para, charOffset: from },
+          { sectionIndex: last.sec, paragraphIndex: last.para, charOffset: to });
+        input.updateCaret();
+      }
+      show(rectsOf(first, from, from + length)[0], false);
+    },
+
+    /** Scroll to *block*, to the place *offset* in its text when one is given. */
+    view({ block, offset }) {
+      const paragraph = read().paragraphs.find((one) => one.ref === block);
+      const length = paragraph ? [...paragraph.text].length : 0;
+      const from = paragraph && Number.isInteger(offset) ? Math.min(characters(paragraph.text, offset), length - 1) : 0;
+      show((from > 0 ? rectsOf(paragraph, from, from + 1)[0] : null) ?? rectsOfBlock(block)[0]);
+    },
+
+    highlight({ blocks }) {
+      if (Array.isArray(blocks)) mark(() => blocks.flatMap((ref) => rectsOfBlock(ref)));
+    },
+
+    redraw: draw,
+  };
+}

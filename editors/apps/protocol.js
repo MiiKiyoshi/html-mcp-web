@@ -12,9 +12,10 @@ export const TO_EDITOR = {
   flush: [], // answer with `save` and the bytes now
   lock: [], // read only while the agent edits
   unlock: [],
-  find: ['quote', 'prefix', 'suffix', 'block'], // select and show it
-  highlight: ['blocks'], // mark what an agent batch changed
-  view: ['block', 'offset'], // scroll to it
+  // `block` is a ref as the agent's read_document gives them (b3, t5.r2.c1.p0, h0.p0).
+  find: ['quote', 'prefix', 'suffix', 'block'], // select and show it, in `block` when it is not null
+  highlight: ['blocks'], // mark what an agent batch changed, for 4 seconds
+  view: ['block', 'offset'], // scroll to it; `offset` counts UTF-16 units of its text
 };
 
 /** Editor to page, with each message's fields. */
@@ -23,13 +24,13 @@ export const TO_PAGE = {
   loaded: ['revision', 'baseline'], // `baseline` is the editor's export right after the load
   dirty: [], // the owner changed the document since the last save
   save: ['bytes', 'base'], // the editor's export, made from revision `base`
-  selection: ['quote', 'prefix', 'suffix', 'block'],
+  // The words the owner selected; `quote` is '' once nothing is. `exact` is false where the editor
+  // selects what read_document does not show (a note, a text box) and `quote` is the text beside it.
+  selection: ['quote', 'prefix', 'suffix', 'block', 'exact'],
   failed: ['message'],
 };
 
-/** The message `type` with `fields`, refusing a type the protocol does not name. The fields
- * listed above are the ones every editor sends; an editor may add its own (the Hangul editor
- * names a paragraph by `section` and `paragraph`, as rhwp does). */
+/** The message `type` with `fields`, refusing a type the protocol does not name. */
 export function message(type, fields = {}, names = TO_PAGE) {
   if (!Object.hasOwn(names, type)) throw new Error(`no such message: ${type}`);
   for (const key of Object.keys(fields)) {

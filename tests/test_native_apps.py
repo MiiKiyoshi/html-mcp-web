@@ -1,15 +1,29 @@
-"""The editors' pages' protocol code (editors/apps/protocol.js), run in Node against a stand-in for
-the page and an editor, without the bundle."""
+"""The editors' pages: their protocol code (editors/apps/protocol.js) and their words
+(editors/host/words.mjs), run in Node without the bundle; and the pages themselves as the bundle has
+them, held in a frame by a page that speaks the protocol to them, in a browser."""
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 
-from tests.native import NODE
+from html_mcp_web.config import load_config
+from html_mcp_web.native import editors
+from html_mcp_web.project_server import SharedProjectServer
+from html_mcp_web.received.importer import import_file
+from tests.html_chrome import launch, needs_browser
+from tests.native import NODE, needs_editors
+from tests.received import hangul_sample, word_sample
+from tests.test_browser import available_port
 
-PROTOCOL = Path(__file__).resolve().parent.parent / "editors" / "apps" / "protocol.js"
+EDITORS = Path(__file__).resolve().parent.parent / "editors"
+PROTOCOL = EDITORS / "apps" / "protocol.js"
 
 # The page is a parent window that records what it is sent; the editor's version moves when the
 # script says the owner typed.
@@ -41,3 +55,313 @@ def test_a_keystroke_during_a_save_is_marked_dirty_after_it(tmp_path, typed):
     # its version (the Hangul page's watch, or this dirty) still sees the keystroke as unsaved.
     assert answer["base"] == 4
     assert answer["sent"] == (["save", "dirty"] if typed else ["save"])
+
+
+def in_words(expression: str):
+    """*expression* over the exports of words.mjs (place, quoted, shown), run in Node."""
+    script = f"import * as words from {json.dumps((EDITORS / 'host' / 'words.mjs').as_uri())};" \
+             f"const {{ place, quoted, shown }} = words; console.log(JSON.stringify({expression}))"
+    done = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+CELLS = ("[{ref:'b0',text:'Costs'},{ref:'t1.r0.c0.p0',text:'Paper'},{ref:'t1.r0.c1.p0',text:'100'},"
+         "{ref:'t1.r1.c0.p0',text:'Ink'},{ref:'t1.r1.c1.p0',text:'100'},{ref:'b2',text:'Total 100 won'}]")
+
+
+@pytest.mark.skipif(NODE is None, reason="Node 20.16 or later required")
+def test_a_quote_carries_what_tells_it_from_the_same_words_elsewhere():
+    at = "{number: %d, offset: %d}"
+    # The words around it, in its own paragraph alone: a page shows other things between paragraphs.
+    assert in_words(f"quoted({CELLS}, {at % (5, 6)}, {at % (5, 9)})") == {
+        "quote": "100", "prefix": "Total ", "suffix": " won", "block": "b2"}
+    # A cell has none; its words stand in the table twice, so its neighbours tell which it is.
+    second = in_words(f"quoted({CELLS}, {at % (4, 0)}, {at % (4, 3)})")
+    assert second == {"quote": "100", "prefix": "Costs\nPaper\n100\nInk\n", "suffix": "\nTotal 100 won", "block": "t1.r1.c1.p0"}
+    # Words there once need no neighbours, and several paragraphs are parted by line ends.
+    assert in_words(f"quoted({CELLS}, {at % (0, 0)}, {at % (1, 5)})") == {
+        "quote": "Costs\nPaper", "prefix": "", "suffix": "", "block": "b0"}
+    # The context ends at an object whose words are not known, and never splits a character in two.
+    seal = "[{ref:'b0',text:'one \ufffc two three'},{ref:'b1',text:'\\u{1f600}'.repeat(40) + 'x'}]"
+    assert in_words(f"quoted({seal}, {at % (0, 10)}, {at % (0, 15)})")["prefix"] == " two "
+    assert in_words(f"quoted({seal}, {at % (1, 80)}, {at % (1, 81)})")["prefix"] == "\U0001f600" * 32
+    # Each quote is found where it was taken.
+    found = in_words(f"place({CELLS}, {json.dumps(second['quote'])}, {json.dumps(second['prefix'])}, {json.dumps(second['suffix'])})")
+    assert found == {"start": {"number": 4, "offset": 0}, "end": {"number": 4, "offset": 3}}
+
+
+@pytest.mark.skipif(NODE is None, reason="Node 20.16 or later required")
+def test_a_quote_is_found_only_in_the_block_named():
+    where = "{start: null, ...place(%s, '100', '', '', %s)}.start"
+    assert in_words(where % (CELLS, "null"))["number"] == 2
+    assert in_words(where % (CELLS, "'t1.r1.c1.p0'"))["number"] == 4
+    assert in_words(where % (CELLS, "'t1'"))["number"] == 2 and in_words(where % (CELLS, "'b2'"))["number"] == 5
+    assert in_words(where % (CELLS, "'b0'")) is None
+
+
+# The page that holds an editor: a blank page of the same server, with the editor in a frame and what
+# it is sent kept in `said`, the bytes among it as latin-1 text.
+HOLD = """
+window.said = [];
+const text = (bytes) => Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
+addEventListener('message', ({ data }) => {
+  const kept = { ...data };
+  for (const key of ['bytes', 'baseline']) if (kept[key]) kept[key] = text(kept[key]);
+  said.push(kept);
+});
+const frame = document.createElement('iframe');
+frame.id = 'editor-frame';
+frame.style.cssText = 'position:fixed;inset:0;border:0;width:100%;height:100%';
+frame.src = arguments[0];
+document.body.replaceChildren(frame);
+window.tell = (message) => frame.contentWindow.postMessage(message, location.origin);
+window.load = async (revision) => tell({ type: 'load', revision, name: arguments[2],
+  bytes: new Uint8Array(await (await fetch(arguments[1])).arrayBuffer()) });
+"""
+STUDIO = "const studio = document.getElementById('editor-frame').contentDocument.querySelector('iframe').contentWindow;" \
+         "const deps = studio.rhwpStudio.plugins.deps; const input = deps.getInputHandler();"
+MARKS = {"hwpx": "return document.getElementById('editor-frame').contentDocument.querySelector('iframe').contentDocument"
+                 ".querySelectorAll('.html-mcp-marks > div').length",
+         "docx": "const w = document.getElementById('editor-frame').contentWindow; return [...w.document.querySelectorAll('*')]"
+                 ".filter((one) => w.getComputedStyle(one).backgroundColor.startsWith('rgba(255, 196, 0')).length"}
+
+
+class Held:
+    """An editor's page in a frame, with the sample of its format open in it."""
+
+    def __init__(self, browser, url: str, kind: str):
+        self.driver, self.kind = browser.driver, kind
+        app = "hwp" if kind == "hwpx" else "docx"
+        prefix = editors.manifest()["sha256"][:12]
+        self.driver.get(f"{url}/_editors/{prefix}/holder")
+        self.driver.execute_script(HOLD, f"{url}/_editors/{prefix}/apps/{app}/index.html",
+                                   f"{url}/artifacts/sample/native/file", f"sample.{kind}")
+        self.wait("ready")
+        self.driver.execute_script("load(1)")
+        self.baseline = self.wait("loaded")["baseline"]
+
+    def said(self, kind: str | None = None) -> list[dict]:
+        said = self.driver.execute_script("return said")
+        return [message for message in said if kind is None or message["type"] == kind]
+
+    def wait(self, kind: str, count: int = 1, seconds: float = 30) -> dict:
+        deadline = time.monotonic() + seconds
+        while len(self.said(kind)) < count:
+            assert time.monotonic() < deadline, f"no {kind}: {[message['type'] for message in self.said()]}"
+            failed = self.said("failed")
+            assert kind == "failed" or not failed, failed
+            time.sleep(0.1)
+        return self.said(kind)[count - 1]
+
+    def tell(self, kind: str, **fields) -> None:
+        self.driver.execute_script("tell(arguments[0])", {"type": kind, **fields})
+
+    def script(self, code: str, *arguments):
+        return self.driver.execute_script(code, *arguments)
+
+    def flush(self) -> str:
+        before = len(self.said("save"))
+        self.tell("flush")
+        return self.wait("save", before + 1)["bytes"]
+
+    def chosen(self) -> str:
+        """The words selected in the editor now, as the editor itself has them."""
+        if self.kind == "docx":
+            return self.script("return document.getElementById('editor-frame').contentWindow.getSelection().toString()")
+        return self.script(STUDIO + """
+            const { start, end } = input.getSelection();
+            return start.cellIndex === undefined ? deps.wasm.getTextRange(start.sectionIndex, start.paragraphIndex, start.charOffset, end.charOffset - start.charOffset)
+              : deps.wasm.getTextInCell(start.sectionIndex, start.parentParaIndex, start.controlIndex, start.cellIndex, start.cellParaIndex, start.charOffset, end.charOffset - start.charOffset);""")
+
+    def undoable(self) -> bool:
+        if self.kind == "hwpx":
+            return self.script(STUDIO + "return input.canUndo()")
+        return self.script("return !document.getElementById('editor-frame').contentDocument"
+                           ".querySelector('button[aria-label^=Undo]').disabled")
+
+
+@pytest.fixture(params=["hwpx", "docx"])
+def held(tmp_path, request):
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    sample = {"hwpx": hangul_sample, "docx": word_sample}[request.param]()
+    import_file(tmp_path, config_path, sample, f"sample.{request.param}", port=port, native=True)
+    shared = SharedProjectServer(load_config(config_path))
+    shared.ensure()
+    try:
+        browser = launch()
+        try:
+            browser.driver.set_window_size(1300, 1000)
+            yield Held(browser, f"http://127.0.0.1:{port}", request.param)
+        finally:
+            browser.quit()
+    finally:
+        shared.stop()
+
+
+NOTHING = {"type": "selection", "quote": "", "prefix": "", "suffix": "", "block": None, "exact": True}
+
+
+@needs_editors
+@needs_browser
+def test_the_words_the_owner_selects_are_told_with_their_block(held):
+    driver = held.driver
+    driver.switch_to.frame("editor-frame")
+    if held.kind == "docx":
+        word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
+        ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
+        told = {"quote": "budget", "prefix": "A centred paragraph about the ", "suffix": ".", "block": "b2"}
+    else:
+        driver.switch_to.default_content()
+        x, y = held.script(STUDIO + """const rect = deps.wasm.getCursorRect(0, 2, 12), pages = input.virtualScroll;
+            const content = studio.document.getElementById('scroll-content'), box = content.getBoundingClientRect();
+            return [box.left + pages.getPageLeftResolved(0, content.clientWidth) + rect.x + 2,
+              box.top + pages.getPageOffset(0) + rect.y + rect.height / 2];""")
+        driver.switch_to.frame("editor-frame")
+        driver.switch_to.frame(driver.find_element(By.TAG_NAME, "iframe"))
+        click = ActionBuilder(driver)
+        click.pointer_action.move_to_location(int(x), int(y)).click()
+        click.perform()
+        time.sleep(0.5)
+        ActionChains(driver).key_down(Keys.SHIFT).send_keys(Keys.ARROW_LEFT * 5).key_up(Keys.SHIFT).perform()
+        told = {"quote": "예산 검토", "prefix": "둘째 문단: ", "suffix": "", "block": "b2"}
+    time.sleep(1)
+    driver.switch_to.default_content()
+    assert {**NOTHING, **told} in held.said("selection")[-1:], held.said("selection")
+
+    # And when it goes away, once.
+    driver.switch_to.frame("editor-frame")
+    if held.kind == "hwpx":
+        driver.switch_to.frame(driver.find_element(By.TAG_NAME, "iframe"))
+    ActionChains(driver).send_keys(Keys.ARROW_RIGHT).perform()
+    time.sleep(1)
+    driver.switch_to.default_content()
+    assert held.said("selection")[-1] == NOTHING and held.said("selection").count(NOTHING) == 1
+    assert not held.said("dirty")
+
+
+# What the studio's own cursor can hold and a test cannot reach by the keyboard in a few keys: a script
+# that sets it, and what the page is told.
+CELL = "parentParaIndex: 5, controlIndex: 0, cellParaIndex: 0"
+HANGUL_SELECTIONS = {
+    "a word of a cell": (f"""const at = (charOffset) => ({{ sectionIndex: 0, paragraphIndex: 5, {CELL}, cellIndex: 6, charOffset }});
+        input.cursor.moveTo(at(0)); input.cursor.setAnchor(); input.cursor.moveTo(at(1));""",
+                         {"quote": "서", "suffix": "울", "block": "t5.r2.c1.p0"}),
+    "two paragraphs": ("""input.cursor.selectRange({ sectionIndex: 0, paragraphIndex: 1, charOffset: 21 },
+        { sectionIndex: 0, paragraphIndex: 2, charOffset: 2 });""", {"block": "b1", "suffix": " 문단: 예산 검토"}),
+    "the header": ("""input.cursor.enterHeaderFooterMode(true, 0, 0, 0); input.cursor.setHfAnchor();
+        input.cursor.setHfCursorPosition(0, 3);""", {"quote": "머리말", "suffix": " 글", "block": "h0.p0"}),
+    "a footnote": ("""input.cursor.enterFootnoteMode(0, 7, 0, 0, 0); input.cursor.setFnAnchor();
+        input.cursor.setFnCursorPosition(0, 5);""", {"quote": "각주가 있는 문단", "block": "b7", "exact": False}),
+}
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["hwpx"], indirect=True)
+def test_the_studios_own_kinds_of_selection_are_told(held):
+    """Words in a cell and in a header are had exactly; where the studio's selection is not in the
+    text read_document shows (a footnote), the paragraph's text is told and `exact` is false."""
+    for name, (code, told) in HANGUL_SELECTIONS.items():
+        seen = len(held.said("selection"))
+        held.script(STUDIO + code)
+        time.sleep(0.8)
+        said = held.said("selection")[seen:]
+        assert said, name
+        assert {key: said[-1][key] for key in told} == told, (name, said)
+        assert said[-1]["exact"] is told.get("exact", True), name
+        held.script(STUDIO + "input.cursor.exitHeaderFooterMode(); input.cursor.exitFootnoteMode(); input.cursor.clearSelection();")
+        time.sleep(0.8)
+        assert held.said("selection")[-1] == NOTHING, name
+    assert not held.said("dirty")
+
+
+FINDS = {"hwpx": [({"quote": "문단", "prefix": "각주가 있는 ", "suffix": ""}, "문단", "b7"),
+                  ({"quote": "문단", "prefix": "", "suffix": "", "block": "b8"}, "문단", "b8"),
+                  ({"quote": "서울", "prefix": "", "suffix": "", "block": "t5.r2.c1.p0"}, "서울", "t5.r2.c1.p0")],
+         "docx": [({"quote": "numbered item", "prefix": "Second ", "suffix": ""}, "numbered item", "b4"),
+                  ({"quote": "numbered  item", "prefix": "", "suffix": "", "block": "b3"}, "numbered item", "b3"),
+                  ({"quote": "F", "prefix": "", "suffix": "", "block": "t11"}, "F", "t11.r2.c1.p0")]}
+BLOCKS = {"hwpx": ["b1", "t5", "h0.p0", "f0.p0"], "docx": ["b1", "t11", "h0.p0", "f0.p0"]}
+
+
+@needs_editors
+@needs_browser
+def test_finding_viewing_and_marking_leave_the_document_as_it_was(held):
+    for fields, words, _ in FINDS[held.kind]:
+        held.tell("find", **{"block": None, **fields})
+        time.sleep(0.6)
+        assert held.chosen() == words, fields
+    # The page asked for these: they are not told as the owner's selection.
+    assert not held.said("selection")
+    header = {"hwpx": "머리말", "docx": "Letterhead"}[held.kind]
+    held.tell("find", quote=header, prefix="", suffix="", block="h0.p0")
+    time.sleep(0.6)
+    assert held.script(MARKS[held.kind]) >= 1
+    held.tell("find", quote="nowhere to be found", prefix="", suffix="", block=BLOCKS[held.kind][0])
+    held.tell("view", block="b7", offset=2)
+    held.tell("view", block="b999", offset=0)
+    held.tell("highlight", blocks=[*BLOCKS[held.kind], "b999"])
+    time.sleep(1)
+    assert held.script(MARKS[held.kind]) >= 4
+    time.sleep(3.6)
+    assert held.script(MARKS[held.kind]) == 0
+    assert held.flush() == held.baseline
+    time.sleep(1)
+    assert not held.said("dirty") and not held.said("failed") and not held.undoable()
+
+
+@needs_editors
+@needs_browser
+def test_an_edit_is_told_and_a_plain_save_is_not_one(held):
+    assert held.flush() == held.baseline and held.flush() == held.baseline
+    time.sleep(1.5)
+    assert not held.said("dirty")
+    held.tell("find", quote={"hwpx": "예산", "docx": "budget"}[held.kind], prefix="", suffix="", block="b2")
+    time.sleep(0.6)
+    held.driver.switch_to.frame("editor-frame")
+    if held.kind == "hwpx":
+        held.driver.switch_to.frame(held.driver.find_element(By.TAG_NAME, "iframe"))
+    else:  # finding words does not take the keyboard in the Word editor
+        held.driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]").click()
+    ActionChains(held.driver).send_keys("X").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty")
+    assert held.flush() != held.baseline
+    assert held.undoable()
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["hwpx"], indirect=True)
+def test_an_edit_the_studio_calls_only_a_change_is_told(held):
+    """Moving a picture, a table's borders and several dialogs announce their edit with
+    `document-changed` alone, as a redraw does: the first must be saved, the second is no edit."""
+    held.script(STUDIO + "deps.eventBus.emit('document-changed')")
+    time.sleep(1.5)
+    assert not held.said("dirty")
+    held.script(STUDIO + "deps.wasm.insertText(0, 2, 0, 'X'); deps.eventBus.emit('document-changed')")
+    held.wait("dirty")
+
+
+@needs_editors
+@needs_browser
+def test_no_other_document_can_be_opened_in_the_editor_and_saved_over_this_one(held):
+    if held.kind == "docx":
+        frame = "const d = document.getElementById('editor-frame').contentDocument;"
+        names = held.script(frame + "return [...d.querySelectorAll('[role=menubar] [role=menuitem], [role=menubar] button')].map((one) => one.textContent)")
+        assert "File" in names and "Help" not in names, names
+        held.driver.switch_to.frame("editor-frame")
+        held.driver.find_element(By.XPATH, "//*[@role='menubar']//*[normalize-space(text())='File']").click()
+        time.sleep(0.5)
+        held.driver.switch_to.default_content()
+        rows = held.script(frame + "return [...d.querySelectorAll('[role=menuitem]')].map((one) => one.textContent)")
+        assert rows and not [row for row in rows if row.startswith(("Open", "Save", "Report"))], rows
+        return
+    assert not held.script(STUDIO + "return studio.document.querySelectorAll('[data-cmd=\"file:open\"], [data-cmd=\"file:save\"]').length")
+    held.script(STUDIO + "deps.loadDocument(new Uint8Array(arguments[0]), 'other.hwpx')", list(held.baseline.encode("latin-1")))
+    time.sleep(2)
+    held.tell("flush")
+    assert "another document" in held.wait("failed")["message"]
+    assert not held.said("save")

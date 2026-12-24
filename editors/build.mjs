@@ -119,11 +119,12 @@ function shipInstalled(root, lockfile, file) {
 }
 const editorsRoot = path.dirname(fs.realpathSync(MODULES));
 const appsRoot = path.join(EDITORS, 'apps');
+const hostRoot = path.join(EDITORS, 'host');
 function shipEditorsModule(id) {
   if (id.startsWith('\0') || !path.isAbsolute(id)) return;
   const bare = id.split('?')[0];
   const file = fs.existsSync(bare) ? fs.realpathSync(bare) : bare;
-  if (file.startsWith(appsRoot + path.sep)) return; // html-mcp-web's own
+  if ([appsRoot, hostRoot].some((root) => file.startsWith(root + path.sep))) return; // html-mcp-web's own
   if (!shipInstalled(editorsRoot, lock, file)) fail(`a module no package installed reached the bundle: ${id}`);
 }
 const recorder = (root, seen) => ({
@@ -144,7 +145,7 @@ const host = await esbuild.build({
 });
 for (const input of Object.keys(host.metafile.inputs)) {
   const file = path.resolve(input);
-  if (!file.startsWith(path.join(EDITORS, 'host') + path.sep)) shipEditorsModule(file);
+  shipEditorsModule(file);
 }
 fs.copyFileSync(path.join(MODULES, '@rhwp', 'core', 'rhwp_bg.wasm'), path.join(OUT, 'host', 'rhwp_bg.wasm'));
 ship('@rhwp/core', lock.packages['node_modules/@rhwp/core'], path.join(MODULES, '@rhwp', 'core'));

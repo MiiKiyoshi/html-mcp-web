@@ -7,6 +7,16 @@ import { packagedFonts } from '@docx-editor.dev/fonts';
 import { cjkFonts } from '@docx-editor.dev/fonts-cjk/browser';
 import '@docx-editor.dev/react/styles.css';
 import { VERSION, describe, listen, post, saveFrom } from '../protocol.js';
+import { selectionTeller } from '../selection.js';
+import { wordsOf } from './words.js';
+
+// How long the selection rests before the page is told of it.
+const SELECTION_MS = 200;
+// Without the row that opens a bug report on github.com with this page's address, and with no File >
+// Open or Save: another document opened here would be saved over this artifact.
+const MENU = { reportIssue: false, children: (
+  <DocxEditor.Menu.File><DocxEditor.Menu.Open hidden /><DocxEditor.Menu.Save hidden /></DocxEditor.Menu.File>
+) };
 
 function Editor() {
   const fonts = useFonts(packagedFonts(), cjkFonts());
@@ -17,14 +27,27 @@ function Editor() {
   const current = useRef(null);
   // How many edits the owner has made, so a save can tell whether one came while it exported.
   const edits = useRef(0);
+  // The open document's words (words.js), its selection as the page knows it, and what the page
+  // asked to be shown while the document was still opening.
+  const words = useRef(null);
+  const selection = useRef(null);
+  const waiting = useRef([]);
+  const loads = useRef(0);
 
   useEffect(() => {
-    let loads = 0;
+    selection.current = selectionTeller();
+    const once = (work) => (data) => {
+      if (words.current === null) waiting.current.push(() => work(data));
+      else work(data);
+    };
     const stop = listen({
       load: (data) => {
         current.current = null;
+        words.current?.close();
+        words.current = null;
+        waiting.current = [];
         const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
-        setOpened({ bytes, revision: data.revision, key: (loads += 1) });
+        setOpened({ bytes, revision: data.revision, key: (loads.current += 1) });
       },
       flush: async () => {
         const open = current.current;
@@ -37,9 +60,12 @@ function Editor() {
       },
       lock: () => setLocked(true),
       unlock: () => setLocked(false),
-      find: () => {},
-      highlight: () => {},
-      view: () => {},
+      find: once((data) => {
+        words.current.find(data);
+        selection.current.own(words.current.selection()?.key ?? null);
+      }),
+      highlight: once((data) => words.current.highlight(data)),
+      view: once((data) => words.current.view(data)),
     });
     post('ready', { format: 'docx', version: VERSION });
     return stop;
@@ -53,16 +79,41 @@ function Editor() {
     }
     try {
       const baseline = new Uint8Array(await instance.save());
+      if (loads.current !== opened.key) return; // another load came meanwhile
       current.current = opened;
+      selection.current.now(null);
+      words.current = wordsOf(instance, () => edits.current);
       post('loaded', { revision: opened.revision, baseline });
+      let timer = null;
+      instance.on('selectionChange', () => {
+        clearTimeout(timer);
+        timer = setTimeout(tell, SELECTION_MS);
+      });
+      for (const work of waiting.current.splice(0)) work();
     } catch (error) {
       post('failed', { message: describe(error) });
     }
   }
 
+  function tell() {
+    if (words.current === null || loads.current !== opened.key) return;
+    try {
+      const chosen = words.current.selection();
+      selection.current.now(chosen?.key ?? null, chosen?.read);
+    } catch (error) {
+      console.warn('html-mcp: the selection could not be read:', error);
+    }
+  }
+
   function changed(change) {
-    // A load or a refresh is the editor's own; an edit has no source.
-    if (change.source || current.current === null) return;
+    if (current.current === null) return;
+    if (change.source === 'load') { // not the document the page sent, so it may not be saved over it
+      current.current = null;
+      post('failed', { message: 'the Word editor opened another document, which will not be saved; reload the page' });
+      return;
+    }
+    // A refresh is the editor's own; an edit has no source.
+    if (change.source) return;
     edits.current += 1;
     post('dirty');
   }
@@ -70,7 +121,7 @@ function Editor() {
   if (opened === null) return null;
   return (
     <div style={{ height: '100%' }} inert={locked}>
-      <DocxEditor key={opened.key} ref={editor} document={opened.bytes} fonts={fonts} mode="edit"
+      <DocxEditor key={opened.key} ref={editor} document={opened.bytes} fonts={fonts} mode="edit" menu={MENU}
         openFailure={false} onReady={ready} onChange={changed} />
     </div>
   );
