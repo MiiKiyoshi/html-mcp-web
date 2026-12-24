@@ -6,7 +6,9 @@
 // someone's words: each is told of, one after the other, in every tab and over reloads, until the
 // reader downloads it or dismisses the message, which the browser keeps.
 // Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
-// or as the reader last chose for it. Every message is shown as text: a refusal quotes the file.
+// or as the reader last chose for it. On a touch device it opens in Read, and the editor, tens of
+// megabytes, is loaded once Edit is tapped; so does a page that was ended while its editor loaded.
+// Every message is shown as text: a refusal quotes the file.
 //
 // createNativeView takes project; the socket (open(), send(message)); prefix, what the browser
 // keeps the choice under; and anchors and commentOn(anchor), for the comments on the editor's words
@@ -19,7 +21,7 @@
 import { $, h } from "../shared/dom.js";
 import { fetchJson } from "./fetch-json.js";
 import { nativeComments } from "./native-comments.js";
-import { nativeEditor } from "./native-editor.js";
+import { loadingKey, nativeEditor } from "./native-editor.js";
 
 const BY = { owner: "You", agent: "Agent", disk: "Changed on disk", import: "As received",
   restore: "Restored", undo: "Agent's edit undone" };
@@ -36,6 +38,11 @@ function changedWords(blocks) {
   const count = (number, word) => (number === 0 ? [] : [`${number} ${word}${number === 1 ? "" : "s"}`]);
   const parts = [...count(paragraphs, "paragraph"), ...count(tables, "table")];
   return `The agent changed ${parts.join(" and ") || "the file"}.`;
+}
+
+// What the server refused in its own words, out of its JSON answer.
+export function refusal(error) {
+  try { return JSON.parse(error.message).error ?? error.message; } catch { return error.message; }
 }
 
 export function createNativeView({ project, socket, prefix, anchors, commentOn }) {
@@ -164,11 +171,6 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
     },
   };
 
-  // What the server refused in its own words, out of its JSON answer.
-  function refusal(error) {
-    try { return JSON.parse(error.message).error ?? error.message; } catch { return error.message; }
-  }
-
   function reveal(wanted) {
     view = wanted;
     $(".layout").classList.toggle("native-edit", wanted === "edit");
@@ -237,8 +239,14 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn }
     editor = nativeEditor({ alias: shown, format: artifact.received, frame: $("#native-frame"), bar, socket, fetchJson });
     editor.known(artifact.native.revision, artifact.native.sha256);
     tellCopies().catch((error) => console.error(error));
-    show(localStorage.getItem(chosen(shown)) ?? "edit")
+    const stopped = sessionStorage.getItem(loadingKey(shown)) !== null;
+    sessionStorage.removeItem(loadingKey(shown));
+    show(stopped || navigator.maxTouchPoints > 1 ? "read" : localStorage.getItem(chosen(shown)) ?? "edit")
       .catch((error) => say("notice", refusal(error), [dismiss("notice")]));
+    if (stopped) {
+      say("shut", "The editor stopped while loading on this device; the file is shown read only. "
+        + "Try Edit again, or edit on a computer.");
+    }
   }
 
   // ----- Versions -----

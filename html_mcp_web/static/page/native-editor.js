@@ -33,6 +33,10 @@
 // restore(revision, sha256); unsaved(); and point(block, offset), a paragraph shown and marked a
 // moment.
 
+// Where a tab keeps that this artifact's editor is being loaded. An iPad short of memory ends the
+// page there and opens it again, which then finds the mark (native-view.js).
+export const loadingKey = (alias) => `html-mcp-native-loading:${alias}`;
+
 const PAUSE_MS = 1500;
 // How long until a save whose answer did not come is sent again, doubled each time up to a minute.
 const AGAIN_MS = 5000;
@@ -95,6 +99,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let marks = [];
   // Where in the document the reader was when the editor said so last, before each save at the latest.
   let place = null;
+  let loading = false;
   let turn = Promise.resolve();
   const inTurn = (work) => {
     const done = turn.then(() => (closed ? undefined : work()));
@@ -285,6 +290,17 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     caret = null;
   }
 
+  function marked(on) {
+    loading = on;
+    if (on) sessionStorage.setItem(loadingKey(alias), Date.now());
+    else sessionStorage.removeItem(loadingKey(alias));
+  }
+
+  // A page its reader leaves is told so; one that is ended is not.
+  function left() {
+    if (loading) marked(false);
+  }
+
   // ----- The file -----
 
   function unreached() {
@@ -319,8 +335,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     // The caret does not come back with the file, and a key would land at its start.
     focused = false;
     const loaded = answer("loaded", LOAD_MS, "the editor did not open the file in time");
+    marked(true);
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
     const { baseline } = await loaded;
+    marked(false);
     kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null };
     settled = baseline;
     unsure = null;
@@ -483,6 +501,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     source = `/_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
+    marked(true);
     startFrame(source);
     freeze();
     const { version } = await answer("ready", START_MS, "the editor did not start");
@@ -498,6 +517,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     kept = null;
     clearTimeout(timer);
     startFrame(null);
+    marked(false);
     tell(false);
     bar.shut(error.message);
   }
@@ -553,6 +573,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   window.addEventListener("message", receive);
   document.addEventListener("visibilitychange", hidden);
   window.addEventListener("beforeunload", leaving);
+  window.addEventListener("pagehide", left);
 
   return {
     alias,
@@ -571,6 +592,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       window.removeEventListener("message", receive);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("beforeunload", leaving);
+      window.removeEventListener("pagehide", left);
+      left();
       if (source !== null) tell(false);
       startFrame(null);
     },
