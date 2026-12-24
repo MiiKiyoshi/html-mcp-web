@@ -653,6 +653,17 @@ async def test_a_mark_in_a_header_or_made_by_the_batch_is_guarded_too(runner, tm
 
 
 @needs_editors
+async def test_an_edit_that_moves_the_words_of_a_mark_leaves_them_guarded(runner, tmp_path):
+    """Catches: the second operation of a batch judged by where the marks stood before the first."""
+    control = ('<w:sdt><w:sdtPr><w:alias w:val="성명"/><w:tag w:val="성명"/><w:text/></w:sdtPr><w:sdtContent>' + r("홍길동") + "</w:sdtContent></w:sdt>")
+    data = word_docx(p(control + r(" 앞글 ") + gone(1, "지움") + ins(2, "더함") + r(" 뒷글")))
+    for first in ({"op": "set_field", "name": "성명", "value": "남궁민수아"}, {"op": "replace_text", "block": "b0", "find": "앞글", "with": "아주 긴 앞글"}):
+        for words in ("더함", "지움"):
+            said = await refused(runner, tmp_path, data, [first, {"op": "replace_text", "block": "b0", "find": words, "with": "x"}])
+            assert said.startswith("op 2 (replace_text b0): ") and "tracked" in said and "owner has decided" in said
+
+
+@needs_editors
 async def test_read_marks_what_is_tracked_and_document_text_cannot_forge_it(runner, tmp_path):
     lines = (await runner.read(received(tmp_path, review_docx(), "docx"), "docx", None, None))["text"].splitlines()
     named = dict(line.split(" ¶ ", 1) for line in lines if " ¶ " in line)

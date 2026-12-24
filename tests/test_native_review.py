@@ -755,6 +755,29 @@ async def test_the_copy_for_sending_holds_the_owners_words_alone(opened, tmp_pat
 
 
 @needs_editors
+async def test_a_comment_and_a_proposal_on_one_paragraph_both_go_into_the_copy(opened, tmp_path: Path) -> None:
+    """Catches: the comments, written first, taken for a change of the paragraph a proposal waits for."""
+    hangul = await opened(hangul_sample(), "hwpx")
+    hangul.thread("예산", ("human", "맞나요?"), prefix="둘째 문단: ", suffix=" 검토")
+    await hangul.edit({"op": "propose_replace", "block": "b2", "find": "검토", "with": "새낱말"})
+    copy, left = await hangul.copy(threads=True, proposals=True)
+    there = await listed(copy, "hwpx", tmp_path)
+    assert left == {} and [comment["text"] for comment in there["comments"]] == ["맞나요?"]
+    assert "새낱말" in entries(copy)["Contents/section0.xml"][1].decode()
+
+
+@needs_editors
+@pytest.mark.parametrize("by", ["agent", "owner"])
+async def test_a_comment_goes_on_words_in_a_tracked_change(opened, by: str) -> None:
+    """Catches: a comment refused as if it decided the change it stands on, or one that does decide it."""
+    word = await opened(review_docx(), "docx")
+    before = (await word.get("review"))["changes"]
+    await word.edit({"op": "comment_in_file", "block": "b1", "find": "산학", "text": "왜요?"}, **({"by": "owner"} if by == "owner" else {}))
+    now = await word.get("review")
+    assert now["changes"] == before and ("왜요?", "산학") in [(one["text"], one["quote"]) for one in now["comments"]]
+
+
+@needs_editors
 async def test_a_long_first_comment_keeps_its_answers_in_the_copy(opened, tmp_path: Path) -> None:
     """Catches: "not in it" said of a thread that is, because the host's list cuts a long comment."""
     word = await opened(word_docx("<w:p><w:r><w:t>Alpha one</w:t></w:r></w:p>"))

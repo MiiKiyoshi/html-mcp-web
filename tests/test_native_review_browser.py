@@ -563,20 +563,31 @@ def test_two_tabs_decide_one_file(tmp_path: Path) -> None:
         assert "연구산학 연구" in page.text() and "예산은 삼억 원이다." in page.text() and "햔" in page.text()
 
 
-def test_what_is_typed_while_a_decision_is_made_is_not_half_there(tmp_path: Path, fmt: str) -> None:
-    """The editor is covered then. Catches: words shown in the editor that the file never gets."""
+@pytest.mark.parametrize("typed", [False, True], ids=["nothing-before", "typed-before"])
+def test_what_is_typed_while_a_decision_is_made_is_not_half_there(tmp_path: Path, fmt: str, typed: bool) -> None:
+    """The editor is covered then. Catches: words shown in the editor that the file never gets; words typed just
+    before the decision lost, or the decision lost for them."""
+    # Another paragraph than the one typed in before.
+    free = ("검토가 없는 첫", 0) if fmt == "docx" else FREE[fmt]
     with received(tmp_path, (f"Letter.{fmt}", REVIEWED[fmt]())) as page:
         count = len(listed(page, 7 if fmt == "docx" else 3))
+        if typed:
+            page.click(fmt, *FREE[fmt])
+            page.type("햔")
         page.run("window.stop = {path: 'review/decide', how: 'hold'}")
         on_row(page, "산학 연구" if fmt == "docx" else "넣은말", "Accept")
-        wait_until(lambda: page.run(HELD) != "" and page.revision() == 2, 60)
-        page.click(fmt, *FREE[fmt])
+        # The answer held is the decision's own; or, after a save, that the list is older than the file,
+        # upon which the page reads it anew and asks again.
+        wait_until(lambda: page.run(HELD) != "" and page.run("return window.waiting.length") == 1, 60)
+        assert page.revision() == 2 and ("햔" in page.text()) is typed
+        page.click(fmt, *free)
         page.type("웅")
         page.run("window.release()")
         decided(page, count - 1)
         page.opened()
+        assert page.revision() == (3 if typed else 2) and ("햔" in page.text()) is typed
         assert "웅" not in page.text() and "웅" not in in_editor(page, fmt)
-        page.click(fmt, *FREE[fmt])
+        page.click(fmt, *free)
         page.type("쿵")
         page.saved("쿵")
 
