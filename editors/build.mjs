@@ -2,8 +2,10 @@
 // folder, which pack.mjs then packs:
 //   host/host.mjs        the headless host, bundled by esbuild, with the WebAssembly of @rhwp/core and of
 //                        pptx-editor's text shaper beside it
-//   host/fonts.json      the fonts slides are drawn with: [{family, bold, italic, file}], the Word page's
-//   apps/docx/           the Word editor's page (apps/docx), by Vite
+//   host/fonts.json      the fonts slides are drawn with: [{family, bold, italic, file}], the pages' own
+//   apps/docx/, apps/pptx/, apps/assets/
+//                        the Word and PowerPoint editors' pages (apps/docx, apps/pptx), by Vite in one
+//                        build, so that what both use, the fonts above all, is there once
 //   apps/hwp/            the Hangul editor's page (apps/hwp), by Vite
 //   apps/hwp/studio/     rhwp-studio, built from rhwp's source at editors/rhwp.json's commit
 //   licenses/            the licence texts of every package and font in the bundle
@@ -161,18 +163,19 @@ fs.copyFileSync(path.join(MODULES, '@rhwp', 'core', 'rhwp_bg.wasm'), path.join(O
 ship('@rhwp/core', lock.packages['node_modules/@rhwp/core'], path.join(MODULES, '@rhwp', 'core'));
 fs.copyFileSync(path.join(MODULES, '@pptx-editor.dev', 'core', 'dist', 'harfbuzz.wasm'), path.join(OUT, 'host', 'harfbuzz.wasm'));
 
-// ---------------------------------------------------------------- the two pages
+// ---------------------------------------------------------------- the pages
 const { build } = await import('vite');
 const react = (await import('@vitejs/plugin-react')).default;
-for (const app of ['hwp', 'docx']) {
+async function page(root, out, plugins, input) {
   const seen = new Set();
   await build({
-    configFile: false, root: path.join(appsRoot, app), base: './', publicDir: false, logLevel: 'warn',
-    plugins: [...(app === 'docx' ? [react()] : []), recorder(path.join(appsRoot, app), seen)],
-    build: { outDir: path.join(OUT, 'apps', app), emptyOutDir: true, chunkSizeWarningLimit: 20000 },
+    configFile: false, root, base: './', publicDir: false, logLevel: 'warn', plugins: [...plugins, recorder(root, seen)],
+    build: { outDir: out, emptyOutDir: false, chunkSizeWarningLimit: 20000, rolldownOptions: input ? { input } : {} },
   });
   for (const id of seen) shipEditorsModule(id);
 }
+await page(path.join(appsRoot, 'hwp'), path.join(OUT, 'apps', 'hwp'), []);
+await page(appsRoot, path.join(OUT, 'apps'), [react()], ['docx', 'pptx'].map((app) => path.join(appsRoot, app, 'index.html')));
 
 // ---------------------------------------------------------------- rhwp-studio
 // As rhwp's own build-desktop.mjs builds it: relative URLs, a public folder of our own (which
@@ -305,7 +308,7 @@ for (const file of walk(OUT).filter((name) => FONT.test(name))) {
   for (const text of font.texts) if (!fs.existsSync(path.join(OUT, text))) fail(`no licence text at ${text}`);
   fonts.push({ file: posix(path.relative(OUT, file)), ...font });
 }
-fs.writeFileSync(path.join(OUT, 'host', 'fonts.json'), `${JSON.stringify(fonts.filter(({ file }) => file.startsWith('apps/docx/')).map(({ file, face }) => {
+fs.writeFileSync(path.join(OUT, 'host', 'fonts.json'), `${JSON.stringify(fonts.filter(({ file }) => file.startsWith('apps/assets/')).map(({ file, face }) => {
   const [, stem, style] = /^(\w+)-(Regular|Bold|Italic|BoldItalic)\./.exec(face) ?? [];
   if (!Object.hasOwn(FAMILIES, stem)) fail(`the family of the font ${face} is not known`);
   return { family: FAMILIES[stem], bold: style.startsWith('Bold'), italic: style.endsWith('Italic'), file };

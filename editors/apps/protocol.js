@@ -22,7 +22,7 @@ export const TO_EDITOR = {
 
 /** Editor to page, with each message's fields. */
 export const TO_PAGE = {
-  ready: ['format', 'version'], // the editor is up; `format` is 'hwpx' or 'docx'
+  ready: ['format', 'version'], // the editor is up; `format` is 'hwpx', 'docx' or 'pptx'
   loaded: ['revision', 'baseline'], // `baseline` is the editor's export right after the load
   dirty: [], // the owner changed the document since the last save
   save: ['bytes', 'base'], // the editor's export, made from revision `base`

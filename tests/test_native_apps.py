@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from lxml import etree
+from pptx.enum.chart import XL_CHART_TYPE
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.by import By
@@ -20,10 +22,14 @@ from html_mcp_web.config import load_config
 from html_mcp_web.native import editors
 from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.received.importer import import_file
-from tests.html_chrome import launch, needs_browser
+from html_mcp_web.received.save import splice_package
+from tests.chrome import not_in_safari
+from tests.html_chrome import Chrome, launch, needs_browser
 from tests.native import NODE, needs_editors
 from tests.received import hangul_sample, hard_docx, hard_hwpx, word_sample
+from tests.received_pptx import deleted_slide, korean_pptx, parts_of, zipped
 from tests.test_browser import available_port
+from tests.test_native_pptx_host import ACCENTS, chart_deck, chart_of, colored, deck
 
 EDITORS = Path(__file__).resolve().parent.parent / "editors"
 PROTOCOL = EDITORS / "apps" / "protocol.js"
@@ -143,13 +149,13 @@ MARKS = {"hwpx": "return document.getElementById('editor-frame').contentDocument
 class Held:
     """An editor's page in a frame, with the sample of its format open in it."""
 
-    def __init__(self, browser, url: str, kind: str):
-        self.driver, self.kind = browser.driver, kind
-        app = "hwp" if kind == "hwpx" else "docx"
+    def __init__(self, browser, url: str, kind: str, file: str | None = None):
+        self.browser, self.driver, self.kind = browser, browser.driver, kind
+        app = "hwp" if kind == "hwpx" else kind
         prefix = editors.manifest()["sha256"][:12]
         self.driver.get(f"{url}/_editors/{prefix}/holder")
         self.driver.execute_script(HOLD, f"{url}/_editors/{prefix}/apps/{app}/index.html",
-                                   f"{url}/artifacts/sample/native/file", f"sample.{kind}")
+                                   file or f"{url}/artifacts/sample/native/file", f"sample.{kind}")
         self.wait("ready")
         self.driver.execute_script("load(1)")
         self.baseline = self.wait("loaded")["baseline"]
@@ -643,3 +649,346 @@ def test_a_place_is_known_by_its_words_when_the_blocks_moved(held):
     held.wait("dirty")
     held.flush()
     assert held.said("viewing")[-1]["caret"] == {"block": cell[0], "text": cell[1][:1] + "X" + cell[1][1:], "offset": 2}
+
+
+# ---------------------------------------------------------------- PowerPoint
+# The text a slide shows, as drawn in the editor's middle, and the notes under it.
+SLIDE = "document.getElementById('editor-frame').contentDocument.querySelector('.pptx-surface__slide')"
+NOTES = ".pptx-notes__text"
+
+
+class HeldDeck(Held):
+    """PowerPoint's editor in a frame, with a deck open in it."""
+
+    def shown(self) -> str:
+        return self.script(f"return {SLIDE}.textContent")
+
+    def turn_to(self, number: int, words: str) -> None:
+        """Slide *number*, by a click in the list of slides; *words* are on it."""
+        self.enter()
+        item = self.driver.find_element(By.CSS_SELECTOR, f".pptx-rail__item[data-index='{number - 1}']")
+        self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'})", item)
+        item.click()
+        self.driver.switch_to.default_content()
+        self.until(lambda: words in self.shown())
+
+    def write_after(self, words: str) -> None:
+        """The caret behind *words* of the slide, by a double click and End; the driver ends in the frame."""
+        x, y = self.script(f"""const piece = [...{SLIDE}.querySelectorAll('text, tspan')]
+              .filter((one) => one.textContent.includes(arguments[0])).at(-1).getBoundingClientRect();
+            return [Math.round(piece.left + piece.width / 2), Math.round(piece.top + piece.height / 2)];""", words)
+        self.enter()
+        click = ActionBuilder(self.driver)
+        click.pointer_action.move_to_location(x, y).double_click()
+        click.perform()
+        time.sleep(0.3)
+        ActionChains(self.driver).send_keys(Keys.END).perform()
+
+    def type_in_title(self, words: str) -> None:
+        self.write_after("지역혁신")
+        ActionChains(self.driver).send_keys(words).perform()
+        self.driver.switch_to.default_content()
+
+    def saved(self) -> dict[str, bytes]:
+        return parts_of(self.flush().encode("latin-1"))
+
+
+@pytest.fixture
+def open_deck(tmp_path):
+    """Opens a deck in PowerPoint's editor: open_deck(data) -> HeldDeck."""
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    opened = []
+
+    def start(data: bytes, browser=launch) -> HeldDeck:
+        import_file(tmp_path, config_path, data, "sample.pptx", port=port, native=True)
+        shared = SharedProjectServer(load_config(config_path))
+        opened.append(shared.stop)
+        shared.ensure()
+        started = browser()
+        opened.append(started.quit)
+        started.driver.set_window_size(1400, 1000)
+        return HeldDeck(started, f"http://127.0.0.1:{port}", "pptx", f"data:;base64,{base64.b64encode(data).decode()}")
+
+    yield start
+    for end in reversed(opened):
+        end()
+
+
+@needs_editors
+@needs_browser
+def test_a_deck_loads_and_stays_clean(open_deck):
+    held = open_deck(korean_pptx())
+    time.sleep(3)
+    assert not held.said("dirty") and not held.said("selection")
+    assert "지역혁신 연구사업 보고" in held.shown()
+    assert held.flush() == held.baseline
+    time.sleep(1)
+    assert not held.said("dirty") and not held.said("failed")
+
+
+@needs_editors
+@needs_browser
+def test_korean_typed_in_a_title_a_cell_and_the_notes_is_saved(open_deck):
+    held = open_deck(korean_pptx())
+    held.type_in_title(" 초안")
+    held.wait("dirty")
+    held.turn_to(4, "예산 표")
+    held.write_after("재료비")
+    ActionChains(held.driver).send_keys(" 등").perform()
+    held.driver.switch_to.default_content()
+    held.turn_to(2, "추진 계획")
+    parts = held.saved()
+    assert "지역혁신 연구사업 보고 초안" in parts["ppt/slides/slide1.xml"].decode()
+    assert "재료비 등" in parts["ppt/slides/slide4.xml"].decode()
+
+    # The notes are the editor's own draft until the box is left: it says so, and a save holds them, with
+    # a syllable still being composed, and gives the caret back.
+    said = len(held.said("dirty"))
+    held.enter()
+    held.driver.find_element(By.CSS_SELECTOR, NOTES).click()
+    ActionChains(held.driver).key_down(Keys.CONTROL).send_keys(Keys.END).key_up(Keys.CONTROL).send_keys(" 그리고 질문을").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty", said + 1)
+    held.driver.execute_cdp_cmd("Input.imeSetComposition", {"text": " 받", "selectionStart": 2, "selectionEnd": 2})
+    saved = held.flush().encode("latin-1")
+    notes = "ppt/notesSlides/notesSlide1.xml"
+    assert "예산 표를 먼저 설명한다 그리고 질문을 받" in "".join(etree.fromstring(parts_of(saved)[notes]).itertext())
+    # The received file takes these three, and nothing else of the editor's.
+    spliced = parts_of(splice_package(korean_pptx(), held.baseline.encode("latin-1"), saved, mode="editor").data)
+    before = parts_of(korean_pptx())
+    assert {name for name in spliced if spliced[name] != before.get(name)} == {"ppt/slides/slide1.xml", "ppt/slides/slide4.xml", notes}
+    assert "질문을 받" in "".join(etree.fromstring(spliced[notes]).itertext())
+    assert held.script("return document.getElementById('editor-frame').contentDocument.activeElement.className") == NOTES[1:]
+    held.enter()
+    ActionChains(held.driver).send_keys("는다").perform()
+    held.driver.switch_to.default_content()
+    held.until(lambda: "질문을 받는다" in held.script(
+        f"return document.getElementById('editor-frame').contentDocument.querySelector('{NOTES}').textContent"))
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("typed", [False, True], ids=["untyped", "typed"])
+@pytest.mark.parametrize("held_by", [None, "_rels/.rels", "ppt/_rels/presentation.xml.rels"])
+def test_the_powerpoint_editor_keeps_a_part_it_does_not_know(open_deck, typed, held_by):
+    name = "customXml/html-mcp.xml"
+    held = open_deck(with_part(korean_pptx(), name, typed, held_by))
+    held.type_in_title(" 초안")
+    held.wait("dirty")
+    for output in (held.baseline.encode("latin-1"), held.flush().encode("latin-1")):
+        with zipfile.ZipFile(io.BytesIO(output)) as saved:
+            assert saved.namelist().count(name) == 1 and saved.read(name) == PART
+
+
+@needs_editors
+@needs_browser
+def test_a_second_load_shows_the_second_file(open_deck):
+    held = open_deck(korean_pptx())
+    second = deck("둘째 발표", "끝")
+    held.script("tell({ type: 'load', revision: 2, name: 'second.pptx', bytes: new Uint8Array(arguments[0]) })", list(second))
+    assert held.wait("loaded", 2)["revision"] == 2
+    held.until(lambda: "둘째 발표" in held.shown())
+    assert "지역혁신" not in held.shown()
+    saved = held.flush()
+    assert saved == held.said("loaded")[1]["baseline"] != held.baseline
+    assert "둘째 발표" in parts_of(saved.encode("latin-1"))["ppt/slides/slide1.xml"].decode()
+    assert not held.said("dirty")
+
+
+@needs_editors
+@needs_browser
+def test_a_chart_shows_its_bars(open_deck):
+    held = open_deck(chart_deck(XL_CHART_TYPE.COLUMN_CLUSTERED))
+    held.until(lambda: "1분기" in held.shown())
+    drawn = etree.fromstring(held.script(f"return new XMLSerializer().serializeToString({SLIDE})"))
+    assert sum(len(colored(chart_of(drawn), color)) for color in ACCENTS[:2]) == 8
+    assert "chart" not in held.shown().lower()
+
+
+@needs_editors
+@needs_browser
+def test_undo_returns_the_baseline_bytes(open_deck):
+    held = open_deck(korean_pptx())
+    held.type_in_title(" 초안")
+    held.wait("dirty")
+    assert held.flush() != held.baseline
+    held.enter()
+    undo = held.driver.find_element(By.CSS_SELECTOR, "button[aria-label^='실행 취소']")
+    for _ in range(20):
+        if undo.get_attribute("aria-disabled") == "true" or not undo.is_enabled():
+            break
+        ActionChains(held.driver).key_down(Keys.CONTROL).send_keys("z").key_up(Keys.CONTROL).perform()
+        time.sleep(0.2)
+    else:
+        raise AssertionError("the undo never ended")
+    held.driver.switch_to.default_content()
+    assert held.flush() == held.baseline
+
+
+class Listening(Chrome):
+    """A Chrome that keeps every request its pages make."""
+
+    def start(self, options, environment):
+        options.set_capability("goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"})
+        return super().start(options, environment)
+
+
+@needs_editors
+@needs_browser
+@not_in_safari("its driver tells no requests")
+def test_nothing_leaves_the_server(open_deck):
+    held = open_deck(korean_pptx(), Listening)
+    held.type_in_title(" new words 초안")
+    held.wait("dirty")
+    held.flush()
+    for number, words in ((2, "추진 계획"), (6, "분기별 매출"), (10, "소개 영상")):
+        held.turn_to(number, words)
+    time.sleep(1)
+    told = [json.loads(entry["message"])["message"] for entry in held.driver.get_log("performance")]
+    asked = [one["params"]["request"]["url"] for one in told if one["method"] == "Network.requestWillBeSent"]
+    server = held.script("return location.origin")
+    assert len([url for url in asked if "/apps/" in url]) > 3
+    assert not [url for url in asked if not url.startswith((f"{server}/", "data:", f"blob:{server}/"))]
+
+
+@needs_editors
+@needs_browser
+def test_a_decks_words_are_told_found_and_marked(open_deck):
+    held = open_deck(korean_pptx())
+    held.turn_to(2, "추진 계획")
+    held.write_after("예산")
+    ActionChains(held.driver).key_down(Keys.SHIFT).send_keys(Keys.ARROW_LEFT * 5).key_up(Keys.SHIFT).perform()
+    held.driver.switch_to.default_content()
+    held.until(lambda: held.said("selection")[-1:] == [{**NOTHING, "quote": "예산 검토", "block": "s2.sh1.p2"}])
+    # A box chosen by Escape is told as its words, under its own ref; and words in the notes.
+    held.enter()
+    ActionChains(held.driver).send_keys(Keys.ESCAPE).perform()
+    held.driver.switch_to.default_content()
+    held.until(lambda: held.said("selection")[-1]["block"] == "s2.sh1")
+    assert held.said("selection")[-1]["quote"] == "지역혁신 연구사업 추진 계획을 검토한다\n자세한 내용은 사업 안내 참고\n둘째 줄\n예산 검토"
+    held.enter()
+    held.driver.find_element(By.CSS_SELECTOR, NOTES).click()
+    ActionChains(held.driver).key_down(Keys.CONTROL).send_keys("a").key_up(Keys.CONTROL).perform()
+    held.driver.switch_to.default_content()
+    held.until(lambda: held.said("selection")[-1]["block"] == "s2.n")
+    assert held.said("selection")[-1]["quote"] == "발표자 메모: 예산 표를 먼저 설명한다"
+
+    # Words asked for are shown on their slide, and are not the owner's.
+    told = len(held.said("selection"))
+    held.tell("find", quote="재료비", prefix="", suffix="", block="s4.sh1")
+    held.until(lambda: "예산 표" in held.shown())
+    held.tell("find", quote="안쪽 묶음의 글", prefix="", suffix="", block=None)
+    held.until(lambda: "묶음 도형" in held.shown())
+    held.tell("find", quote="nowhere to be found", prefix="", suffix="", block="s6.sh0.p0")
+    held.until(lambda: "분기별 매출" in held.shown())
+    held.tell("find", quote="둘째 메모", prefix="", suffix="", block=None)
+    held.until(lambda: held.script(f"return document.getElementById('editor-frame').contentDocument.querySelector('{NOTES}').textContent") == "둘째 메모")
+    held.tell("view", block="s4", offset=0)
+    held.until(lambda: "예산 표" in held.shown())
+    marked = """const w = document.getElementById('editor-frame').contentWindow;
+        return [...w.document.querySelectorAll('.pptx-rail__item, .pptx-surface__slide [data-node-id]')]
+          .filter((one) => w.getComputedStyle(one).outlineColor === 'rgb(255, 196, 0)').length"""
+    held.tell("highlight", blocks=["s4.sh1.r1.c1", "s2.n", "s4.sh0.p0", "s99.sh1", "b3"])
+    held.until(lambda: held.script(marked) == 4)
+    held.until(lambda: held.script(marked) == 0)
+    time.sleep(1)
+    assert [one["quote"] for one in held.said("selection")[told:]] in ([], [""])
+    assert held.flush() == held.baseline
+    assert not held.said("dirty") and not held.said("failed")
+
+
+@needs_editors
+@needs_browser
+def test_the_reader_of_a_deck_is_put_back_where_they_were(open_deck):
+    held = open_deck(korean_pptx())
+    held.turn_to(4, "예산 표")
+    held.write_after("장비비")
+    held.driver.switch_to.default_content()
+    held.flush()
+    was = held.said("viewing")[-1]
+    assert was["block"] == "s4.sh0.p0" and was["caret"] == {"block": "s4.sh1.r3.c0", "text": "장비비", "offset": 3}
+    # An agent has taken slide 2 away meanwhile: what was slide 4 is slide 3 now.
+    fewer = zipped(deleted_slide(parts_of(korean_pptx()), "ppt/slides/slide2.xml"))
+    held.script("tell({ type: 'load', revision: 2, name: 'sample.pptx', bytes: new Uint8Array(arguments[0]) })", list(fewer))
+    held.tell("view", **{key: value for key, value in was.items() if key != "type"})
+    held.wait("loaded", 2)
+    held.until(lambda: "예산 표" in held.shown())
+    assert not held.said("dirty") and not held.said("failed")
+    held.flush()
+    now = held.said("viewing")[-1]
+    assert now["block"] == "s3.sh0.p0" and now["caret"] == {"block": "s3.sh1.r3.c0", "text": "장비비", "offset": 3}
+
+
+@needs_editors
+@needs_browser
+def test_a_deck_out_of_sight_is_saved_with_its_notes(open_deck):
+    """A page behind another draws no frame, and the owner's last words may be in the notes."""
+    held = open_deck(korean_pptx())
+    held.turn_to(2, "추진 계획")
+    held.enter()
+    held.driver.find_element(By.CSS_SELECTOR, NOTES).click()
+    ActionChains(held.driver).send_keys("끝 메모").perform()
+    held.driver.switch_to.default_content()
+    held.browser.out_of_sight(True)
+    held.until(lambda: held.script("return document.hidden"))
+    assert [name for name, data in held.saved().items() if name.startswith("ppt/notesSlides/") and "끝 메모".encode() in data]
+
+
+@needs_editors
+@needs_browser
+def test_a_slide_without_notes_has_no_box_to_type_them_in(open_deck):
+    """The editor drops the first notes of a deck without a notes master once their box is left, and
+    the server refuses a save that gives a slide its first ones."""
+    held = open_deck(korean_pptx())
+    shown = lambda: held.script(f"return document.getElementById('editor-frame').contentDocument.querySelector('{NOTES}').checkVisibility()")
+    assert not shown()
+    held.turn_to(2, "추진 계획")
+    held.until(shown)
+    held.turn_to(3, "자동 맞춤")
+    held.until(lambda: not shown())
+
+
+@needs_editors
+@needs_browser
+def test_nothing_opens_saves_or_prints_a_deck(open_deck, tmp_path):
+    held = open_deck(korean_pptx())
+    held.script(ASKED)
+    other = tmp_path / "other.pptx"
+    other.write_bytes(deck("다른 발표"))
+    held.drop(other, 700, 400)
+    held.drop(other, 60, 12)
+    held.write_after("지역혁신")
+    for keys in ((Keys.CONTROL, "o"), (Keys.CONTROL, "s"), (Keys.CONTROL, "p"), (Keys.META, "p")):
+        ActionChains(held.driver).key_down(keys[0]).send_keys(keys[1]).key_up(keys[0]).perform()
+        time.sleep(0.3)
+    buttons = [one.get_attribute("aria-label") or one.text for one in held.driver.find_elements(By.CSS_SELECTOR, "button, [role=menuitem]")]
+    inputs = [one.get_attribute("accept") for one in held.driver.find_elements(By.CSS_SELECTOR, "input[type=file]")]
+    held.driver.switch_to.default_content()
+    assert buttons and not [one for one in buttons if one.startswith(("열기", "저장", "다운로드", "인쇄", "내보내기", "파일"))]
+    assert not [one for one in inputs if "ppt" in one or "presentation" in one]
+    assert held.script("return asked") == []
+    assert held.flush() == held.baseline and not held.said("dirty") and not held.said("failed")
+
+
+@needs_editors
+@needs_browser
+def test_what_a_save_cannot_write_is_not_offered(open_deck):
+    """The server refuses a save with a new chart, a hidden slide or SmartArt's words changed, and each
+    save after it until that is undone."""
+    held = open_deck(korean_pptx())
+    held.enter()
+    assert held.driver.find_element(By.CSS_SELECTOR, "button[aria-label='차트']").get_attribute("aria-disabled") == "true"
+    ActionChains(held.driver).context_click(held.driver.find_element(By.CSS_SELECTOR, ".pptx-rail__item[data-index='1']")).perform()
+    time.sleep(0.5)
+    rows = {one.text.split("\n")[0]: one.get_attribute("aria-disabled") == "true" for one in held.driver.find_elements(By.CSS_SELECTOR, "[role=menuitem], [role=menuitemcheckbox]")}
+    assert rows["슬라이드 숨기기"] and rows["레이아웃"] and not rows["슬라이드 복제"], rows
+    ActionChains(held.driver).send_keys(Keys.ESCAPE).perform()
+    held.driver.switch_to.default_content()
+    held.turn_to(8, "추진 절차")
+    held.write_after("심사")
+    ActionChains(held.driver).send_keys("새 글").perform()
+    held.driver.switch_to.default_content()
+    time.sleep(1)
+    assert "새 글" not in held.shown() and not held.said("dirty")
+    assert held.flush() == held.baseline

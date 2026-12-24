@@ -108,8 +108,13 @@ function tableOf(frame, number) {
     })) };
 }
 
-/** A shape of the drawing: {kind, engine, ...}; *engine* false where the engine gives it no handle. */
+/** A shape of the drawing: {id, kind, engine, ...}, *id* its element's in the engine's tree; *engine*
+ * false where the engine gives it no handle. */
 function shapeOf(element, root, number, engine) {
+  return { id: element.id, ...kindOf(element, root, number, engine) };
+}
+
+function kindOf(element, root, number, engine) {
   if (isAlternateContent(element)) {
     const branch = elements(element).find((one) => one.local === 'Choice' && holdsMath(one)) ?? alternateBranch(element, root);
     const inside = elements(branch).filter((one) => SHAPES.has(one.local)).map((one) => shapeOf(one, root, number, false));

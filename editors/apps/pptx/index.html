@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PowerPoint editor</title>
+  <style>
+    /* The names of slides far down the list, for screen readers, would let the whole page scroll. */
+    html, body, #editor { margin: 0; height: 100%; overflow: clip; }
+    /* A slide without notes (main.jsx): a line in the place of the box to type them in. */
+    .without-notes .pptx-notes__text, .without-notes .pptx-notes__format, .without-notes .pptx-notes__refusal { display: none; }
+    .without-notes::after { content: '이 슬라이드에는 노트가 없습니다. 첫 노트는 PowerPoint에서 써 주세요.'; display: block;
+      box-sizing: border-box; min-height: 104px; padding: 4px 14px; font-size: 13px; opacity: .7; }
+  </style>
+</head>
+<body>
+  <div id="editor"></div>
+  <script type="module" src="./main.jsx"></script>
+</body>
+</html>
