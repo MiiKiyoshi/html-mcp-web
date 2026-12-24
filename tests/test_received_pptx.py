@@ -751,6 +751,36 @@ def test_undo_in_the_file_keeps_later_edits_or_names_the_conflict():
     assert (conflict.value.ref, conflict.value.text) == ("s3", "반자동 맞춤")
 
 
+def looked(number: int, look: str):
+    """A fill or a line given to a shape, where the schema wants it."""
+    def change(root):
+        look_of = shape(root, number).find(tag("p:spPr"))
+        for old in look_of.findall(element(look).tag):
+            look_of.remove(old)
+        line = look_of.find(tag("a:ln"))
+        if look.startswith("<a:ln") or line is None:
+            look_of.append(element(look))
+        else:
+            line.addprevious(element(look))
+    return change
+
+
+RED, BLUE = (f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>' for color in ("FF0000", "0000FF"))
+LINE, THICK = f'<a:ln w="12700">{RED}</a:ln>', f'<a:ln w="38100">{BLUE}</a:ln>'
+
+
+@pytest.mark.parametrize(("agent", "owner"), [(RED, BLUE), (LINE, THICK), (RED, LINE), (LINE, RED)],
+                         ids=["two fills", "two lines", "a fill, then a line", "a line, then a fill"])
+def test_two_looks_given_to_one_shape_are_a_conflict(agent, owner):
+    """A shape takes one fill, then one line: a second one beside the first is a file PowerPoint repairs."""
+    deck, number = korean_pptx(), 4
+    now, own = (edit(deck, (slide(5), looked(number, look))) for look in (agent, owner))
+    with pytest.raises(SpliceConflict) as conflict:
+        splice_pptx(now, deck, own, mode="file", pristine=deck)
+    assert conflict.value.ref == "s5"
+    assert splice_pptx(now, now, deck, mode="file").data == deck
+
+
 def test_the_last_save_is_taken_back_whole():
     link = (slide(9), linked_text("rId9")), (rels(9), linked("rId9", "hyperlink", "https://example.com/x", True))
     out = edit(korean_pptx(), *link)
