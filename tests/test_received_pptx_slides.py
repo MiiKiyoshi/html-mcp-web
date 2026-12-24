@@ -419,6 +419,109 @@ def test_a_slide_undone_after_its_numbers_were_given_again_gets_new_ones():
     assert len(slides_of(parts_of(out))) == 13 and texts(out)[-1] == texts(deck)[-1]
 
 
+@pytest.mark.parametrize("number", range(1, 13))
+def test_a_slide_deleted_and_brought_back_in_the_editor_is_the_received_one(number):
+    """Ctrl+Z after the autosave: the chart, SmartArt, video link, comment, jump and custom show that went with
+    the slide come back in the received bytes."""
+    deck = tied_pptx()
+    n0 = as_editor_writes(deck)
+    n1 = deleted_slide(n0, slide(number))
+    out = splice(splice(deck, n0, n1, pristine=deck).data, n1, n0, pristine=deck)
+    assert out.data == deck, out.notes
+
+
+def test_a_slide_brought_back_and_typed_in_keeps_what_the_file_held():
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+    n1 = deleted_slide(n0, slide(6))
+    out = splice(splice(deck, n0, n1).data, n1, changed_parts(n0, (slide(6), typed("분기별", "연간"))), pristine=deck)
+    resolves(out.data)
+    assert texts(out.data)[5][0] == "연간 매출" and "ppt/charts/chart1.xml" in out.added
+    assert not any("came back" in note for note in out.notes)
+    # A chart that is no longer the one the file had is a new chart.
+    other = changed_parts(n0, ("ppt/charts/chart1.xml", lambda root: root.append(root[0])))
+    with pytest.raises(ReceivedFileError, match="the editor added ppt/charts/chart1.xml"):
+        splice(splice(deck, n0, n1).data, n1, other, pristine=deck)
+
+
+def test_a_slide_that_comes_back_without_what_the_editor_does_not_show_says_so():
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+
+    def dropped(root):
+        found = shape(root, 5)
+        found.getparent().remove(found)
+    n0 = changed_parts(n0, (slide(5), dropped))
+    n1 = deleted_slide(n0, slide(5))
+    out = splice(splice(deck, n0, n1).data, n1, n0, pristine=deck)
+    assert out.notes[-1] == ("slide 5: came back without the shape 'Rounded Rectangle 4', which the editor does not "
+                             "show, which the file held there before")
+
+
+def test_a_new_slide_with_the_name_of_a_deleted_one_does_not_come_back():
+    """The editor names a slide after a reload as the last one it deleted, and its title as that one's."""
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+    file = splice(deck, n0, deleted_slide(n0, slide(12)), pristine=deck).data
+    n1 = as_editor_writes(file)
+    n2, new = added_slide(n1, 11)
+    held = zipped(changed_parts({**n0, new: n2[new]}, (new, lambda root: shape(root, 2).find(
+        f".//{tag('a:p')}").append(element("<a:r><a:t>먼저 있던 제목</a:t></a:r>")))))
+    out = splice(file, n1, n2, pristine=held)
+    assert new == slide(12) and not any("came back" in note for note in out.notes)
+
+
+def test_a_picture_of_a_deleted_slide_put_on_another_stays_in_the_file():
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+    links = led_to(n0, slide(7))
+    rid, media = next((rid, part) for rid, part in links.items() if part.startswith("ppt/media/"))
+
+    def pictured(root):
+        root.find(f".//{tag('p:spTree')}").append(element(
+            '<p:pic><p:nvPicPr><p:cNvPr id="50" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>'
+            '<a:blip r:embed="rId2"/></p:blipFill><p:spPr/></p:pic>'))
+
+    def linked(root):
+        etree.SubElement(root, root[0].tag, Id="rId2", Type=f"{OFFICE}/image", Target=f"../media/{media[10:]}")
+    n1 = {**deleted_slide(n0, slide(7)), media: n0[media]}
+    n1 = changed_parts(n1, (slide(3), pictured), (rels_of(slide(3)), linked))
+    out = splice(deck, n0, n1)
+    resolves(out.data)
+    parts = parts_of(out.data)
+    assert parts[led_to(parts, slide(3))["rId2"]] == n0[media] and slide(7) not in parts
+
+
+@pytest.mark.parametrize("number, what", [(3, "cy"), (7, "embed")])
+def test_a_slide_whose_values_the_file_gives_otherwise_can_be_copied(number, what):
+    """The height of a box that grows stays the file's, and a picture's relationship has the file's number:
+    the editor's form of the slide differs there, and lost nothing."""
+    deck = korean_pptx()
+    n0 = as_editor_writes(deck)
+
+    def taller(root):
+        shape(root, 4).find(f".//{tag('a:ext')}").set("cy", "2540000")
+
+    def numbered(old, new):
+        def change(root):
+            for node in root.iter(etree.Element):
+                for key in ("Id", tag("r:embed")):
+                    if node.get(key) == old:
+                        node.set(key, new)
+        return change
+    if what == "cy":
+        n1 = changed_parts(n0, (slide(3), taller))
+        file = splice(deck, n0, n1).data
+    else:
+        rid = next(rid for rid, part in led_to(n0, slide(7)).items() if part.startswith("ppt/media/"))
+        n1 = changed_parts(n0, (slide(7), numbered(rid, "rId40")), (rels_of(slide(7)), numbered(rid, "rId40")))
+        file = deck
+    n2, new = copied_slide(n1, slide(number))
+    out = splice(file, n1, n2)
+    resolves(out.data)
+    assert new in out.added
+
+
 def in_section(parts: dict, name: str, to: int, section: int) -> dict:
     """The slide *name* moved to the place *to* and into the section numbered *section*."""
     number = next(entry.get("id") for entry, part in zip(etree.fromstring(parts[DECK]).find(tag("p:sldIdLst")),

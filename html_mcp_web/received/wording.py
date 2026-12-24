@@ -157,6 +157,7 @@ PHRASES: dict[str, str] = {
                       "did not change",
     "deleted with": "{where}: deleted, and with it {what}",
     "stays inside": "{where}: {what} deleted there can no longer be seen, but its data stays inside the file",
+    "came back without": "{where}: came back without {what}, which the file held there before",
     "its animation": "its animation",
     "animations": "its animations",
     "its notes": "its notes",

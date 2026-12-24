@@ -1,5 +1,9 @@
 """What a deck's other revisions say that the three versions of a splice do not.
 
+An owner who takes a deletion back (Ctrl+Z after the save) gives the file again what a save does
+not add: a chart, an embedded object, a video link. Before looks for it in the revisions the file
+had, and in the received file; what comes back as one of them held it is written, in its bytes.
+
 A slide's part name and a shape's number are given again: after a slide or a shape is deleted, the
 editor may name the next new one the same. So the bytes of n0 and of the file cannot tell whether
 "slide 4" or "shape 5" is still the one the change was made to. Since looks at every revision from
@@ -8,8 +12,10 @@ doubt; a change to any other is a conflict, never written.
 """
 from __future__ import annotations
 
+import copy
 import io
 import zipfile
+import zlib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
@@ -17,7 +23,7 @@ from lxml import etree
 
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.package import PPTX_MAIN, parse_xml
-from html_mcp_web.received.pptx_rules import P, Key, _shapes, same_one
+from html_mcp_web.received.pptx_rules import P, Key, PptxRules, _plain, _shapes, same_one
 
 #: A revision: its bytes, or the file that holds them.
 Source = bytes | str | Path
@@ -28,7 +34,7 @@ class Version(Mapping[str, bytes]):
 
     def __init__(self, source: Source):
         self.archive = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source)
-        self.names = set(self.archive.namelist())
+        self.names = {info.filename: (info.CRC, info.file_size) for info in self.archive.infolist()}
 
     def __getitem__(self, name: str) -> bytes:
         return self.archive.read(name)
@@ -48,6 +54,66 @@ def _alike(name: str, a: Mapping[str, bytes], b: Mapping[str, bytes]) -> bool:
         return name not in a and name not in b
     one, other = a[name], b[name]
     return one == other or canonical(parse_xml(one, name), "opc") == canonical(parse_xml(other, name), "opc")
+
+
+class Before:
+    """The versions of the file before this one, newest first, the received file last."""
+
+    def __init__(self, sources: list[Source]):
+        self.sources = sources
+        self.versions: list[Version] = []
+
+    def holding(self, *names: str) -> Iterator[Version]:
+        """The versions that hold the part named first, one for each form these parts had."""
+        seen = set()
+        for at in range(len(self.sources)):
+            if at == len(self.versions):
+                self.versions.append(Version(self.sources[at]))
+            version = self.versions[at]
+            marks = tuple(version.names.get(name) for name in names)
+            if marks[0] is not None and marks not in seen:
+                seen.add(marks)
+                yield version
+
+    def pages(self, name: str) -> list[etree._Element]:
+        """The slide or notes page *name* as each version had it, its relationship ids told."""
+        from html_mcp_web.received.pptx_save import _rels_of, _told
+
+        return [_told(version, name) for version in self.holding(name, _rels_of(name))]
+
+    def same(self, name: str, parts: Mapping[str, bytes]) -> Version | None:
+        """The version that had the part *name* as *parts* has it: the same bytes, or an XML part that
+        says the same and leads to the same."""
+        from html_mcp_web.received.pptx_save import _rels_of, _told
+
+        xml = name.lower().endswith(".xml")
+        now = _told(parts, name) if xml else None
+        for version in self.holding(name, _rels_of(name)):
+            if not xml:
+                if version[name] == parts[name]:
+                    return version
+                continue
+            was = _told(version, name)
+            told = [was, now]
+            if name.startswith("ppt/slides/"):  # what an editor works out to fit a text or a table
+                told = [was, copy.deepcopy(now)]
+                PptxRules("").fit(was, copy.deepcopy(was), told[1])
+            if _plain(told[0]) == _plain(told[1]):
+                return version
+        return None
+
+    def led(self, name: str, meaning: tuple) -> bool:
+        """Whether a version's part *name* had a relationship that means *meaning*."""
+        from html_mcp_web.received.pptx_save import _links, _meaning, _rels_of
+
+        return any(meaning == _meaning(version, name, entry) for version in self.holding(name, _rels_of(name))
+                   for entry in _links(version, name).values())
+
+    def picture(self, data: bytes) -> bool:
+        """Whether a version held the picture *data*."""
+        mark = zlib.crc32(data), len(data)
+        return any(name.startswith("ppt/media/") and held == mark and version[name] == data
+                   for version in self.holding("[Content_Types].xml") for name, held in version.names.items())
 
 
 class Since:

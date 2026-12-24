@@ -251,6 +251,9 @@ class Package:
         """A .pptx's slide parts in the order they are shown."""
         links = self.relationships(PPTX_MAIN)
         slides = []
+        if self.xml(PPTX_MAIN).tag.startswith("{http://purl.oclc.org/ooxml/"):
+            raise ReceivedFileError("the deck is saved as a strict Open XML presentation, which the editor does not "
+                                    "open; save it in PowerPoint as an ordinary .pptx and import that")
         for listed in self.xml(PPTX_MAIN):
             for item in listed if _local(listed) == "sldIdLst" else ():
                 _, target, external = links.get(item.get(f"{{{_OFFICE_RELS}}}id"), ("", "", True))
