@@ -767,6 +767,7 @@ def looked(number: int, look: str):
     return change
 
 
+CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 RED, BLUE = (f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>' for color in ("FF0000", "0000FF"))
 LINE, THICK = f'<a:ln w="12700">{RED}</a:ln>', f'<a:ln w="38100">{BLUE}</a:ln>'
 
@@ -817,6 +818,33 @@ def test_an_embedded_object_deleted_and_brought_back_is_the_received_one():
     n1 = saved(parts_of(n0), (slide(6), gone(8)))
     out = splice_pptx(deck, n0, n1, mode="editor", pristine=deck).data
     assert splice_pptx(out, n1, n0, mode="editor", pristine=deck).data == deck
+
+
+def test_white_space_a_program_put_in_the_file_does_not_keep_a_deletion_from_being_taken_back():
+    parts = parts_of(korean_pptx())
+    tidy = as_editor_writes(korean_pptx())
+    parts.update({slide(number): parts[slide(number)].replace(b"><", b">\n  <") for number in (6, 9)})
+    deck, n0 = zipped(parts), zipped(tidy)
+
+    def still(root):
+        gone(3)(root)
+        root.remove(root.find(tag("p:timing")))
+    n1 = saved(tidy, (slide(6), gone(3)), (slide(9), still))
+    out = splice_pptx(deck, n0, n1, mode="editor", pristine=deck).data
+    back = splice_pptx(out, n1, n0, mode="editor", pristine=deck).data
+    root = etree.fromstring(parts_of(back)[slide(9)])
+    assert target(back, 6, shape(etree.fromstring(parts_of(back)[slide(6)]), 3).find(
+        f".//{{{CHART}}}chart").get(tag("r:id"))) == "ppt/charts/chart1.xml" and root.find(tag("p:timing")) is not None
+
+
+def test_relationships_left_of_a_part_that_is_gone_do_no_harm():
+    """The Open XML SDK leaves such a list."""
+    parts = parts_of(korean_pptx())
+    parts["ppt/slides/_rels/slide99.xml.rels"] = parts[rels(2)]
+    deck = zipped(parts)
+    out = splice_pptx(deck, zipped(as_editor_writes(deck)), saved(as_editor_writes(deck), (slide(6), gone(3))),
+                      mode="editor")
+    assert "a chart deleted there can no longer be seen" in out.notes[1]
 
 
 def test_a_chart_brought_back_changed_is_refused():
