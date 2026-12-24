@@ -39,10 +39,10 @@ export function wordsOf(editor) {
   }
 
   const same = (a, b) => a?.row === b?.row && a?.column === b?.column;
-  /** The editor's point (of the text of element *id*, or its *cell*) as {number, offset} among
-   * *paragraphs*, or null. */
-  function placeOf(paragraphs, id, cell, point) {
-    const number = paragraphs.findIndex((one) => one.id === id && same(one.cell, cell) && (cell ? true : one.paragraph === point.paragraph));
+  /** The editor's point (of the text of element *id* on *slide*, or its *cell*) as {number, offset} among
+   * *paragraphs*, or null. Another slide has elements of the same ids. */
+  function placeOf(paragraphs, slide, id, cell, point) {
+    const number = paragraphs.findIndex((one) => one.slide === slide && one.id === id && same(one.cell, cell) && (cell ? true : one.paragraph === point.paragraph));
     if (number < 0) return null;
     const start = cell && point.paragraph ? paragraphs[number].ends[point.paragraph - 1] + 1 : 0;
     return start + point.offset <= paragraphs[number].text.length ? { number, offset: start + point.offset } : null;
@@ -111,7 +111,7 @@ export function wordsOf(editor) {
         if (anchor.paragraph === focus.paragraph && anchor.offset === focus.offset) return null;
         return { key, read: () => {
           const paragraphs = read();
-          const ends = [anchor, focus].map((point) => placeOf(paragraphs, nodeId, cell, point));
+          const ends = [anchor, focus].map((point) => placeOf(paragraphs, currentSlide, nodeId, cell, point));
           if (ends.includes(null)) return null; // a drawing's own words, which read_document does not number
           ends.sort((a, b) => a.number - b.number || a.offset - b.offset);
           return said(paragraphs, ...ends, true);
@@ -122,7 +122,7 @@ export function wordsOf(editor) {
         const within = (at, a, b) => at >= Math.min(a, b) && at <= Math.max(a, b);
         return { key, read: () => {
           const paragraphs = read();
-          return whole(paragraphs, paragraphs.flatMap(({ id, cell }, number) => (id === nodeId && cell
+          return whole(paragraphs, paragraphs.flatMap(({ slide, id, cell }, number) => (slide === currentSlide && id === nodeId && cell
             && within(cell.row, anchor.row, focus.row) && within(cell.column, anchor.column, focus.column) ? [number] : [])));
         } };
       }
@@ -151,7 +151,7 @@ export function wordsOf(editor) {
         return;
       }
       // The editor selects in one box at a time.
-      const number = paragraphs.findLastIndex((one, at) => at >= found.start.number && at <= found.end.number && one.id === first.id && same(one.cell, first.cell));
+      const number = paragraphs.findLastIndex((one, at) => at >= found.start.number && at <= found.end.number && one.slide === first.slide && one.id === first.id && same(one.cell, first.cell));
       const last = paragraphs[number];
       editor.setSelection({ kind: 'text', nodeId: first.id, ...(first.cell ? { cell: first.cell } : {}),
         anchor: pointOf(first, found.start.offset), focus: pointOf(last, number === found.end.number ? found.end.offset : last.text.length) });
@@ -177,7 +177,7 @@ export function wordsOf(editor) {
       const paragraphs = read();
       const own = paragraphs.filter(({ slide, text }) => slide === currentSlide && text.trim());
       const known = own.find(({ text }) => paragraphs.filter((one) => one.text === text).length === 1) ?? own[0];
-      const at = selection.kind === 'text' ? placeOf(paragraphs, selection.nodeId, selection.cell, selection.focus) : null;
+      const at = selection.kind === 'text' ? placeOf(paragraphs, currentSlide, selection.nodeId, selection.cell, selection.focus) : null;
       const held = at && paragraphs[at.number];
       return { block: known?.ref ?? `s${currentSlide + 1}`, offset: 0, text: known?.text ?? '', top: 0,
         caret: held ? { block: held.ref, text: held.text, offset: at.offset, ...told(paragraphs, at.number) } : null };

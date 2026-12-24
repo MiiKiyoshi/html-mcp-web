@@ -16,7 +16,7 @@ pytest.importorskip("pptx")
 
 from lxml import etree  # noqa: E402
 
-from tests.chrome import MOD  # noqa: E402
+from tests.chrome import MOD, SHIFT, not_in_safari  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received_pptx import commented, korean_pptx, parts_of, shape, tag  # noqa: E402
@@ -25,7 +25,7 @@ from tests.test_native_browser import BAND, HELD, INNER, Page, batch, received  
 from tests.test_native_comments_browser import SELECTED, keys  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
-END = "\ue010"
+END, UP = "\ue010", "\ue013"
 SLIDE = "ppt/slides/slide{}.xml".format
 SHOWN = INNER + "return inner.document.querySelector('.pptx-surface__slide')?.textContent ?? ''"
 # The middle of the smallest piece of the slide's text holding the words, on the page's screen.
@@ -141,6 +141,46 @@ def test_keys_after_the_agents_edit_go_only_where_they_were_meant(tmp_path: Path
         assert page.revision("Deck") == 3
 
 
+def test_typing_goes_on_in_a_box_whose_number_another_slide_has(tmp_path: Path) -> None:
+    """Shapes are numbered anew on each slide. Catches: the caret looked for on the first slide that has
+    the number, and lost after the agent's edit."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        deck.turn_to(2, "추진 계획")
+        deck.write_after("검토한다")
+        page.type("갹")
+        deck.saved(2)
+        with page.reloading():
+            batch(page, [{"op": "set_cell", "cell": "s4.sh1.r3.c0", "text": "장비"}], "Deck")
+        assert "추진 계획" in page.run(SHOWN)
+        wait_until(lambda: page.run(INNER + "return inner.document.hasFocus() && inner.document.activeElement !== inner.document.body"), 5)
+        page.type("댝")
+        deck.saved(4)
+        assert "검토한다갹댝" in words_of(deck.parts()[SLIDE(2)])
+
+
+def test_the_keys_rest_while_the_agent_edits_a_deck(tmp_path: Path) -> None:
+    """Catches: keys that still reach the caret's text box while the agent edits, or go without a word
+    over the slide that says why."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        deck.write_after("지역혁신")
+        page.type("갹")
+        deck.saved(2)
+        page.on_server(page.coordinator("Deck").broadcast({"type": "native-lock", "alias": "Deck"}))
+        wait_until(lambda: page.run(HELD) == "The agent is editing…")
+        assert page.run("return document.querySelector('#native-hold').checkVisibility()")
+        page.type("냑")
+        time.sleep(2.5)
+        assert page.revision("Deck") == 2 and "냑" not in page.run(SHOWN)
+        page.on_server(page.coordinator("Deck").broadcast({"type": "native-unlock", "alias": "Deck"}))
+        wait_until(lambda: page.run(HELD) == "")
+        wait_until(lambda: page.run(INNER + "return inner.document.activeElement !== inner.document.body"))
+        page.type("댝")
+        deck.saved(3)
+        assert "보고갹댝" in words_of(deck.parts()[SLIDE(1)])
+
+
 def test_a_dragged_box_is_saved(tmp_path: Path) -> None:
     data = korean_pptx()
     with received(tmp_path, ("Deck.pptx", data)) as page:
@@ -186,6 +226,7 @@ def test_a_refused_edit_says_why(tmp_path: Path) -> None:
         assert differing(parts_of(data), deck.parts()) == {SLIDE(12)}
 
 
+@not_in_safari("its engine sends no cut or paste for an object chosen as a whole")
 def test_a_chart_put_back_by_the_clipboard_is_said_and_undone(tmp_path: Path) -> None:
     """The server writes no new chart, so every save after one is refused until it is undone. Undo last
     change needs no field with the caret in it: the chart was chosen as a whole. It takes back the paste
@@ -228,6 +269,21 @@ def test_a_comment_on_a_slide_opens_at_its_slide(tmp_path: Path) -> None:
         page.run("document.querySelector('#comments-list .cmt .cmt-head').click()")
         wait_until(lambda: "묶음 도형" in page.run(SHOWN), 40)
         assert page.run(BAND) == ""
+
+
+def test_a_comment_across_two_points_of_a_list_keeps_its_words(tmp_path: Path) -> None:
+    """Catches: the second point's mark, a text of its own on the page, taken for one of the words."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx())) as page:
+        deck = Deck(page)
+        deck.turn_to(2, "추진 계획")
+        deck.write_after("자세한")
+        wait_until(lambda: not page.run(SELECTED))  # the word the double click chose
+        keys(page, UP, held=SHIFT)
+        wait_until(lambda: page.run(SELECTED))
+        anchor = comment_on(page, "맞나요?")["anchor"]
+        # A box of slide 1 has the same number in its file as this one.
+        assert anchor["block"].startswith("s2.sh1."), anchor
+        assert "검토한다" in anchor["quote"] and "자세한" in anchor["quote"] and "exact" not in anchor, anchor
 
 
 def comment_on(page: Page, text: str) -> dict:
