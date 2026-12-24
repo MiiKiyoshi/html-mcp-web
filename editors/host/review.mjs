@@ -8,7 +8,8 @@ import { readParts } from './zip.mjs';
 const VARIANTS = ['default', 'first', 'even'];
 // eigenpal's names for the kinds of change; any other is one of looks (a font, a style, a numbering).
 const KINDS = { Insert: 'insert', CellInsertion: 'insert', Delete: 'delete', CellDeletion: 'delete', MovedFrom: 'move', MovedTo: 'move' };
-const WHY = { 'locked-content': 'a locked field holds it', 'bound-content': 'a field bound to data holds it' };
+const WHY = { 'locked-content': 'a locked field holds it', 'bound-content': 'a field bound to data holds it',
+  'paired-change': 'it goes with another change of the same paragraph or row; name both together' };
 // How much of a change's or a comment's words an entry tells, in UTF-16 units.
 const MOST_WORDS = 2000;
 

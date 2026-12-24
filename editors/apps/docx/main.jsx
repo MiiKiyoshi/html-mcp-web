@@ -38,6 +38,8 @@ for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) =
 
 keepKeys();
 
+const PICTURES = ['image/png', 'image/jpeg', 'image/gif'];
+
 /** A button that puts another picture in the place of the inline one selected in *instance*, with its
  * size and its words kept. */
 function ReplacePicture({ instance }) {
@@ -57,6 +59,7 @@ function ReplacePicture({ instance }) {
     event.target.value = ''; // the same file can be chosen again
     if (!file) return;
     try {
+      if (!PICTURES.includes(file.type)) throw new Error('it takes a PNG, JPEG or GIF');
       const done = await executeImageCommand(instance, { type: 'replaceImage', data: new Uint8Array(await file.arrayBuffer()), mime: file.type });
       if (!done.ok) throw new Error(done.reason);
     } catch (error) {
@@ -66,7 +69,7 @@ function ReplacePicture({ instance }) {
 
   return (
     <>
-      <input ref={chooser} className="replace-picture" type="file" accept="image/png,image/jpeg,image/gif" hidden onChange={replace} />
+      <input ref={chooser} className="replace-picture" type="file" accept={PICTURES.join()} hidden onChange={replace} />
       <button className="replace-picture" type="button" hidden={!shown} onMouseDown={(event) => event.preventDefault()}
         onClick={() => chooser.current.click()}>Replace picture</button>
     </>

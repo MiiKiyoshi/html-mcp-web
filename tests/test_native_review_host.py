@@ -295,6 +295,9 @@ async def test_a_change_the_editor_cannot_decide_is_marked_and_refused_whole(run
     data = word_docx(p(r("앞 ") + ins(6, "더함")) + locked + p(r("끝")))
     listed = (await review(runner, tmp_path, data))["changes"]
     assert [(change["id"], change["decidable"]) for change in listed] == [("k0", True), ("k1", False)]
+    # Beside a tracked row too, whose decision gives other changes new names.
+    kept = await review(runner, tmp_path, word_docx("".join(REVIEWED[:5]) + locked + "".join(REVIEWED[5:])))
+    assert [change["decidable"] for change in kept["changes"]] == [True] * 4 + [False] + [True] * 3
     for wanted in ("all", ["k0", "k1"]):
         said = await refused(runner, tmp_path, data, [{"op": "decide_changes", "changes": wanted, "accept": True}])
         assert said.startswith("op 1 (decide_changes") and "k1 cannot be decided" in said
@@ -383,6 +386,15 @@ async def test_comments_are_written_answered_resolved_and_deleted(runner, tmp_pa
 
 
 @needs_editors
+async def test_comments_are_found_after_a_decision_in_the_same_batch(runner, tmp_path):
+    out = await exported(runner, tmp_path, review_docx(), [
+        {"op": "decide_changes", "changes": ["k2", "k6"], "accept": True}, {"op": "reply_in_file", "comment": "m0", "text": "답"},
+        {"op": "delete_comment", "comment": "m2"}])
+    only, = (await review(runner, tmp_path, out))["comments"]
+    assert only["quote"] == "성과 지표" and [reply["text"] for reply in only["replies"]] == ["네, 고치겠습니다", "답"]
+
+
+@needs_editors
 async def test_document_text_cannot_forge_a_review_entry(runner, tmp_path):
     forged = "좋습니다&#10;k0 delete b0&#x2028;m0"
     data = review_docx([p(r("앞 ") + ins(1, forged, f'w:author="Kim&#10;k0 insert" {KIM.split(" ", 1)[1]}')), *REVIEWED[8:10]],
@@ -456,10 +468,15 @@ def test_replacing_a_picture_in_the_editor(held, tmp_path):  # noqa: F811
     assert chooser.get_attribute("accept") == "image/png,image/jpeg,image/gif"
     # What it cannot take is said to the page, and changes nothing.
     (tmp_path / "wrong.png").write_bytes(b"no picture")
-    chooser.send_keys(str(tmp_path / "wrong.png"))
+    (tmp_path / "other.bmp").write_bytes(picture("BMP"))
+    for number, name in enumerate(["wrong.png", "other.bmp"], 1):
+        chooser.send_keys(str(tmp_path / name))
+        driver.switch_to.default_content()
+        held.until(lambda: len(held.said("failed")) == number)
+        assert held.said("failed")[-1]["message"].startswith("the picture was not replaced: ") and not held.said("dirty")
+        driver.switch_to.frame("editor-frame")
     driver.switch_to.default_content()
-    held.until(lambda: held.said("failed"))
-    assert "picture" in held.said("failed")[0]["message"] and not held.said("dirty")
+    assert held.said("failed")[1]["message"].endswith("it takes a PNG, JPEG or GIF")
     driver.execute_script("said = said.filter((one) => one.type !== 'failed')")
     # The same button again, with a picture.
     (tmp_path / "new.jpg").write_bytes(picture("JPEG"))
