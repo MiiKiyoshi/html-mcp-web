@@ -733,7 +733,7 @@ def test_a_touch_device_starts_in_read(tmp_path: Path, fmt: str) -> None:
             wait_until(lambda: SECOND[fmt][1] in page.run(words), 30)
             assert not page.run(started) and page.run(BAND) == ""
             page.press(EDIT)
-            wait_until(lambda: page.run(LOADING) is not None)
+            wait_until(lambda: page.run(started))
             for _ in range(2):
                 page.on_server(page.shared.review.broadcast({"type": "state", **page.shared.review.project_state()}))
                 page.opened()
