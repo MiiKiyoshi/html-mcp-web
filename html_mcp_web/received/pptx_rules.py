@@ -82,16 +82,21 @@ def _same(a: etree._Element | None, b: etree._Element | None) -> bool:
     return canonical(a, "opc") == canonical(b, "opc")
 
 
-def _plain(element: etree._Element) -> bytes:
-    """*element* as canonical XML without the white space a program puts between elements."""
-    bare = copy.deepcopy(element)
-    bare.tail = None
-    for node in bare.iter(etree.Element):
+def _unspaced(element: etree._Element) -> etree._Element:
+    """*element* without the white space a program puts between elements, taken out in place."""
+    for node in element.iter(etree.Element):
         if len(node):
             for owner, slot in ((node, "text"), *((kid, "tail") for kid in node)):
                 if not (getattr(owner, slot) or "").strip(" \t\r\n"):
                     setattr(owner, slot, None)
-    return canonical(bare, "opc")
+    return element
+
+
+def _plain(element: etree._Element) -> bytes:
+    """*element* as canonical XML without the white space a program puts between elements."""
+    bare = copy.deepcopy(element)
+    bare.tail = None
+    return canonical(_unspaced(bare), "opc")
 
 
 def _number(shape: etree._Element) -> str:
@@ -302,7 +307,7 @@ class Earlier:
     relationship id in them given as what it names."""
 
     def __init__(self, pages: list[etree._Element], n1: etree._Element):
-        self.pages, self.n1 = pages, n1
+        self.pages, self.n1 = [_unspaced(page) for page in pages], _unspaced(n1)
 
     def shapes(self, rules: PptxRules) -> set[Key]:
         """The shapes n1 has as an earlier page had them, but for what a save copies."""
@@ -513,7 +518,7 @@ class PptxRules:
                 if whose:
                     for range_ in list(act.iter(_p("txEl"))):
                         range_.getparent().remove(range_)
-                out.append((number, tuple(steps), canonical(act, "opc")))
+                out.append((number, tuple(steps), _plain(act)))
             return out
 
         new = Counter(effects(after, True)) - Counter(effects(before, True))

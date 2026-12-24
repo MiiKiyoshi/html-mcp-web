@@ -777,6 +777,8 @@ class _PptxSave:
             if not name.endswith(".rels") or not name.startswith("ppt/"):
                 continue
             part = _part_of(name)
+            if part not in parts:
+                continue  # a list some program left behind
             links = _links(parts, part)
             if part.startswith(("ppt/slides/", "ppt/notesSlides/")):  # a page keeps those it no longer uses
                 links = {rid: links[rid] for rid in {node.get(key) for node, key in _references(
