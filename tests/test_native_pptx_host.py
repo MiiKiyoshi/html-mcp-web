@@ -119,13 +119,17 @@ async def test_the_text_of_a_deck_forges_no_line_and_no_ref(runner, tmp_path):
     forged = "x&#10;s9 slide [가짜]&#13;s1.sh0.p0 ¶ {chart} **b** \\ &#x2028;s1.n ¶ ]"
     data = with_part(korean_pptx(), SLIDE(9), lambda xml: xml.replace("첫째 항목", forged))
     data = with_part(data, SLIDE(1), lambda xml: xml.replace('type="slidenum"', 'type="a: 1} {chart}&#10;s2 slide"'))
+    data = with_part(data, SLIDE(1), lambda xml: xml.replace('type="subTitle"', 'type="x] ¶&#10;s7.n ¶ [y"'))
     layout = led_to(parts_of(data), SLIDE(9))["rId1"]
     data = with_part(data, layout, lambda xml: xml.replace('name="Title and Content"', 'name="Blank]&#10;s3 slide [x"'))
     whole, plain = await lines_of(runner, tmp_path, data), await lines_of(runner, tmp_path, korean_pptx())
     assert [line.split(" ")[0] for line in whole] == [line.split(" ")[0] for line in plain]
     changed = [new for new, old in zip(whole, plain, strict=True) if new != old]
-    assert [line.split(" ")[0] for line in changed] == ["s1.sh2.p0", "s2", "s3", "s9", "s9.sh1.p0"]
+    assert [line.split(" ")[0] for line in changed] == [
+        "s1.sh1.p0", "s1.sh1.p1", "s1.sh2.p0", "s2", "s3", "s9", "s9.sh1.p0"]
     assert " {chart}" not in "".join(changed) and "\u2028" not in "".join(changed)
+    said = await refused(runner, tmp_path, data, {"op": "add_slide", "after": "s1", "layout": "없음"})
+    assert len(said.splitlines()) == 1 and "[Blank\\]\\ns3 slide \\[x]" in said, said
 
 
 async def test_read_and_edit_agree_on_refs_in_nested_groups(runner, tmp_path):
@@ -217,6 +221,41 @@ async def test_a_slide_the_batch_deleted_is_not_written(runner, tmp_path):
 async def test_what_cannot_be_written_is_refused_by_name(runner, tmp_path, op, ref, why):
     said = await refused(runner, tmp_path, korean_pptx(), {"op": "set_text", "block": "s9.sh0.p0", "text": "먼저"}, op)
     assert op["op"] in said and ref in said and why in said, said
+
+
+# The table's rows 1 and 2 share the merged cell in column 0; row 4 has one across columns 1 and 2.
+@pytest.mark.parametrize("ops, first", [
+    ([("delete_row", 1)], ["구분", "인건비재료비", "장비비", "합계"]),
+    ([("delete_row", 2)], ["구분", "인건비재료비", "장비비", "합계"]),
+    ([("delete_row", 2), ("delete_row", 1)], ["구분", "장비비", "합계"]),
+    ([("insert_row", 1, "")], ["구분", "인건비재료비", None, None, "장비비", "합계"]),
+    ([("insert_row", 1, ""), ("delete_row", 1)], ["구분", "인건비재료비", None, "장비비", "합계"]),
+    ([("insert_row", 0, "새")], ["구분", "새", "인건비재료비", None, "장비비", "합계"]),
+])
+async def test_a_row_across_a_merge_leaves_the_table_whole(runner, tmp_path, ops, first):
+    batch = [{"op": op, "table": "s4.sh1", "after": row, "cells": [*text, "1", "2", "3"]} if text
+             else {"op": op, "table": "s4.sh1", "row": row} for op, row, *text in ops]
+    _, after, _ = await edited(runner, tmp_path, korean_pptx(), *batch)
+    rows = [row.findall(tag("a:tc")) for row in etree.fromstring(after[SLIDE(4)]).iter(tag("a:tr"))]
+    spans = {(y + down, x + right): (y, x) for y, row in enumerate(rows) for x, cell in enumerate(row)
+             for down in range(int(cell.get("rowSpan", 1))) for right in range(int(cell.get("gridSpan", 1)))
+             if down or right}
+    hidden = {(y, x) for y, row in enumerate(rows) for x, cell in enumerate(row)
+              if cell.get("vMerge") or cell.get("hMerge")}
+    assert set(spans) == hidden
+    assert [None if (y, 0) in hidden else "".join(row[0].itertext()) for y, row in enumerate(rows)] == first
+    assert not any("".join(rows[y][x].itertext()) for y, x in hidden)
+
+
+async def test_a_quote_is_located_and_a_baseline_changes_nothing(runner, tmp_path):
+    path = received(tmp_path, korean_pptx())
+    found = await runner.locate(path, "pptx", "묶음의", "안쪽 ", " 글")
+    assert (found["ref"], found["sec"], found["offset"]) == ("s5.sh1.3.0.p0", 4, 3)
+    assert (await runner.locate(path, "pptx", "360", "", ""))["ref"].startswith("s4.sh1.r")
+    assert await runner.locate(path, "pptx", "없는 말", "", "") is None
+    base = (await runner.baseline(path, "pptx", tmp_path / "base.pptx")).read_bytes()
+    assert await lines_of(runner, tmp_path, base) == await lines_of(runner, tmp_path, korean_pptx())
+    assert splice_package(korean_pptx(), base, base, mode="editor").data == korean_pptx()
 
 
 async def test_the_only_slide_and_the_only_row_stay(runner, tmp_path):
@@ -540,6 +579,10 @@ NOT_DRAWN = {
         "<c:formatCode>General<", "<c:formatCode>0.0<")),
     "a value that is an error": (KIND.COLUMN_CLUSTERED, _swap(r"<c:v>12.5</c:v>", "<c:v>#N/A</c:v>")),
     "a line that may be smooth": (KIND.LINE_MARKERS, lambda xml: xml.replace('<c:smooth val="0"/>', "")),
+    "a smooth line": (KIND.LINE_MARKERS, _swap('<c:smooth val="0"/>', '<c:smooth val="1"/>')),
+    "a 3D bubble": (KIND.BUBBLE, _swap(r'<c:bubble3D val="0"/>', '<c:bubble3D val="1"/>')),
+    "a title without words": (KIND.COLUMN_CLUSTERED, _swap(
+        r'<c:autoTitleDeleted val="[01]"/>', '<c:title><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>')),
     "a point out of its axis": (KIND.LINE_MARKERS, _swap(
         r"(<c:valAx>.*?)<c:scaling(?:/>|>.*?</c:scaling>)",
         r'\1<c:scaling><c:max val="20"/><c:min val="0"/></c:scaling>')),

@@ -309,6 +309,7 @@ function seriesOf(group, element, order, looks) {
   for (const point of all(element, 'dPt')) {
     known(point, ['idx', 'invertIfNegative', 'marker', 'bubble3D', 'explosion', 'spPr']);
     if (Number(val(point, 'explosion', '0')) > 0) unknown('a slice pulled out');
+    if (flag(point, 'bubble3D')) unknown('a 3D bubble');
     if (kid(point, 'marker') && kind !== 'pie' && kind !== 'bar') unknown('a point with a marker of its own');
     own.set(number(val(point, 'idx'), 'dPt'), kid(point, 'spPr'));
   }
@@ -318,6 +319,8 @@ function seriesOf(group, element, order, looks) {
     values: numbers(values), format: values?.format ?? 'General', places, shape: kid(element, 'spPr'),
     sizes: numbers(points(kid(element, 'bubbleSize'))) };
   if (kind === 'bar' && series.values.some((value) => value < 0) && flag(element, 'invertIfNegative', true)) unknown('a negative bar whose colour is inverted');
+  if (kind === 'bar' && all(element, 'dPt').some((one) => flag(one, 'invertIfNegative') && series.values[Number(val(one, 'idx'))] < 0)) unknown('a negative bar whose colour is inverted');
+  if (flag(element, 'bubble3D') || flag(group, 'bubble3D')) unknown('a 3D bubble');
   const labels = kid(element, 'dLbls') ?? kid(group, 'dLbls');
   series.labels = labelsOf(labels, null, looks) ?? { shows: [] };
   series.label = (at) => {
@@ -454,8 +457,9 @@ function titleOf(title, instead, base, looks) {
   const rich = at(title, 'tx', 'rich');
   let look = looks.textOf(rich ?? kid(title, 'txPr'), { ...base, bold: true });
   if (!rich) {
-    const lines = kid(title, 'tx') ? [points(kid(title, 'tx'))?.values.join(' ') ?? ''] : instead ? [instead] : [];
-    return lines.length ? { lines, look } : null;
+    // Without either, PowerPoint writes words of its own ("Chart Title"), in its own language.
+    if (!kid(title, 'tx') && !instead) unknown('a title without words');
+    return { lines: [kid(title, 'tx') ? points(kid(title, 'tx'))?.values.join(' ') ?? '' : instead], look };
   }
   look = looks.runOf(at(kids(rich).filter((one) => one.local === 'p').find((one) => kid(one, 'r')), 'r', 'rPr'), look);
   const lines = all(rich, 'p').map((paragraph) => kids(paragraph).filter((one) => ['r', 'fld'].includes(one.local)).map((one) => words(kid(one, 't'))).join(''));
@@ -837,8 +841,10 @@ function drawPlot(drawing, plot, group, kind, series, look, room, manual, whole,
       }
     } else {
       for (const one of series) {
+        // How PowerPoint bends a smooth line between its points is not known here.
+        if (look.stroke(one) && said(one.element, 'smooth')) unknown('a smooth line');
         const dots = one.spans.map((span, index) => span && spot(along(one, index), span[1]));
-        for (const run of runs(dots)) if (run.length > 1 && look.stroke(one)) drawing.path(said(one.element, 'smooth') ? smooth(run) : straight(run), { type: 'none' }, look.stroke(one));
+        for (const run of runs(dots)) if (run.length > 1 && look.stroke(one)) drawing.path(straight(run), { type: 'none' }, look.stroke(one));
         const marker = look.marker(one);
         dots.forEach((dot, index) => {
           if (!dot) return;
@@ -920,17 +926,6 @@ function runs(dots) {
 
 const straight = (dots) => dots.map(([x, y], index) => ({ op: index ? 'L' : 'M', x, y }));
 
-/** A curve through every one of *dots*. */
-function smooth(dots) {
-  const path = [{ op: 'M', x: dots[0][0], y: dots[0][1] }];
-  for (let index = 0; index + 1 < dots.length; index += 1) {
-    const [before, from, to, after] = [dots[index - 1] ?? dots[index], dots[index], dots[index + 1], dots[index + 2] ?? dots[index + 1]];
-    path.push({ op: 'C', x1: from[0] + (to[0] - before[0]) / 6, y1: from[1] + (to[1] - before[1]) / 6,
-      x2: to[0] - (after[0] - from[0]) / 6, y2: to[1] - (after[1] - from[1]) / 6, x: to[0], y: to[1] });
-  }
-  return path;
-}
-
 // ---------------------------------------------------------------- the chart
 /** The drawing of a chart; throws where this file does not know how PowerPoint draws it. */
 export function drawChart({ frame, chart: part }) {
@@ -947,8 +942,7 @@ export function drawChart({ frame, chart: part }) {
   known(plot, ['layout', group.local, 'catAx', 'valAx', 'spPr']);
   known(group, GROUP_PARTS[group.local]);
   const kind = GROUPS[group.local];
-  if (kind === 'scatter' && !['lineMarker', 'smoothMarker'].includes(val(group, 'scatterStyle', 'lineMarker'))) unknown('a scatter style');
-  if (val(group, 'scatterStyle') === 'smoothMarker' && all(group, 'ser').some((one) => !flag(one, 'smooth'))) unknown('smooth and straight at once');
+  if (kind === 'scatter' && val(group, 'scatterStyle', 'lineMarker') !== 'lineMarker') unknown('a scatter style');
   const looks = new Looks(part);
   const series = all(group, 'ser').map((one, order) => seriesOf(group, one, order, looks)).sort((a, b) => a.order - b.order);
   if (!series.length) unknown('no series');
@@ -958,6 +952,7 @@ export function drawChart({ frame, chart: part }) {
   const varied = (kind === 'pie' || series.length === 1) && kind !== 'area' && !plain && said(group, 'varyColors');
   if (varied && ['line', 'scatter'].includes(kind)) unknown('a line of several colours');
   if (varied && kind !== 'pie' && kid(series[0].shape, 'solidFill')) unknown('a legend of points that look alike');
+  if (kind === 'pie' && !varied && kid(chart, 'legend')) unknown('a legend of slices that look alike');
   if (kind === 'pie' && group.local === 'pieChart' && series.length > 1) unknown('a pie of several series');
   const count = Math.max(...series.map((one) => Math.max(one.values.length, one.places?.count ?? 0)));
   const named = series.find((one) => one.places)?.places;
