@@ -69,6 +69,14 @@ export function listen(handlers) {
   return () => window.removeEventListener('message', receive);
 }
 
+/** Keep the browser from opening a file, saving this page as one, or printing the editor's frame, on
+ * the keys that do so in a document of one's own. The page around the frame saves by itself. */
+export function keepKeys() {
+  window.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ['KeyO', 'KeyP', 'KeyS'].includes(event.code)) event.preventDefault();
+  });
+}
+
 /** Send `save` with the bytes `exportBytes()` gives, made from revision `base`. `version()` names
  * the editor's state of edits: it is read before the export, so an edit made while the export
  * runs, which the bytes may lack, still differs from it, and `dirty` follows the `save`. Answers

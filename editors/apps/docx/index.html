@@ -6,6 +6,8 @@
   <title>Word editor</title>
   <style>
     html, body, #editor { margin: 0; height: 100%; }
+    /* The lines around menu rows main.jsx leaves out. */
+    [role=menu] > [role=separator]:last-child, [role=menu] > [role=separator] + [role=separator] { display: none; }
   </style>
 </head>
 <body>
