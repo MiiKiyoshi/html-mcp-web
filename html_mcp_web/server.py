@@ -695,6 +695,9 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
 
 # What is worth compressing on its way: a picture, a font or a PDF is compressed already.
 COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+# Python's own table of endings, as aiohttp's FileResponse has. The system's is not asked: Windows'
+# registry often has .js as text/plain, and a browser runs no module sent as that.
+FILE_TYPES = mimetypes.MimeTypes()
 
 
 @web.middleware
@@ -705,7 +708,7 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
     if response.prepared or request.method != "GET" or "gzip" not in request.headers.get("Accept-Encoding", ""):
         return response
     if isinstance(response, web.FileResponse):
-        kind = mimetypes.guess_type(request.path)[0] or ""
+        kind = FILE_TYPES.guess_type(request.path)[0] or ""
         if "file" not in response or "Range" in request.headers or not kind.startswith(COMPRESSED_TYPES):
             return response
         # Answered here and not by aiohttp's FileResponse, which with compression on ends a 304

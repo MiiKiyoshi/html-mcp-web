@@ -164,6 +164,19 @@ async def test_review_page_loads_large_embedded_data_by_address(client) -> None:
     assert (await test_client.get("/artifacts/slides/asset/" + "0" * 40)).status == 404
 
 
+async def test_a_compressed_file_is_named_by_its_ending_whatever_the_system_says(client, monkeypatch) -> None:
+    """Windows' registry often has .js as text/plain, and a browser runs no module sent as that."""
+    import mimetypes
+
+    mimetypes.init()
+    monkeypatch.setitem(mimetypes.types_map, ".js", "text/plain")
+    monkeypatch.setitem(mimetypes.types_map, ".css", "application/x-css")
+    test_client, _review = client
+    for name, kinds in (("viewer.js", ("text/javascript", "application/javascript")), ("style.css", ("text/css",))):
+        reply = await test_client.get(f"/static/{name}", headers={"Accept-Encoding": "gzip"})
+        assert reply.headers["Content-Encoding"] == "gzip" and reply.content_type in kinds, reply.headers
+
+
 async def test_what_the_browser_has_is_not_sent_again_and_text_is_sent_compressed(client) -> None:
     """A review page on a phone's line fetched every figure and module again at each reload."""
     test_client, review = client
