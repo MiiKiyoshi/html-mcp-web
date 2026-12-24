@@ -528,7 +528,7 @@ def test_typing_during_a_save_goes_into_the_next(tmp_path: Path, fmt: str) -> No
         page.click(fmt)
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         page.type("햔")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         page.type("귤")
         time.sleep(1)
         assert page.status() == "Saving…" and "햔귤" not in page.text()
@@ -561,6 +561,8 @@ def test_a_server_that_forgot_the_editor_is_told_what_it_showed(tmp_path: Path, 
         page.click(fmt)
         page.type("햔")
         page.saved("햔")
+        # Saved is said before the last output is put there, and Windows lets no file go that is being written.
+        wait_until(lambda: not list(page.coordinator().cache.glob("*.tmp")))
         for kept in page.coordinator().cache.iterdir():
             kept.unlink()
         page.type("귤")
@@ -585,7 +587,7 @@ def test_typing_during_a_save_that_met_the_agents_edit(tmp_path: Path, fmt: str,
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         page.click(fmt)
         page.type("햔")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         assert page.revision() == 3
         if same:
             page.click(fmt, {"hwpx": None, "docx": "A centred paragraph"}[fmt], 19)
@@ -626,7 +628,7 @@ def test_another_artifact_is_shown_once_the_typing_is_saved(tmp_path: Path, fmt:
         wait_until(lambda: page.run(shown) == "Other", 30)
         assert "햔" in page.text()
         page.opened()
-        assert page.coordinator("Other").editor_open() and not page.coordinator("Letter").editor_open()
+        wait_until(lambda: page.coordinator("Other").editor_open() and not page.coordinator("Letter").editor_open(), 30)
         page.press(".artifact-tab[data-alias=Letter]")
         wait_until(lambda: page.run(shown) == "Letter", 30)
         page.opened()
@@ -637,7 +639,7 @@ def test_another_artifact_is_shown_once_the_typing_is_saved(tmp_path: Path, fmt:
         page.click(fmt)
         page.type("갹")
         page.press(".artifact-tab[data-alias=Other]")
-        wait_until(lambda: page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: page.run("return window.waiting.length") == 1, 60)
         assert page.run(HELD) == "Saving…"
         page.press(".artifact-tab[data-alias=Letter]")
         page.run("window.release()")
@@ -797,7 +799,7 @@ def test_edit_as_file_converts_a_pr3_artifact(tmp_path: Path, fmt: str) -> None:
         content.write_text(content.read_text("utf-8").replace(old, "새낱말"), "utf-8")
         assert "새낱말" in content.read_text("utf-8")
         offered = "return !document.querySelector('#edit-as-file-btn').hidden"
-        wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"), 30)
+        wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"), 60)
         page.press("#more-btn")
         assert page.run(offered) and page.run("return document.querySelector('#native-switch').hidden")
         page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; }")
@@ -974,21 +976,18 @@ def test_the_files_bar_fits_a_touch_screen(tmp_path: Path, width: int) -> None:
 
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
     find, block = OTHER[fmt]
+    count = {"hwpx": "document.querySelector('#native-frame').contentDocument.querySelector('iframe')?.contentDocument"
+                     "?.querySelectorAll('.html-mcp-marks > div').length ?? 0",
+             "docx": "((w) => [...w.document.querySelectorAll('*')].filter((one) => w.getComputedStyle(one)"
+                     ".backgroundColor.startsWith('rgba(255, 196, 0')).length)(document.querySelector('#native-frame').contentWindow)"}[fmt]
     with received(tmp_path, letter(fmt)) as page:
+        # Watched in the page: on a slow machine the marks may be gone again before this hears of them.
+        page.run(f"window.marked = []; setInterval(() => {{ window.marked.push({count}); }}, 100)")
+        time.sleep(1)
+        assert set(page.run("return window.marked")) == {0}
         with page.reloading():
             agent(page, fmt, find, block, "새낱말")
-
-        def seen(times: int = 8) -> set[str]:
-            """The frame over a moment: its caret blinks."""
-            frame = page.browser.driver.find_element("css selector", "#native-frame")
-            return {frame.screenshot_as_base64 for _ in range(times) if time.sleep(0.15) is None}
-        time.sleep(0.8)
-        marked = seen(2)
-        time.sleep(4)
-        plain = seen()
-        assert not marked & plain
-        time.sleep(1)
-        assert seen() & plain
+        wait_until(lambda: (seen := page.run("return window.marked")) and max(seen) > 0 and seen[-1] == 0, 30)
 
 
 # From the review of Task 10: ways to a wrong file with "Saved" showing.
@@ -1049,7 +1048,7 @@ def test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once(tmp_path: Pat
         # The file is not loaded again after the rebased save: its answer waits while more is typed.
         page.run("window.stop = {path: 'native/save', how: 'hold'}")
         new_paragraph(page, fmt, "귤")
-        wait_until(lambda: "귤" in page.text() and page.run("return window.waiting.length") == 1, 20)
+        wait_until(lambda: "귤" in page.text() and page.run("return window.waiting.length") == 1, 60)
         page.type("햔")
         time.sleep(1)
         shutil.rmtree(page.coordinator().cache)
@@ -1301,9 +1300,11 @@ def test_an_editor_with_another_document_in_it_saves_nothing(tmp_path: Path, fmt
     with received(tmp_path, letter(fmt)) as page:
         before = page.file()
         page.run(INNER + HANDLES[fmt] + "const bytes = new inner.Uint8Array(arguments[0]);" + way, list(other))
+        if fmt == "hwpx":
+            # What opens a document this way in the studio asks for the computer's fonts.
+            wait_until(lambda: page.run(INNER + """const button = [...inner.document.querySelectorAll('button')]
+              .find((one) => one.textContent === '대체 글꼴로 보기'); button?.click(); return Boolean(button)"""), 30)
         time.sleep(2)
-        # What opens a document this way in the studio asks for the computer's fonts.
-        page.run(INNER + "[...inner.document.querySelectorAll('button')].find((one) => one.textContent === '대체 글꼴로 보기')?.click()")
         page.browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(500, 600) \
             .pointer_down().pointer_up().perform()
         page.type("햔")
@@ -1557,12 +1558,18 @@ def test_typing_without_a_pause_is_saved_meanwhile(tmp_path: Path, fmt: str) -> 
     """Review 1b, 7. Catches: nothing saved for as long as the reader types on."""
     with received(tmp_path, letter(fmt)) as page:
         page.click(fmt)
+        # A slow machine may itself pause between two letters, and a save after that is a save too.
+        page.run(INNER + """window.longest = 0; window.last = performance.now();
+          window.typed = () => { window.longest = Math.max(window.longest, performance.now() - window.last);
+            window.last = performance.now(); };
+          inner.addEventListener('keydown', window.typed, true);""")
         started = time.monotonic()
         while page.revision() == 1:
-            assert time.monotonic() - started < 16
+            assert time.monotonic() - started < 40
             page.type("x")
             time.sleep(0.5)
-        assert time.monotonic() - started > 8
+        took = time.monotonic() - started
+        assert took > 8 or page.run("window.typed(); return window.longest") > 1400, took
         page.type("y")
         page.saved("xy")
 

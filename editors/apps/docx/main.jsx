@@ -1,6 +1,6 @@
 // The Word editor's page: eigenpal's editor with the fonts this bundle ships (no web fonts), spoken
 // to in the page's protocol (../protocol.js).
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DocxEditor, useFonts } from '@docx-editor.dev/react';
 import { packagedFonts } from '@docx-editor.dev/fonts';
@@ -77,7 +77,17 @@ function ReplacePicture({ instance }) {
 }
 
 function Editor() {
-  const fonts = useFonts(packagedFonts(), cjkFonts());
+  const resolve = useFonts(packagedFonts(), cjkFonts());
+  // How many times fonts are being fetched now: the text is laid out anew when they have come.
+  const fetching = useRef(0);
+  const fonts = useCallback(async (request) => {
+    fetching.current += 1;
+    try {
+      return await resolve(request);
+    } finally {
+      fetching.current -= 1;
+    }
+  }, [resolve]);
   // The document open now: its bytes, its revision, and a key that remounts the editor per load.
   const [opened, setOpened] = useState(null);
   const [locked, setLocked] = useState(false);
@@ -154,7 +164,7 @@ function Editor() {
       if (loads.current !== opened.key) return; // another load came meanwhile
       current.current = { ...opened, loadId: instance.getDocumentHandle().loadId };
       selection.current.now(null);
-      words.current = wordsOf(instance, () => edits.current);
+      words.current = wordsOf(instance, () => edits.current, () => fetching.current > 0);
       setLoaded(instance);
       post('loaded', { revision: opened.revision, baseline, tracking: instance.surface.session.trackingSettings().trackRevisions });
       let timer = null;

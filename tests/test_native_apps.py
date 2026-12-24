@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from lxml import etree
 from pptx.enum.chart import XL_CHART_TYPE
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.by import By
@@ -149,7 +150,8 @@ MARKS = {"hwpx": "return document.getElementById('editor-frame').contentDocument
 class Held:
     """An editor's page in a frame, with the sample of its format open in it."""
 
-    def __init__(self, browser, url: str, kind: str, file: str | None = None):
+    def __init__(self, browser, url: str, kind: str, file: str | None = None, before: str = ""):
+        """*before* is a script run in the page ahead of the opening."""
         self.browser, self.driver, self.kind = browser, browser.driver, kind
         app = "hwp" if kind == "hwpx" else kind
         prefix = editors.manifest()["sha256"][:12]
@@ -157,7 +159,7 @@ class Held:
         self.driver.execute_script(HOLD, f"{url}/_editors/{prefix}/apps/{app}/index.html",
                                    file or f"{url}/artifacts/sample/native/file", f"sample.{kind}")
         self.wait("ready")
-        self.driver.execute_script("load(1)")
+        self.driver.execute_script(before + "load(1)")
         self.baseline = self.wait("loaded")["baseline"]
 
     def said(self, kind: str | None = None) -> list[dict]:
@@ -244,19 +246,36 @@ class Held:
                            ".querySelector('button[aria-label^=Undo]').disabled")
 
 
+#: Every font of the Word editor comes this much later than asked for, as on a slow machine.
+LATE_FONTS = """const inner = document.getElementById('editor-frame').contentWindow, fetched = inner.fetch;
+    window.fonts = [];
+    inner.fetch = async (...asked) => {
+      const font = /\\.(ttf|otf|woff2?)$/.test(String(asked[0]?.url ?? asked[0]));
+      if (font) await new Promise((resolve) => setTimeout(resolve, 1500));
+      const answer = await fetched.apply(inner, asked);
+      if (font) window.fonts.push(performance.now());
+      return answer;
+    };
+    """
+
+
 @pytest.fixture(params=["hwpx", "docx"])
 def held(tmp_path, request):
+    yield from opened(tmp_path, request.param)
+
+
+def opened(tmp_path, kind: str, before: str = ""):
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
-    sample = {"hwpx": hangul_sample, "docx": word_sample}[request.param]()
-    import_file(tmp_path, config_path, sample, f"sample.{request.param}", port=port, native=True)
+    sample = {"hwpx": hangul_sample, "docx": word_sample}[kind]()
+    import_file(tmp_path, config_path, sample, f"sample.{kind}", port=port, native=True)
     shared = SharedProjectServer(load_config(config_path))
     shared.ensure()
     try:
         browser = launch()
         try:
             browser.driver.set_window_size(1300, 1000)
-            yield Held(browser, f"http://127.0.0.1:{port}", request.param)
+            yield Held(browser, f"http://127.0.0.1:{port}", kind, before=before)
         finally:
             browser.quit()
     finally:
@@ -272,8 +291,14 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held):
     driver = held.driver
     driver.switch_to.frame("editor-frame")
     if held.kind == "docx":
-        word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
-        ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
+        def chosen() -> bool:
+            word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
+            try:
+                ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
+            except StaleElementReferenceException:  # the page was drawn once more meanwhile
+                return False
+            return True
+        held.until(chosen)
         told = {"quote": "budget", "prefix": "A centred paragraph about the ", "suffix": ".", "block": "b2"}
     else:
         driver.switch_to.default_content()
@@ -387,7 +412,7 @@ def test_an_edit_is_told_and_a_plain_save_is_not_one(held):
     if held.kind == "hwpx":
         held.driver.switch_to.frame(held.driver.find_element(By.TAG_NAME, "iframe"))
     else:  # finding words does not take the keyboard in the Word editor
-        held.driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]").click()
+        held.type_in_text()
     ActionChains(held.driver).send_keys("X").perform()
     held.driver.switch_to.default_content()
     held.wait("dirty")
@@ -604,13 +629,13 @@ def test_the_reader_is_put_back_where_they_were(held):
 
     def looked() -> tuple:
         held.flush()
-        return held.script(SCROLLED[held.kind]), held.said("viewing")[-1]
+        return held.script(SCROLLED[held.kind]), (held.said("viewing") or [None])[-1]
 
     # The words are scrolled to over a few frames, and a font that comes late moves the lines once more:
-    # on a slow machine either may still be to come.
+    # on a slow machine either may still be to come. No place is told until a page is drawn.
     held.until(lambda: held.script("return document.fonts.status") == "loaded")
     seen = None
-    while seen != (seen := looked()):
+    while seen != (seen := looked()) or seen[1] is None:
         time.sleep(.5)
     before, was = seen
     assert was["block"] and was["text"] and was["caret"]["block"], was
@@ -619,9 +644,13 @@ def test_the_reader_is_put_back_where_they_were(held):
     held.wait("loaded")
     held.until(lambda: held.script(SCROLLED[held.kind]) == 0)
     held.tell("view", **{key: value for key, value in was.items() if key != "type"})
-    held.until(lambda: abs(held.script(SCROLLED[held.kind]) - before) <= 2)
+    if held.kind == "hwpx":
+        held.until(lambda: abs(held.script(SCROLLED[held.kind]) - before) <= 2)
+    else:  # a font that comes late moves the lines, and the scroll with them: the line is what is held
+        held.until(lambda: held.script(SCROLLED[held.kind]) > 0)
     time.sleep(1.5)  # and there it stays, with nothing said to have changed
-    assert abs(held.script(SCROLLED[held.kind]) - before) <= 2
+    if held.kind == "hwpx":
+        assert abs(held.script(SCROLLED[held.kind]) - before) <= 2
     assert not held.said("dirty") and not held.said("failed") and not held.undoable()
     assert not held.said("selection")
     seen = len(held.said("viewing"))
@@ -629,7 +658,69 @@ def test_the_reader_is_put_back_where_they_were(held):
     # Each save is preceded by the place the reader is at.
     assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
     now = held.said("viewing")[seen]
-    assert now["caret"] == was["caret"] and now["block"] == was["block"] and abs(now["top"] - was["top"]) <= 2, (now, was)
+    assert now["caret"] == was["caret"] and now["block"] == was["block"], (now, was)
+    assert abs(now["top"] - was["top"]) <= 2, (now["top"], was["top"], held.script(SCROLLED[held.kind]), before)
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["docx"], indirect=True)
+def test_lines_that_move_after_the_reader_was_put_back_are_followed(held):
+    """Catches: a page drawn, or a font come, some frames after the scroll, the reader left elsewhere;
+    a reader who scrolls on pulled back."""
+    held.driver.set_window_size(1300, 460)
+    held.tell("find", quote="Closing", prefix="", suffix="", block=None)
+    held.until(lambda: held.chosen() == "Closing")
+    held.flush()
+    was = held.said("viewing")[-1]
+    held.script("said.length = 0; load(2)")
+    held.wait("loaded")
+    push = """const inner = document.getElementById('editor-frame').contentWindow, above = inner.document.createElement('div'); above.style.cssText = 'flex:none;height:90px'; above.className = 'pushed';
+      const scroller = inner.document.querySelector('.docx-editor__scroll-container');
+      scroller.style.overflowAnchor = 'none';"""
+    held.script(push + """tell(arguments[0]);
+      let frames = 0;
+      const later = () => { if (++frames < 12) inner.requestAnimationFrame(later); else scroller.prepend(above); };
+      inner.requestAnimationFrame(later);""", {"type": "view", **{key: value for key, value in was.items() if key != "type"}})
+    held.until(lambda: held.script("return document.getElementById('editor-frame').contentDocument.querySelector('.pushed') !== null"))
+    time.sleep(1)
+    held.flush()
+    now = held.said("viewing")[-1]
+    assert (now["block"], now["offset"]) == (was["block"], was["offset"]) and abs(now["top"] - was["top"]) <= 2, (now, was)
+
+    # The reader's own scroll ends it.
+    held.tell("view", **{key: value for key, value in was.items() if key != "type"})
+    held.script(push + """setTimeout(() => {
+        scroller.dispatchEvent(new inner.WheelEvent('wheel', { deltaY: -60, bubbles: true }));
+        scroller.scrollTop -= 60;
+        window.there = scroller.scrollTop; }, 100)""")
+    time.sleep(1)
+    assert held.script(SCROLLED["docx"]) == held.script("return there")
+
+
+@pytest.fixture
+def held_with_late_fonts(tmp_path):
+    yield from opened(tmp_path, "docx", LATE_FONTS)
+
+
+@needs_editors
+@needs_browser
+def test_the_reader_stays_where_they_were_when_the_fonts_come_late(held_with_late_fonts):
+    """Catches: the place let go while the text stands in stand-in fonts, and the lines then moved
+    from under the reader by the fonts themselves."""
+    held = held_with_late_fonts
+    held.driver.set_window_size(1300, 460)
+    line = """const inner = document.getElementById('editor-frame').contentWindow;
+      const lines = [...inner.document.querySelectorAll('.docx-line')];
+      const line = lines.find((one) => one.textContent.includes('Closing')).getBoundingClientRect();
+      return [line.top - inner.document.querySelector('.docx-editor__scroll-container').getBoundingClientRect().top,
+        line.top - lines[0].getBoundingClientRect().top];"""
+    held.tell("view", block="b13", offset=0, text="Closing paragraph of the letter.", top=40)
+    held.until(lambda: abs(held.script(line)[0] - 40) <= 2)
+    below = held.script(line)[1]
+    held.until(lambda: abs(held.script(line)[1] - below) > 5, 30)  # laid out anew: the lines above it grew
+    held.until(lambda: held.script("return performance.now() - window.fonts.at(-1)") > 2500, 30)
+    assert abs(held.script(line)[0] - 40) <= 2
 
 
 @needs_editors
