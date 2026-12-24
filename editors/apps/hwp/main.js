@@ -22,7 +22,9 @@ keepKeys();
 try {
   // The embed chrome has no New, Open or Save, by menu, key or command palette, and takes no dropped
   // document: another document opened here would be saved over this artifact.
-  const editor = await createEditor(frame, { studioUrl: './studio/?chrome=embed' });
+  // On a busy machine the studio answers later than the 1 s @rhwp/editor waits for it; after that
+  // the editor would never open.
+  const editor = await createEditor(frame, { studioUrl: './studio/?chrome=embed', handshakeTimeoutMs: 60000 });
   const open = studio(frame.querySelector('iframe').contentWindow);
   const selection = selectionTeller();
   let scrolled = { top: 0, told: true };
