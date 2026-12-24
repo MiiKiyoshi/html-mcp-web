@@ -27,8 +27,9 @@ from html_mcp_web.received.hwpx_import import HP  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
 from html_mcp_web.received.save import Rewrite, check_written, splice_package  # noqa: E402
 from tests.received import (  # noqa: E402
-    RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, assert_peak_under, changed_blocks, entries, hangul_sample,
-    hard_docx, hard_hwpx, sample_png, word_docx, word_sample, zip_report)
+    RELATIONSHIPS, WORD_DECLARATION, WORD_NAMESPACES, _sample_p, _sample_run, assert_peak_under, changed_blocks,
+    entries, hangul_hwpx, hangul_sample, hard_docx, hard_hwpx, sample_png, tracked_hwpx, word_docx, word_sample,
+    zip_report)
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENT, SECTION, HEADER = "word/document.xml", "Contents/section0.xml", "Contents/header.xml"
@@ -961,3 +962,325 @@ def test_a_table_refusal_counts_tags_before_naming_the_block():
                  '<hp:p id="99" paraPrIDRef="0"/>' * 250_001 + "</hs:sec>")
     with pytest.raises(ReceivedFileError, match=r"^Contents/section0.xml is too large to save from the editor"):
         saved(o, n0, big)
+
+
+# Tracked changes of a Hangul file, whose marks rhwp drops when it opens the file: it shows the
+# words put in and the words struck out alike, as ordinary text.
+
+MARKS = tuple(f"{{{HP}}}{name}" for name in ("insertBegin", "insertEnd", "deleteBegin", "deleteEnd"))
+
+
+def as_rhwp_shows(o: bytes) -> dict[str, bytes]:
+    """The received file as rhwp writes it back: no marks, and not the words struck out and hidden."""
+    n0 = as_editor_writes(o)
+    root = etree.fromstring(n0[SECTION])
+    if b'type="Delete" date="2026-12-20T09:01:00Z" authorID="1" hide="1"' in n0[HEADER]:
+        next(root.iter(MARKS[2])).tail = None
+    etree.strip_tags(root, *MARKS, f"{{{HP}}}hyphen")
+    return {**n0, SECTION: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
+
+
+def changed(parts: dict[str, bytes], change) -> dict[str, bytes]:
+    """*parts* with *change* made to the section's paragraphs, a list of the hs:sec's children."""
+    root = etree.fromstring(parts[SECTION])
+    change(root)
+    return {**parts, SECTION: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)}
+
+
+def marks_of(data: bytes) -> list[bytes]:
+    return re.findall(rb'<hp:(?:insert|delete)(?:Begin|End)[^>]*>', entries(data)[SECTION][1])
+
+
+def join_to_previous(sec):
+    sec[0].extend(list(sec[1]))
+    sec.remove(sec[1])
+
+
+def split(sec):
+    """Enter pressed after '본문 '."""
+    new = etree.fromstring(etree.tostring(sec[1]))
+    text = sec[1][0][0].text
+    sec[1][0][0].text, new[0][0].text = text[:3], text[3:]
+    for run in list(sec[1])[1:]:
+        sec[1].remove(run)
+    sec.insert(2, new)
+
+
+def delete_across(sec):
+    """From the title's last word to the middle of the word put in."""
+    sec[0][-1][-1].text = "공문"
+    sec[1][0][0].text = sec[1][0][0].text.partition("넣은")[2]
+    join_to_previous(sec)
+
+
+def cut_and_paste(sec):
+    sec.insert(4, sec[1])
+
+
+def make_bold(sec):
+    for run in sec[1]:
+        run.set("charPrIDRef", "1")
+
+
+REFUSED_CHANGE = (r"^b1 \('본문 지운말넣은말첫째 문단입니다\. 굵은 글자가 섞여 있습니다\. 덧붙인 말'\): the save would lose or change a "
+                  r"tracked change there, which the editor does not show; accept or reject it in Hangul first; nothing "
+                  r"was saved$")
+
+
+@pytest.mark.parametrize("hide", [0, 1])
+def test_typing_beside_a_tracked_change_is_refused(hide):
+    o = tracked_hwpx(hide)
+    n0 = as_rhwp_shows(o)
+    for old, new in (("첫째 문단", "첫 번째 문단"), ("본문 ", "이 본문 "), ("넣은말", "넣은 말"), ("덧붙인", "더한")):
+        with pytest.raises(ReceivedFileError, match=REFUSED_CHANGE):
+            saved(o, n0, edited(n0, SECTION, old, new))
+
+
+@pytest.mark.parametrize("hide", [0, 1])
+@pytest.mark.parametrize("change", [join_to_previous, split, lambda sec: sec.remove(sec[1]), delete_across,
+                                    cut_and_paste, make_bold],
+                         ids=["joined", "split", "deleted", "deleted_across", "cut_and_pasted", "made_bold"])
+def test_no_edit_loses_a_tracked_change(change, hide):
+    o = tracked_hwpx(hide)
+    n0 = as_rhwp_shows(o)
+    with pytest.raises(ReceivedFileError, match=REFUSED_CHANGE):
+        saved(o, n0, changed(n0, change))
+
+
+def join_the_next(sec):
+    sec[1].extend(list(sec[2]))
+    sec.remove(sec[2])
+
+
+def break_the_page_before(sec):
+    sec[1].set("pageBreak", "1")
+
+
+@pytest.mark.parametrize("change", [
+    lambda sec: setattr(sec[2][0][0], "text", "둘째 문단: 예산 재검토"),
+    lambda sec: setattr(sec[1][1][0], "text", "두꺼운"),
+    join_the_next, break_the_page_before, lambda sec: sec.remove(sec[2]), lambda sec: sec.remove(sec[5]),
+], ids=["next_paragraph", "a_run_without_marks", "next_joined", "page_break", "next_deleted", "table_deleted"])
+def test_an_edit_that_reaches_no_tracked_change_keeps_them(change):
+    o = tracked_hwpx()
+    n0 = as_rhwp_shows(o)
+    assert "지운말넣은말".encode() in n0[SECTION]
+    out = saved(o, n0, changed(n0, change)).data
+    assert len(marks_of(o)) == 6 and marks_of(out) == marks_of(o)
+    assert entries(out)[SECTION][1] != entries(o)[SECTION][1]
+    assert entries(out)[HEADER][1] == entries(o)[HEADER][1]
+
+
+def test_an_edit_away_from_a_hidden_deletion_keeps_it():
+    o = tracked_hwpx(hide=1)
+    n0 = as_rhwp_shows(o)
+    assert "지운말".encode() not in n0[SECTION]
+    out = saved(o, n0, edited(n0, SECTION, "예산 검토", "예산 재검토")).data
+    assert marks_of(out) == marks_of(o) and "지운말".encode() in entries(out)[SECTION][1]
+
+
+def tracked(text: str, id: int, kind: str = "delete") -> str:
+    return f'<hp:{kind}Begin Id="{id}" TcId="{id}"/>{text}<hp:{kind}End Id="{id}" TcId="{id}"/>'
+
+
+def with_change_at(place: str) -> bytes:
+    """hangul_sample() with a struck-out word before the text *place*."""
+    parts = parts_of(hangul_sample())
+    return zipped(edited(parts, SECTION, f"<hp:t>{place}", f"<hp:t>{tracked('지운말', 1)}{place}"))
+
+
+@pytest.mark.parametrize("place, block", [("서울", "t5"), ("머리말 글", "b0"), ("꼬리말 글", "b0"), ("각주 글", "b7")],
+                         ids=["cell", "header", "footer", "footnote"])
+def test_a_tracked_change_is_kept_wherever_it_stands(place, block):
+    o = with_change_at(place)
+    n0 = as_rhwp_shows(o)
+    with pytest.raises(ReceivedFileError, match=rf"^{block} \(.*a tracked change there"):
+        saved(o, n0, edited(n0, SECTION, place, place + " 더"))
+    # Beside it, in the block that holds it: another cell, the title, the noted text.
+    beside = {"t5": "주소", "b0": "공문 제목", "b7": "각주가 있는"}[block]
+    out = saved(o, n0, edited(n0, SECTION, beside, beside + " 더")).data
+    assert (beside + " 더").encode() in entries(out)[SECTION][1] and marks_of(out) == marks_of(o)
+
+
+def test_a_row_holding_a_tracked_change_stays_and_another_goes():
+    o = with_change_at("서울")
+    n0 = as_rhwp_shows(o)
+
+    def without_row(row: int):
+        def change(sec):
+            table = next(sec.iter(f"{{{HP}}}tbl"))
+            rows = table.findall(f"{{{HP}}}tr")
+            table.remove(rows[row])
+            table.set("rowCnt", "2")
+            for number, kept in enumerate(table.findall(f"{{{HP}}}tr")):
+                for address in kept.iter(f"{{{HP}}}cellAddr"):
+                    address.set("rowAddr", str(number))
+        return changed(n0, change)
+
+    with pytest.raises(ReceivedFileError, match=r"^t5 \(.*a tracked change there"):
+        saved(o, n0, without_row(2))
+    assert marks_of(saved(o, n0, without_row(0)).data) == marks_of(o)
+
+
+def hangul_paragraphs(*paragraphs: str) -> bytes:
+    """hangul_sample() with *paragraphs* (their runs) in place of its last one, from b8 on."""
+    parts = parts_of(hangul_sample())
+    section = parts[SECTION].decode()
+    last = section.rindex("<hp:p ")
+    body = "".join(_sample_p(30 + number, runs) for number, runs in enumerate(paragraphs))
+    return zipped({**parts, SECTION: (section[:last] + body + "</hs:sec>").encode()})
+
+
+def test_one_of_two_marks_of_a_change_is_not_lost():
+    """Hangul writes a change that covers two paragraphs as two pairs of marks with one TcId."""
+    o = hangul_paragraphs(*(_sample_run(f"<hp:t>{name} {tracked(name + ' 말', 4)} 뒤</hp:t>") for name in ("가", "나")))
+    n0 = as_rhwp_shows(o)
+    for name, block in (("가", "b8"), ("나", "b9")):
+        with pytest.raises(ReceivedFileError, match=rf"^{block} \('{name} {name} 말 뒤'\): .*a tracked change there"):
+            saved(o, n0, edited(n0, SECTION, f"{name} {name} 말", f"{name} {name} 새 말"))
+    # The same words struck out twice under one TcId, one of them lost.
+    o = hangul_paragraphs(*[_sample_run(f"<hp:t>{tracked('같은 말', 4)} 뒤</hp:t>")] * 2)
+    n0 = as_rhwp_shows(o)
+    for index in (8, 9):
+        with pytest.raises(ReceivedFileError, match=rf"^b{index} \('같은 말 뒤'\): .*a tracked change there"):
+            saved(o, n0, changed(n0, lambda sec: setattr(sec[index][0][0], "text", "같은 말 뒤에")))
+
+
+def test_a_change_inside_another_is_kept_with_it():
+    o = hangul_paragraphs(_sample_run(f"<hp:t>앞 {tracked('밖 ' + tracked('안', 5, 'insert') + ' 밖', 4)} 뒤</hp:t>"),
+                          _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    with pytest.raises(ReceivedFileError, match=r"^b8 \('앞 밖 안 밖 뒤'\): .*a tracked change there"):
+        saved(o, n0, edited(n0, SECTION, "앞 밖", "앞에 밖"))
+    assert marks_of(saved(o, n0, edited(n0, SECTION, "다음", "그다음")).data) == marks_of(o)
+
+
+def test_words_typed_inside_a_change_that_spans_runs_or_paragraphs_are_refused():
+    """A run or a paragraph between the two marks of a change shows no mark of its own: words typed
+    there would be struck out, or taken for the other author's, though every mark is kept."""
+    begin, end = '<hp:deleteBegin Id="4" TcId="4"/>', '<hp:deleteEnd Id="4" TcId="4"/>'
+    runs = hangul_paragraphs(_sample_run(f"<hp:t>앞 {begin}지운 </hp:t>") + _sample_run("<hp:t>굵은</hp:t>", "1")
+                             + _sample_run(f"<hp:t> 말{end} 뒤</hp:t>") + _sample_run("<hp:t> 바깥</hp:t>", "1"))
+    n0 = as_rhwp_shows(runs)
+    typed = edited(n0, SECTION, '<hp:run charPrIDRef="1"><hp:t>굵은</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t> 말',
+                   '<hp:run charPrIDRef="1"><hp:t>굵게 쓴</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t> 말')
+    with pytest.raises(ReceivedFileError, match=r"^b8 \('앞 지운 굵은 말 뒤 바깥'\): .*a tracked change there"):
+        saved(runs, n0, typed)
+    assert "바깥쪽".encode() in entries(saved(runs, n0, edited(n0, SECTION, " 바깥", " 바깥쪽")).data)[SECTION][1]
+    plain = changed(n0, lambda sec: sec[8][1].set("charPrIDRef", "0"))  # a look between them loses nothing
+    assert marks_of(saved(runs, n0, plain).data) == marks_of(runs)
+
+    paragraphs = hangul_paragraphs(*(_sample_run(f"<hp:t>{text}</hp:t>") for text in (
+        f"앞 {begin}지운", "가운데", f"말{end} 뒤", "다음")))
+    n0 = as_rhwp_shows(paragraphs)
+
+    def new_after(index: int):
+        def change(sec):
+            new = etree.fromstring(etree.tostring(sec[index]))
+            new[0][0].text = "새 문단"
+            sec.insert(index + 1, new)
+        return changed(n0, change)
+
+    for n1 in (edited(n0, SECTION, "가운데", "한가운데"), new_after(9), changed(n0, lambda sec: sec.remove(sec[9]))):
+        with pytest.raises(ReceivedFileError, match=r"^b8 \('앞 지운'\): .*a tracked change there"):
+            saved(paragraphs, n0, n1)
+    for n1 in (edited(n0, SECTION, "다음", "그다음"), new_after(10)):
+        assert marks_of(saved(paragraphs, n0, n1).data) == marks_of(paragraphs)
+
+
+def test_a_mark_without_its_other_half_holds_only_itself():
+    o = hangul_paragraphs(_sample_run('<hp:t>앞 <hp:insertBegin Id="4" TcId="4"/>말</hp:t>'),
+                          _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    assert marks_of(saved(o, n0, edited(n0, SECTION, "다음", "그다음")).data) == marks_of(o)
+    with pytest.raises(ReceivedFileError, match=r"^b8 \('앞 말'\): .*a tracked change there"):
+        saved(o, n0, edited(n0, SECTION, "앞 말", "앞 새 말"))
+
+
+def test_an_editor_that_keeps_the_marks_may_move_them_but_not_drop_them():
+    o = tracked_hwpx()
+    n0 = as_editor_writes(o)
+    out = saved(o, n0, changed(n0, cut_and_paste)).data
+    assert marks_of(out) == marks_of(o) and out != o
+    for change in (lambda sec: sec.remove(sec[1]), lambda sec: etree.strip_tags(sec[1], *MARKS)):
+        with pytest.raises(ReceivedFileError, match=REFUSED_CHANGE):
+            saved(o, n0, changed(n0, change))
+
+
+def test_undo_in_file_mode_takes_back_a_tracked_change_and_gives_a_lost_one_back():
+    before = tracked_hwpx()
+    proposed = zipped(edited(parts_of(before), SECTION, "예산 검토", f"{tracked('예산', 9)} 검토"))
+    # A batch that put a tracked change in, undone: that one goes, the others stay.
+    assert splice_package(proposed, proposed, before, mode="file", pristine=before).data == before
+    later = zipped(edited(parts_of(proposed), SECTION, "마지막 문단", "맨 마지막 문단"))
+    undone = splice_package(later, proposed, before, mode="file").data
+    assert marks_of(undone) == marks_of(before) and "맨 마지막".encode() in entries(undone)[SECTION][1]
+    # A batch an earlier version saved without the marks, undone: they come back.
+    lost = zipped(changed(parts_of(before), lambda sec: etree.strip_tags(sec, *MARKS)))
+    assert marks_of(splice_package(lost, lost, before, mode="file").data) == marks_of(before)
+
+
+HYPHEN = "<hp:t>전자<hp:hyphen/>결재 문서</hp:t>"
+
+
+@pytest.mark.parametrize("change", [
+    lambda sec: setattr(sec[8][0][0], "text", "전자결재 새 문서"),
+    lambda sec: (sec[7].append(sec[8][0]), sec.remove(sec[8])),
+    lambda sec: sec.remove(sec[8]),
+], ids=["typed_beside", "joined_to_the_paragraph_before", "deleted"])
+def test_a_paragraph_with_a_dropped_hyphen_is_refused(change):
+    """rhwp drops hp:hyphen, a hyphen the reader sees, when it opens the file."""
+    o = hangul_paragraphs(_sample_run(HYPHEN), _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    assert b"hyphen" not in n0[SECTION]
+    with pytest.raises(ReceivedFileError, match=r"^b8 \('전자결재 문서'\): the save would lose a hyphen Hangul placed, "
+                                                r"which the editor does not show; nothing was saved$"):
+        saved(o, n0, changed(n0, change))
+    out = entries(saved(o, n0, edited(n0, SECTION, "다음", "그다음")).data)[SECTION][1].decode()
+    assert HYPHEN in out and "그다음" in out
+
+
+KEPT = ('<hp:tab width="4000" leader="0" type="1"/>', "<hp:lineBreak/>", "<hp:nbSpace/>", "<hp:fwSpace/>",
+        '<hp:markpenBegin color="#FFFF00"/>', "<hp:markpenEnd/>", '<hp:titleMark ignore="0"/>')
+
+
+def test_what_rhwp_keeps_inside_a_text_is_still_written():
+    o = hangul_paragraphs(_sample_run("<hp:t>앞" + "말".join(KEPT) + " 뒤</hp:t>"), _sample_run("<hp:t>다음</hp:t>"))
+    n0 = as_rhwp_shows(o)
+    out = entries(saved(o, n0, edited(n0, SECTION, " 뒤", " 바로 뒤")).data)[SECTION][1].decode()
+    assert " 바로 뒤" in out and all(out.count(element) == 1 for element in KEPT)
+
+    def without_tab(sec):  # one the editor shows is the owner's to delete
+        tab = next(sec[8].iter(f"{{{HP}}}tab"))
+        sec[8][0][0].text += tab.tail
+        sec[8][0][0].remove(tab)
+    out = entries(saved(o, n0, changed(n0, without_tab)).data)[SECTION][1].decode()
+    assert "<hp:tab" not in out and all(element in out for element in KEPT[1:])
+    assert "다음" not in entries(saved(o, n0, changed(n0, lambda sec: sec.remove(sec[9]))).data)[SECTION][1].decode()
+    assert saved(o, n0, changed(n0, lambda sec: sec.remove(sec[8]))).parts == [SECTION]
+
+
+def test_a_word_picture_deleted_with_its_only_image_is_written():
+    """The page's Word editor drops a deleted picture's image and relationship when nothing else
+    uses the image. The file keeps both, unused."""
+    o = word_sample()
+    n0 = as_editor_writes(o)
+    n1 = {name: data for name, data in without_picture(n0).items() if name != "word/media/a.png"}
+    n1 = edited(n1, RELS, re.search(r'<Relationship [^>]*media/a.png[^>]*/>', n1[RELS].decode()).group(), "")
+    out = saved(o, n0, n1)
+    after = entries(out.data)
+    assert out.parts == [DOCUMENT] and b"<w:drawing" not in after[DOCUMENT][1]
+    assert after["word/media/a.png"][1] == entries(o)["word/media/a.png"][1] and after[RELS][1] == entries(o)[RELS][1]
+    # The image taken while the picture stays is no deletion the owner made: the picture keeps it.
+    kept = saved(o, n0, edited({name: data for name, data in n0.items() if name != "word/media/a.png"}, DOCUMENT,
+                               "plain ending", "changed ending"))
+    assert b"<w:drawing" in entries(kept.data)[DOCUMENT][1] and "word/media/a.png" in entries(kept.data)
+
+
+def test_another_part_the_editor_took_is_still_refused():
+    o = zipped({**parts_of(word_sample()), "word/people.xml": f'<w:people xmlns:w="{W}"/>'.encode()})
+    n0 = as_editor_writes(o)
+    n1 = {name: data for name, data in edited(n0, DOCUMENT, "plain ending", "changed ending").items()
+          if name != "word/people.xml"}
+    with pytest.raises(ReceivedFileError, match="^the editor took word/people.xml out of the file, "):
+        saved(o, n0, n1)

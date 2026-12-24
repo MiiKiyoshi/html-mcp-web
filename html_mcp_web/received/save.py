@@ -19,10 +19,15 @@ splice_package(o, n0, n1) takes three versions of the file: o, the file on disk;
   them yet. Only a change on EDITOR_HABITS, a change an editor was seen to make on its own, is kept
   out of the file instead, with a note. In file mode a part n1 lacks is kept: an undo of a save that
   added a part (Word's numbering) keeps it, as the merged tables keep the entries and relationships
-  a save appended, unused but resolving.
+  a save appended, unused but resolving; but Hangul's lists of tracked changes and their authors go
+  back with the marks (registry.merge_changes).
 
-A new Hangul part is taken only when it is a picture under BinData/ that Contents/content.hpf
-lists (registry.merge_manifest appends its item). A table change that cannot be written names the
+Word's comments and their threads are merged by their ids (registry.merge_comments), and so are the
+threads of a Hangul file's memos (registry.merge_memos), whose texts stand in the sections. The
+pictures of Word's two editor outputs take the file's names first (name_media), as the editor uses
+the name of an image it dropped again. A new
+Hangul part is taken only when it is those threads or a picture under BinData/, and
+Contents/content.hpf lists it (registry.merge_manifest appends its item). A table change that cannot be written names the
 block the edit was made in. Every XML part of each version
 is read under the received file's XML budgets (package.MAX_PACKAGE_XML_BYTES and
 MAX_PACKAGE_XML_TAGS, counted per version before anything is parsed), so a part of tens of MiB
@@ -30,10 +35,14 @@ zipped into tens of KiB is refused at once.
 
 Parts n1 adds (registry.new_parts) are appended after the received entries, in n1's order. Then the
 agent's rewrites (operations the editor cannot make: a check box set in the file's own form, a Word
-table row deleted) are applied. The written file must leave no reference naming nothing that the
-received file did not already leave so, must give every relationship a written element names the
-target the editor meant, and must pass check_written and python-hwpx's mutation report that every
-untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
+table row deleted) are applied. A written Hangul section must hold every tracked change of the
+received one (marks_kept): rhwp drops their marks when it opens a file, so its outputs have none.
+It must hold every field, memo, note, bookmark and picture the owner did not take away
+(fields_kept), and a written Word part must read as the editor's does (review.kept). Nor may a
+Hangul text lose anything else rhwp does not keep (texts_kept). The written file must leave no
+reference naming nothing that the received file did not already leave so, must give every
+relationship a written element names the target the editor meant, and must pass check_written and
+python-hwpx's mutation report that every untouched part kept its payload. A save that changes nothing returns o itself; one whose every part
 is the pristine file's (typing a word and undoing it) returns the pristine bytes unchecked, the one
 write not checked: they are the received file, which Hangul or Word opened.
 
@@ -45,13 +54,14 @@ from __future__ import annotations
 import io
 import posixpath
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Literal
 from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
 from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
-from html_mcp_web.received.wording import say
+from html_mcp_web.received.wording import say, thing
 
 if TYPE_CHECKING:
     from lxml import etree
@@ -61,9 +71,12 @@ if TYPE_CHECKING:
     from html_mcp_web.received.splice import PartEdit
 
 _HEADER = "Contents/header.xml"
+_SECTION = "Contents/section0.xml"
 _MANIFEST = "Contents/content.hpf"
+_MEMO_THREADS = "Contents/memoExtended.xml"
 _CONTENT_TYPES = "[Content_Types].xml"
 _WORD_TABLES = ("word/styles.xml", "word/numbering.xml")
+_WORD_COMMENTS = ("word/comments.xml", "word/commentsExtended.xml")
 #: Word's content parts by the end of their content type.
 _WORD_CONTENT = (".main+xml", ".header+xml", ".footer+xml", ".footnotes+xml", ".endnotes+xml")
 _TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -71,6 +84,12 @@ _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _ON = ("1", "true", "on")
+_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+_HP_P, _HP_RUN, _HP_T = (f"{{{_HP}}}{name}" for name in ("p", "run", "t"))
+#: What fields_kept counts: a field's begin and end (a memo is one), notes, bookmarks and pictures.
+_FIELDS = tuple(f"{{{_HP}}}{name}" for name in ("fieldBegin", "fieldEnd", "footNote", "endNote", "bookmark", "pic"))
+#: The marks of a Hangul tracked change: what it does, and whether the mark opens it.
+_MARKS = {f"{{{_HP}}}{kind}{end}": (kind, end == "Begin") for kind in ("insert", "delete") for end in ("Begin", "End")}
 
 
 #: The changes an editor makes on its own to a part the splice neither grafts nor merges, by part
@@ -87,8 +106,8 @@ _XML_NAMES = (".xml", ".rels", ".hpf", ".rdf")
 
 def _reference(name: str, fmt: str) -> bool:
     if fmt == "hwpx":
-        return name in (_HEADER, _MANIFEST)
-    return name == _CONTENT_TYPES or name in _WORD_TABLES or name.lower().endswith(".rels")
+        return name in (_HEADER, _MANIFEST, _MEMO_THREADS)
+    return name == _CONTENT_TYPES or name in (*_WORD_TABLES, *_WORD_COMMENTS) or name.lower().endswith(".rels")
 
 
 @dataclass(frozen=True)
@@ -159,6 +178,8 @@ class _Save:
         self.placed: dict[str, list[Placed]] = {}
         self.refs: dict[str, dict[str, set[str]]] = {}
         self.notes: list[str] = []
+        self.swapped: list[str] = []  # the parts in which a picture was given another image
+        self.gone: list[str] = []  # the review marks that went with what was deleted (review.went_along)
 
     def content_parts(self, file: Package) -> list[str]:
         """The parts the graft writes, in the file's order: Hangul's sections; Word's main
@@ -178,13 +199,35 @@ class _Save:
     def run(self, rewrites: list[Rewrite], maps: Maps) -> Spliced:
         from html_mcp_web.received.registry import new_parts
 
+        names = maps.pop("media", {})
+        if self.fmt == "docx":
+            names = self.name_media(names)
         kept = self.sort_parts()
         added = new_parts(list(self.o_parts), list(self.n0_parts), self.n1_parts, self.fmt)
         maps = self.merge(maps, added)
         for name in self.content:
             self.graft(name, maps)
+        if self.fmt == "hwpx":
+            self.merge_memos(added)
+        self.pictures_lead(added)
         done = self.rewrite(rewrites)
+        if names:
+            maps["media"] = names
         self.written = {name: data for name, data in self.written.items() if data != self.o_parts[name]}
+        for name in self.written if self.fmt == "hwpx" else ():
+            if name in self.content:
+                undone = (self.n0_parts[name], self.n1_parts[name]) if self.mode == "file" else None
+                marks_kept(self.o_parts[name], self.written[name], name, undone)
+                fields_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
+                            self.n1_parts.get(name), name)
+                texts_kept(self.o_parts[name], self.written[name], self.n0_parts.get(name),
+                           self.n1_parts.get(name), name)
+        if self.gone:
+            from html_mcp_web.received.review import note
+
+            self.notes.append(note(self.gone))
+        if self.swapped:
+            self.notes.append(say("picture replaced"))
         if kept:
             self.notes.append(f"{_listed(kept)} {'is' if len(kept) == 1 else 'are'} kept as received: the editor "
                               f"changes {'it' if len(kept) == 1 else 'them'} on its own")
@@ -202,6 +245,72 @@ class _Save:
 
     # The parts
 
+    def name_media(self, known: dict[str, str]) -> dict[str, str]:
+        """Give the pictures of the editor's two outputs the file's names, and return those of n1's that
+        differ, the editor's name to the file's. The editor frees the name of an image it drops and
+        uses it for the next one, while the file still holds the old image under it: a new image whose
+        name is taken is the file's part with the same bytes, else goes under the next free name.
+        *known* are the names the save before gave."""
+        from html_mcp_web.received.registry import rename_media
+
+        def media(parts):
+            return {name: data for name, data in parts.items() if name.startswith("word/media/")}
+
+        theirs, mine = media(self.n1_parts), media(self.o_parts)
+        before = {name: known.get(name, name) for name in media(self.n0_parts)}
+        taken = {name.lower() for name in (*self.o_parts, *self.n1_parts, *before.values())}
+        after, held = {}, []
+        for name, data in theirs.items():
+            stem, _, ending = name.rpartition(".")
+            if self.n0_parts.get(name) == data:
+                after[name] = before[name]
+                continue
+            free = name not in before and name.lower() not in {other.lower() for other in mine}
+            same = [other for other in mine if mine[other] == data and other.rpartition(".")[2] == ending]
+            if free:
+                after[name] = name
+            elif same:
+                after[name] = name if name in same else same[0]
+                held.append(after[name])
+            else:
+                stem, number = stem.rstrip("0123456789"), 1
+                while f"{stem}{number}.{ending}".lower() in taken:
+                    number += 1
+                after[name] = f"{stem}{number}.{ending}"
+            taken.add(after[name].lower())
+        self.n0_parts, self.n1_parts = rename_media(self.n0_parts, before), rename_media(self.n1_parts, after)
+        for name in held:  # the file's own part, not one to add
+            self.n0_parts.setdefault(name, mine[name])
+        return {name: value for name, value in after.items() if name != value}
+
+    def pictures_lead(self, added: dict[str, bytes]) -> None:
+        """Refuse a part with a swapped picture unless its pictures show, in order, the images n1's
+        do, where the file's showed n0's."""
+        for name in self.swapped:
+            parts = {**self.o_parts, **added, **self.written}
+            was, before, now, after = (self.images(side, name) for side in (
+                self.o_parts, self.n0_parts, parts, self.n1_parts))
+            if was == before and now != after:
+                raise ReceivedFileError(say("picture differs", part=shown(name)))
+
+    def images(self, parts: dict[str, bytes], name: str) -> list[bytes | None]:
+        """The image each picture of the content part *name* of *parts* leads to, in order."""
+        links = self.links(parts, name)
+        return [parts.get(links.get(blip.get(f"{{{_R}}}embed")) or "") for blip in
+                parse_xml(parts[name], name).iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip")]
+
+    @staticmethod
+    def links(parts: dict[str, bytes], name: str) -> dict[str, str | None]:
+        """The part each relationship of the Word part *name* leads to, by its id; None outside the package."""
+        folder, _, base = name.rpartition("/")
+        rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+        out: dict[str, str | None] = {}
+        for entry in parse_xml(parts[rels], rels) if rels in parts else ():
+            path = unquote(entry.get("Target", ""))
+            out[entry.get("Id")] = None if entry.get("TargetMode") == "External" else posixpath.normpath(
+                path[1:] if path.startswith("/") else posixpath.join(folder, path))
+        return out
+
     def sort_parts(self) -> list[str]:
         """Refuse a part of the file the editor took away (in editor mode), or changed when html-mcp
         neither grafts nor merges it, and one the editor has but the file has not that it changed;
@@ -212,9 +321,13 @@ class _Save:
             if before == after or before is None:
                 continue  # unchanged, or not the editor's (one n1 adds under the file's name: new_parts)
             if after is None:
-                if self.mode == "file" or self.fmt == "hwpx" and name in self.dropped_pictures():
+                if self.mode == "file" or name in self.dropped_pictures() \
+                        or name in (*_WORD_COMMENTS, _MEMO_THREADS):
                     # a part the save being undone added: its relationships stay, so it does too; a
-                    # picture rhwp dropped with the picture deleted: its item stays, so it does too
+                    # picture the editor dropped with the picture deleted: its item (Hangul) or its
+                    # relationship (Word) stays, so it does too;
+                    # the comments' parts and the memos' threads, which the editor drops with the last
+                    # comment or answer, stay empty
                     continue
                 raise ReceivedFileError(say("part taken", part=shown(name)))
             if name in self.content or _reference(name, self.fmt) or self.same(name, before, after):
@@ -251,15 +364,18 @@ class _Save:
     def merge(self, maps: Maps, added: dict[str, bytes]) -> Maps:
         """The reference tables merged; the maps from the editor's ids to the file's. A change to
         a table that cannot be written is refused naming the block the edit was made in."""
-        from html_mcp_web.received.registry import TableRefused, merge_docx_tables, merge_header, merge_manifest
+        from html_mcp_web.received.registry import (TableRefused, merge_changes, merge_comments, merge_docx_tables,
+                                                    merge_header, merge_manifest)
 
         try:
             if self.fmt == "hwpx":
                 if all(_HEADER in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
-                    header, maps = merge_header(self.o_parts[_HEADER], self.n0_parts[_HEADER],
-                                                self.n1_parts[_HEADER], maps)
+                    header, before = self.o_parts[_HEADER], self.n0_parts[_HEADER]
+                    if self.mode == "file":
+                        header, before = merge_changes(header, before, self.n1_parts[_HEADER])
+                    header, maps = merge_header(header, before, self.n1_parts[_HEADER], maps)
                     if header is not self.o_parts[_HEADER]:
-                        self.written[_HEADER] = header
+                        self.written[_HEADER] = self.as_received(_HEADER, header)
                 if all(_MANIFEST in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):
                     manifest = merge_manifest(self.o_parts[_MANIFEST], self.n0_parts[_MANIFEST],
                                               self.n1_parts[_MANIFEST], added, self.dropped_pictures())
@@ -276,7 +392,15 @@ class _Save:
             raise ReceivedFileError(say("table changed", where=where, what=error.what, part=shown(error.part))) \
                 from None
         self.written.update(changed)
+        comments = merge_comments({**self.o_parts, **changed}, self.n0_parts, self.n1_parts, self.mode)
+        for name, data in comments.items():
+            (added if name in added else self.written)[name] = self.as_received(name, data)
         return maps
+
+    def as_received(self, name: str, data: bytes) -> bytes:
+        """*data*, or the pristine file's bytes of the part when a reader cannot tell the two apart."""
+        pristine = self.pristine_part(name)
+        return pristine if pristine is not None and self.same(name, pristine, data) else data
 
     def first_changed_block(self) -> str | None:
         """The first top-level block of the content parts that the editor's two outputs differ in,
@@ -284,7 +408,7 @@ class _Save:
         import difflib
 
         from html_mcp_web.received.canon import canonical
-        from html_mcp_web.received.graft import block_text, too_large
+        from html_mcp_web.received.graft import too_large
 
         for name in self.content:
             before, after, mine = self.n0_parts.get(name), self.n1_parts.get(name), self.o_parts[name]
@@ -303,16 +427,11 @@ class _Save:
                 index = min(i1, len(bodies[2]) - 1)
                 if index < 0:
                     break
-                block = bodies[2][index]
-                table = block.tag in (f"{{{_W}}}tbl",) or any(kid.tag.endswith("}tbl") for run in block
-                                                               for kid in run if isinstance(kid.tag, str))
-                ref = f"{'t' if table else 'b'}{index}"
-                if name != self.main:
-                    ref = f"{shown(name)} {ref}"
-                return say("block", ref=ref, text=shown(block_text(block)[:40]))
+                return _named(bodies[2][index], index, None if name == self.main else name)
         return None
 
     def graft(self, name: str, maps: Maps) -> None:
+        from html_mcp_web.received import review
         from html_mcp_web.received.graft import graft, too_large
         from html_mcp_web.received.rules import DocxRules, HwpxRules
 
@@ -328,14 +447,45 @@ class _Save:
             rules.media = self.media(name, part_maps)
         grafted = graft(self.o_parts[name], before, after, name, self.fmt, self.mode,
                         pristine=self.pristine_part(name), rules=rules)
+        if rules is not None and rules.swaps:
+            self.swapped.append(name)
         if grafted.data is not self.o_parts[name]:
             self.written[name] = grafted.data
             self.placed[name] = grafted.placed
             self.refs[name] = grafted.new_refs
+            if self.fmt == "docx":
+                review.kept(self.o_parts[name], grafted.data, before, after, name)
+                if self.mode == "editor" and grafted.edited:
+                    was = grafted.edited[0][0].getroottree().getroot()
+                    self.gone += review.went_along(grafted.edited, was, parse_xml(after, name), self.comments())
+
+    def comments(self) -> dict[str, tuple[str, str]]:
+        """The author and text of each comment the editor had before the edit, by its id."""
+        name = _WORD_COMMENTS[0]
+        parts = self.n0_parts if name in self.n0_parts else self.o_parts
+        if name not in parts:
+            return {}
+        return {entry.get(f"{{{_W}}}id", ""): (entry.get(f"{{{_W}}}author", ""),
+                                               "".join(entry.itertext(f"{{{_W}}}t")))
+                for entry in parse_xml(parts[name], name).iter(f"{{{_W}}}comment")}
+
+    def merge_memos(self, added: dict[str, bytes]) -> None:
+        """The threads of a Hangul file's memos, after its sections are written."""
+        from html_mcp_web.received.registry import merge_memos
+
+        mine = self.o_parts.get(_MEMO_THREADS)
+        if mine is None or not any(name in self.written for name in self.content) \
+                and self.n0_parts.get(_MEMO_THREADS) == self.n1_parts.get(_MEMO_THREADS):
+            return
+        had, has = (set().union(*(memo_ids(parse_xml(parts[name], name)) for name in self.content))
+                    for parts in (self.o_parts, {**self.o_parts, **self.written}))
+        self.written[_MEMO_THREADS] = self.as_received(_MEMO_THREADS, merge_memos(
+            mine, self.n0_parts.get(_MEMO_THREADS), self.n1_parts.get(_MEMO_THREADS), had, has))
 
     def dropped_pictures(self) -> frozenset[str]:
-        """The Hangul picture parts (BinData/) the editor's output had before the edit and not after."""
-        return frozenset(name for name in self.n0_parts if name.startswith("BinData/") and name not in self.n1_parts)
+        """The picture parts, and the memos' threads, the editor's output had before the edit and not after."""
+        folder = ("BinData/", _MEMO_THREADS) if self.fmt == "hwpx" else "word/media/"
+        return frozenset(name for name in self.n0_parts if name.startswith(folder) and name not in self.n1_parts)
 
     def media(self, name: str, maps: Maps):
         """What a picture of the content part *name* shows, for the rules (Rules.media): the
@@ -358,17 +508,7 @@ class _Save:
                 return found[side]
             parts, out = sides[side], {}
             if self.fmt == "docx":
-                folder, _, base = name.rpartition("/")
-                rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
-                if rels in parts:
-                    for entry in parse_xml(parts[rels], rels):
-                        target = entry.get("Target", "")
-                        if entry.get("TargetMode") == "External":
-                            out[entry.get("Id")] = None
-                        else:
-                            path = unquote(target)
-                            out[entry.get("Id")] = posixpath.normpath(
-                                path[1:] if path.startswith("/") else posixpath.join(folder, path))
+                out = self.links(parts, name)
             elif HWPX_CONTENT in parts:
                 for item in parse_xml(parts[HWPX_CONTENT], HWPX_CONTENT).iter("{http://www.idpf.org/2007/opf/}item"):
                     out[item.get("id")] = item.get("href") if item.get("isEmbeded", "1") == "1" else None
@@ -488,7 +628,11 @@ class _Save:
         if self.fmt == "hwpx":
             raise ReceivedFileError("a Hangul table row is deleted by the editor, not rewritten by html-mcp; "
                                     "nothing was saved")
+        from lxml import etree
+
+        from html_mcp_web.received import review
         from html_mcp_web.received.docx_import import W
+        from html_mcp_web.received.registry import without_comments
         from html_mcp_web.received.rules import DocxRules
 
         name = self.main
@@ -518,7 +662,15 @@ class _Save:
         if rules.decide(row, row, None, name) != "copy":
             raise ReceivedFileError(f"{where}: deleting it would take {rules.what(row, row, None)} with it, which "
                                     "html-mcp cannot write into the file yet; nothing was saved")
+        half = review.halves(row)
+        if half is not None:
+            raise ReceivedFileError(f"{where} holds one end of {half} whose other end is outside it, which html-mcp "
+                                    "does not cut; nothing was saved")
+        self.gone += review.went_along([(row, None)], edit.root, etree.Element("none"), self.comments())
+        commented = {mark.get(f"{{{W}}}id") for mark in row.iter(f"{{{W}}}commentReference")}
         edit.remove(row)
+        if commented:
+            self.written.update(without_comments({**self.o_parts, **self.written}, commented))
         return name
 
     # The checks and the package
@@ -539,6 +691,8 @@ class _Save:
                     or name == self.main or name.startswith("BinData/")}
 
         had = set(unresolved(subset(self.o_parts), self.fmt))
+        if self.mode == "file":  # what is put back may name what the received file has not either
+            had |= set(unresolved(subset(self.n1_parts), self.fmt))
         # A hyperlink's bookmark is checked where the save wrote the link: one the owner deleted
         # leaves the file's own links to it as Word does.
         anchors = {f"{name} w:anchor={value}" for name, refs in self.refs.items() for value in refs.get("w:anchor", ())}
@@ -585,6 +739,143 @@ class _Save:
         if report.preservation.untouched_part_payloads.changed != 0:
             raise ReceivedFileError(say("untouched changed"))
         return data
+
+
+def _named(block: etree._Element, index: int, part: str | None) -> str:
+    """The top-level *block*, the *index*th of its part, as a message names it: its ref, after the
+    *part* when that is not the main one, and its text."""
+    from html_mcp_web.received.graft import block_text
+
+    table = block.tag in (f"{{{_W}}}tbl",) or any(kid.tag.endswith("}tbl") for run in block
+                                                   for kid in run if isinstance(kid.tag, str))
+    ref = f"{'t' if table else 'b'}{index}"
+    if part is not None:
+        ref = f"{shown(part)} {ref}"
+    return say("block", ref=ref, text=shown(block_text(block)[:40]))
+
+
+def tracked_changes(section: etree._Element) -> list[tuple[tuple, etree._Element]]:
+    """The tracked changes of a Hangul section in their order, each as (what it does, its TcId, what
+    stands between its two marks) with its first mark. Between them count the text, the start of a
+    paragraph, and by its tag whatever else a run or a text holds: not the runs, which a save may
+    split, nor the line caches, which it drops. What stands in a change inside another counts for
+    the inner one alone, so the work is linear. A mark without its other half has None between."""
+    from lxml import etree
+
+    found: list[tuple[list, etree._Element]] = []  # each change as [what, TcId, what is between, whether it ended]
+    opened: dict[tuple, list[list]] = {}
+    inner: list[list] = []  # the changes open here, the last opened last
+
+    def between(piece: str) -> None:
+        while inner and inner[-1][3]:
+            inner.pop()
+        if inner:
+            inner[-1][2].append(piece)
+
+    for event, element in etree.iterwalk(section, events=("start", "end")):
+        above = element.getparent()
+        if event == "end":
+            if above is not None and above.tag == _HP_T:
+                between(element.tail or "")
+        elif element.tag in _MARKS:
+            kind, opens = _MARKS[element.tag]
+            same = opened.setdefault((kind, element.get("TcId"), element.get("Id")), [])
+            if not opens and same:
+                same.pop()[3] = True
+                continue
+            change = [kind, element.get("TcId"), [], False]
+            found.append((change, element))
+            if opens:
+                same.append(change)
+                inner.append(change)
+        elif element.tag == _HP_T:
+            between(element.text or "")
+        elif element.tag == _HP_P or above is not None and above.tag in (_HP_RUN, _HP_T):
+            between(f"<{element.tag}>")
+    return [((kind, change, "".join(pieces) if ended else None), mark) for (kind, change, pieces, ended), mark in found]
+
+
+def marks_kept(o: bytes, written: bytes, part: str, undone: tuple[bytes, bytes] | None = None) -> None:
+    """Refuse the Hangul section *written* unless it holds every tracked change of the received *o*,
+    as often as *o* does and with the same words. Words typed between two marks are refused too:
+    they would be struck out, or taken for the other author's. In file mode a change the first of
+    *undone* (n0 and n1) has and the second has not may go: the batch that made it is taken back."""
+    changes = tracked_changes(parse_xml(o, part))
+    if not changes:
+        return
+
+    def count(section: etree._Element) -> Counter:
+        return Counter(key for key, _ in tracked_changes(section))
+
+    after = parse_xml(written, part)
+    lost = Counter(key for key, _ in changes) - count(after)
+    if lost and undone is not None:
+        before, since = (count(parse_xml(data, part)) for data in undone)
+        lost -= before - since
+    if lost:
+        where = _lost_from([mark for key, mark in changes if key in lost], after, part)
+        raise ReceivedFileError(say("tracked change lost", where=where))
+
+
+def texts_kept(o: bytes, written: bytes, n0: bytes | None, n1: bytes | None, part: str) -> None:
+    """Refuse the Hangul section *written* when a text lost an element the owner did not delete: one
+    of the received *o* the editor's output had not before the edit either (rhwp drops hp:hyphen).
+    Counted by tag; the marks of tracked changes are marks_kept's."""
+    def inside(section: etree._Element) -> list[etree._Element]:
+        return [kid for text in section.iter(_HP_T) for kid in text if isinstance(kid.tag, str) and kid.tag not in _MARKS]
+
+    def count(data: bytes | None) -> Counter:
+        return Counter(kid.tag for kid in inside(parse_xml(data, part))) if data is not None else Counter()
+
+    held = inside(parse_xml(o, part))
+    lost = Counter(kid.tag for kid in held) - count(written)
+    if lost:
+        lost -= count(n0) - count(n1)
+    if lost:
+        elements = [kid for kid in held if kid.tag in lost]
+        raise ReceivedFileError(say("text lost", where=_lost_from(elements, parse_xml(written, part), part),
+                                    what=thing(elements[0])))
+
+
+def memo_ids(section: etree._Element) -> list[str]:
+    return [begin.get("id", "") for begin in section.iter(f"{{{_HP}}}fieldBegin") if begin.get("type") == "MEMO"]
+
+
+def fields_kept(o: bytes, written: bytes, n0: bytes | None, n1: bytes | None, part: str) -> None:
+    """Refuse the Hangul section *written* when it lost a field, memo, note, bookmark or picture n0 to n1
+    did not take away, when a field in it has no end, or an end no field, that had one in *o*, and
+    when a new memo has the id of another field."""
+    def count(data: bytes | None) -> Counter:
+        found: Counter = Counter()
+        for node in parse_xml(data, part).iter(*_FIELDS) if data is not None else ():
+            found[node.tag, node.get("type"), node.get("name")] += 1
+        return found
+
+    def broken(data: bytes) -> Counter:
+        """The fields without one end and the ends without a field, and the ids two fields have."""
+        root = parse_xml(data, part)
+        begins = Counter(node.get("id") for node in root.iter(_FIELDS[0]))
+        ends = Counter(node.get("beginIDRef") for node in root.iter(_FIELDS[1]))
+        return (begins - ends) + (ends - begins) + Counter({id: times for id, times in begins.items() if times > 1})
+
+    lost = count(o) - count(written) - (count(n0) - count(n1))
+    if lost:
+        raise ReceivedFileError(say("fields lost", part=shown(part)))
+    if broken(written) - broken(o):
+        raise ReceivedFileError(say("fields broken", part=shown(part)))
+
+
+def _lost_from(lost: list[etree._Element], written: etree._Element, part: str) -> str:
+    """The top-level block a save lost one of *lost* from, elements of the received section: the
+    first that *written* does not hold as it was, else the first."""
+    from lxml import etree
+
+    kept = {etree.tostring(block) for block in written}
+    blocks = [next(node for node in (element, *element.iterancestors()) if node.getparent().getparent() is None)
+              for element in lost]
+    block = next((block for block in blocks if etree.tostring(block) not in kept), blocks[0])
+    index = [kid for kid in block.getparent() if isinstance(kid.tag, str)].index(block)
+    return _named(block, index, None if part == _SECTION else part)
 
 
 def _editor_output(data: bytes, which: str) -> Package:
@@ -691,8 +982,6 @@ def check_written(data: bytes, received: bytes, fmt: str) -> None:
     open check with no error the received file did not already have, and a Word file must reopen
     in python-docx."""
     if fmt == "hwpx":
-        from collections import Counter
-
         # Looked up at call time, so a test can stand in for it.
         import hwpx
 

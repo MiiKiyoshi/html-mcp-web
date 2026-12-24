@@ -35,7 +35,7 @@ RENUMBERED: dict[str, tuple[str, ...]] = {
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 _XML_WHITESPACE = " \t\r\n"  # not str.strip()'s: a no-break or full-width space is text
 _RSID = f"{{{W}}}rsid"
-_W_R, _W_RPR, _W_T = (f"{{{W}}}{name}" for name in ("r", "rPr", "t"))
+_W_R, _W_RPR, _W_T, _W_DEL_TEXT = (f"{{{W}}}{name}" for name in ("r", "rPr", "t", "delText"))
 _HP_P, _HP_RUN, _HP_T, _HP_CTRL, _HP_LINESEG = (
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "ctrl", "linesegarray"))
 #: The controls drawn in their run's character shape: a page or note number, a note's mark.
@@ -95,6 +95,42 @@ def canonical(element: etree._Element, fmt: str) -> bytes:
                                 "and Hangul never write, so it cannot be compared") from error
 
 
+def settled(element: etree._Element, fmt: str) -> bytes:
+    """canonical(), and in Word a text cut into several runs of one look, or several w:t, as one, as a
+    Hangul paragraph always compares: a proposal cuts a run at its words, and rejecting it leaves
+    the pieces."""
+    if fmt != "docx":
+        return canonical(element, fmt)
+    copied = copy.deepcopy(element)
+    for run in list(copied.iter(_W_R)):
+        before = run.getprevious()
+        joined = before is not None and before.tag == _W_R and _look(before) == _look(run)
+        target = before if joined else run
+        for kid in [kid for kid in run if kid.tag != _W_RPR]:
+            last = target[-1] if joined and len(target) else kid.getprevious()
+            if last is not None and last.tag == kid.tag and _whole_text(last) and _whole_text(kid):
+                last.text = (last.text or "") + (kid.text or "")
+                last.set(_XML_SPACE, "preserve")
+                run.remove(kid)
+            elif joined:
+                target.append(kid)
+        if joined:  # the joined run takes this one's place, for the next run to find it before itself
+            run.getparent().replace(run, before)
+    return canonical(copied, fmt)
+
+
+def _look(run: etree._Element) -> tuple:
+    look = run.find(_W_RPR)
+    attributes = {name: value for name, value in run.attrib.items() if not name.startswith(_RSID)}
+    return attributes, canonical(look, "docx") if look is not None else b""
+
+
+def _whole_text(element: etree._Element) -> bool:
+    """Whether *element* is a text Word draws whole: its outer spaces kept, or none there."""
+    text = element.text or ""
+    return element.tag in (_W_T, _W_DEL_TEXT) and (element.get(_XML_SPACE) == "preserve" or text == text.strip(_XML_WHITESPACE))
+
+
 def same(a: etree._Element, b: etree._Element, fmt: str) -> bool:
     """Whether a reader cannot tell *a* from *b*."""
     return canonical(a, fmt) == canonical(b, fmt)
@@ -112,7 +148,7 @@ def _docx(root: etree._Element) -> None:
         _drop_renumbered(element, "docx")
         for name in [name for name in element.attrib if name.startswith(_RSID)]:
             del element.attrib[name]
-        if element.tag == _W_T:
+        if element.tag in (_W_T, _W_DEL_TEXT):
             text = element.text or ""
             inner = text.strip(_XML_WHITESPACE)
             if not inner and ("\n" in text or "\r" in text):  # a lone space or tab is text

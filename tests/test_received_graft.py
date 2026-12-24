@@ -605,3 +605,92 @@ def test_a_paragraph_moved_in_a_long_part_is_removed_and_added_alone():
     result = graft(o, n0, n1, DOCX_MAIN, "docx", "editor")
     assert sorted(placed.kind for placed in result.placed) == ["added", "removed"]
     assert same(tree(result.data), tree(n1), "docx")
+
+
+def test_a_mark_put_back_between_two_texts_of_one_run_splits_the_run():
+    """A comment's end between words the editor had joined into one run goes between them."""
+    run = "<w:r><w:t xml:space='preserve'>one </w:t></w:r>"
+    n0 = word_part([f"<w:p w14:paraId='1A000001'>{run}<w:r><w:t>three</w:t></w:r></w:p>"])
+    n1 = word_part([f"<w:p w14:paraId='1A000001'>{run}<w:bookmarkStart w:id='1' w:name='b'/>"
+                    "<w:r><w:t xml:space='preserve'>two </w:t></w:r><w:bookmarkEnd w:id='1'/><w:r><w:t>three</w:t></w:r></w:p>"])
+    out = etree.fromstring(graft(n0, n0, n1, "word/document.xml", "docx", "file").data)
+    kinds = [etree.QName(node).localname if node.tag != f"{{{W}}}t" else node.text for node in out.iter(
+        f"{{{W}}}t", f"{{{W}}}bookmarkStart", f"{{{W}}}bookmarkEnd")]
+    assert kinds == ["one ", "bookmarkStart", "two ", "bookmarkEnd", "three"]
+
+
+# Property lists both sides added to
+
+
+def held_by(holder: str, inner: str) -> bytes:
+    """A Word part with *inner* in its one w:*holder*, inside what holds that."""
+    paragraph = "<w:p><w:r><w:t>words</w:t></w:r></w:p>"
+    lists = {name: f"<w:{name}>{inner if name == holder else ''}</w:{name}>" if name in (holder, "tblPr") else ""
+             for name in ("tblPr", "trPr", "tcPr", "sdtPr", "sectPr")}
+    return word_part([f'<w:tbl>{lists["tblPr"]}<w:tblGrid/><w:tr>{lists["trPr"]}<w:tc>{lists["tcPr"]}{paragraph}</w:tc>'
+                      f'</w:tr></w:tbl><w:sdt>{lists["sdtPr"]}<w:sdtContent>{paragraph}</w:sdtContent></w:sdt>'
+                      f'{lists["sectPr"]}'])
+
+
+SHADED = '<w:shd w:val="clear" w:fill="%s"/>'
+TRACKED = '<w:%s w:id="7" w:author="Kim" w:date="2026-12-24T09:00:00Z"/>'
+
+
+@pytest.mark.parametrize("holder, before, theirs, ours, written", [
+    ("sdtPr", '<w:id w:val="5"/>%s', '<w:lock w:val="sdtLocked"/>', "<w:showingPlcHdr/>", "id lock showingPlcHdr"),
+    ("sdtPr", '<w:id w:val="5"/>%s', "<w:showingPlcHdr/>", '<w:lock w:val="sdtLocked"/>', "id lock showingPlcHdr"),
+    ("sdtPr", '%s<w:id w:val="5"/>', '<w:rPr><w:sz w:val="20"/></w:rPr>',
+     '<w:rPr><w:b/><w:u w:val="single"/></w:rPr>', "rPr id b sz u"),
+    ("sdtPr", '%s<w:id w:val="5"/>', "<w:rPr><w:b/></w:rPr>", "<w:rPr><w:b/></w:rPr>", "rPr id b"),
+    ("sdtPr", '%s<w:id w:val="5"/>', '<w:rPr><w:b w:val="0"/></w:rPr>', "<w:rPr><w:b/></w:rPr>", None),
+    ("sdtPr", '%s<w:id w:val="5"/>', "<w:rPr><w:i/></w:rPr>", "<w:rPr/>", "rPr id i"),
+    ("trPr", "<w:cantSplit/>%s", TRACKED % "del", TRACKED % "ins", "cantSplit ins del"),
+    ("trPr", "<w:cantSplit/>%s", TRACKED % "ins", TRACKED % "del", "cantSplit ins del"),
+    ("tcPr", '<w:tcW w:w="5" w:type="dxa"/>%s', SHADED % "FF0000", SHADED % "0000FF", None),
+    ("tcPr", '<w:tcW w:w="5" w:type="dxa"/>%s', SHADED % "FF0000", '<w:vAlign w:val="top"/>', None),
+    ("tblPr", '<w:tblW w:w="0" w:type="auto"/>%s', SHADED % "FF0000", SHADED % "0000FF", None),
+    ("sectPr", '<w:pgSz w:w="1" w:h="2"/>%s', '<w:cols w:num="2"/>', '<w:cols w:num="3"/>', None),
+])
+def test_a_property_both_sides_gave_is_written_once_and_in_order(holder, before, theirs, ours, written):
+    """Catches: two of one property, or one before another that the schema has after it, which Word
+    offers to repair; one side's value put over the other's."""
+    o, n0, n1 = (held_by(holder, before % added) for added in (theirs, "", ours))
+    if written is None:
+        with pytest.raises(SpliceConflict, match="changed since"):
+            graft(o, n0, n1, "word/document.xml", "docx", "file")
+        return
+    out = tree(graft(o, n0, n1, "word/document.xml", "docx", "file").data)
+    found = next(out.iter(f"{{{W}}}{holder}"))
+    names = [etree.QName(node).localname for node in [*found, *(kid for node in found for kid in node)]]
+    assert names == written.split()
+
+
+@pytest.mark.parametrize("holder", ["trPr", "tcPr", "sdtPr"])
+def test_a_property_list_both_sides_made_is_one(holder):
+    def part(inner):
+        return held_by(holder, inner) if inner else held_by("none", "")
+
+    look = "<w:rPr>%s</w:rPr>" if holder == "sdtPr" else "%s"
+    out = graft(part(look % "<w:hidden/>"), part(""), part(look % "<w:hidden/>"), "word/document.xml", "docx", "file")
+    assert len(list(tree(out.data).iter(f"{{{W}}}{holder}"))) == 1
+
+
+@pytest.mark.parametrize("holder", ["trPr", "tcPr"])
+def test_an_undo_to_an_empty_property_list_gives_its_bytes_back(holder):
+    after = held_by(holder, "<w:hidden/>")
+    before = after.replace(f"<w:{holder}><w:hidden/></w:{holder}>".encode(), f"<w:{holder}/>".encode())
+    assert graft(after, after, before, "word/document.xml", "docx", "file").data == before
+
+
+def test_a_hangul_cell_gets_no_second_margin():
+    def cell(margin: str) -> bytes:
+        return hangul_part([hangul_p(1, hangul_run(
+            '<hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>' + hangul_p(2, hangul_run("<hp:t>cell</hp:t>"))
+            + f'</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSz width="9" height="9"/>{margin}'
+            "</hp:tc></hp:tr></hp:tbl>"))])
+
+    wide, narrow = '<hp:cellMargin left="9"/>', '<hp:cellMargin left="1"/>'
+    with pytest.raises(SpliceConflict, match="changed since"):
+        graft(cell(wide), cell(""), cell(narrow), "Contents/section0.xml", "hwpx", "file")
+    out = graft(cell(wide), cell(""), cell(wide), "Contents/section0.xml", "hwpx", "file")
+    assert out.data.count(b"<hp:cellMargin") == 1

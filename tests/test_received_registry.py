@@ -624,3 +624,47 @@ def test_a_hangul_picture_names_an_image_item():
     n1 = n0.replace(b"</opf:manifest>", ITEM.encode() + b"</opf:manifest>")
     with pytest.raises(ReceivedFileError, match="the file's details"):
         merge_manifest(o, n0, n1, {"BinData/image2.png": GIF})
+
+
+def test_comments_are_merged_by_their_ids_and_the_rest_keep_their_bytes():
+    from tests.received import review_docx
+
+    comments, extended = registry.COMMENT_PARTS
+    o = parts_of(review_docx())
+    one, two = (re.search(rb'<w:comment w:id="%d".*?</w:comment>' % id, o[comments]).group(0) for id in (1, 2))
+    added = one.replace(b'w:id="1"', b'w:id="7"').replace(b"00000051", b"00000071")
+    state = b'<w15:commentEx w15:paraId="00000071" w15:done="0"/>'
+
+    def after(new=added, thread=state):
+        return {**o, comments: o[comments].replace(b"</w:comments>", new + b"</w:comments>").replace(two, b""),
+                extended: re.sub(rb'<w15:commentEx w15:paraId="00000052"[^>]*/>', b"", o[extended])
+                .replace(b"</w15:commentsEx>", thread + b"</w15:commentsEx>")}
+
+    assert registry.merge_comments(o, o, o) == {}
+    merged = registry.merge_comments(o, o, after())
+    assert merged == {name: after()[name] for name in (comments, extended)}
+    # A field or a note in a new comment, and a number the file has given another since.
+    with pytest.raises(ReceivedFileError, match="comment 7: the editor put a field into it"):
+        registry.merge_comments(o, o, after(added.replace(b"<w:t>", b'<w:fldChar w:fldCharType="begin"/><w:t>')))
+    with pytest.raises(ReceivedFileError, match="comment 7, a number another comment of the file has since"):
+        registry.merge_comments({**o, **merged}, o, after())
+    # A comment the file has given a paragraph id of its own since: its thread is named by that id.
+    renamed = {**o, **{name: o[name].replace(b"00000051", b"00AA0051") for name in (comments, extended)}}
+    done = {**o, extended: o[extended].replace(b'"00000051" w15:done="0"', b'"00000051" w15:done="1"')}
+    assert b'w15:paraId="00AA0051" w15:done="1"' in registry.merge_comments(renamed, o, done)[extended]
+
+
+def test_a_document_keeps_one_comments_link_of_the_packages_own():
+    from tests.received import review_docx, word_sample
+
+    o = parts_of(review_docx())
+    rels = "word/_rels/document.xml.rels"
+    link = re.search(rb'<Relationship [^>]*relationships/comments"[^>]*/>', o[rels]).group(0)
+    n1 = {**o, rels: o[rels].replace(b"</Relationships>", link.replace(b'"rId20"', b'"rId77"') + b"</Relationships>")}
+    changed, maps = merge_docx_tables(o, o, n1)
+    assert changed == {}
+    sample = parts_of(word_sample())
+    outside = link.replace(b'Target="comments.xml"', b'Target="http://example.com/c.xml" TargetMode="External"')
+    n1 = {**sample, rels: sample[rels].replace(b"</Relationships>", outside + b"</Relationships>")}
+    with pytest.raises(ReceivedFileError, match="an outside address a save cannot add"):
+        merge_docx_tables(sample, sample, n1)

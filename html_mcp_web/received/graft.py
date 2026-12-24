@@ -22,9 +22,13 @@ bytes stay. Where they differ:
 
 In file mode all three trees are html-mcp's own files, so o differing from n0 at a paragraph or
 element n0 to n1 changes is a conflict: SpliceConflict names the block and nothing is written.
+Where the schema gives an element's children an order and lets each stand once (a property list, a
+cell), a child added beside one the file gained since goes where the order has it; two of one kind
+are merged when they are property lists themselves, and are a conflict when they differ.
 With *pristine* (the file as received), a written element that a reader cannot tell from the
-received element at the same path takes the received bytes, climbing to the outermost such
-ancestor, so typing a word and undoing it gives the received bytes back.
+received element at the same path (a Word paragraph: the one of the same w14:paraId) takes the
+received bytes, climbing to the outermost such ancestor, so typing a word and undoing it, or
+rejecting a proposal, which leaves a Word run in pieces, gives the received bytes back.
 
 PR 3's PartEdit writes the edited tree into o's bytes.
 """
@@ -40,8 +44,9 @@ from typing import TYPE_CHECKING, Literal
 from lxml import etree
 
 from html_mcp_web.received.address import element_children
-from html_mcp_web.received.canon import RENUMBERED, canonical, items, same
+from html_mcp_web.received.canon import RENUMBERED, canonical, items, settled
 from html_mcp_web.received.docx_import import R, W, W14
+from html_mcp_web.received.docx_patch import RPR_ORDER
 from html_mcp_web.received.hwpx_import import HP
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit, element_spans
@@ -56,9 +61,23 @@ _HP_P, _HP_RUN, _HP_T, _HP_LINESEG, _HP_SUBLIST, _HP_TC, _HP_CAPTION, _HP_TBL = 
     f"{{{HP}}}{name}" for name in ("p", "run", "t", "linesegarray", "subList", "tc", "caption", "tbl"))
 _W_SDT, _W14_CHECKBOX = f"{{{W}}}sdt", f"{{{W}}}sdtPr/{{{W14}}}checkbox"
 _HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
+_PARA_ID = f"{{{W14}}}paraId"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
+#: The children that stand once, in the schema's order, by what holds them (ECMA-376 CT_RPr, CT_SdtPr,
+#: CT_TrPr and others; OWPML's hp:tc): name to rank. A row's settings stand in any order before its marks.
+_ORDERS: dict[str, dict[str, int]] = {
+    f"{{{space}}}{holder}": {f"{{{space}}}{name}": rank for rank, names in enumerate(order) for name in names.split()}
+    for space, holder, order in (
+        (W, "rPr", (*RPR_ORDER, "rPrChange")),
+        (W, "sdtPr", ("rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "dataBinding",
+                      "label", "tabIndex")),
+        (W, "trPr", ("cnfStyle divId gridBefore gridAfter wBefore wAfter cantSplit trHeight tblHeader tblCellSpacing "
+                     "jc hidden", "ins", "del", "trPrChange")),
+        (W, "tr", ("tblPrEx", "trPr")), (W, "tc", ("tcPr",)), (W, "tbl", ("tblPr", "tblGrid")),
+        (W, "sdt", ("sdtPr", "sdtEndPr", "sdtContent")),
+        (HP, "tc", ("subList", "cellAddr", "cellSpan", "cellSz", "cellMargin")))}
 #: The parts whose top-level blocks the agent's refs number (b0, b1, ... and t<n> for a table).
 _MAIN_PARTS = frozenset(("word/document.xml", "Contents/section0.xml"))
 #: The references a written element may make, by the name Grafted.new_refs gives them.
@@ -93,12 +112,14 @@ class Placed:
 
 @dataclass
 class Grafted:
-    """The part's bytes, what was written, and the reference ids the written elements use by
-    attribute ("charPrIDRef", "r:id", ...), for the reference check."""
+    """The part's bytes, what was written, the reference ids the written elements use by attribute
+    ("charPrIDRef", "r:id", ...), for the reference check, and each paragraph changed and element
+    deleted between other blocks, as n0 has it with what n1 has for it (None when deleted)."""
 
     data: bytes
     placed: list[Placed] = field(default_factory=list)
     new_refs: dict[str, set[str]] = field(default_factory=dict)
+    edited: list[tuple[etree._Element, etree._Element | None]] = field(default_factory=list)
 
 
 class SpliceConflict(ReceivedFileError):
@@ -131,7 +152,12 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
     data = work.edit.to_bytes()
     if pristine is not None:
         data = work.with_received_bytes(data, pristine)
-    return Grafted(data, work.placed_list(), work.refs)
+    return Grafted(data, work.placed_list(), work.refs, work.edited)
+
+
+def _property_list(element: etree._Element) -> bool:
+    """Whether *element* is one of Word's property lists (w:rPr, w:tcPr, ...)."""
+    return element.tag.startswith(f"{{{W}}}") and element.tag.endswith("Pr")
 
 
 def too_large(part: str, *versions: bytes) -> None:
@@ -341,6 +367,12 @@ def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int, look
     return pairs
 
 
+def _numbers(kids: list) -> Counter:
+    """How often each w14:paraId is among *kids*: a paragraph the editor kept has the same one before
+    and after, so accepting every change pairs each with itself past the paragraphs that went."""
+    return Counter(kid.get(_PARA_ID) for kid in kids if kid.get(_PARA_ID) is not None)
+
+
 def _by_path(root: etree._Element) -> dict[tuple[int, ...], etree._Element]:
     """Every element under *root*, *root* included as (), by its path of element children."""
     found = {(): root}
@@ -362,6 +394,7 @@ class _Graft:
         self.placed: list[tuple[str, etree._Element, tuple[int, ...] | None]] = []
         self.written: dict[etree._Element, None] = {}
         self.refs: dict[str, set[str]] = {}
+        self.edited: list[tuple[etree._Element, etree._Element | None]] = []  # see Grafted
         self.indexes: dict[etree._Element, dict[etree._Element, int]] = {}  # see path()
         self.rewritten = False  # whether the rules wrote something themselves
         self.ids: dict[str, Counter] | None = None  # see unique()
@@ -449,10 +482,13 @@ class _Graft:
         if o.tag in _PARAGRAPHS:
             if self.mode == "file" and self.paragraph_key(o) != self.paragraph_key(n0):
                 raise self.conflict(o)
+            self.edited.append((n0, n1))
             if not self.paragraph(o, n0, n1):
                 self.whole(o, n0, n1)
             return
-        if (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
+        # A property list holds no text, also when it is empty: one changed since is merged by its children.
+        listed = self.mode == "file" and _property_list(o) and self.o_key(o) != self.key(n0)
+        if not listed and (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
             self.whole(o, n0, n1)
             return
         kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
@@ -462,13 +498,22 @@ class _Graft:
         # o's children are paired with n0's by content, never by position: in file mode o is a
         # later revision, which may have lost one child and gained another.
         o_of: dict[int, etree._Element] = {}
+        gained: list[etree._Element] = []  # o's children that no child of n0 stands for
         exact: set[int] = set()  # the children of n0 whose partner in o is the same
         for k, i in _align(keys_o, keys_0, tags_o, tags_0):
             if k is not None and i is not None:
                 o_of[i] = kids_o[k]
                 if keys_o[k] == keys_0[i]:
                     exact.add(i)
-        pairs = _align(keys_0, keys_1, tags_0, tags_1, (lambda i: self.look(kids_0[i]), lambda j: self.look(kids_1[j])))
+            elif k is not None:
+                gained.append(kids_o[k])
+        numbers_0, numbers_1 = _numbers(kids_0), _numbers(kids_1)
+
+        def look(kid: etree._Element) -> tuple:
+            number = kid.get(_PARA_ID)
+            return (_PARA_ID, number) if numbers_0[number] == numbers_1[number] == 1 else self.look(kid)
+
+        pairs = _align(keys_0, keys_1, tags_0, tags_1, (lambda i: look(kids_0[i]), lambda j: look(kids_1[j])))
         if o.tag == _HP_TBL:
             pairs = _unpair_rows(pairs, kids_0, kids_1)
         for i, j in pairs:
@@ -515,10 +560,16 @@ class _Graft:
                     raise self.conflict(kid)
                 if self.allowed(kid, kids_0[i], None):
                     removing.append(kid)
+                    self.edited.append((kids_0[i], None))
                 wrote = True
             elif kids_1[j].tag != _HP_LINESEG:
                 wrote = True
-                if placed is not None:
+                ordered = self.ordered_place(o, kids_1[j], gained) if self.mode == "file" and gained else None
+                if ordered == -1:
+                    continue
+                if ordered is not None:
+                    at = ordered
+                elif placed is not None:
                     at = o.index(placed) + 1
                 elif self.mode == "file":
                     at = self.file_place(o, kids_0, o_of, exact, previous, following[index])
@@ -552,6 +603,32 @@ class _Graft:
                     if self.edit.received_path(address) is not None:
                         self.edit.retagged(address)
                         self.mark("retagged", address)
+
+    def ordered_place(self, o: etree._Element, new: etree._Element, gained: list) -> int | None:
+        """Where in *o*, which *gained* children since n0, the child *new* of n1 goes by the schema's order,
+        -1 when the file has it already (or it is merged into the file's own), and None when *o* is a
+        free list, whose neighbours give the place. SpliceConflict when both sides gave *o* the same
+        thing differently, or the order is not known here."""
+        order = _ORDERS.get(o.tag)
+        properties = _property_list(o)
+        if not properties and (order is None or new.tag not in order):
+            return None
+        twin = next((kid for kid in gained if kid.tag == new.tag), None)
+        if twin is not None:
+            if self.o_key(twin) == self.key(new) or _property_list(new) and not len(new) and not new.attrib:
+                return -1
+            if not _property_list(new):
+                raise self.conflict(o)
+            self.stack.append((twin, etree.Element(new.tag), new))
+            return -1
+        if order is None:
+            raise self.conflict(o)
+        known = [(index, order[kid.tag]) for index, kid in enumerate(o) if kid.tag in order]
+        ranks = [rank for _, rank in known]
+        if ranks != sorted(ranks):
+            raise self.conflict(o)
+        rank = order.get(new.tag, len(order))  # a later version's own property comes last
+        return max((index + 1 for index, other in known if other <= rank), default=0)
 
     def file_place(self, o: etree._Element, kids_0: list, o_of: dict, exact: set,
                    previous: int | None, following: int | None) -> int:
@@ -606,6 +683,9 @@ class _Graft:
             if i is not None and j is not None and kept(i, j):
                 upcoming = items_o[i][1]
 
+        hook = getattr(self.rules, "within", None)
+        if hook is not None:
+            hook(o, n0, n1)
         merged = self.merged(o, n0, n1)
         if merged is not None:
             if not self.allowed(o, n0, n1):
@@ -670,6 +750,8 @@ class _Graft:
 
         if new.tag in _RUNS or holder(source) is None:  # a blank run, or a child of the paragraph itself
             if previous is not None:
+                if holder(previous) is not None:
+                    self.split(p, previous)
                 return insert(p, p.index(top(previous)) + 1, new)
             return insert(p, self.paragraph_start(p, following), new)
         before, after = holder(previous), holder(following)
@@ -684,18 +766,7 @@ class _Graft:
         run.append(new)
         self.collect(run)
         if before is not None:
-            rest = list(before)[before.index(previous) + 1:]
-            if rest:  # split previous's run: what follows previous goes into a run of the same look
-                split = p.makeelement(before.tag, dict(before.attrib))
-                look = before.find(_W_RPR)
-                if look is not None:
-                    split.append(copy.deepcopy(look))
-                for kid in rest:
-                    split.append(kid)
-                p.insert(p.index(before) + 1, split)
-                if self.edit.received_path(before) is not None:
-                    self.change(before)
-                self.add(split, collect=False)
+            self.split(p, previous)
             p.insert(p.index(before) + 1, run)
         elif previous is not None:
             p.insert(p.index(previous) + 1, run)
@@ -703,6 +774,24 @@ class _Graft:
             p.insert(self.paragraph_start(p, following), run)
         self.add(run, collect=False)
         return new
+
+    def split(self, p: etree._Element, previous: etree._Element) -> None:
+        """Split *previous*'s run in the paragraph *p* after it, when it holds more: what follows
+        *previous* goes into a run of the same look."""
+        before = previous.getparent()
+        rest = list(before)[before.index(previous) + 1:]
+        if not rest:
+            return
+        split = p.makeelement(before.tag, dict(before.attrib))
+        look = before.find(_W_RPR)
+        if look is not None:
+            split.append(copy.deepcopy(look))
+        for kid in rest:
+            split.append(kid)
+        p.insert(p.index(before) + 1, split)
+        if self.edit.received_path(before) is not None:
+            self.change(before)
+        self.add(split, collect=False)
 
     @staticmethod
     def paragraph_start(p: etree._Element, following: etree._Element | None) -> int:
@@ -1038,52 +1127,67 @@ class _Graft:
 
     # The received bytes
 
+    @staticmethod
+    def inside_paragraph(element: etree._Element) -> bool:
+        return element.tag != _W_P and next(element.iterancestors(_W_P), None) is not None
+
     def with_received_bytes(self, data: bytes, pristine: bytes) -> bytes:
         """*data* with each written element that a reader cannot tell from the received element at
         the same path, climbing to its outermost such ancestor, taking the received bytes."""
         received_root = parse_xml(pristine, self.edit.part)
         received = _by_path(received_root)
-        verdicts: dict[etree._Element, bool] = {}
+        paths = {element: path for path, element in received.items()}
+        numbered = Counter(p.get(_PARA_ID) for p in received_root.iter(_W_P))
+        paragraphs = {p.get(_PARA_ID): p for p in received_root.iter(_W_P) if numbered[p.get(_PARA_ID)] == 1}
+        verdicts: dict[tuple[etree._Element, etree._Element], bool] = {}
         received_keys: dict[etree._Element, bytes] = {}
 
-        def unchanged(element: etree._Element, path: tuple[int, ...]) -> bool:
-            if element not in verdicts:
-                other = received.get(path)
-                if other is None or other.tag != element.tag:
-                    verdicts[element] = False
-                else:
-                    if other not in received_keys:
-                        received_keys[other] = canonical(other, self.fmt)
-                    verdicts[element] = canonical(element, self.fmt) == received_keys[other]
-            return verdicts[element]
+        def unchanged(element: etree._Element, other: etree._Element | None) -> bool:
+            if other is None or other.tag != element.tag:
+                return False
+            if (element, other) not in verdicts:
+                if other not in received_keys:
+                    received_keys[other] = settled(other, self.fmt)
+                verdicts[element, other] = settled(element, self.fmt) == received_keys[other]
+            return verdicts[element, other]
 
-        chosen: set[tuple[int, ...]] = set()
+        chosen: dict[tuple[int, ...], tuple[int, ...]] = {}  # the path written to the received path
         for element in self.written:
             if not self.attached(element):
                 continue
-            path, best = self.path(element), None
-            while unchanged(element, path):
-                best = path
-                if not path:
+            best = None
+            other = received.get(self.path(element))
+            while True:
+                if element.tag == _W_P and element.get(_PARA_ID) is not None:
+                    other = paragraphs.get(element.get(_PARA_ID), other)
+                if not unchanged(element, other):
+                    # A run whose text a proposal cut is not the received one, the paragraph is.
+                    if best is not None or not self.inside_paragraph(element):
+                        break
+                else:
+                    best = (self.path(element), paths[other])
+                element = element.getparent()
+                if element is None:
                     break
-                element, path = element.getparent(), path[:-1]
+                other = other.getparent() if other is not None else None
             if best is not None:
-                chosen.add(best)
-        chosen = {path for path in chosen if not any(path[:depth] in chosen for depth in range(len(path)))}
+                chosen[best[0]] = best[1]
+        chosen = {path: source for path, source in chosen.items()
+                  if not any(path[:depth] in chosen for depth in range(len(path)))}
         if not chosen:
             return data
         if () in chosen:
             out = pristine
         else:
-            written_spans, received_spans = element_spans(data, chosen), element_spans(pristine, chosen)
+            written_spans, received_spans = element_spans(data, set(chosen)), element_spans(pristine, set(chosen.values()))
             pieces, cursor = [], 0
             for path in sorted(chosen, key=lambda path: written_spans[path].start):
-                span, source = written_spans[path], received_spans[path]
+                span, source = written_spans[path], received_spans[chosen[path]]
                 pieces += [data[cursor:span.start], pristine[source.start:source.end]]
                 cursor = span.end
             out = b"".join(pieces + [data[cursor:]])
         try:
-            if same(parse_xml(out, self.edit.part), self.edit.root, self.fmt):
+            if settled(parse_xml(out, self.edit.part), self.fmt) == settled(self.edit.root, self.fmt):
                 return out
         except ReceivedFileError:
             pass
