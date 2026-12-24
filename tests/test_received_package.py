@@ -198,7 +198,7 @@ def test_a_hwp_file_converts_and_reports():
     assert sniff(converted) == "hwpx"
     assert set(report) == {"unconverted", "dropped", "damaged"}
     assert all(type(value) is dict for value in report.values())
-    with pytest.raises(ReceivedFileError, match="password-protected Word file"):
+    with pytest.raises(ReceivedFileError, match="password-protected Word or PowerPoint file"):
         convert_hwp(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600))
     with pytest.raises(ReceivedFileError, match="not a .docx, .hwpx, .pptx or .hwp file"):
         sniff(b"%PDF-1.7")
