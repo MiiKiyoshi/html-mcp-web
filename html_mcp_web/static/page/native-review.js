@@ -78,7 +78,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
 
   // ----- The list -----
 
-  // One reading at a time; one asked for meanwhile starts after it.
+  // One reading at a time; one asked for meanwhile starts after it. Each is drawn as it comes, so what is
+  // pressed is always of at.list.
   function read(at) {
     clearTimeout(timer);
     at.wanted = true;
@@ -92,11 +93,11 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
           } catch (error) {
             at.failed = refusedWith(error).error;
           }
+          draw();
         }
       } finally {
         at.reading = null;
       }
-      draw();
     })();
     return at.reading;
   }
@@ -253,7 +254,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     bar.hidden = count === 0 && failed === null;
     const what = total > 0 || count === 0 ? "Changes" : "File comments";
     bar.replaceChildren(h("span", { class: "native-review-what", text: what }),
-      h("span", { class: "tab-count", text: failed === null ? String(count) : "?" }));
+      // A phone's bar has room for no more; the tab and the list's heading say the number.
+      h("span", { class: "tab-count", text: failed !== null ? "?" : count > 99 ? "99+" : String(count) }));
     bar.setAttribute("aria-label", `${what}: ${failed === null ? count : "not read"}`);
     $("#changes-tab-count").textContent = String(count);
     $("#changes-tab-count").classList.toggle("hidden", count === 0);
@@ -323,10 +325,10 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     return end.ok ?? false;
   }
 
-  // The answer to ask(list, entries) for *chosen* of the list's *part*, asked again with the list as it is
-  // now when the file has moved on since it was read.
-  async function asking(at, part, chosen, key, ask) {
-    let { list } = at;
+  // The answer to ask(list, entries) for *chosen* of the *part* of *list*, the one shown when they were
+  // pressed: their numbers are good with its revision alone. It is asked again with the list as it is now
+  // when the file has moved on since.
+  async function asking(at, list, part, chosen, key, ask) {
     let entries = chosen;
     for (let tries = 0; ; tries += 1) {
       try {
@@ -362,10 +364,11 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
 
   function decide(chosen, accept) {
     const at = open;
+    const { list: pressed } = at;
     const [doing, does, done] = accept ? ["Accepting", "Accept", "Accepted"] : ["Rejecting", "Reject", "Rejected"];
     return during(`${doing} ${many(chosen.length)}…`, at, async () => {
       try {
-        const { answer, entries } = await written(at, `${doing} ${many(chosen.length)}…`, () => asking(at, "changes", chosen, changeKey,
+        const { answer, entries } = await written(at, `${doing} ${many(chosen.length)}…`, () => asking(at, pressed, "changes", chosen, changeKey,
           (list, some) => post(at, "review/decide", { revision: list.revision, sha256: list.sha256, accept,
             // By "all" the server also refuses a Word file that is left with a mark the list misses. A
             // proposal held beside a Hangul file may have come since this list, so those go by name.
@@ -410,8 +413,9 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
 
   function inFile(chosen, op, doing, done) {
     const at = open;
+    const { list: pressed } = at;
     return during(doing, at, async () => {
-      const { answer } = await written(at, doing, () => asking(at, "comments", chosen, commentKey,
+      const { answer } = await written(at, doing, () => asking(at, pressed, "comments", chosen, commentKey,
         (list, some) => post(at, "edit", { revision: list.revision, sha256: list.sha256, by: "owner", ops: [op(some)] })));
       if (answer.batch) at.done.push({ batch: answer.batch, words: done });
       return ended(() => did(at, done, view.notes(answer.notes)));

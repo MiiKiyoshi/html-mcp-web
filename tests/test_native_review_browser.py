@@ -345,6 +345,31 @@ def test_a_change_that_moved_is_not_guessed(tmp_path: Path) -> None:
         decided(page, 6)
 
 
+def test_a_list_read_after_the_press_does_not_change_what_was_pressed(tmp_path: Path) -> None:
+    """The list is read again between the press and the request, and another change has the number now.
+    Catches: the old number sent with the new list's revision, which decides that other change."""
+    with received(tmp_path, ("Letter.docx", review_docx())) as page:
+        listed(page, 7)
+        page.run("""const before = window.fetch;
+          window.lists = [];
+          window.fetch = async (url, options) => {
+            const answer = await before(url, options);
+            if (window.lists !== null && String(url).endsWith('native/review')) await new Promise((go) => window.lists.push(go));
+            return answer;
+          };
+          window.stop = {path: 'for=editor', how: 'hold'};""")
+        batch(page, [{"op": "propose_replace", "block": "b0", "find": "첫 문단", "with": "새낱말"}])
+        wait_until(lambda: page.run("return window.lists.length === 1 && window.waiting.length === 1"), 60)
+        # k0 in the list shown, where the file has the agent's proposal by that number now.
+        on_row(page, "산학 연구", "Accept")
+        page.run("window.lists.splice(0).forEach((go) => go()); window.lists = null")
+        wait_until(lambda: len(page.run(ROWS)) == 8)
+        page.run("window.release()")
+        decided(page, 7)
+        assert [change["after"] for change in review(page)["changes"]][0] == "새낱말"
+        assert not any("산학" in row["text"] for row in page.run(ROWS))
+
+
 def test_all_are_decided_after_a_question_and_with_their_progress(tmp_path: Path) -> None:
     with received(tmp_path, ("Letter.docx", review_docx())) as page:
         listed(page, 7)
@@ -424,6 +449,9 @@ def test_on_a_touch_device_the_panel_needs_no_editor(tmp_path: Path, fmt: str, w
             return box.width > 0 && (box.left < 0 || box.right > innerWidth + 1); })
           .map((part) => `${part.id || part.className || part.textContent} ${part.getBoundingClientRect().right}`)"""
         assert page.run(over) == [] and page.run(SHOWN) == "Read"
+        # With the longest number the bar shows.
+        page.run("document.querySelector('#native-review-btn .tab-count').textContent = '99+'")
+        assert page.run(over) == []
         small = """return [...document.querySelectorAll('.native-change button')].filter((button) => button.getBoundingClientRect().height < 30).length"""
         assert page.run(small) == 0
         read = "return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"

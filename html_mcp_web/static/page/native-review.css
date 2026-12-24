@@ -56,10 +56,10 @@
 }
 /* On a phone the bar has room for a sign and the count, and with them for a sign of Fit column. */
 @media (pointer: coarse) and (max-width: 480px) {
-  #native-review-btn { padding: .1rem .3rem; }
+  #native-review-btn { padding: .1rem .12rem; }
   #native-review-btn .native-review-what { font-size: 0; }
   #native-review-btn .native-review-what::before { content: "±"; font-size: var(--text-body); }
-  #native-review-btn .tab-count { margin-left: .2rem; }
+  #native-review-btn .tab-count { margin-left: .1rem; }
   .workspace-toolbar:has(#native-review-btn:not([hidden])) #fit-column-btn { font-size: 0; }
   .workspace-toolbar:has(#native-review-btn:not([hidden])) #fit-column-btn::before { content: "↔"; font-size: var(--text-body); }
 }
