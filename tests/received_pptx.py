@@ -149,7 +149,7 @@ def _smartart(slide, words: list[str]) -> None:
     ]
     ids: dict[str, str] = {}
     for name, relationship, kind, body in parts:
-        blob = etree.tostring(element(body.replace("DRAWING", ids.get("drawing1", ""))))
+        blob = _written(element(body.replace("DRAWING", ids.get("drawing1", ""))))
         ids[name] = slide.part.relate_to(Part(PackURI(f"/ppt/diagrams/{name}.xml"), kind, slide.part.package, blob),
                                          relationship)
     slide.shapes._spTree.append(element(
@@ -325,8 +325,8 @@ def korean_pptx() -> bytes:
 
 
 def libreoffice_form(data: bytes) -> bytes:
-    """The deck as LibreOffice 25.8 saves one: its own declaration, and space between the elements
-    inside a shape."""
+    """The deck as LibreOffice 25.8 saves one: its own declaration, space between the elements
+    inside a shape, and the content types as the last part."""
     def spaced(name: str, part: bytes) -> bytes:
         if not _is_xml(name):
             return part
@@ -341,7 +341,9 @@ def libreoffice_form(data: bytes) -> bytes:
                         kid.tail = "        "
         return b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + _written(root)
 
-    return zipped({name: spaced(name, part) for name, part in parts_of(data).items()})
+    parts = parts_of(data)
+    parts["[Content_Types].xml"] = parts.pop("[Content_Types].xml")
+    return zipped({name: spaced(name, part) for name, part in parts.items()})
 
 
 def as_editor_writes(data: bytes) -> dict[str, bytes]:

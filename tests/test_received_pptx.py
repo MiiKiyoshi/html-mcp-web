@@ -263,7 +263,7 @@ def test_a_deck_saved_by_libreoffice_keeps_its_own_spacing():
     assert b">        <" in parts_of(deck)[slide(2)] and b">        <" not in as_editor_writes(deck)[slide(2)]
     out = edit(deck, (slide(2), typed("추진 계획을", "올해 계획을")))
     assert parts_of(out)[slide(2)] == parts_of(deck)[slide(2)].replace("추진 계획을".encode(), "올해 계획을".encode())
-    assert list(changed(deck, out)) == [slide(2)]
+    assert changed(deck, out) == {slide(2): 2}
 
 
 # What is refused, by name
@@ -294,6 +294,27 @@ def recoloured(root):
 def test_a_changed_theme_or_slide_size_is_refused():
     assert THEME in refusal(korean_pptx(), (THEME, recoloured))
     assert DECK in refusal(korean_pptx(), (DECK, lambda root: root.find(tag("p:sldSz")).set("cx", "12192000")))
+
+
+@pytest.mark.parametrize("name, old, new", [("ppt/diagrams/data1.xml", "심사", "평가"),
+                                            ("ppt/diagrams/drawing1.xml", "심사", "평가"),
+                                            ("ppt/charts/chart1.xml", "국내", "해외 외")])
+def test_smartart_or_a_chart_changed_inside_is_refused(name, old, new):
+    parts = as_editor_writes(korean_pptx())
+    after = {**parts, name: parts[name].replace(old.encode(), new.encode())}
+    assert after[name] != parts[name]
+    with pytest.raises(ReceivedFileError, match=f"the editor changed {name}"):
+        splice_pptx(korean_pptx(), zipped(parts), zipped(after), mode="editor")
+
+
+def test_a_relationship_alone_does_not_give_smartart_another_part():
+    frame = etree.fromstring(parts_of(korean_pptx())[slide(8)]).find(f".//{tag('dgm:relIds')}")
+    style, colours = frame.get(tag("r:qs")), frame.get(tag("r:cs"))
+
+    def swapped(root):
+        for entry in root:
+            entry.set("Id", {style: colours, colours: style}.get(entry.get("Id"), entry.get("Id")))
+    assert "the editor changed a SmartArt drawing" in refusal(korean_pptx(), (rels(8), swapped))
 
 
 def chart_link(root):
@@ -399,17 +420,25 @@ def test_an_edit_of_any_text_keeps_every_element_and_id(form):
     assert count > 60
 
 
-#: What an editor might drop on loading: the slide, the shape it is in, and how to find it there.
+#: What an editor might drop on loading: the slide, the shape it is in, and the element, or with an
+#: @ the attribute of every such element there.
 DROPPED = {
     "link": (2, 3, "a:hlinkClick"), "creation id": (2, 3, "a:extLst"), "field": (1, 20, "a:fld"),
     "end mark": (2, 3, "a:endParaRPr"), "line break": (2, 3, "a:br"), "bullet": (2, 3, "a:buAutoNum"),
     "outline": (12, 32, "a:ln"), "video": (10, 3, "a:videoFile"),
+    "cell look": (4, 3, "a:tcPr"), "table style": (4, 3, "a:tableStyleId"), "crop": (7, 5, "a:srcRect"),
+    "language": (2, 3, "a:rPr@altLang"),
 }
 
 
 def dropping(number: int, name: str):
     def change(root):
-        found = shape(root, number).find(f".//{tag(name)}")
+        path, _, attribute = name.partition("@")
+        if attribute:
+            for found in shape(root, number).iter(tag(path)):
+                found.attrib.pop(attribute, None)
+            return
+        found = shape(root, number).find(f".//{tag(path)}")
         found.getparent().remove(found)
     return change
 
@@ -424,8 +453,9 @@ def typed_in(number: int):
 def restyled(number: int):
     def change(root):
         run = shape(root, number).find(f".//{tag('a:r')}")
-        look = run.find(tag("a:rPr"))
-        look.set("i", "1")
+        if run.find(tag("a:rPr")) is None:
+            run.insert(0, element("<a:rPr/>"))
+        run.find(tag("a:rPr")).set("i", "1")
     return change
 
 
@@ -441,18 +471,38 @@ def paragraphs_joined(number: int):
     return change
 
 
-@pytest.mark.parametrize("what", DROPPED)
-@pytest.mark.parametrize("act", [typed_in, restyled, to_front, gone, paragraphs_joined])
+def row_added(number: int):
+    def change(root):
+        row = shape(root, number).find(f".//{tag('a:tr')}")
+        row.addnext(copy.deepcopy(row))
+    return change
+
+
+def first_row_gone(number: int):
+    def change(root):
+        row = shape(root, number).find(f".//{tag('a:tr')}")
+        row.getparent().remove(row)
+    return change
+
+
+#: What an act needs in the shape.
+NEEDS = {typed_in: "a:t", restyled: "a:r", paragraphs_joined: "p:txBody", row_added: "a:tr", first_row_gone: "a:tr"}
+
+
+@pytest.mark.parametrize("act, what", [
+    (act, what) for act in (typed_in, restyled, to_front, gone, paragraphs_joined, row_added, first_row_gone)
+    for what, (number, inside, _) in DROPPED.items()
+    if act not in NEEDS or shape(etree.fromstring(parts_of(korean_pptx())[slide(number)]), inside).find(
+        f".//{tag(NEEDS[act])}") is not None])
 def test_what_the_editor_drops_is_kept_or_the_save_is_refused(what, act):
     """n0 and n1 both lack an element the file has, so no comparison of the two shows it."""
     number, inside, name = DROPPED[what]
-    if what == "video" and act not in (to_front, gone):
-        pytest.skip("a picture holds no text")
     deck, dropped = korean_pptx(), dropping(inside, name)
     parts = as_editor_writes(deck)
     n0 = saved(parts, (slide(number), dropped))
     n1 = saved(parts, (slide(number), dropped), (slide(number), act(inside)))
-    before = parts_of(deck)[slide(number)].count(f"<{name}".encode())
+    mark = f" {name.partition('@')[2]}=" if "@" in name else f"<{name}"
+    held_by = lambda data: parts_of(data)[slide(number)].count(mark.encode())  # noqa: E731
     try:
         out = splice_pptx(deck, n0, n1, mode="editor").data
     except ReceivedFileError as error:
@@ -460,7 +510,8 @@ def test_what_the_editor_drops_is_kept_or_the_save_is_refused(what, act):
         assert act not in (typed_in, restyled), "typing beside it loses nothing"
         return
     assert n0 == n1 or out != deck
-    assert parts_of(out)[slide(number)].count(f"<{name}".encode()) == before
+    assert held_by(n0) < held_by(deck)
+    assert held_by(out) - held_by(deck) == held_by(n1) - held_by(n0)
 
 
 def test_a_shape_the_editor_does_not_show_stays_beside_an_edit():

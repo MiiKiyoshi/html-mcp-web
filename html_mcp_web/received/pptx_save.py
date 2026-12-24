@@ -211,6 +211,8 @@ class _PptxSave:
             rules.fit(file, n0, n1)
             rules.judge(n0, n1)
         meant = self.relationships(name, n0, n1)
+        if self.mode == "editor":  # an id that now names another part of the file, by its relationship alone
+            rules.judge(n0, n1)
         try:
             grafted = graft(self.o_parts[name], etree.tostring(n0, encoding="UTF-8"),
                             etree.tostring(n1, encoding="UTF-8"), name, "opc", self.mode,
