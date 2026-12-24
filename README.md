@@ -140,8 +140,8 @@ sha256, offline after). Without them the page shows the file read only and says 
 
 - **Edit** is the file in its editor and **Read** the pages made from it. On a tablet or phone the
   file opens in Read, and the editor loads when you tap Edit.
-- What you type is saved about 1.5 seconds after you stop, on Ctrl+S, and when you leave the
-  page. The bar says Saved, Saving or Not saved.
+- What you type is saved about 1.5 seconds after you stop, every 12 seconds or so while you type on,
+  on Ctrl+S, and when you leave the page. The bar says Saved, Saving or Not saved.
 - **Comment** appears for words selected in Edit as it does in Read, and the comment shows in both.
   Pressing a comment in the list shows its words in the editor.
 - When the agent edits the file, what you typed is saved first and the editor opens the new file
@@ -151,7 +151,10 @@ sha256, offline after). Without them the page shows the file read only and says 
   is now, and that is a version too.
 - "Not saved" with a reason means that a change could not be written without risk to the rest of the
   file, such as one to a drawing. Nothing was written. **Undo last change** takes it back, and
-  **Reload file** opens the file without it.
+  **Reload file** opens the file without it. Until a later save holds the change, Versions lists a
+  copy of the file with it, also after the page is closed.
+- "Not in the file" means that the change is kept as a version, but the file in the artifact's folder
+  could not be written, as when Word on Windows holds it open. It is written once that is possible.
 - When someone changed the same paragraph meanwhile, or put another file in its place, your version
   is kept as a copy. The page offers it for download until you take or dismiss it, and Versions
   lists it.

@@ -91,6 +91,8 @@ _DOCX_REF_ELEMENTS = {f"{{{W}}}{name}": f"w:{name}" for name in ("numId", "rStyl
 #: The ids a new drawing carries that must not be another's in the part: a Word picture's
 #: wp:docPr id, and a Hangul object's id and instid (every Hangul object has a zOrder).
 _WP_DOC_PR = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+_W_TR, _W_TC, _W_TCPR = f"{{{W}}}tr", f"{{{W}}}tc", f"{{{W}}}tcPr"
+_W_MERGES = frozenset((f"{{{W}}}gridSpan", f"{{{W}}}vMerge"))
 _W_HYPERLINK, _W_ANCHOR = f"{{{W}}}hyperlink", f"{{{W}}}anchor"
 #: Word's limit on w14:paraId and w14:textId.
 _WORD_ID_LIMIT = 0x80000000
@@ -183,10 +185,23 @@ def _row_key(row: etree._Element) -> bytes:
 
 def _heights_set(before: etree._Element, after: etree._Element) -> bool:
     """Whether somebody set a row's height between two versions of a Hangul table: a cell has a height
-    that none had (a new row takes its neighbour's), or as many cells share out the old ones anew."""
+    that none had (a new row takes its neighbour's), as many cells share out the old ones anew, or, with
+    rows come or gone, a row that stayed, known by its cells and text, has other heights."""
     old, new = ([size.get("height") for size in table.iterfind(f"{_HP_TR}/{_HP_TC}/{_HP_CELL_SZ}")]
                 for table in (before, after))
-    return not set(new) <= set(old) or len(new) == len(old) and Counter(new) != Counter(old)
+    if not set(new) <= set(old) or len(new) == len(old):
+        return Counter(new) != Counter(old)
+    was, now = (_row_heights(table) for table in (before, after))
+    return any((was[shape] - now[shape]) and (now[shape] - was[shape]) for shape in was.keys() & now.keys())
+
+
+def _row_heights(table: etree._Element) -> dict[tuple, Counter]:
+    """How often each row of cells' heights stands in a Hangul table, by the row's shape."""
+    rows: dict[tuple, Counter] = {}
+    for row in table.iterfind(_HP_TR):
+        heights = tuple(size.get("height") for size in row.iterfind(f"{_HP_TC}/{_HP_CELL_SZ}"))
+        rows.setdefault(_row_shape(row), Counter())[heights] += 1
+    return rows
 
 
 def _uncounted(element: etree._Element) -> bytes:
@@ -354,7 +369,8 @@ def _by_tag(tags_a: list, tags_b: list, i1: int, i2: int, j1: int, j2: int, look
     deleted and inserted. With *looks*, elements of the same shape (a paragraph by what it holds
     besides its text) pair first, and the rest by tag: so Enter pressed before a field pairs the
     field's paragraph with the part holding it, and typing in the next paragraph in the same save
-    leaves that one paired with itself, not with the new paragraph."""
+    leaves that one paired with itself, not with the new paragraph; and a row put in above one with
+    a merged cell is not taken for it."""
     a, b = tags_a[i1:i2], tags_b[j1:j2]
     if a == b:
         return [(i1 + k, j1 + k) for k in range(len(a))]
@@ -469,12 +485,16 @@ class _Graft:
 
     def look(self, element: etree._Element) -> tuple:
         """An element of n0 or n1 by its shape alone: a paragraph by the tags of the items it holds
-        besides its text (a field, a note, a check box, a picture; not their text or look),
-        anything else by its tag."""
+        besides its text (a field, a note, a check box, a picture; not their text or look), a Word
+        row by its cells' widths in columns and vertical merges, anything else by its tag."""
         if element not in self.looks:
-            self.looks[element] = ((element.tag, *(item.tag for _, item in items(element, self.fmt)
-                                                  if item.tag not in _TEXTS and not _blank(item)))
-                                   if element.tag in _PARAGRAPHS else (element.tag,))
+            held: list = []
+            if element.tag in _PARAGRAPHS:
+                held = [item.tag for _, item in items(element, self.fmt) if item.tag not in _TEXTS and not _blank(item)]
+            elif element.tag == _W_TR:
+                held = [tuple((found.tag, found.get(_W_VAL)) for found in cell.iterfind(_W_TCPR + "/*") if found.tag in _W_MERGES)
+                        for cell in element.iterfind(_W_TC)]
+            self.looks[element] = (element.tag, *held)
         return self.looks[element]
 
     def paragraph_key(self, p: etree._Element) -> bytes:

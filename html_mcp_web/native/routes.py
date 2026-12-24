@@ -6,8 +6,10 @@ server's page token guards them as it guards every route. Answers are JSON but t
 "message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
 the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
-(nothing was; a decision that takes other changes along names them in "together"), 503 {"error": message} when the editors, Node or the worker cannot do it, 404 for an
-artifact that is not edited in place. A body is at most the app's client_max_size (64 MiB).
+(nothing was; a decision that takes other changes along names them in "together"), 503 {"error": message}
+when the editors, Node or the worker cannot do it, 404 for an artifact that is not edited in place. A
+save answered 400 or 503 names in "kept" the copy of it that was kept. A body is at most the app's
+client_max_size (64 MiB).
 """
 from __future__ import annotations
 
@@ -50,13 +52,19 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
             return web.json_response({"conflict": conflict.path.name, "at": conflict.at, "message": str(conflict),
                                       "replaced": conflict.replaced, "error": str(conflict)}, status=409)
         except ReceivedFileError as error:
-            return web.json_response({"refused": str(error), "error": str(error),
-                                      **({"together": error.ids} if isinstance(error, Together) else {})}, status=400)
+            together = {"together": error.ids} if isinstance(error, Together) else {}
+            return web.json_response({"refused": str(error), "error": str(error), **together, **_copy(error)}, status=400)
         except web.HTTPException:
             raise
         except Exception as error:  # noqa: BLE001 - the worker, the host or Node failed; nothing was written
-            return web.json_response({"error": str(error) or type(error).__name__}, status=503)
+            return web.json_response({"error": str(error) or type(error).__name__, **_copy(error)}, status=503)
     return answer
+
+
+def _copy(error: Exception) -> dict[str, str]:
+    """The copy kept of the save that failed as *error*, as its answer names it."""
+    kept = getattr(error, "kept", None)
+    return {} if kept is None else {"kept": kept}
 
 
 class NativeRoutes:
@@ -164,9 +172,12 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text="sha256 must be the base revision's")
         if not re.fullmatch(r"[0-9a-f]{32}", save_id):
             raise web.HTTPBadRequest(text="id must name the save, in 32 hexadecimal digits")
+        session = request.query.get("session")
+        if session is not None and not re.fullmatch(r"[0-9a-f]{32}", session):
+            raise web.HTTPBadRequest(text="session must name the page's opening of the file, in 32 hexadecimal digits")
         data = await request.read()
         return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token,
-                                                        save_id=save_id, sha256=sha256))
+                                                        save_id=save_id, sha256=sha256, session=session))
 
     @_answered
     async def read(self, request: web.Request) -> web.Response:
@@ -328,7 +339,7 @@ class NativeRoutes:
         """An artifact imported as HTML (PR 3) made a received file edited in place, once: its
         content's pending edits written into the file by PR 3's export, which becomes revision 1 of
         document.<ext>. There is no way back."""
-        from html_mcp_web.native.session import convert
+        from html_mcp_web.native.session import convert, converted
         from html_mcp_web.received.record import read_record
         from html_mcp_web.shared import accounts
 
@@ -359,11 +370,16 @@ class NativeRoutes:
                 data = out.read_bytes()
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
-            if runtime.content_file.read_bytes() != content:
-                raise web.HTTPBadRequest(text=f"{runtime.alias} was changed while it was written into the file; "
-                                              "nothing was done, so try again")
             await asyncio.get_running_loop().run_in_executor(
                 None, convert, self.server.project_dir, runtime.alias, folder, record, data)
+            # From here to the artifact counting as native nothing else runs on this loop, where the
+            # page's edits of the HTML are written: an edit is in the file, or refused.
+            if runtime.content_file.read_bytes() != content:
+                (folder / f"document.{record.format}").unlink(missing_ok=True)
+                raise web.HTTPBadRequest(text=f"{runtime.alias} was changed while it was written into the file; "
+                                              "nothing was done, so try again")
+            converted(folder, record)
+            self.server.native_records.add(runtime.alias)
             coordinator = self.server.add_native(runtime.alias)
             self.server.watch_natives()
         if coordinator is None:

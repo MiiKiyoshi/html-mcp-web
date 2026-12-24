@@ -1,10 +1,11 @@
 // Comments on the words of a received Word or Hangul file while its editor shows. The words chosen
 // in the editor are found on the page Read shows, which is made from the same file, and the comment
 // is kept on them there, as one written in Read is: one comment, in both views and for the agent.
-// Opening a comment has the editor show the paragraph its words stand in, found by the server.
+// Opening a comment has the editor show the paragraph its words stand in, found by the server from
+// the words the page has at the comment's place.
 //
 // nativeComments takes editor(), the open editor (native-editor.js) or null; file(path), a route of
-// the file's; anchors (anchorFromQuote(words), wordsOf(anchor)); commentOn(anchor), the new comment
+// the file's; anchors (anchorFromQuote(words, format), resolveAnchor(anchor), wordsOf(anchor)); commentOn(anchor), the new comment
 // dialog; and tell(words), what the reader has to know, or null. It gives selected(words, place),
 // the words chosen now, or null, and where on the screen the pointer chose them, or null;
 // opened(comment), a comment opened in the list; forget(), another file shown; and attach().
@@ -56,7 +57,7 @@ export function nativeComments({ editor, file, anchors, commentOn, tell }) {
     if (!await session.settle()) throw new Error("the file is not saved");
     await pageNow(session);
     if (editor() !== session) return;
-    const anchor = anchors.anchorFromQuote(chosen);
+    const anchor = anchors.anchorFromQuote(chosen, session.format);
     if (anchor === null) throw new Error("the page made from the file does not show these words");
     commentOn(anchor);
     words = null;
@@ -79,7 +80,10 @@ export function nativeComments({ editor, file, anchors, commentOn, tell }) {
       if (anchor.kind !== "text") return;
       // The places are counted in the file, which has to hold what the editor does.
       if (session.unsaved()) await session.settle();
-      const { at } = await fetchJson(file("locate"), {
+      await pageNow(session);
+      if (mine !== asked || editor() !== session) return;
+      // Read shows a comment whose words are gone as such, though the words stand elsewhere too.
+      const { at } = anchors.resolveAnchor(anchor) === null ? { at: null } : await fetchJson(file("locate"), {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(anchors.wordsOf(anchor)),
       });
       if (mine !== asked || editor() !== session) return;

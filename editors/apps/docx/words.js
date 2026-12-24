@@ -3,7 +3,7 @@
 // (../../host/blocks-docx.mjs), over the live editor.
 import { createBrowserAutomationHost } from '@docx-editor.dev/core/editor';
 import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf } from '../../host/blocks-docx.mjs';
-import { again, place, quoted } from '../../host/words.mjs';
+import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
 const MARKS = 'html-mcp-changed';
@@ -122,17 +122,19 @@ export function wordsOf(editor, edits) {
     },
 
     /** Scroll to *block*, to the place *offset* in its text when one is given, *top* pixels below the
-     * view's top; and put the caret back. */
+     * view's top; and put the caret back, answering whether it was. */
     view({ block, offset, text, top, caret }) {
       const paragraphs = read();
-      const held = caret ? paragraphs[again(paragraphs, caret.block, caret.text)] : null;
+      const held = caret ? paragraphs[sure(paragraphs, caret)] : null;
+      let back = false;
       if (held?.id && !APART.test(held.ref)) {
         const point = { blockId: held.id, offset: caret.offset };
-        editor.exec({ type: 'setSelection', range: { anchor: point, head: point } });
+        back = editor.exec({ type: 'setSelection', range: { anchor: point, head: point } }).ok === true;
       }
       const own = paragraphs[again(paragraphs, block, text)];
       const first = own?.id ? own : block ? inBlock(block)[0] : undefined;
       if (first) show(first.id, (own || first.ref === block) && Number.isInteger(offset) ? offset : 0, top);
+      return back;
     },
 
     /** Where the reader is, as the fields of `viewing`; null when no block's line is in view. */
@@ -148,7 +150,7 @@ export function wordsOf(editor, edits) {
       const head = editor.getSelectionRange()?.head;
       const held = head && inBody.get(head.blockId);
       return { block: inBody.get(id).ref, offset, text: inBody.get(id).text, top: box.top - view.top,
-        caret: held ? { block: held.ref, text: held.text, offset: head.offset } : null };
+        caret: held ? { block: held.ref, text: held.text, offset: head.offset, ...told(paragraphs, paragraphs.indexOf(held)) } : null };
     },
 
     highlight({ blocks }) {

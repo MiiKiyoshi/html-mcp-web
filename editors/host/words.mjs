@@ -79,6 +79,31 @@ export function again(paragraphs, ref, text) {
   return same.find((number) => paragraphs[number].ref === ref) ?? (same.length === 1 ? same[0] : -1);
 }
 
+/** What tells the paragraph *number* from others of the same text: the paragraphs' texts before it, and
+ * those after it, each as one number, with how many there are. */
+export function told(paragraphs, number) {
+  const side = (some) => {
+    let hash = 0;
+    for (const { text } of some) for (let at = 0; at <= text.length; at += 1) hash = (Math.imul(hash, 31) + (text.charCodeAt(at) || 0)) | 0;
+    return { count: some.length, hash };
+  };
+  return { before: side(paragraphs.slice(0, number)), after: side(paragraphs.slice(number + 1)) };
+}
+
+/** The number of the paragraph that had *text* and stood as *before* and *after* (told's answer) say:
+ * the one with all before it, or all after it, as it was, else the only one of that text, else -1. A like
+ * paragraph beside it, such as another empty cell, is never taken for it. */
+export function sure(paragraphs, { text, before, after }) {
+  const alike = (a, b) => a.count === b.count && a.hash === b.hash;
+  for (const number of new Set([before.count, paragraphs.length - 1 - after.count])) {
+    if (paragraphs[number]?.text !== text) continue;
+    const now = told(paragraphs, number);
+    if (alike(now.before, before) || alike(now.after, after)) return number;
+  }
+  const same = paragraphs.flatMap((one, number) => (one.text === text ? [number] : []));
+  return same.length === 1 ? same[0] : -1;
+}
+
 /** The words of a paragraph's text from *start* to *end*, its objects as the words they show. */
 export function shown({ text, atoms }, start = 0, end = text.length) {
   let out = '';

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -17,13 +18,14 @@ from html_mcp_web.mcp_contract import agent_anchor  # noqa: E402
 from tests.chrome import SHIFT  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
-from tests.received import entries, hard_docx, hard_hwpx, word_docx  # noqa: E402
+from tests.received import entries, hangul_sample, hard_docx, hard_hwpx, word_docx  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402
     BAND, FORMATS, HANDLES, INNER, MAIN, Page, batch, letter, received)
+from tests.test_received_save import parts_of, zipped  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
-END, LEFT, HOME, DOWN = "\ue010", "\ue012", "\ue011", "\ue015"
+END, LEFT, HOME, DOWN, RIGHT = "\ue010", "\ue012", "\ue011", "\ue015", "\ue014"
 #: The words the tests choose: how many characters stand after them in their line, the line's words
 #: and number to click it by, the words, and the block's ref.
 CHOSEN = {"hwpx": (0, None, 2, "예산 검토", "b2"), "docx": (1, "A centred paragraph", 2, "budget", "b2")}
@@ -272,3 +274,88 @@ def test_a_comment_whose_words_are_gone_opens_at_its_paragraph(tmp_path: Path, f
         wait_until(lambda: page.run(BAND) == "The words of this comment are not in the file any more. "
                                              "The paragraph now at their place is shown.", 30)
         assert [sent["block"] for sent in page.run("return window.sent") if sent["type"] == "view"] == [block]
+
+
+def test_a_word_gone_from_its_place_is_not_shown_elsewhere(tmp_path: Path) -> None:
+    """Review 1b, 4. Catches: a comment whose word the agent took out opened at the same word in another
+    paragraph, with nothing said, where Read shows it as gone."""
+    line = "<w:p><w:r><w:t>{}</w:t></w:r></w:p>".format
+    data = word_docx("".join(map(line, ("Opening words", "Please check the budget", "One between",
+                                        "Last year the budget was cut", "Closing words"))))
+    with received(tmp_path, ("Letter.docx", data)) as page:
+        page.click("docx", "Please check")
+        keys(page, END)
+        keys(page, *[LEFT] * 6, held=SHIFT)
+        wait_until(lambda: page.run(SELECTED))
+        made = comment(page)["anchor"]
+        assert (made["quote"], made["block"]) == ("budget", "b1")
+        with page.reloading():
+            batch(page, [{"op": "replace_text", "block": "b1", "find": "Please check the budget", "with": "Nothing to do"}])
+        page.run("window.sent = []; document.querySelector('#native-frame').contentWindow"
+                 ".addEventListener('message', (event) => window.sent.push(event.data));")
+        page.run("document.querySelector('#comments-list .cmt .cmt-head').click()")
+        wait_until(lambda: page.run(BAND) == "The words of this comment are not in the file any more. "
+                                             "The paragraph now at their place is shown.", 30)
+        assert [sent["block"] for sent in page.run("return window.sent") if sent["type"] == "view"] == ["b1"]
+
+
+def zeros() -> bytes:
+    """A table of 14 rows and 4 columns, every cell "0", the first of its column 1 three rows high."""
+    def cell(row: int, column: int) -> str:
+        merge = "" if column != 1 or row > 2 else '<w:vMerge w:val="restart"/>' if row == 0 else "<w:vMerge/>"
+        text = "" if merge == "<w:vMerge/>" else "<w:r><w:t>0</w:t></w:r>"
+        return f'<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{merge}</w:tcPr><w:p>{text}</w:p></w:tc>'
+    column = '<w:gridCol w:w="2000"/>'
+    rows = "".join(f"<w:tr>{''.join(cell(row, column) for column in range(4))}</w:tr>" for row in range(14))
+    return word_docx("<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid>"
+                     f"{column * 4}</w:tblGrid>{rows}</w:tbl>"
+                     "<w:p><w:r><w:t>0, then 0</w:t></w:r></w:p>")
+
+
+def nulls() -> bytes:
+    """The Hangul sample, every cell of whose table with words has "0"; its second row starts with a merged cell."""
+    data = hangul_sample()
+    part = MAIN["hwpx"]
+    text = entries(data)[part][1].decode("utf-8")
+    start, end = text.index("<hp:tbl"), text.index("</hp:tbl>")
+    table = re.sub(r"<hp:t>[^<]+</hp:t>", "<hp:t>0</hp:t>", text[start:end])
+    return zipped({**parts_of(data), part: (text[:start] + table + text[end:]).encode("utf-8")})
+
+
+@pytest.mark.parametrize("name, data, row, column, shown", [
+    ("Letter.docx", zeros, 1, 2, 1), ("Letter.docx", zeros, 8, 2, 2), ("Letter.docx", zeros, 11, 3, 3),
+    ("Letter.hwpx", nulls, 1, 2, 1), ("Letter.hwpx", nulls, 2, 1, 1)])
+def test_a_comment_on_one_of_many_like_cells_is_on_that_cell(
+        tmp_path: Path, name: str, data, row: int, column: int, shown: int) -> None:
+    """Review 1b, 5. Catches: the comment on another cell of the same words, for the reader in Read and
+    for the agent; a cell beside or under a merged one counted as the page's cells are (*shown*)."""
+    fmt = name.rsplit(".", 1)[1]
+    with received(tmp_path, (name, data())) as page:
+        ref = f"t{'1' if fmt == 'docx' else '5'}.r{row}.c{column}.p0"
+        page.run("""document.querySelector('#native-frame').contentWindow.postMessage(
+          {type: 'find', quote: '0', prefix: '', suffix: '', block: arguments[0]}, location.origin)""", ref)
+        time.sleep(0.5)
+        page.run("document.querySelector('#native-frame').contentWindow.focus();"
+                 + HANDLES[fmt] + {"docx": "editor.focus()", "hwpx": "input.focus()"}[fmt])
+        keys(page, HOME)
+        time.sleep(1)  # the editor tells of a selection that is another than the last it saw
+        keys(page, RIGHT, held=SHIFT)
+        wait_until(lambda: page.run(SELECTED))
+        made = comment(page)["anchor"]
+        assert (made["quote"], made["block"]) == ("0", ref) and "exact" not in made
+        assert page.run("""let node = document.querySelector('#artifact-frame').contentDocument.body;
+          for (const at of arguments[0]) node = node.childNodes[at];
+          const cell = node.parentElement.closest('td'); return [cell.parentElement.rowIndex, cell.cellIndex]""",
+                        made["start"]["path"]) == [row, shown]
+
+
+def test_words_two_places_have_alike_are_commented_on_by_their_paragraph(tmp_path: Path) -> None:
+    """Review 1b, 5. Catches: one of two places that nothing tells apart taken without a word."""
+    text = "ab " * 60
+    with received(tmp_path, ("Letter.docx", word_docx(f"<w:p><w:r><w:t>{text.strip()}</w:t></w:r></w:p>"))) as page:
+        page.click("docx", "ab ab")
+        keys(page, HOME)  # of the second line, which the middle of the paragraph is in
+        keys(page, *[RIGHT] * 2, held=SHIFT)
+        wait_until(lambda: page.run(SELECTED))
+        made = comment(page)["anchor"]
+        assert made["exact"] is False and made["block"] == "b0" and made["quote"].startswith("ab ab ab")

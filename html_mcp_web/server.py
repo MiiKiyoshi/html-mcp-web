@@ -2084,9 +2084,10 @@ class HtmlReviewServer:
 
     async def save_source(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
+        data = await request.json()
+        # After the wait for the body: the artifact may have become a native one meanwhile.
         self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
-        data = await request.json()
         if not isinstance(data.get("text"), str) or not isinstance(data.get("revision"), str):
             raise web.HTTPBadRequest(text="text and revision are required")
         _, current_revision = self.read_source(path)
@@ -2775,8 +2776,8 @@ class HtmlReviewServer:
     async def apply_suggestion(self, request: web.Request) -> web.Response:
         """The reviewer writes a thread's proposal into the source, as the Source view saves."""
         runtime = self.runtime(request)
-        self._refuse_native_source(runtime)
         data = await request.json()
+        self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
 
         def write(suggestion: SuggestedEdit) -> list[str]:

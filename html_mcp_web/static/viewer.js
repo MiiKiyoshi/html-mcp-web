@@ -219,13 +219,13 @@ const panel = createCommentPanel({
   },
   // Space shows where a comment is on the page or in the source, and K takes the keys to its words
   // in the source. They rest while the artifact fills the screen, where the slide show has keys of
-  // its own.
+  // its own, and when they were meant for a received file's editor, which could not take them.
   keys: {
     rows: () => [
       { keys: ["K", "Ctrl+Alt+K"], does: "Jump to its text in the source and move keyboard focus there; press K (Ctrl+Alt+K without "
         + "Vim keys) to come back. A comment on the page shows its place there instead, and the keys stay here" },
     ],
-    rests: () => presentation.inFullscreen(),
+    rests: () => presentation.inFullscreen() || native.rests(),
   },
 });
 
@@ -294,8 +294,8 @@ const native = createNativeView({
 
 // The reader's place is kept as the page reloads for newer code.
 project.leaving(() => reloadPlace.remember());
-// The reload waits for what is typed in a received file to be saved.
-project.reloading(native.settle);
+// The reload waits until everything typed in a received file is saved.
+project.reloading(native.saved);
 // The page read from the window is the one the slide show marks while it is on, and the one the
 // previews mark and keep in view.
 pages.changed(() => {

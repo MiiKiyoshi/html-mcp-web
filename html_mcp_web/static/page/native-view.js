@@ -4,9 +4,9 @@
 // under the editor after an agent's batch, with its Undo. The ⋯ menu lists the file's versions, and
 // the copies kept of what could not be written into it. Such a copy may be the only place of
 // someone's words: each is told of, one after the other, in every tab and over reloads, until the
-// reader downloads it or dismisses the message, which the browser keeps. The file's own tracked
-// changes and comments are in the Changes panel (native-review.js); native-copy.js makes the copy
-// for sending.
+// reader downloads it or dismisses the message, which the browser keeps. The copy of a refused save
+// that is still in the editor is told of with the refusal. The file's own tracked changes and
+// comments are in the Changes panel (native-review.js); native-copy.js makes the copy for sending.
 // Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
 // or as the reader last chose for it. On a touch device it opens in Read, and the editor, tens of
 // megabytes, is loaded once Edit is tapped; so does a page that was ended while its editor loaded.
@@ -18,8 +18,10 @@
 // moment, and showTab(name), a tab of the sidebar shown. It gives render(), the artifact shown
 // followed; opened(comment), a comment opened in the list, shown in the editor while Edit shows;
 // mayLeave(), what is typed saved before another artifact is shown, answering whether the page may
-// go, and stay(), when it does not go after all; settle(), the same before an export;
-// heard(message), a message of the server's; connected() and lost(), the socket's; and attach().
+// go, and stay(), when it does not go after all; settle(), the same before an export; saved(),
+// resolved once nothing is unsaved, before the page is loaded again for newer code; rests(), whether
+// the page's own keys rest, those pressed being meant for the editor; heard(message), a message of
+// the server's; connected() and lost(), the socket's; and attach().
 
 import { $, h, scrollToShow } from "../shared/dom.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
@@ -30,7 +32,8 @@ import { attachCopy } from "./native-copy.js";
 import { loadingKey, nativeEditor } from "./native-editor.js";
 import { createNativeReview } from "./native-review.js";
 
-const BY = { owner: "You", agent: "Agent", disk: "Changed on disk", import: "As received",
+// An owner's save may be a teammate's on a shared page: the versions keep no account.
+const BY = { owner: "Edited on the page", agent: "Agent", disk: "Changed on disk", import: "As received",
   restore: "Restored", undo: "Agent's edit undone" };
 
 const button = (text, title, onclick) => h("button", { type: "button", text, title, onclick });
@@ -58,14 +61,18 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
   let view = null;
   const pane = $("#artifact-pane");
   const band = $("#native-band");
-  // What the band says, by its kind; the first of these that is set shows.
-  const said = { problem: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
+  // What the band says, by its kind; the first of these that is set shows. "gone" is of a file no
+  // longer shown, and stays until it is dismissed; "typing" is told while Edit shows.
+  const said = { problem: null, gone: null, disk: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
+  // What waits for the editor to have nothing unsaved, or null.
+  let waiting = null;
 
   const file = (path) => `${project.base()}/native/${path}`;
   const chosen = (alias) => `${prefix}NativeView:${alias}`;
 
   function drawBand() {
-    const line = said.problem ?? said.conflict ?? said.notice ?? said.comment ?? said.shut ?? (view === "edit" ? said.typing : null);
+    const shows = ([kind, one]) => one !== null && (kind !== "typing" || view === "edit");
+    const line = Object.entries(said).find(shows)?.[1] ?? null;
     band.hidden = line === null;
     pane.classList.toggle("has-native-band", line !== null);
     if (line !== null) band.replaceChildren(h("p", { text: line.words }), ...line.actions);
@@ -131,14 +138,21 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     problem(message) {
       if (message === null) {
         if (said.problem !== null) say("problem", null);
+        waiting?.();
         return;
       }
-      const words = `Not saved: ${message}`;
+      const words = `Not saved: ${message}${waiting === null ? "" : ". A newer version of this page waits until this is saved"}`;
       if (said.problem?.words === words) return;
       say("problem", words, [
         button("Undo last change", "Undo the last change in the editor and save", () => editor.undoLast()),
         button("Reload file", "Open the file as it is, without what is not saved", () => editor.reload()),
       ]);
+    },
+    disk(message) {
+      if (message !== (said.disk?.words ?? null)) say("disk", message);
+    },
+    copies() {
+      tellCopies().catch((error) => console.error(error));
     },
     conflict(name, at, why) {
       reasons.set(name, `Not saved: ${why}. Your version is kept`);
@@ -255,12 +269,15 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     show(wanted).catch((error) => say("notice", refusal(error), [dismiss("notice")]));
   };
 
+  const lost = (words) => say("gone", words, [dismiss("gone")]);
+
   function forget() {
     editor?.close();
     editor = null;
     shown = null;
     view = null;
-    for (const kind of Object.keys(said)) said[kind] = null;
+    waiting?.();
+    for (const kind of Object.keys(said)) if (kind !== "gone") said[kind] = null;
     drawBand();
     comments.forget();
     bar.status("", "");
@@ -287,12 +304,16 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
       }
       // A file of the other kind has the name now, and wants the other editor.
       const before = editor;
-      before.leave().then(() => {
+      before.leave().then((why) => {
         if (editor !== before) return;
+        if (why !== null) lost(`${shown} is another file now, and your last changes to the one before are not in it: ${why}`);
         forget();
         render();
       });
       return;
+    }
+    if (editor?.unsaved() && project.project().artifacts[shown]?.native === undefined) {
+      lost(`${shown} is not in the project any more. What you typed last may not be in its file`);
     }
     forget();
     if (!native) return;
@@ -300,6 +321,7 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     editor = nativeEditor({ alias: shown, format: artifact.received, frame: $("#native-frame"), bar, socket, fetchJson });
     editor.known(artifact.native.revision, artifact.native.sha256);
     tellCopies().catch((error) => console.error(error));
+    editor.look().catch((error) => console.error(error));
     const stopped = sessionStorage.getItem(loadingKey(shown)) !== null;
     sessionStorage.removeItem(loadingKey(shown));
     show(stopped || navigator.maxTouchPoints > 1 ? "read" : localStorage.getItem(chosen(shown)) ?? "edit")
@@ -367,6 +389,25 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     },
     stay: () => editor?.stay(),
     settle,
+    async saved() {
+      while (editor !== null) {
+        const session = editor;
+        const settled = await session.settle();
+        if (editor !== session) continue;
+        if (settled && !session.unsaved()) return;
+        // A key just pressed may be one the editor has not told of; a refused save waits for the reader.
+        await new Promise((done) => {
+          if (settled) {
+            setTimeout(done, 1000);
+            return;
+          }
+          waiting = done;
+          session.redraw();
+        });
+        waiting = null;
+      }
+    },
+    rests: () => editor?.rests() ?? false,
     heard(message) {
       if (editor === null || message.alias !== shown) return;
       if (message.type === "native-conflict") tellCopies().catch((error) => console.error(error));

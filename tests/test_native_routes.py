@@ -309,6 +309,79 @@ async def test_a_convert_does_not_drop_an_edit_made_meanwhile(tmp_path: Path) ->
         await client.close()
 
 
+@pytest.mark.parametrize("who", ["the agent", "the page"])
+async def test_a_convert_does_not_drop_an_edit_made_at_its_end(tmp_path: Path, monkeypatch, who: str) -> None:
+    """Review 1b, 10. Catches: an edit of the HTML made after the export was compared, while the
+    file, its revision and the record are written, or a save of the page's Source on its way
+    then: answered as saved, in no file, and written over by the page made from the file."""
+    import asyncio
+    import json
+
+    from html_mcp_web.native import session
+
+    client, server = await serve(tmp_path, native=False)
+    server.native_editors = lambda: {"editors": "0123456789ab"}
+    folder = tmp_path / "artifacts/Letter"
+    content = folder / "content.html"
+    before = content.read_text("utf-8")
+    late = before.replace(">Beta two<", ">Beta late<")
+    writes = session.convert
+
+    def edited_at_the_end(*given):
+        writes(*given)
+        content.write_text(late, "utf-8")
+    go = asyncio.Event()
+
+    async def body():
+        said = json.dumps({"text": late, "revision": hashlib.sha256(before.encode("utf-8")).hexdigest()}).encode("utf-8")
+        yield said[:20]
+        await go.wait()
+        yield said[20:]
+    try:
+        if who == "the agent":
+            monkeypatch.setattr(session, "convert", edited_at_the_end)
+            reply = await client.post(f"{BASE}/native/convert")
+            assert reply.status == 400 and "changed while" in await reply.text()
+            assert read_record(folder).mode != "native" and content.read_text("utf-8") == late
+            assert not (folder / "document.docx").exists() and "Letter" not in server.natives
+            monkeypatch.setattr(session, "convert", writes)
+            assert (await client.post(f"{BASE}/native/convert")).status == 200
+            assert "Beta late" in main_part((folder / "document.docx").read_bytes())
+            return
+        saving = asyncio.ensure_future(client.put(f"{BASE}/source", data=body(), headers={"Content-Type": "application/json"}))
+        await asyncio.sleep(0.3)
+        assert (await client.post(f"{BASE}/native/convert")).status == 200
+        go.set()
+        reply = await saving
+        assert reply.status == 400 and "edited in place" in await reply.text()
+        assert content.read_text("utf-8") == before
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()
+
+
+async def test_a_refused_save_names_its_copy(served, tmp_path: Path) -> None:
+    client, server = served
+    baseline = (await (await client.post(f"{BASE}/native/baseline", data=LETTER)).json())["baseline"]
+    child = server.natives["Letter"].child
+
+    async def refusing(job):
+        return {"refused": "a drawing"} if job["do"] == "splice" else await child(job)
+    server.natives["Letter"].child = refusing
+    n1 = edit(LETTER, "Beta two", "Beta 2")
+    session = "a" * 32
+    assert (await client.post(save_at(1, LETTER, baseline) + "&session=x", data=n1)).status == 400
+    reply = await client.post(f"{save_at(1, LETTER, baseline)}&session={session}", data=n1)
+    said = await reply.json()
+    assert reply.status == 400 and said["refused"] == "a drawing"
+    assert await (await client.get(f"{BASE}/native/conflicts/{said['kept']}")).read() == n1
+    server.natives["Letter"].child = child
+    reply = await client.post(f"{save_at(1, LETTER, baseline)}&session={session}", data=n1)
+    assert reply.status == 200 and (await reply.json())["behind"] is None
+    assert (await (await client.get(f"{BASE}/native/conflicts")).json())["copies"] == []
+
+
 def test_the_editors_policy_names_every_directive() -> None:
     """Review I1. Catches: a directive left to fall back to a default-src that allows data: and
     blob: scripts, objects or frames on the review page's origin; base-uri or form-action unset."""
