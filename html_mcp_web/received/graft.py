@@ -22,6 +22,9 @@ bytes stay. Where they differ:
 
 In file mode all three trees are html-mcp's own files, so o differing from n0 at a paragraph or
 element n0 to n1 changes is a conflict: SpliceConflict names the block and nothing is written.
+Where the schema gives an element's children an order and lets each stand once (a property list, a
+cell), a child added beside one the file gained since goes where the order has it; two of one kind
+are merged when they are property lists themselves, and are a conflict when they differ.
 With *pristine* (the file as received), a written element that a reader cannot tell from the
 received element at the same path takes the received bytes, climbing to the outermost such
 ancestor, so typing a word and undoing it gives the received bytes back.
@@ -42,6 +45,7 @@ from lxml import etree
 from html_mcp_web.received.address import element_children
 from html_mcp_web.received.canon import RENUMBERED, canonical, items, same
 from html_mcp_web.received.docx_import import R, W, W14
+from html_mcp_web.received.docx_patch import RPR_ORDER
 from html_mcp_web.received.hwpx_import import HP
 from html_mcp_web.received.package import ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.splice import PartEdit, element_spans
@@ -59,6 +63,19 @@ _HP_TR, _HP_CELL_ADDR = f"{{{HP}}}tr", f"{{{HP}}}cellAddr"
 _PARAGRAPHS = frozenset((_W_P, _HP_P))
 _RUNS = frozenset((_W_R, _HP_RUN))
 _TEXTS = (_W_T, _HP_T)
+#: The children that stand once, in the schema's order, by what holds them (ECMA-376 CT_RPr, CT_SdtPr,
+#: CT_TrPr and others; OWPML's hp:tc): name to rank. A row's settings stand in any order before its marks.
+_ORDERS: dict[str, dict[str, int]] = {
+    f"{{{space}}}{holder}": {f"{{{space}}}{name}": rank for rank, names in enumerate(order) for name in names.split()}
+    for space, holder, order in (
+        (W, "rPr", (*RPR_ORDER, "rPrChange")),
+        (W, "sdtPr", ("rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "dataBinding",
+                      "label", "tabIndex")),
+        (W, "trPr", ("cnfStyle divId gridBefore gridAfter wBefore wAfter cantSplit trHeight tblHeader tblCellSpacing "
+                     "jc hidden", "ins", "del", "trPrChange")),
+        (W, "tr", ("tblPrEx", "trPr")), (W, "tc", ("tcPr",)), (W, "tbl", ("tblPr", "tblGrid")),
+        (W, "sdt", ("sdtPr", "sdtEndPr", "sdtContent")),
+        (HP, "tc", ("subList", "cellAddr", "cellSpan", "cellSz", "cellMargin")))}
 #: The parts whose top-level blocks the agent's refs number (b0, b1, ... and t<n> for a table).
 _MAIN_PARTS = frozenset(("word/document.xml", "Contents/section0.xml"))
 #: The references a written element may make, by the name Grafted.new_refs gives them.
@@ -132,6 +149,11 @@ def graft(o: bytes, n0: bytes, n1: bytes, part: str, fmt: str, mode: Literal["ed
     if pristine is not None:
         data = work.with_received_bytes(data, pristine)
     return Grafted(data, work.placed_list(), work.refs)
+
+
+def _property_list(element: etree._Element) -> bool:
+    """Whether *element* is one of Word's property lists (w:rPr, w:tcPr, ...)."""
+    return element.tag.startswith(f"{{{W}}}") and element.tag.endswith("Pr")
 
 
 def too_large(part: str, *versions: bytes) -> None:
@@ -452,7 +474,8 @@ class _Graft:
             if not self.paragraph(o, n0, n1):
                 self.whole(o, n0, n1)
             return
-        if (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
+        listed = self.mode == "file" and _property_list(o)  # which holds no text, also when it is empty
+        if not listed and (_holds_text(n0) or _holds_text(n1)) and _own_text(n0) != _own_text(n1):
             self.whole(o, n0, n1)
             return
         kids_o, kids_0, kids_1 = element_children(o), element_children(n0), element_children(n1)
@@ -462,12 +485,15 @@ class _Graft:
         # o's children are paired with n0's by content, never by position: in file mode o is a
         # later revision, which may have lost one child and gained another.
         o_of: dict[int, etree._Element] = {}
+        gained: list[etree._Element] = []  # o's children that no child of n0 stands for
         exact: set[int] = set()  # the children of n0 whose partner in o is the same
         for k, i in _align(keys_o, keys_0, tags_o, tags_0):
             if k is not None and i is not None:
                 o_of[i] = kids_o[k]
                 if keys_o[k] == keys_0[i]:
                     exact.add(i)
+            elif k is not None:
+                gained.append(kids_o[k])
         pairs = _align(keys_0, keys_1, tags_0, tags_1, (lambda i: self.look(kids_0[i]), lambda j: self.look(kids_1[j])))
         if o.tag == _HP_TBL:
             pairs = _unpair_rows(pairs, kids_0, kids_1)
@@ -518,7 +544,12 @@ class _Graft:
                 wrote = True
             elif kids_1[j].tag != _HP_LINESEG:
                 wrote = True
-                if placed is not None:
+                ordered = self.ordered_place(o, kids_1[j], gained) if self.mode == "file" and gained else None
+                if ordered == -1:
+                    continue
+                if ordered is not None:
+                    at = ordered
+                elif placed is not None:
                     at = o.index(placed) + 1
                 elif self.mode == "file":
                     at = self.file_place(o, kids_0, o_of, exact, previous, following[index])
@@ -552,6 +583,30 @@ class _Graft:
                     if self.edit.received_path(address) is not None:
                         self.edit.retagged(address)
                         self.mark("retagged", address)
+
+    def ordered_place(self, o: etree._Element, new: etree._Element, gained: list) -> int | None:
+        """Where in *o*, which *gained* children since n0, the child *new* of n1 goes by the schema's order,
+        -1 when the file has it already (or it is merged into the file's own), and None when *o* is a
+        free list, whose neighbours give the place. SpliceConflict when both sides gave *o* the same
+        thing differently, or the order is not known here."""
+        order = _ORDERS.get(o.tag)
+        properties = _property_list(o)
+        if not properties and (order is None or new.tag not in order):
+            return None
+        twin = next((kid for kid in gained if kid.tag == new.tag), None)
+        if twin is not None:
+            if self.o_key(twin) == self.key(new) or _property_list(new) and not len(new) and not new.attrib:
+                return -1
+            if not _property_list(new):
+                raise self.conflict(o)
+            self.stack.append((twin, etree.Element(new.tag), new))
+            return -1
+        known = [(index, order[kid.tag]) for index, kid in enumerate(o) if kid.tag in order] if order is not None else []
+        ranks = [rank for _, rank in known]
+        if order is None or ranks != sorted(ranks):
+            raise self.conflict(o)
+        rank = order.get(new.tag, len(order))  # a later version's own property comes last
+        return max((index + 1 for index, other in known if other <= rank), default=0)
 
     def file_place(self, o: etree._Element, kids_0: list, o_of: dict, exact: set,
                    previous: int | None, following: int | None) -> int:
