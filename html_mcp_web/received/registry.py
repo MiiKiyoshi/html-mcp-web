@@ -329,9 +329,9 @@ def merge_changes(o: bytes, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
     """Hangul's header *o* with the lists of tracked changes and their authors, and whether changes show,
     taken from *n0* to *n1* where a decision or a proposal is undone; and *n0* with them. A list the
     file has changed since is a conflict."""
-    from html_mcp_web.received.graft import graft
+    from html_mcp_web.received.graft import SpliceConflict, graft
 
-    before, after = parse_xml(n0, HEADER), parse_xml(n1, HEADER)
+    before, after, mine = (parse_xml(data, HEADER) for data in (n0, n1, o))
     for tag in (f"{{{_HH}}}{name}" for name in ("trackChanges", "trackChangeAuthors", "trackchageConfig")):
         old, new = next(before.iter(tag), None), next(after.iter(tag), None)
         if old is not None and new is not None:
@@ -339,6 +339,8 @@ def merge_changes(o: bytes, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
         elif old is not None:
             old.getparent().remove(old)
         elif new is not None:
+            if next(mine.iter(tag), None) is not None:  # begun since, with the same numbers for other changes
+                raise SpliceConflict(HEADER, etree.QName(tag).localname)
             previous = new.getprevious()
             beside = next(before.iter(previous.tag), None) if previous is not None else None
             if beside is None:

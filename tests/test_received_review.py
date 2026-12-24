@@ -758,6 +758,16 @@ def test_no_proposal_and_no_decision_give_the_file_itself():
     assert tracking().propose(o, [], "A") is o and tracking().decide(o, [], True) is o
 
 
+@pytest.mark.parametrize("sample", [received.hangul_sample, received.tracked_hwpx])
+def test_two_proposals_on_one_version_are_not_put_together(sample):
+    """Each numbered its changes from the same number on, and in a file without any made the lists."""
+    o = sample()
+    one, other = (tracking().propose(o, [{"part": SECTION, "paragraph": index, "old": old, "new": "새말"}], "Agent")
+                  for index, old in ((2, "예산"), (8, "마지막")))
+    with pytest.raises(SpliceConflict, match="changed since"):
+        splice_package(one, o, other, mode="file")
+
+
 def test_a_proposal_shows_in_a_file_that_hides_its_changes():
     parts = parts_of(received.tracked_hwpx())
     config = re.search(r"<hh:trackchageConfig [^>]*>", parts[HEADER].decode()).group(0)
@@ -982,3 +992,25 @@ def test_a_swapped_picture_changed_in_another_way_is_refused():
     link = re.search(r'<a:blip r:embed="\w+"', n1[DOCUMENT].decode()).group(0)
     with pytest.raises(ReceivedFileError, match="a drawing"):
         saved(o, n0, edited(n1, DOCUMENT, link, link + ' cstate="print"'))
+
+
+# A row's marks on both sides
+
+
+@pytest.mark.parametrize("theirs, ours", [("ins", "del"), ("del", "ins")])
+def test_a_row_marked_on_both_sides_has_one_list_of_settings_in_order(theirs, ours):
+    """A late save marks a row the file has given another mark since."""
+    from tests.received import word_docx
+
+    def row(mark: str | None, settings: str = "") -> bytes:
+        inner = settings + (f'<w:{mark} w:id="7" w:author="Kim" w:date="2026-12-24T09:00:00Z"/>' if mark else "")
+        cell = "<w:tc><w:p><w:r><w:t>words</w:t></w:r></w:p></w:tc>"
+        return word_docx('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>'
+                         f'{f"<w:trPr>{inner}</w:trPr>" if inner else ""}{cell}</w:tr></w:tbl><w:p/>')
+
+    for settings in ("", "<w:cantSplit/>"):
+        then, now, edit = (row(mark, settings) for mark in (None, theirs, ours))
+        step = splice_package(then, then, edit, mode="editor").data
+        written = etree.fromstring(parts_of(splice_package(now, then, step, mode="file").data)[DOCUMENT])
+        found = [[etree.QName(kid).localname for kid in list] for list in written.iter(f"{{{W}}}trPr")]
+        assert found == [[*(["cantSplit"] if settings else []), "ins", "del"]]
