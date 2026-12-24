@@ -345,8 +345,17 @@ def hangul_hwpx(section: str, *, header: str = HEADER, media: dict[str, bytes] =
 
 
 def peak_mib() -> int:
-    """This process's peak resident memory in MiB, or -1 where it cannot be read: ru_maxrss is
-    in KiB on Linux and in bytes on macOS, and Windows has no resource module."""
+    """This process's peak resident memory in MiB, or -1 where it cannot be read. Linux gives it as
+    VmHWM, which starts again at exec; ru_maxrss there counts the parent's memory before exec too,
+    so a probe started by a large pytest worker would report the worker's. Without /proc it is
+    ru_maxrss, in bytes on macOS (in KiB elsewhere), and Windows has no resource module."""
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="replace") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
     try:
         import resource
     except ImportError:
