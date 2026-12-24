@@ -196,9 +196,7 @@ CELLS = {"hwpx": ((None, 5.2, 148), "t5.r2.c1", '<hp:sz width="42520"'),
          "docx": (("D",), "t11.r2.c1", '<w:gridCol w:w="4000"/><w:gridCol w:w="4000"/>')}
 
 
-@pytest.mark.parametrize("fmt", ["docx", pytest.param("hwpx", marks=pytest.mark.xfail(strict=True, reason=(
-    "the splicer's file mode takes hp:sz's height, which the Hangul editor counts anew on both sides, "
-    "for two edits of one place (received/graft.py merged()), and refuses the agent's batch")))])
+@pytest.mark.parametrize("fmt", ["docx", "hwpx"])
 def test_typing_in_a_cell_survives_an_agent_batch_on_the_table(tmp_path: Path, fmt: str) -> None:
     """Hangul composed into a cell, and the agent's set_cell on another before the pause is over.
     Catches: either lost; the table given the widths the editor counts."""
@@ -206,6 +204,8 @@ def test_typing_in_a_cell_survives_an_agent_batch_on_the_table(tmp_path: Path, f
     with received(tmp_path, letter(fmt)) as page:
         page.click(fmt, *place)
         page.type("햔귤")
+        if fmt == "docx":  # the studio draws on a canvas
+            wait_until(lambda: "햔귤" in page.run(INNER + "return inner.document.body.innerText"), 5)
         with page.reloading():
             batch(page, [{"op": "set_cell", "cell": cell, "text": "새낱말"}])
         assert "햔귤" in page.text() and "새낱말" in page.text()

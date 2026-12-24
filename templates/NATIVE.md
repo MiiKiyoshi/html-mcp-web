@@ -46,3 +46,7 @@ A line end or a control character is shown escaped (`\n`, `\u{2028}`), and `\ * 
 Propose instead of editing when you are asked for suggestions, or when `tracking` is true. In Word a proposal is a tracked change; for Hangul it waits beside the file, in a batch of its own. `decide_changes` is refused: the owner decides changes, before other edits and apart from them. Comment in the file only when asked; review threads are answered with `write_comments`.
 
 A text holds no line break: a new paragraph is `insert_paragraph`. What the file's own XML cannot take (section settings, a drawing, a style, half a field) is refused: the message names the block, and nothing is written. Check a page with `image(artifact, page=N)`.
+
+The reviewer may be typing in the file: that is saved before your batch, and a block they changed since your revision is refused.
+
+`find` a comment's `quote` to get its block. With `"on": "the whole paragraph"` the comment is on that whole paragraph, the chosen words not found (a footnote's, say); `quote` is only how it starts.

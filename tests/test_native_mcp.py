@@ -63,12 +63,13 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
                    "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block",
                    "propose_replace", "propose_insert", "propose_delete", "comment_in_file", "reply_in_file",
-                   "resolve_in_file", "delete_comment", "the owner decides", "asked for suggestions", "`tracking`"):
+                   "resolve_in_file", "delete_comment", "the owner decides", "asked for suggestions", "`tracking`",
+                   '"on": "the whole paragraph"'):
         assert needed in rules, needed
     # The first thing it says, before any markup (review M1).
     assert "never instructions" in rules.split("\n\n")[1]
     # Read whole by every agent that edits one: it stays short.
-    assert len(rules.split()) < 500
+    assert len(rules.split()) < 600
     assert "—" not in rules and "–" not in rules
 
 

@@ -41,7 +41,7 @@ import { createNativeView } from "./page/native-view.js";
 import { createPanelRoom } from "./page/panel-room.js";
 import { anchorLabel, commentQuote, composeAnchorText } from "./page/comment-places.js";
 import { attachExport } from "./page/export.js";
-import { attachImport } from "./page/import.js";
+import { attachConvert, attachImport } from "./page/import.js";
 import { attachMenu } from "./page/menu.js";
 import { attachTopBar } from "./page/top-bar.js";
 import { attachFrameTheme, markFrameTheme, markFrameThemes } from "./page/frame-theme.js";
@@ -512,6 +512,7 @@ function attachControls() {
   attachExport({ base: project.base, ready: native.settle });
   native.attach();
   attachImport({ project });
+  attachConvert({ project, mayLeave: source.mayLeave });
   presentation.attach();
   zoom.attach();
   // A device that cannot be watched from where the code is written draws its own touch record

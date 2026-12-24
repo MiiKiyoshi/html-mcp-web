@@ -246,8 +246,24 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
             assert (await client.post(f"{BASE}/native/convert")).status == 403
         finally:
             accounts.is_owner = owner
+        # Without the editors it would be a file nobody can edit here, for good.
+        server.native_editors = lambda: {"editors": None, "reason": "the editors are not installed"}
+        reply = await client.post(f"{BASE}/native/convert")
+        assert reply.status == 400 and "the editors are not installed" in await reply.text()
+        assert read_record(folder).mode != "native" and not (folder / "document.docx").exists()
+        server.native_editors = lambda: {"editors": "0123456789ab"}
+        told = []
+        broadcast = server.broadcast
+
+        async def heard(message):
+            told.append(message)
+            await broadcast(message)
+        server.broadcast = heard
         reply = await client.post(f"{BASE}/native/convert")
         assert reply.status == 200, await reply.text()
+        # Every page open on it leaves the HTML, which is made from the file from now on.
+        [state] = [message for message in told if message["type"] == "state"]
+        assert state["artifacts"]["Letter"]["native"]["revision"] == 1
         assert (await reply.json())["revision"] == 1
         assert "Beta edited" in main_part((folder / "document.docx").read_bytes())
         assert read_record(folder).mode == "native" and (folder / "received.docx").read_bytes() == LETTER
@@ -260,6 +276,33 @@ async def test_a_pr3_artifact_converts_once(tmp_path: Path) -> None:
         assert reply.status == 400 and "already" in await reply.text()
         reply = await client.get(f"{BASE}/download/docx")
         assert await reply.read() == revisions.bytes(1)
+    finally:
+        for coordinator in server.natives.values():
+            coordinator.close()
+        await client.close()
+
+
+async def test_a_convert_does_not_drop_an_edit_made_meanwhile(tmp_path: Path) -> None:
+    """The export takes seconds on a large file. Catches: the agent's edit of the HTML in that time in
+    neither the file nor the HTML made from it from then on, with no way back."""
+    client, server = await serve(tmp_path, native=False)
+    server.native_editors = lambda: {"editors": "0123456789ab"}
+    folder = tmp_path / "artifacts/Letter"
+    content = folder / "content.html"
+    child = server.native_child
+
+    async def edited_meanwhile(job):
+        answer = await child(job)
+        content.write_text(content.read_text("utf-8").replace(">Beta two<", ">Beta late<"), "utf-8")
+        return answer
+    server.native_child = edited_meanwhile
+    try:
+        reply = await client.post(f"{BASE}/native/convert")
+        assert reply.status == 400 and "changed while" in await reply.text()
+        assert read_record(folder).mode != "native" and "Beta late" in content.read_text("utf-8")
+        server.native_child = child
+        assert (await client.post(f"{BASE}/native/convert")).status == 200
+        assert "Beta late" in main_part((folder / "document.docx").read_bytes())
     finally:
         for coordinator in server.natives.values():
             coordinator.close()

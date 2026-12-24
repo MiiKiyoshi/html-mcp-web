@@ -53,3 +53,11 @@
   #native-selection { top: auto !important; bottom: 36px !important; }
   #native-versions-list li, #native-copies-list li { min-height: 44px; }
 }
+/* On a phone the page's view tabs stand in the bar beside the switch. */
+@media (pointer: coarse) and (max-width: 480px) {
+  .workspace-toolbar:has(#native-switch:not([hidden])) { gap: .2rem; padding: 0 .3rem; }
+  .workspace-toolbar:has(#native-switch:not([hidden])) :is(.view-tab, .native-view) { min-width: 0; padding: .1rem .22rem; }
+  .workspace-toolbar:has(#native-switch:not([hidden])) #fit-column-btn { padding: .1rem .3rem; }
+  .native-switch { gap: .4rem; }
+  .native-status:empty { display: none; }
+}

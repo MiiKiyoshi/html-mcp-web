@@ -184,11 +184,12 @@ class Page:
 
 
 @contextmanager
-def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address: str = "/", config=None, **browser):
+def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address: str = "/", config=None,
+             native: bool = True, **browser):
     port = available_port()
     config_path = root / ".html-mcp-web.yaml"
     for name, data in files:
-        import_file(root, config_path, data, name, port=port)
+        import_file(root, config_path, data, name, port=port, native=native)
     if config is not None:
         config_path.write_text(config_path.read_text("utf-8") + config, "utf-8")
     shared = SharedProjectServer(load_config(config_path))
@@ -673,25 +674,131 @@ def test_the_view_switch_and_export(tmp_path: Path, fmt: str) -> None:
         assert base64.b64decode(exported) == page.file() and "냑" in page.text()
 
 
-def test_an_old_version_is_restored(tmp_path: Path, fmt: str) -> None:
-    data = SAMPLE[fmt]()
+def test_versions_restore_an_old_revision(tmp_path: Path, fmt: str) -> None:
+    """Catches: other bytes than that revision's; the restore not a revision of its own; the editor
+    left on what was restored over, whose next save would bring that back."""
     with received(tmp_path, letter(fmt)) as page:
-        page.click(fmt)
-        page.type("햔")
-        page.saved("햔")
+        kept = {}
+        for number, word in enumerate(("햔", "귤", "닭"), 2):
+            page.click(fmt)
+            page.type(word)
+            page.saved(word)
+            assert page.revision() == number
+            kept[number] = page.file()
         page.press("#more-btn")
         page.press("#native-versions-btn")
         rows = "return [...document.querySelectorAll('#native-versions-list li')].map((row) => row.textContent)"
         listed = wait_until(lambda: page.run(rows))
-        assert [row.split(".")[0] for row in listed] == ["2", "1"] and "You" in listed[0] and listed[0].endswith("Now")
+        assert [row.split(".")[0] for row in listed] == ["4", "3", "2", "1"]
+        assert "You" in listed[0] and listed[0].endswith("Now") and "As received" in listed[3]
         with page.reloading():
-            page.button("#native-versions-list", "Restore")
-        assert page.file() == data and page.revision() == 3
+            page.run("""[...document.querySelectorAll('#native-versions-list li')].find((row) => row.textContent.startsWith('2.'))
+              .querySelector('button').click()""")
+        assert page.file() == kept[2] and page.revision() == 5
         assert not page.run("return document.querySelector('#native-versions').open")
         page.click(fmt)
-        page.type("귤")
-        page.saved("귤")
-        assert "귤" in page.text() and "햔귤" not in page.text() and "귤햔" not in page.text()
+        page.type("쑥")
+        page.saved("쑥")
+        assert "햔" in page.text() and "귤" not in page.text() and "닭" not in page.text()
+
+
+EDIT = "#native-switch [data-native-view=edit]"
+SHOWN = "return document.querySelector('#native-switch .active')?.textContent"
+LOADING = "return sessionStorage.getItem('html-mcp-native-loading:Letter')"
+
+
+@not_in_safari("its driver plays no finger")
+def test_a_touch_device_starts_in_read(tmp_path: Path, fmt: str) -> None:
+    """Catches: the editors' many megabytes loaded on a tablet before they are asked for, even when
+    its reader chose Edit there before; the project told again, while the editor loads or once it is
+    open, taken for a new start or for a crash."""
+    started = "return document.querySelector('#native-frame').hasAttribute('src')"
+    with received(tmp_path, letter(fmt), opened=False, touch=True) as page:
+        for _ in range(2):
+            wait_until(lambda: page.run(SHOWN) == "Read")
+            words = "return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"
+            wait_until(lambda: SECOND[fmt][1] in page.run(words), 30)
+            assert not page.run(started) and page.run(BAND) == ""
+            page.press(EDIT)
+            wait_until(lambda: page.run(LOADING) is not None)
+            for _ in range(2):
+                page.on_server(page.shared.review.broadcast({"type": "state", **page.shared.review.project_state()}))
+                page.opened()
+                time.sleep(.5)
+                assert page.run(SHOWN) == "Edit" and page.run(started) and page.run(BAND) == ""
+            page.browser.navigate(page.base)
+
+
+def test_a_crash_while_loading_falls_back_to_read(tmp_path: Path) -> None:
+    """Catches: an editor that takes the page down with it started again by the page's own reload,
+    without end; the mark left, so Edit is never had again."""
+    with received(tmp_path, letter("docx")) as page:
+        assert page.run(LOADING) is None
+        page.run("sessionStorage.setItem('html-mcp-native-loading:Letter', '1')")
+        page.browser.navigate(page.base)
+        wait_until(lambda: page.run(BAND) == "The editor stopped while loading on this device; the file is shown "
+                                             "read only. Try Edit again, or edit on a computer.")
+        assert page.run(SHOWN) == "Read" and page.run(LOADING) is None
+        page.press(EDIT)
+        page.opened()
+        assert page.run(BAND) == ""
+
+
+@not_in_safari("its driver runs no script ahead of the page's")
+def test_a_page_left_while_the_editor_loads_did_not_crash(tmp_path: Path) -> None:
+    """Catches: a reader who reloads the page as the editor starts told that it stopped; a start not
+    marked at all, before the editor is there to be given the file."""
+    with received(tmp_path, letter("docx")) as page:
+        page.browser.driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          if (window === top && sessionStorage.getItem('left') === null) {
+            const look = setInterval(() => {
+              const frame = document.querySelector('#native-frame');
+              if (sessionStorage.getItem('html-mcp-native-loading:Letter') === null || !frame?.hasAttribute('src')) return;
+              clearInterval(look);
+              sessionStorage.setItem('left', document.querySelector('#native-status').textContent);
+              location.reload();
+            }, 5);
+          }"""})
+        page.browser.navigate(page.base)
+        assert wait_until(lambda: page.run("return sessionStorage.getItem('left')")) == "Opening…"
+        page.opened()
+        assert page.run(SHOWN) == "Edit" and page.run(BAND) == "" and page.run(LOADING) is None
+
+
+def test_edit_as_file_converts_a_pr3_artifact(tmp_path: Path, fmt: str) -> None:
+    """Catches: the edits made in the page lost with the conversion; it made without the reader's
+    word, or without saying that there is no way back; the page left on the HTML."""
+    old = OTHER[fmt][0]
+    with received(tmp_path, letter(fmt), opened=False, native=False) as page:
+        content = page.root / "artifacts/Letter/content.html"
+        content.write_text(content.read_text("utf-8").replace(old, "새낱말"), "utf-8")
+        assert "새낱말" in content.read_text("utf-8")
+        offered = "return !document.querySelector('#edit-as-file-btn').hidden"
+        wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument?.body?.innerText ?? ''"), 30)
+        page.press("#more-btn")
+        assert page.run(offered) and page.run("return document.querySelector('#native-switch').hidden")
+        page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; }")
+        page.press("#edit-as-file-btn")
+        [asked] = page.run("return window.asked")
+        assert "cannot be undone" in asked and f"the {'Word' if fmt == 'docx' else 'Hangul'} file" in asked
+        time.sleep(1)
+        assert not (page.root / f"artifacts/Letter/document.{fmt}").exists()
+
+        page.run("""window.confirm = () => true; window.real = window.fetch;
+          window.fetch = async () => new Response('{"refused": "b1: <b>not</b> this", "error": "b1: <b>not</b> this"}', {status: 400})""")
+        page.press("#edit-as-file-btn")
+        wait_until(lambda: page.run("return document.querySelector('#export-notes').textContent") == "b1: <b>not</b> this")
+        page.run("window.fetch = window.real")
+        page.press("#edit-as-file-btn")
+        wait_until(lambda: page.run("return !document.querySelector('#native-switch').hidden"), 60)
+        page.opened()
+        assert page.run(SHOWN) == "Edit" and page.revision() == 1
+        assert "새낱말" in page.text() and old not in page.text()
+        if fmt == "docx":
+            assert "새낱말" in page.run(INNER + "return inner.document.body.innerText")
+        assert page.run("return document.querySelector('#more-menu').hidden")
+        page.press("#more-btn")
+        assert not page.run(offered)
 
 
 def linked_picture() -> bytes:
@@ -814,6 +921,30 @@ def test_the_bars_fit_the_screen(tmp_path: Path, width: int) -> None:
             return box.width === 0 || box.left < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1; })
           .map((part) => part.outerHTML.slice(0, 80))""")
         assert over == []
+
+
+@not_in_safari("its driver plays no finger")
+@pytest.mark.parametrize("width", [375, 820], ids=["phone", "ipad"])
+def test_the_files_bar_fits_a_touch_screen(tmp_path: Path, width: int) -> None:
+    """On a touch screen the page's view tabs stand in the bar too. Catches: its last buttons, or the
+    save's state, past the screen's edge."""
+    with received(tmp_path, letter("docx"), opened=False, touch=True) as page:
+        page.browser.set_window_rect(width=width, height=900)
+        assert page.run("return innerWidth") == width
+        over = """return [...document.querySelectorAll('.workspace-toolbar button, #native-status')]
+          .filter((part) => { const box = part.getBoundingClientRect();
+            return getComputedStyle(part).display !== 'none' && box.width > 0 && (box.left < 0 || box.right > innerWidth); })
+          .map((part) => `${part.id || part.textContent} ${part.getBoundingClientRect().right}`)"""
+        wait_until(lambda: page.run(SHOWN) == "Read")
+        time.sleep(1)
+        assert page.run(over) == []
+        page.press(EDIT)
+        page.opened()
+        refuse(page, "b1: not this")
+        page.click("docx")
+        page.type("a")
+        wait_until(lambda: page.status() == "Not saved", 20)
+        assert page.run(over) == []
 
 
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
@@ -1119,6 +1250,21 @@ def test_the_reader_is_put_back_where_they_were(tmp_path: Path, fmt: str) -> Non
                  else top.replace("return input.container.scrollTop", "input.container.scrollTop += 1"))
         now = wait_until(lambda: page.run("return window.places.at(-1)"), 10)
         assert now["text"] == last["text"] and abs(now["top"] - last["top"]) <= 3, (last, now)
+
+
+def test_an_edit_the_editor_tells_of_late_is_saved_before_the_file_is_opened_again(tmp_path: Path) -> None:
+    """Catches: the agent's version put over words the editor had taken, but told of only once the
+    page had asked for that version."""
+    with received(tmp_path, letter("hwpx")) as page:
+        page.run("window.stop = {path: 'native/file', how: 'hold'}")
+        agent(page, "hwpx", *OTHER["hwpx"], "새낱말")
+        wait_until(lambda: page.run("return window.waiting.length"), 30)
+        page.run(HANDLES["hwpx"] + "deps.wasm.insertText(0, 1, 0, '햔'); deps.eventBus.emit('document-changed')")
+        time.sleep(1)  # the studio is looked at every 300 ms
+        page.run("window.stop = null; release()")
+        page.saved("햔")
+        page.opened()
+        assert "새낱말" in page.text() and page.run(BAND) == ""
 
 
 def test_an_editor_with_another_document_in_it_saves_nothing(tmp_path: Path, fmt: str) -> None:
