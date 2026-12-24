@@ -94,9 +94,14 @@ class Chrome(chrome.Chrome):
         return options
 
     def start(self, options: webdriver.ChromeOptions, environment: dict[str, str]):
+        # On Windows selenium has its driver inherit every handle that may be inherited just then,
+        # unless told not to. The server under test runs its first build at that moment: a driver
+        # that held the build's output too kept the server waiting for the output's end for as
+        # long as the browser was open, and the browser waited for the server.
+        alone = {"close_fds": True}
         if EDGE:
-            return webdriver.Edge(options=options, service=webdriver.EdgeService(env=environment))
-        return super().start(options, environment)
+            return webdriver.Edge(options=options, service=webdriver.EdgeService(env=environment, popen_kw=alone))
+        return webdriver.Chrome(options=options, service=webdriver.ChromeService(env=environment, popen_kw=alone))
 
     def out_of_sight(self, hidden: bool) -> None:
         """Take the page out of sight, as a tab behind another is, or bring it back. Every tab

@@ -6,6 +6,11 @@ import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf } from '../.
 import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
+// A place is held until it has stood still for STILL_MS: on a slow machine the page is drawn, or a
+// font moves its lines, long after the scroll.
+const STILL_MS = 400;
+const HOLD_MS = 5000;
+const HANDS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'beforeinput'];
 const MARKS = 'html-mcp-changed';
 const APART = /^[hf]/; // the refs of headers and footers
 const SCROLLER = '.docx-editor__scroll-container';
@@ -15,6 +20,7 @@ const ATOM = '￼';
 export function wordsOf(editor, edits) {
   let model = null;
   let timer = null;
+  let letGo = () => {};
 
   /** The document's paragraphs as words.mjs takes them, each with the editor's own id for it. */
   function read() {
@@ -64,15 +70,36 @@ export function wordsOf(editor, edits) {
   /** Scroll to a paragraph, and to the line of it that holds *offset*, *below* pixels from the view's
    * top if given. */
   function show(id, offset = 0, below = null) {
+    letGo();
     editor.scrollToBlock(id, { block: 'center' });
     if (!(offset > 0) && below === null) return;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    const start = performance.now();
+    let moved = start;
+    let held = true;
+    // The reader's own hands end it at once.
+    const release = () => {
+      held = false;
+      for (const kind of HANDS) window.removeEventListener(kind, release, true);
+    };
+    for (const kind of HANDS) window.addEventListener(kind, release, { capture: true, passive: true });
+    letGo = release;
+    const put = () => {
+      if (!held) return;
       const line = lines().findLast((one) => one.id === id && one.offset <= offset)?.line;
       const scroller = line?.closest(SCROLLER);
-      if (!scroller) return;
-      const [row, view] = [line.getBoundingClientRect(), scroller.getBoundingClientRect()];
-      scroller.scrollTop += row.top - view.top - (below ?? view.height / 2);
-    }));
+      const now = performance.now();
+      if (scroller) {
+        const [row, view] = [line.getBoundingClientRect(), scroller.getBoundingClientRect()];
+        const [before, off] = [scroller.scrollTop, row.top - view.top - (below ?? view.height / 2)];
+        if (Math.abs(off) >= 1) scroller.scrollTop += off;
+        if (scroller.scrollTop !== before) moved = now;
+      } else {
+        moved = now;
+      }
+      if (now - moved < STILL_MS && now - start < HOLD_MS) requestAnimationFrame(put);
+      else release();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(put));
   }
 
   return {
@@ -158,7 +185,10 @@ export function wordsOf(editor, edits) {
       mark(blocks.flatMap(inBlock).filter(({ text }) => text).map(({ id, text }) => ({ blockId: id, start: 0, length: text.length })));
     },
 
-    close() { clearTimeout(timer); },
+    close() {
+      clearTimeout(timer);
+      letGo();
+    },
   };
 }
 

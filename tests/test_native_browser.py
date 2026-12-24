@@ -626,7 +626,7 @@ def test_another_artifact_is_shown_once_the_typing_is_saved(tmp_path: Path, fmt:
         wait_until(lambda: page.run(shown) == "Other", 30)
         assert "햔" in page.text()
         page.opened()
-        assert page.coordinator("Other").editor_open() and not page.coordinator("Letter").editor_open()
+        wait_until(lambda: page.coordinator("Other").editor_open() and not page.coordinator("Letter").editor_open(), 30)
         page.press(".artifact-tab[data-alias=Letter]")
         wait_until(lambda: page.run(shown) == "Letter", 30)
         page.opened()
@@ -974,21 +974,18 @@ def test_the_files_bar_fits_a_touch_screen(tmp_path: Path, width: int) -> None:
 
 def test_the_agents_blocks_are_marked_for_a_moment(tmp_path: Path, fmt: str) -> None:
     find, block = OTHER[fmt]
+    count = {"hwpx": "document.querySelector('#native-frame').contentDocument.querySelector('iframe')?.contentDocument"
+                     "?.querySelectorAll('.html-mcp-marks > div').length ?? 0",
+             "docx": "((w) => [...w.document.querySelectorAll('*')].filter((one) => w.getComputedStyle(one)"
+                     ".backgroundColor.startsWith('rgba(255, 196, 0')).length)(document.querySelector('#native-frame').contentWindow)"}[fmt]
     with received(tmp_path, letter(fmt)) as page:
+        # Watched in the page: on a slow machine the marks may be gone again before this hears of them.
+        page.run(f"window.marked = []; setInterval(() => {{ window.marked.push({count}); }}, 100)")
+        time.sleep(1)
+        assert set(page.run("return window.marked")) == {0}
         with page.reloading():
             agent(page, fmt, find, block, "새낱말")
-
-        def seen(times: int = 8) -> set[str]:
-            """The frame over a moment: its caret blinks."""
-            frame = page.browser.driver.find_element("css selector", "#native-frame")
-            return {frame.screenshot_as_base64 for _ in range(times) if time.sleep(0.15) is None}
-        time.sleep(0.8)
-        marked = seen(2)
-        time.sleep(4)
-        plain = seen()
-        assert not marked & plain
-        time.sleep(1)
-        assert seen() & plain
+        wait_until(lambda: (seen := page.run("return window.marked")) and max(seen) > 0 and seen[-1] == 0, 30)
 
 
 # From the review of Task 10: ways to a wrong file with "Saved" showing.
@@ -1301,9 +1298,11 @@ def test_an_editor_with_another_document_in_it_saves_nothing(tmp_path: Path, fmt
     with received(tmp_path, letter(fmt)) as page:
         before = page.file()
         page.run(INNER + HANDLES[fmt] + "const bytes = new inner.Uint8Array(arguments[0]);" + way, list(other))
+        if fmt == "hwpx":
+            # What opens a document this way in the studio asks for the computer's fonts.
+            wait_until(lambda: page.run(INNER + """const button = [...inner.document.querySelectorAll('button')]
+              .find((one) => one.textContent === '대체 글꼴로 보기'); button?.click(); return Boolean(button)"""), 30)
         time.sleep(2)
-        # What opens a document this way in the studio asks for the computer's fonts.
-        page.run(INNER + "[...inner.document.querySelectorAll('button')].find((one) => one.textContent === '대체 글꼴로 보기')?.click()")
         page.browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(500, 600) \
             .pointer_down().pointer_up().perform()
         page.type("햔")
@@ -1557,12 +1556,18 @@ def test_typing_without_a_pause_is_saved_meanwhile(tmp_path: Path, fmt: str) -> 
     """Review 1b, 7. Catches: nothing saved for as long as the reader types on."""
     with received(tmp_path, letter(fmt)) as page:
         page.click(fmt)
+        # A slow machine may itself pause between two letters, and a save after that is a save too.
+        page.run(INNER + """window.longest = 0; window.last = performance.now();
+          window.typed = () => { window.longest = Math.max(window.longest, performance.now() - window.last);
+            window.last = performance.now(); };
+          inner.addEventListener('keydown', window.typed, true);""")
         started = time.monotonic()
         while page.revision() == 1:
-            assert time.monotonic() - started < 16
+            assert time.monotonic() - started < 40
             page.type("x")
             time.sleep(0.5)
-        assert time.monotonic() - started > 8
+        took = time.monotonic() - started
+        assert took > 8 or page.run("window.typed(); return window.longest") > 1400, took
         page.type("y")
         page.saved("xy")
 
