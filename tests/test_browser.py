@@ -2844,7 +2844,9 @@ def test_slide_previews_open_from_the_first_button_and_lead_to_a_page(tmp_path: 
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         order = browser.execute_script(
             'return Array.from(document.querySelector(".workspace-toolbar").children).map((child) => child.id || child.className)')
-        assert order == ["thumbs-btn", "area-btn", "zoom-reset-btn", "fit-column-btn", "scripts-btn", "search-btn"], order
+        # The switch of a received file's views (native-switch) is hidden here.
+        assert order == ["thumbs-btn", "native-switch", "area-btn", "zoom-reset-btn", "fit-column-btn", "scripts-btn",
+                         "search-btn"], order
         closed = browser.execute_script(geometry)
         assert not closed["open"] and not closed["shown"] and abs(closed["frameLeft"]) <= 1, closed
 

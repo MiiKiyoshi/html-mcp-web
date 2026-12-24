@@ -37,6 +37,7 @@ import { createPlaces } from "./page/places.js";
 import { createDeckSetup } from "./page/deck-setup.js";
 import { createDeck } from "./page/deck.js";
 import { createArtifactTabs } from "./page/artifact-tabs.js";
+import { createNativeView } from "./page/native-view.js";
 import { createPanelRoom } from "./page/panel-room.js";
 import { anchorLabel, commentQuote, composeAnchorText } from "./page/comment-places.js";
 import { attachExport } from "./page/export.js";
@@ -263,6 +264,7 @@ const socket = createSocket({
   reconnect: 1500,
   opened: () => {
     announceArtifact();
+    native.connected();
     layout.show();
     // A server that comes back may be a new version's: the page asks which runs now.
     update.read().catch((error) => console.error(error));
@@ -273,15 +275,21 @@ const socket = createSocket({
   },
   heard: handleSocketMessage,
   closed: () => {
+    native.lost();
     panel.bell.show({ waiters: 0 });
     showStatus("reconnecting", "The page cannot reach the server; it tries again");
   },
 });
 
+// A received Word or Hangul file in its own editor, over the page made from it.
+const native = createNativeView({ project, socket, prefix: PREFIX });
+
 // ----- What the parts follow of each other, once they all exist -----
 
 // The reader's place is kept as the page reloads for newer code.
 project.leaving(() => reloadPlace.remember());
+// The reload waits for what is typed in a received file to be saved.
+project.reloading(native.settle);
 // The page read from the window is the one the slide show marks while it is on, and the one the
 // previews mark and keep in view.
 pages.changed(() => {
@@ -364,9 +372,16 @@ function announceArtifact() {
 
 // Another artifact shown, from its tab: its comments, its frame and its zoom, and its file in the
 // editor when the Source shows.
+let choosing = null;
 async function selectArtifact(alias) {
+  choosing = alias;
   if (alias === project.alias()) return;
-  if (!source.mayLeave()) return;
+  // Saving what is typed in a received file takes a moment, in which another tab may be pressed.
+  if (!source.mayLeave() || !await native.mayLeave()) return;
+  if (choosing !== alias) {
+    if (choosing === project.alias()) native.stay();
+    return;
+  }
   zoom.keep(project.alias());
   project.choose(alias);
   announceArtifact();
@@ -377,6 +392,7 @@ async function selectArtifact(alias) {
   deck.open(alias);
   zoom.restore(alias);
   tabs.render();
+  native.render();
   shownArtifact(true);
   layout.show();
   await panel.refreshComments();
@@ -400,6 +416,10 @@ async function openArtifactFile(path) {
 }
 
 async function handleSocketMessage(message) {
+  if (message.type.startsWith("native-")) {
+    native.heard(message);
+    return;
+  }
   if (message.type === "config_error") {
     showStatus(`config error: ${message.error}`, "The project's .html-mcp-web.yaml cannot be read", "config-error");
     return;
@@ -410,6 +430,7 @@ async function handleSocketMessage(message) {
       panel.bell.show({ waiters: message.review.waiters, queued: message.review.queued, calls: message.review.calls,
                         lanes: message.review.lanes });
     }
+    native.render();
     const artifact = message.artifacts[project.alias()];
     if (artifact !== undefined && project.revision() !== artifact.revision) {
       project.take(artifact);
@@ -459,6 +480,7 @@ async function handleSocketMessage(message) {
     const changed = !deck.shows(artifact.revision) || project.revision() !== artifact.revision;
     project.take(artifact);
     tabs.render();
+    native.render();
     shownArtifact();
     layout.show();
     if (gone) await panel.refreshComments();
@@ -483,7 +505,8 @@ function attachControls() {
   attachTopBar();
   attachFrameTheme();
   $("#artifact-comment-btn").addEventListener("click", () => commentOn({ kind: "artifact" }));
-  attachExport({ base: project.base });
+  attachExport({ base: project.base, ready: native.settle });
+  native.attach();
   attachImport({ project });
   presentation.attach();
   zoom.attach();
@@ -508,6 +531,7 @@ async function init() {
   attachControls();
   if (await project.read()) {
     tabs.render();
+    native.render();
     shownArtifact();
     layout.show();
   }

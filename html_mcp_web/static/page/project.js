@@ -5,7 +5,8 @@
 // code: the modules it loaded stay what they were however the server changes.
 //
 // createProject takes nothing. It gives leaving(listener), which hands in a function called just
-// before the page reloads for other code; the readers project(), the description; alias(), the
+// before the page reloads for other code; reloading(save), which hands in one whose promise that
+// reload waits for, whatever it comes to; the readers project(), the description; alias(), the
 // artifact shown, null before the first description; artifact(), the shown artifact's
 // description as last taken; revision(), the revision of it the page shows; base(), the route of
 // its calls, null before there is one; url(), the address of the revision shown; and, for
@@ -56,12 +57,19 @@ export function createProject() {
   let shownAlias = null;
   let shownArtifact = null;
   let shownRevision = null;
+  let saved = async () => {};
+  let goes = false;
 
   // Every description, whether asked for or sent, passes through here.
   function adopt(description) {
     if ((description.static ?? null) !== servedStatic()) {
-      leaving.tell();
-      location.reload();
+      if (goes) return false;
+      goes = true;
+      saved().catch(() => {}).then(() => {
+        goes = false;
+        leaving.tell();
+        location.reload();
+      });
       return false;
     }
     described = description;
@@ -98,6 +106,7 @@ export function createProject() {
 
   return {
     leaving: leaving.add,
+    reloading(save) { saved = save; },
     project: () => described,
     alias: () => shownAlias,
     artifact: () => shownArtifact,
