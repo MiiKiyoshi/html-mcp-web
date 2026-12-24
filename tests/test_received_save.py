@@ -1023,8 +1023,8 @@ def make_bold(sec):
 
 
 REFUSED_CHANGE = (r"^b1 \('본문 지운말넣은말첫째 문단입니다\. 굵은 글자가 섞여 있습니다\. 덧붙인 말'\): the save would lose or change a "
-                  r"tracked change there, which the editor does not show; accept or reject it in Hangul first; nothing "
-                  r"was saved$")
+                  r"tracked change there, which the editor does not show; accept or reject it in the page's Changes panel "
+                  r"first; nothing was saved$")
 
 
 @pytest.mark.parametrize("hide", [0, 1])

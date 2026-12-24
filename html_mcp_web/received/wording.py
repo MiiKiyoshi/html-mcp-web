@@ -26,7 +26,7 @@ PHRASES: dict[str, str] = {
     "added to part": "{where}: the editor put {what} into an empty part, which html-mcp cannot write into the file "
                      "yet; nothing was saved",
     "tracked change lost": "{where}: the save would lose or change a tracked change there, which the editor does not "
-                           "show; accept or reject it in Hangul first; nothing was saved",
+                           "show; accept or reject it in the page's Changes panel first; nothing was saved",
     "fields lost": "{part}: the save would lose a field, memo, note, bookmark or picture the editor does not show; "
                    "nothing was saved",
     "fields broken": "{part}: the save would leave a field or memo without its end, or two under one number; nothing "
