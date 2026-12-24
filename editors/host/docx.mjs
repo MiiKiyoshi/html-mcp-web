@@ -7,11 +7,12 @@
 // alone in an execute call; each operation here is one call, and nothing is saved until every
 // one has gone through, so a batch is still all or nothing.
 import { createServerAutomationHost } from '@docx-editor.dev/core/automation';
-import { XMLParser } from 'fast-xml-parser';
 import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf as wordsOf } from './blocks-docx.mjs';
 import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
-import { changesOf, commentsOf, decidable, decide, entries, marked, threadOf } from './review.mjs';
+import { hasMarks, marked, rowChange, storiesIn, trackedIn, wordOf } from './marks-docx.mjs';
+import { changesOf, commentsOf, decidable, decide, entries, threadOf } from './review.mjs';
+import { childOf, kidsOf, parsed, tagOf, textOf, valueOf } from './xml.mjs';
 import { attribute, readParts } from './zip.mjs';
 
 const ATOM = '￼';
@@ -21,13 +22,11 @@ export async function open(bytes) {
   return new Word(bytes);
 }
 
-const tagOf = (node) => Object.keys(node ?? {}).find((key) => key !== ':@');
-const kidsOf = (node) => (node && node[tagOf(node)]) || [];
-const valueOf = (node, name) => node?.[':@']?.[name] ?? null;
-const childOf = (node, tag) => kidsOf(node).find((kid) => tagOf(kid) === tag);
 const on = (value) => !['0', 'false', 'off'].includes(String(value));
+const LOOKLESS = { bold: false, italic: false, underline: false };
+const TRACKS = { ins: 'insertion', del: 'deletion', moveFrom: 'move', moveTo: 'move' };
+const TRACKED_TYPES = ['Insert', 'Delete', 'MovedFrom', 'MovedTo', 'CellInsertion', 'CellDeletion'];
 const now = () => `${new Date().toISOString().slice(0, 19)}Z`;
-const textOf = (node) => kidsOf(node).map((kid) => kid['#text'] ?? '').join('');
 
 /**
  * What the main document's XML says and eigenpal's model does not, read with an XML parser from
@@ -45,14 +44,8 @@ function wordForms(bytes) {
   const xml = readParts(bytes, (name) => name === 'word/document.xml').get('word/document.xml') ?? '';
   const paragraphs = [];
   const controls = new Map();
-  if (!xml || /<!DOCTYPE/i.test(xml)) return { paragraphs, controls };
-  let tree;
-  try {
-    tree = new XMLParser({ preserveOrder: true, ignoreAttributes: false, attributeNamePrefix: '', trimValues: false,
-      parseTagValue: false, parseAttributeValue: false }).parse(xml);
-  } catch {
-    return { paragraphs, controls };
-  }
+  const tree = parsed(xml);
+  if (tree === null) return { paragraphs, controls };
   const control = (props) => {
     const box = childOf(childOf(props, 'w14:checkbox'), 'w14:checked');
     const list = childOf(props, 'w:dropDownList') ?? childOf(props, 'w:comboBox');
@@ -151,6 +144,8 @@ class Word {
     Object.assign(this, asking(this.host)); // this.ask and this.each
     ({ paragraphs: this.xml, controls: this.known } = wordForms(bytes));
     this.xmlOf = new Map();
+    this.marksOf = undefined; // marks() reads it when it is first asked for
+    this.proposed = false;
     this.legacy = this.xml.flatMap((record) => [...record.forms, ...record.inputs.map((input) => ({ ...input, kind: 'textInput' }))]);
     this.document = this.ask({ op: 'getDocument' }).handle;
     this.body = this.ask({ op: 'getBody', document: this.document }).handle;
@@ -231,14 +226,93 @@ class Word {
       .map((found) => ({ start: text.indexOf(found.result), end: text.indexOf(found.result) + found.result.length, ...found }));
   }
 
+  /** What the XML says of each paragraph (marks-docx.mjs), by its handle's ref; null when the file has no
+   * tracked change. A paragraph whose record is not found for sure has one that is *doubtful*. */
+  marks(found = null) {
+    if (this.marksOf !== undefined) return this.marksOf;
+    const stories = storiesIn(this.decided ? this.export() : this.bytes);
+    if (stories === null) {
+      this.marksOf = null;
+      return null;
+    }
+    const { body, lines } = found ?? blocksOf(this);
+    this.marksOf = new Map();
+    const { paragraphs } = stories.find(({ kind }) => kind === 'body');
+    const doubt = (text) => ({ text, tracks: [], mark: null, rows: [], cell: null, doubtful: true });
+    body.forEach((paragraph, index) => this.marksOf.set(paragraph.ref, body.length === paragraphs.length ? paragraphs[index] : doubt(null)));
+    const edges = stories.filter(({ kind }) => kind === 'edge').flatMap((story) => story.paragraphs);
+    for (const { handle } of lines) {
+      const text = this.text(handle);
+      const same = edges.filter((record) => record.text === text);
+      // Which of the lines that read the same it is, is not known: one with a change speaks for them.
+      const record = same.find(hasMarks) ?? same[0] ?? (edges.some(hasMarks) ? doubt(text) : null);
+      if (record) this.marksOf.set(handle.ref, { ...record, tracks: record.tracks.map((one) => ({ ...one })) });
+    }
+    return this.marksOf;
+  }
+
+  /** The record of *paragraph* when a tracked change is in it or may be; *doubtful* also where the XML's
+   * text is not *text*, so that no place in it is known. */
+  tracked(paragraph, text) {
+    const record = this.marks()?.get(paragraph.ref);
+    if (!record || !(record.doubtful || hasMarks(record))) return null;
+    return record.doubtful || record.text !== text ? { ...record, doubtful: true } : record;
+  }
+
+  /** Refuses an edit of [start, end) of a paragraph that would decide a tracked change: only the owner
+   * does. One in a paragraph whose own end or row is tracked is refused wherever it is; a proposal
+   * (*proposing*) only on words that are in a change already. */
+  undecided(handle, text, start, end, at, ref, proposing = false) {
+    const refuse = (what) => {
+      throw new Refusal(`${at}: ${what}; ${proposing ? '' : 'propose the change, or '}wait until the owner has decided`);
+    };
+    const record = this.tracked(handle, text);
+    if (record && !proposing) {
+      if (record.doubtful) refuse(`${ref} holds tracked changes whose place cannot be told for sure`);
+      const own = record.mark ?? rowChange(record);
+      if (own) refuse(`${ref} is itself part of a tracked ${TRACKS[own.tag]}`);
+    }
+    const track = record && !record.doubtful && record.tracks.find((one) => start < one.end && end > one.start);
+    if (track) refuse(`${quote(text.slice(track.start, track.end).replaceAll(ATOM, ''))} in ${ref} is in a tracked ${TRACKS[track.changes.at(-1).tag]}`);
+    if (this.proposed && end > start) {
+      const { handles } = this.ask({ op: 'getRevisions', scope: this.span(handle, start, end) });
+      const types = this.each(handles.map((revision) => ({ op: 'getRevisionType', revision })));
+      if (types.some((type) => TRACKED_TYPES.includes(type?.text))) refuse(`these words of ${ref} are in a tracked change this batch proposes`);
+    }
+  }
+
+  /** Refuses taking *handles* away, or putting something beside them that copies their settings, when a
+   * tracked change is in them (*whole*), or when their own end or row is tracked. */
+  untracked(handles, whole, at, ref) {
+    if (!this.marks()) return;
+    for (const handle of handles) {
+      const record = this.tracked(handle, this.text(handle));
+      if (record && (whole || record.doubtful || record.mark || rowChange(record))) {
+        throw new Refusal(`${at}: ${ref} holds a tracked change or is part of one; propose the change, or wait until the owner has decided`);
+      }
+    }
+  }
+
+  /** Keeps the record of a paragraph true once [start, end) of it reads *words*. */
+  wrote(handle, start, end, words) {
+    const record = this.marks()?.get(handle.ref);
+    if (!record || record.text === null) return;
+    record.text = record.text.slice(0, start) + words + record.text.slice(end);
+    for (const track of record.tracks) {
+      if (track.start < end) continue;
+      track.start += words.length - (end - start);
+      track.end += words.length - (end - start);
+    }
+  }
+
   /** A paragraph as markup, its model text, and the words its fields show there. */
   markup(paragraph) {
     const text = this.text(paragraph);
     const controls = this.controlsIn(paragraph, text.length);
     const objects = objectsOf(this, paragraph, text);
     const atoms = this.atomsIn(paragraph, objects);
-    const marks = [...controls.map(({ start, end, shown }) => ({ at: start, end, shown })),
-      ...this.textFieldsIn(paragraph, text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result) })),
+    const marks = [...controls.map(({ start, end, shown, subtype, name }) => ({ at: start, end, shown, name: subtype === 'checkbox' ? undefined : name })),
+      ...this.textFieldsIn(paragraph, text).map(({ start, end, name, result }) => ({ at: start, end, shown: field(name, result), name })),
       ...[...atoms].map(([at, shown]) => ({ at, end: at + 1, shown }))];
     const hidden = (index) => marks.some((mark) => mark.at <= index && index < mark.end);
     const plain = [...Array(text.length).keys()].filter((index) => !hidden(index));
@@ -247,13 +321,31 @@ class Word {
       const font = fonts[at]?.font ?? {};
       return [index, { bold: font.bold === true, italic: font.italic === true, underline: !!font.underline && font.underline !== 'None' }];
     }));
-    const none = { bold: false, italic: false, underline: false };
-    return { text, atoms: atomsOf(objects), markup: inline(text, (index) => looks.get(index) ?? none, marks) };
+    const record = this.tracked(paragraph, text);
+    // The editor names no field that is struck out.
+    for (const mark of marks) {
+      const name = record?.doubtful ? undefined : record?.names.get(mark.at);
+      if (mark.shown === '{drawing}' && name?.startsWith('field: ')) mark.shown = field('field', name.slice('field: '.length));
+    }
+    const { tracks, end } = record === null || record.doubtful ? { tracks: [], end: null } : trackedIn(record);
+    for (const mark of marks) {
+      // A control whose words are not all in one change shows which are.
+      const inside = tracks.filter((one) => one.start < mark.end && one.end > mark.at);
+      if (!inside.length || (inside.length === 1 && inside[0].start <= mark.at && mark.end <= inside[0].end)) continue;
+      mark.word = null;
+      if (mark.name !== undefined) {
+        mark.shown = `{field ${escape(mark.name)}: ${inline(text.slice(mark.at, mark.end), () => LOOKLESS, [],
+          inside.map((one) => ({ ...one, start: Math.max(one.start - mark.at, 0), end: one.end - mark.at })))}}`;
+      }
+    }
+    const last = record?.doubtful ? '{tracked changes}' : end && `{${end}: ¶}`;
+    return { text, atoms: atomsOf(objects), markup: inline(text, (index) => looks.get(index) ?? LOOKLESS, marks, tracks) + (last || '') };
   }
 
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
     const found = blocksOf(this);
+    this.marks(found);
     if (found.body.length === this.xml.length) found.body.forEach((paragraph, index) => this.xmlOf.set(paragraph.ref, this.xml[index]));
     const read = new Map(paragraphsOf(found).map(({ ref, para, handle }) => [ref, { ref, sec: 0, para, ...this.markup(handle) }]));
     const words = (ref) => read.get(ref).text.replaceAll(ATOM, '');
@@ -305,8 +397,10 @@ class Word {
   }
 
   /** Refuses replacing [start, end) of a paragraph when that would cut a content control or
-   * remove an atom (a field, a picture): a control is changed only inside its own text. */
-  guard(handle, text, start, end, at, ref) {
+   * remove an atom (a field, a picture): a control is changed only inside its own text; and when it
+   * would decide a tracked change (undecided()). */
+  guard(handle, text, start, end, at, ref, proposing = false) {
+    this.undecided(handle, text, start, end, at, ref, proposing);
     for (const control of this.controlsIn(handle, text.length)) {
       const overlaps = start < control.end && end > control.start;
       if (overlaps && !(control.start <= start && end <= control.end)) {
@@ -374,6 +468,7 @@ class Word {
     if (!place) throw new Refusal(`${at}: ${quote(op.find)} is not in the block${(op.nth ?? 1) > 1 ? ` ${op.nth} times` : ''}`);
     this.guard(target.handle, text, place[0], place[1], at, op.block);
     this.ask({ op: 'replaceSpan', span: this.span(target.handle, place[0], place[1]), text: op.with });
+    this.wrote(target.handle, place[0], place[1], op.with);
     this.changed(blocks, target);
   }
 
@@ -382,6 +477,7 @@ class Word {
     const text = this.text(target.handle);
     this.guard(target.handle, text, 0, text.length, at, op.block);
     this.ask({ op: 'replaceSpan', span: { paragraph: target.handle }, text: op.text });
+    this.wrote(target.handle, 0, text.length, op.text);
     this.changed(blocks, target);
   }
 
@@ -394,10 +490,12 @@ class Word {
     const last = anchor.added ?? anchor;
     let placed;
     if (last.kind !== 't') {
+      this.untracked([last.handle], false, at, op.after);
       placed = this.ask({ op: 'insertParagraph', anchor: { paragraph: last.handle }, where: 'after', text: op.text });
     } else {
       const next = blocks.live[blocks.position(last) + 1];
       if (!next || next.kind === 't') throw new Refusal(`${at}: Word takes no paragraph here, after ${op.after} and before a table or the end`);
+      this.untracked([next.handle], false, at, `the paragraph after ${op.after}`);
       placed = this.ask({ op: 'insertParagraph', anchor: { paragraph: next.handle }, where: 'before', text: op.text });
     }
     blocks.insertAfter(anchor, { kind: 'p', handle: placed.handle ?? placed });
@@ -409,6 +507,7 @@ class Word {
       throw new Refusal(`${at}: delete_block takes a block of the body, as b12 or t13`);
     }
     const entry = blocks.find(op.block, at);
+    this.untracked(this.inside(entry), true, at, op.block);
     if (entry.kind === 't') this.ask({ op: 'updateTable', table: entry.handle, mutation: { kind: 'delete' } });
     else this.ask({ op: 'deleteParagraph', paragraph: entry.handle });
     blocks.remove(entry, number);
@@ -440,6 +539,7 @@ class Word {
     const below = entry.rows.below(after);
     const anchor = below === null ? entry.rows.live[0] : below;
     if (!anchor) throw new Refusal(`${at}: ${op.table} has no row to put one beside`);
+    this.untracked(this.inRow(anchor.handle), false, at, `the row of ${op.table} beside it`);
     const answer = this.ask({ op: 'insertTableRows', row: anchor.handle, location: below === null ? 'before' : 'after', count: 1,
       values: [op.cells] });
     const handles = this.ask({ op: 'getTableRows', table: entry.handle }).handles;
@@ -451,6 +551,7 @@ class Word {
   delete_row(op, { at, blocks, number }) {
     const entry = this.table(blocks, op.table, at);
     const row = entry.rows.find(op.row, at, op.table);
+    this.untracked(this.inRow(row.handle), true, at, `row ${op.row} of ${op.table}`);
     const index = this.ask({ op: 'getTableRows', table: entry.handle }).handles.findIndex((handle) => handle.ref === row.handle.ref);
     if (index < 0) throw new Refusal(`${at}: row ${op.row} of ${op.table} cannot be found in the editor`);
     this.ask({ op: 'updateTable', table: entry.handle, mutation: { kind: 'deleteRows', index, count: 1 } });
@@ -461,15 +562,21 @@ class Word {
   /** The content controls named *name* (by title or tag) anywhere in the body, with the block of each. */
   controlsNamed(blocks, name) {
     return this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.controlsIn(handle, this.text(handle).length)
-      .filter((control) => control.name === name).map((control) => ({ ...control, entry })));
+      .filter((control) => control.name === name).map((control) => ({ ...control, paragraph: handle, entry })));
   }
 
   /** The paragraphs of the body now, each with its block: [{handle, entry}]. */
   bodyParagraphs(blocks) {
-    return blocks.live.flatMap((entry) => (entry.kind === 't'
-      ? this.ask({ op: 'getTableRows', table: entry.handle }).handles.flatMap((row) => this.ask({ op: 'getTableCells', row }).handles
-        .flatMap((cell) => this.paragraphsOf(this.ask({ op: 'getTableCellBody', cell }).handle)))
-      : [entry.handle]).map((handle) => ({ handle, entry })));
+    return blocks.live.flatMap((entry) => this.inside(entry).map((handle) => ({ handle, entry })));
+  }
+
+  /** The paragraphs of a block, and those of a table's row. */
+  inside(entry) {
+    return entry.kind === 't' ? this.ask({ op: 'getTableRows', table: entry.handle }).handles.flatMap((row) => this.inRow(row)) : [entry.handle];
+  }
+
+  inRow(row) {
+    return this.ask({ op: 'getTableCells', row }).handles.flatMap((cell) => this.paragraphsOf(this.ask({ op: 'getTableCellBody', cell }).handle));
   }
 
   set_field(op, { at, blocks }) {
@@ -487,12 +594,14 @@ class Word {
       const places = this.bodyParagraphs(blocks).flatMap(({ handle, entry }) => this.textFieldsIn(handle, this.text(handle))
         .filter((found) => found.name === op.name).map((found) => ({ ...found, handle, entry })));
       if (places.length !== 1) throw new Refusal(`${at}: the text of the field ${op.name} cannot be told apart; change it with replace_text`);
+      this.undecided(places[0].handle, this.text(places[0].handle), places[0].start, places[0].end, at, `the field ${op.name}`);
       this.ask({ op: 'replaceSpan', span: this.span(places[0].handle, places[0].start, places[0].end), text: op.value });
       blocks.changed.add(places[0].entry);
       return;
     }
     if (!controls.length) throw new Refusal(`${at}: there is no field ${quote(op.name)}`);
     for (const control of controls) {
+      this.undecided(control.paragraph, this.text(control.paragraph), control.start, control.end, at, `the field ${op.name}`);
       const item = this.known.get(control.name)?.items.find((found) => found.display === op.value);
       const value = control.subtype === 'dropDownList' ? { kind: 'listItem', value: item?.value ?? op.value }
         : control.subtype === 'date' ? { kind: 'date', iso: op.value } : { kind: 'text', text: op.value };
@@ -506,6 +615,7 @@ class Word {
     const legacy = this.legacy.filter((found) => found.kind === 'checkBox' && found.name === op.name);
     if (boxes.length + legacy.length > 1) throw new Refusal(`${at}: ${boxes.length + legacy.length} check boxes are named ${quote(op.name)}`);
     if (boxes.length) {
+      this.undecided(boxes[0].paragraph, this.text(boxes[0].paragraph), boxes[0].start, boxes[0].end, at, `the box ${op.name}`);
       this.ask({ op: 'setContentControlValue', contentControl: boxes[0].handle, value: { kind: 'checkbox', checked: op.checked } });
       blocks.changed.add(boxes[0].entry);
       return;
@@ -524,6 +634,7 @@ class Word {
     const place = op.find === undefined || op.find === null ? [0, text.length] : nthPlace(text, op.find, 1);
     if (!place) throw new Refusal(`${at}: ${quote(op.find)} is not in the block`);
     if (place[1] === place[0]) throw new Refusal(`${at}: ${op.block} holds no text`);
+    this.undecided(target.handle, text, place[0], place[1], at, op.block);
     const font = {};
     for (const key of ['bold', 'italic']) if (typeof op[key] === 'boolean') font[key] = op[key];
     if (typeof op.underline === 'boolean') font.underline = op.underline ? 'Single' : 'None';
@@ -546,7 +657,8 @@ class Word {
   /** Proposals: tracked changes, which leave the words as they are until someone decides. */
   propose_replace(op, { at, blocks, author }) {
     const { target, text, place, span } = this.words(op, at, blocks);
-    this.guard(target.handle, text, place[0], place[1], at, op.block);
+    this.guard(target.handle, text, place[0], place[1], at, op.block, true);
+    this.proposed = true;
     this.ask(op.with === '' ? { op: 'proposeDeletion', span, author } : { op: 'proposeReplacement', span, text: op.with, author });
     this.changed(blocks, target);
   }
@@ -554,6 +666,7 @@ class Word {
   propose_insert(op, { at, blocks, author }) {
     const target = this.paragraph(blocks, op.block, at);
     const end = this.text(target.handle).length;
+    this.proposed = true;
     this.ask({ op: 'proposeInsertion', span: this.span(target.handle, end, end), text: op.text, where: 'After', author });
     this.changed(blocks, target);
   }
@@ -564,7 +677,8 @@ class Word {
 
   comment_in_file(op, { at, blocks, author }) {
     const { target, span } = this.words(op, at, blocks);
-    this.ask({ op: 'insertComment', span, text: op.text, author, date: now() });
+    const { handle } = this.ask({ op: 'insertComment', span, text: op.text, author: op.author ?? author, date: now() });
+    for (const reply of op.replies ?? []) this.ask({ op: 'replyToComment', comment: handle, ...reply, date: now() });
     this.changed(blocks, target);
   }
 
@@ -591,6 +705,8 @@ class Word {
     if (op.changes === 'all' && !changes.length) throw new Refusal(`${at}: the editor finds no tracked changes in the file`);
     const chosen = decide(this, changes, op.changes, op.accept, at);
     if (op.changes === 'all' && marked(this.export())) throw new Refusal(`${at}: the file holds a tracked change the editor does not name; decide the others by their ids`);
+    this.decided = true;
+    this.marksOf = undefined;
     // It may have joined, taken away or left whole paragraphs, rows and tables, each under its handle.
     const known = new Map(blocks.live.map((entry) => [entry.handle.ref, entry]));
     blocks.settle(blocksOf(this).blocks.map(({ handle, table }) => {

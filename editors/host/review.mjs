@@ -2,20 +2,21 @@
 // named m0, m1, … each numbered as the file reads (headers, body, notes, footers; a comment's replies
 // after it). The names hold for that revision of the file, as block refs do. Everything said here of
 // a change or a comment is the document's own text: the answer is JSON, so it cannot write an entry.
+import { storiesIn, wordsIn } from './marks-docx.mjs';
 import { Refusal } from './ops.mjs';
-import { readParts } from './zip.mjs';
 
 const VARIANTS = ['default', 'first', 'even'];
 // eigenpal's names for the kinds of change; any other is one of looks (a font, a style, a numbering).
+const TAGS = { Insert: 'ins', CellInsertion: 'ins', Delete: 'del', CellDeletion: 'del', MovedFrom: 'moveFrom', MovedTo: 'moveTo' };
 const KINDS = { Insert: 'insert', CellInsertion: 'insert', Delete: 'delete', CellDeletion: 'delete', MovedFrom: 'move', MovedTo: 'move' };
 const WHY = { 'locked-content': 'a locked field holds it', 'bound-content': 'a field bound to data holds it',
   'paired-change': 'it goes with another change of the same paragraph or row; name both together' };
 // How much of a change's or a comment's words an entry tells, in UTF-16 units.
 const MOST_WORDS = 2000;
 
-/** *text* as an entry tells it: without the places of objects, and not past MOST_WORDS. */
+/** *text* as an entry tells it: an object as one, and not past MOST_WORDS, with a sign where it is cut. */
 function told(text) {
-  const plain = String(text ?? '').replaceAll('￼', '');
+  const plain = String(text ?? '').replaceAll('￼', '[object]');
   return plain.length > MOST_WORDS ? `${plain.slice(0, MOST_WORDS).replace(/[\uD800-\uDBFF]$/, '')}…` : plain;
 }
 
@@ -33,7 +34,8 @@ export function named(found, id, what, at) {
 
 // Word: *host* is asking's answer (blocks-docx.mjs), *refs* the block ref of each paragraph's handle.
 
-/** The bodies text stands in, in reading order, each before those of the text boxes anchored in it. */
+/** The bodies text stands in, in reading order, each before those of the text boxes anchored in it:
+ * [{body, kind: 'body' | 'edge' | 'note' | 'box'}]. */
 function storiesOf(host) {
   const { ask, each } = host;
   const document = ask({ op: 'getDocument' }).handle;
@@ -49,27 +51,31 @@ function storiesOf(host) {
   const edge = (kind) => furniture.filter((_, index) => edges[index].kind === kind && host.standing.edges[index]);
   const notes = handles(handles(['footnote', 'endnote'].map((noteKind) => ({ op: 'getNotes', document, noteKind })), 'handles').flat()
     .map((note) => ({ op: 'getNoteBody', note })), 'handle');
-  const withBoxes = (bodies) => {
+  const withBoxes = (kind, bodies) => {
     const shapes = each(bodies.map((body) => ({ op: 'getShapes', span: { body }, types: ['TextBox'] })));
-    return bodies.flatMap((body, index) => [body, ...handles((shapes[index]?.handles ?? []).map((shape) => ({ op: 'getShapeBody', shape })), 'handle')]);
+    return bodies.flatMap((body, index) => [{ body, kind }, ...handles((shapes[index]?.handles ?? []).map((shape) => ({ op: 'getShapeBody', shape })), 'handle')
+      .map((inner) => ({ body: inner, kind: 'box' }))]);
   };
-  return [...withBoxes([...edge('header'), ask({ op: 'getBody', document }).handle]), ...notes, ...withBoxes(edge('footer'))];
+  return [...withBoxes('edge', edge('header')), ...withBoxes('body', [ask({ op: 'getBody', document }).handle]),
+    ...notes.map((body) => ({ body, kind: 'note' })), ...withBoxes('edge', edge('footer'))];
 }
 
-/** Every tracked change the editor names, in order: [{handle, body}]. */
+/** Every tracked change the editor names, in order: [{handle, body, story: what its body is}]. */
 function revisionsOf(host) {
   const found = new Map(); // sections share their headers
   const bodies = storiesOf(host);
-  host.each(bodies.map((body) => ({ op: 'getRevisions', body }))).forEach((answer, index) => {
+  host.each(bodies.map(({ body }) => ({ op: 'getRevisions', body }))).forEach((answer, index) => {
     if (answer === null) throw new Error('getRevisions: refused'); // never "none" for a story that could not be read
-    for (const handle of answer.handles) if (!found.has(handle.ref)) found.set(handle.ref, { handle, body: bodies[index] });
+    for (const handle of answer.handles) if (!found.has(handle.ref)) found.set(handle.ref, { handle, body: bodies[index].body, story: bodies[index].kind });
   });
   return [...found.values()];
 }
 
-/** Reads the words of spans of a body: {words, whole, place, refs}, place the
- * number of its first paragraph and the offset there, refs those of the paragraphs it runs over. */
-function reader(host, refs) {
+/** Reads the words of spans of a body: {words, whole, place, refs, records}, place the
+ * number of its first paragraph and the offset there, refs those of the paragraphs it runs over, and
+ * records what *stories* (storiesIn's answer) say of these, null when it is not known which they are.
+ * An object among the words reads as its name there. */
+function reader(host, refs, stories = null) {
   const bodies = new Map();
   const texts = new Map();
   const text = (paragraph) => {
@@ -79,9 +85,25 @@ function reader(host, refs) {
   const paragraphs = (body) => {
     if (!bodies.has(body.ref)) {
       const handles = host.ask({ op: 'getParagraphs', body }).handles;
-      bodies.set(body.ref, { handles, number: new Map(handles.map(({ ref }, index) => [ref, index])) });
+      bodies.set(body.ref, { handles, number: new Map(handles.map(({ ref }, index) => [ref, index])), story: undefined });
     }
     return bodies.get(body.ref);
+  };
+  // The story of the XML that *body* is: the only document, or the one that reads as it does. A paragraph
+  // the two read otherwise has no record.
+  const records = (body, kind) => {
+    const read = paragraphs(body);
+    if (read.story === undefined) {
+      const { handles } = read;
+      const alike = (stories ?? []).filter((story) => story.kind === kind && story.paragraphs.length === handles.length);
+      const same = kind === 'body' ? alike : alike.filter((story) => handles.every((one, index) => story.paragraphs[index].text === text(one)));
+      read.story = same.length === 1 ? same[0] : null;
+    }
+    return read.story;
+  };
+  const recordOf = (body, kind, paragraph) => {
+    const record = kind && records(body, kind)?.paragraphs[paragraphs(body).number.get(paragraph.ref)];
+    return record && record.text === text(paragraph) ? record : null;
   };
   const over = (body, span) => {
     const { handles, number } = paragraphs(body);
@@ -89,11 +111,16 @@ function reader(host, refs) {
     return first === undefined || last === undefined ? [] : handles.slice(first, last + 1);
   };
   return {
-    words: (body, span) => {
+    words: (body, span, kind = null) => {
       const run = over(body, span);
-      return run.map((paragraph, index) => text(paragraph).slice(index === 0 ? span.start.offset : 0,
-        index === run.length - 1 ? span.end.offset : undefined)).join('\n');
+      return run.map((paragraph, index) => {
+        const record = recordOf(body, kind, paragraph);
+        const [start, end] = [index === 0 ? span.start.offset : 0, index === run.length - 1 ? span.end.offset : text(paragraph).length];
+        return record ? wordsIn(record, start, end) : text(paragraph).slice(start, end);
+      }).join('\n');
     },
+    records: (body, span, kind) => over(body, span).map((paragraph) => recordOf(body, kind, paragraph)),
+    note: (body, kind) => records(body, kind)?.note ?? null,
     whole: (body, span) => over(body, span).map(text).join('\n'),
     place: (body, span) => [paragraphs(body).number.get(span?.start.paragraph.ref) ?? Number.MAX_SAFE_INTEGER, span?.start.offset ?? 0],
     refs: (body, span) => over(body, span).map(({ ref }) => refs.get(ref)).filter(Boolean),
@@ -107,55 +134,111 @@ const replaces = (a, b) => [a.type, b.type].sort().join() === 'Delete,Insert' &&
 /** What tells two changes apart when the editor names them anew: their kind, author and date. */
 const signature = (type, author, date) => [type, author, date].join('\0');
 
+const joined = (rows) => rows.map((row) => row.cells.map((cell) => cell.paragraphs.map((one) => wordsIn(one)).join(' ')).join(' | ')).join('\n');
+
+/** What the editor's change of *type* in a table takes when it is one of whole *rows*: {rows, words, of}. It names
+ * the first of the rows beside each other that were put in or taken out alike, and decides them all. */
+function rowsOf(record, type, author, date) {
+  const alike = ({ change }) => change !== null && change.tag === TAGS[type] && change.author === author && change.date === date;
+  const row = record?.rows.find(alike);
+  if (!row) return null;
+  const from = row.table.indexOf(row);
+  const after = row.table.slice(from).findIndex((one) => !alike(one));
+  const rows = row.table.slice(from, after < 0 ? undefined : from + after);
+  return { rows, words: joined(rows), of: rows.length === row.table.length ? 'table' : rows.length === 1 ? 'row' : `${rows.length} rows` };
+}
+
 /**
  * The file's tracked changes: [{id, kind, author, date, block, before, after}], and for an edit the
  * editor's *parts* of it ([{handle, place in the listing, signature}]), the *body* it stands in and the
- * *blocks* it runs over. A deletion beside an
- * insertion by the same author at the same time is one replacement, and the two places of a move are
- * one move, so neither is decided by half. *block* is null in a note or a text box, which read_document has no refs for.
+ * *blocks* it runs over. A deletion beside an insertion by the same author at the same time is one
+ * replacement, and all the places of a move of one name are one move, *to* the block it went to, so
+ * neither is decided by half. A change of whole table rows says so (*of*). *block* is null in a note or a text box, which read_document has no refs for.
+ * *why* is there for one that html-mcp does not decide.
  */
 export function changesOf(host, refs) {
   const listed = revisionsOf(host);
   const facts = host.each(listed.flatMap(({ handle }) => ['getRevisionType', 'getRevisionAuthor', 'getRevisionDate', 'getRevisionRange']
     .map((op) => ({ op, revision: handle }))));
-  const read = reader(host, refs);
-  const halves = listed.map(({ handle, body }, index) => {
-    const [type, author, date, range] = facts.slice(4 * index, 4 * index + 4);
-    const span = range?.span;
-    return { handle, place: index, body, span, type: type?.text ?? '', author: author?.text ?? '', date: date?.text ?? '', words: read.words(body, span) };
+  const read = reader(host, refs, listed.length ? storiesIn(host.bytes) : null);
+  const halves = listed.map(({ handle, body, story }, index) => {
+    const [type, author, date, range] = facts.slice(4 * index, 4 * index + 4).map((fact) => fact?.text ?? fact?.span ?? '');
+    const span = range || undefined;
+    const records = read.records(body, span, story);
+    const rows = rowsOf(records[0], type, author, date);
+    // The marks of the change among the words it runs over.
+    const own = records.flatMap((record, at) => (record === null ? [] : [
+      ...record.tracks.filter(({ start, end }) => (at > 0 || end > span.start.offset) && (at < records.length - 1 || start < span.end.offset))
+        .map((track) => ({ ...track, record })), ...(record.mark && at < records.length - 1 ? [{ changes: [record.mark], record }] : [])]))
+      .filter(({ changes }) => changes.some((one) => one.tag === TAGS[type] && one.author === author && one.date === date));
+    return { handle, place: index, body, story, span, type, author, date, of: rows?.of, words: rows?.words ?? read.words(body, span, story),
+      moves: KINDS[type] === 'move' ? new Set(own.flatMap(({ changes }) => changes.map(({ move }) => move)).filter((name) => name !== null)) : null,
+      notes: KINDS[type] === undefined ? [] : rows ? rows.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs.flatMap((one) => [...one.notes.values()])))
+        : own.flatMap(({ record, start, end }) => [...record.notes].filter(([at]) => start <= at && at < end).map(([, note]) => note)) };
   });
   const together = (a, b) => a.author === b.author && a.date === b.date && a.body.ref === b.body.ref;
+  const isMove = (half) => half.moves !== null;
+  const isOld = ({ type }) => type === 'Delete' || type === 'CellDeletion' || type === 'MovedFrom';
+  /** The places of the move *half* is one of: those its name joins, or the only two of the same words. */
+  const placesOf = (half) => {
+    if (half.moves.size) {
+      const names = new Set(half.moves);
+      const joinedTo = new Set([half]);
+      for (let size = 0; size < joinedTo.size;) {
+        size = joinedTo.size;
+        for (const one of halves) {
+          if (!isMove(one) || ![...one.moves].some((name) => names.has(name))) continue;
+          joinedTo.add(one);
+          for (const name of one.moves) names.add(name);
+        }
+      }
+      return halves.filter((one) => joinedTo.has(one));
+    }
+    const alike = halves.filter((one) => isMove(one) && !one.moves.size && one.words === half.words && together(half, one));
+    return alike.length === 2 && isOld(alike[0]) !== isOld(alike[1]) ? alike : [half];
+  };
   const taken = new Set();
   const changes = [];
   halves.forEach((half, index) => {
     if (taken.has(half)) return;
     let kind = KINDS[half.type] ?? 'format';
-    let mate;
+    let all = [half];
     const next = halves[index + 1];
     if (next && together(half, next) && replaces(half, next)) {
       kind = 'replace';
-      mate = next;
+      all = [half, next];
     } else if (kind === 'move') {
-      const others = halves.filter((one) => !taken.has(one) && KINDS[one.type] === 'move' && one.type !== half.type && together(half, one));
-      mate = others.find((one) => one.words === half.words) ?? (others.length === 1 ? others[0] : undefined);
+      all = placesOf(half);
     }
-    const both = mate ? [half, mate] : [half];
-    for (const one of both) taken.add(one);
-    const old = both.find(({ type }) => type === 'Delete' || type === 'CellDeletion' || type === 'MovedFrom');
-    const fresh = both.find((one) => one !== old);
-    const looks = kind === 'format' ? half.words || read.whole(half.body, half.span) : null;
-    const blocks = both.flatMap((one) => read.refs(one.body, one.span));
-    changes.push({ id: `k${changes.length}`, kind, author: half.author, date: half.date, block: blocks[0] ?? null,
-      before: told(looks ?? old?.words), after: told(looks ?? fresh?.words), body: half.body, blocks,
-      parts: both.map((one) => ({ handle: one.handle, place: one.place, signature: signature(one.type, one.author, one.date) })) });
+    for (const one of all) taken.add(one);
+    const [old, fresh] = [all.filter(isOld), all.filter((one) => !isOld(one))];
+    const words = (some) => told(some.map((one) => one.words).join(kind === 'move' ? '' : '\n'));
+    const looks = kind === 'format' ? told(half.words || read.whole(half.body, half.span)) : null;
+    const blocks = all.flatMap((one) => read.refs(one.body, one.span));
+    const why = all.some(({ story }) => story === 'box') ? 'it stands in a text box'
+      : kind === 'move' && !(old.length && fresh.length) ? 'the other place of the move is not found'
+        : kind !== 'format' && all.some((one) => one.words.includes('￼')) ? 'it holds an object that is not known here'
+          : all.some(({ notes }) => notes.length) ? `it takes ${/^e/.test(all.flatMap(({ notes }) => notes)[0]) ? 'an endnote' : 'a footnote'} along` : undefined;
+    const of = half.of && all.length === 1 ? { of: half.of } : {};
+    const to = kind === 'move' && fresh.length ? { to: read.refs(fresh[0].body, fresh[0].span)[0] ?? null } : {};
+    changes.push({ id: `k${changes.length}`, kind, author: half.author, date: half.date, block: (kind === 'move' && old.length
+      ? read.refs(old[0].body, old[0].span)[0] : blocks[0]) ?? null, ...to, ...of, before: looks ?? words(old), after: looks ?? words(fresh), ...(why ? { why } : {}),
+      body: half.body, blocks, parts: all.map((one) => ({ handle: one.handle, place: one.place, signature: signature(one.type, one.author, one.date) })) });
   });
+  // The words of a note go with the reference that stands in the text.
+  const leaving = new Set(halves.flatMap(({ notes }) => notes));
+  for (const change of changes) {
+    const note = halves[change.parts[0].place].story === 'note' ? read.note(change.body, 'note') : undefined;
+    if (note !== undefined && leaving.size && (note === null || leaving.has(note))) change.why ??= 'its footnote goes with another change';
+  }
   return changes;
 }
 
 const refsOf = (listed) => new Set(listed.map(({ handle }) => handle.ref));
 
-/** What of *changes* the editor can both accept and reject, by id: each way is tried on a copy of the
- * file that open() gives, for all changes at once. */
+/** What of *changes* can be both accepted and rejected here, by id: not one that says why not, and of the
+ * others those the editor decides. Each way is tried on a copy of the file that open() gives, for all
+ * changes at once. */
 export function decidable(open, changes, host) {
   const stuck = new Set();
   for (const action of ['accept', 'reject']) {
@@ -167,7 +250,7 @@ export function decidable(open, changes, host) {
     const left = refsOf(revisionsOf(copy));
     listed.forEach(({ handle }, index) => { if (left.has(handle.ref)) stuck.add(index); });
   }
-  return new Set(changes.filter(({ parts }) => !parts.some(({ place }) => stuck.has(place))).map(({ id }) => id));
+  return new Set(changes.filter(({ parts, why }) => why === undefined && !parts.some(({ place }) => stuck.has(place))).map(({ id }) => id));
 }
 
 /** Accepts or rejects those of *changes* that *ids* name ("all" that still stand): these, whole, and no
@@ -177,10 +260,21 @@ export function decide(host, changes, ids, accept, at) {
   const waiting = changes.filter(({ doneBy }) => doneBy === undefined);
   const chosen = ids === 'all' ? waiting : [...new Set(ids)].map((id) => named(changes, id, 'change', at));
   const others = waiting.filter((change) => !chosen.includes(change));
+  const never = chosen.filter((change) => change.why !== undefined);
+  if (never.length) {
+    throw new Refusal(`${at}: ${never.slice(0, 10).map(({ id, why: reason }) => `${id} cannot be decided here, as ${reason}`).join('; ')}`);
+  }
   let why = null;
   for (const body of new Map(chosen.map((change) => [change.body.ref, change.body])).values()) {
     const revisions = chosen.filter((change) => change.body.ref === body.ref).flatMap(({ parts }) => parts.map(({ handle }) => handle));
-    const { result } = host.ask({ op: 'resolveRevisionBatch', body, action: accept ? 'accept' : 'reject', revisions });
+    let result;
+    try {
+      ({ result } = host.ask({ op: 'resolveRevisionBatch', body, action: accept ? 'accept' : 'reject', revisions }));
+    } catch (error) {
+      // A note goes with its reference, decided in the body before it. What is left is looked at below.
+      if (!/does not name a body/.test(String(error?.message))) throw error;
+      continue;
+    }
     why ??= result.skipped[0]?.detail ?? result.skipped[0]?.reason ?? null;
   }
   const left = revisionsOf(host).map(({ handle }) => handle);
@@ -205,12 +299,6 @@ export function decide(host, changes, ids, accept, at) {
   return chosen;
 }
 
-const STORY = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/;
-const MARK = /<w:(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change|customXml(?:Ins|Del|MoveFrom|MoveTo)RangeStart)[\s/>]/;
-
-/** Whether a tracked change stands in the file *bytes*, one the editor does not name among them. */
-export const marked = (bytes) => [...readParts(bytes, (name) => STORY.test(name)).values()].some((xml) => MARK.test(xml));
-
 /** The file's comments: [{id, author, date, text, resolved, block, quote, replies: [{id, author, date,
  * text}]}], each with the editor's *handle*. */
 export function commentsOf(host, refs) {
@@ -222,7 +310,7 @@ export function commentsOf(host, refs) {
     return { id: `m${count++}`, author: author?.text ?? '', date: date?.text ?? '', text: told(text?.text), handle };
   };
   const seen = new Set();
-  for (const body of storiesOf(host)) {
+  for (const { body } of storiesOf(host)) {
     // The editor lists them as the comments part does; they are numbered as the text they stand on reads.
     const listed = host.ask({ op: 'getComments', scope: { body } }).handles.filter(({ ref }) => !seen.has(ref));
     const facts = listed.map((handle) => {

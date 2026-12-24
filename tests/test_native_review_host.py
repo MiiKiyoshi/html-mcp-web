@@ -169,7 +169,7 @@ def shape(change: dict) -> tuple:
 CHANGES = [
     ("replace", "b1", "연구", "산학 연구"), ("insert", "b2", "", "모두 "), ("delete", "b3", "지워질 문단이다.", ""),
     ("insert", "b4", "", "새로 들어온 문단이다."), ("format", "b5", "굵게", "굵게"), ("move", "b6", "옮긴 문장이다.", "옮긴 문장이다."),
-    ("insert", "t10.r1.c0.p0", "", "새 행")]
+    ("insert", "t10.r1.c0.p0", "", "새 행 | 100")]
 
 
 @needs_editors
@@ -185,7 +185,7 @@ async def test_review_lists_changes_and_comments_with_their_blocks(runner, tmp_p
     lines = (await runner.read(received(tmp_path, data, "docx"), "docx", None, None))["text"].splitlines()
     read = {line.split()[0]: line for line in lines}
     for change in listed["changes"]:
-        assert (change["after"] or change["before"]).strip() in read[change["block"]]
+        assert (change["after"] or change["before"]).split(" | ")[0].strip() in read[change["block"]]
     first, resolved = listed["comments"]
     assert first == {"id": "m0", "author": "김검토", "date": "2026-12-20T10:01:00Z", "text": "지표를 숫자로 써 주세요", "resolved": False,
                      "block": "b8", "quote": "성과 지표",
@@ -270,7 +270,7 @@ async def test_each_change_is_decided_alone_and_leaves_the_others(runner, tmp_pa
 @needs_editors
 async def test_changes_are_decided_before_the_file_is_edited(runner, tmp_path):
     said = await refused(runner, tmp_path, review_docx(), [
-        {"op": "delete_block", "block": "t10"}, {"op": "decide_changes", "changes": ["k2"], "accept": True}])
+        {"op": "delete_block", "block": "b0"}, {"op": "decide_changes", "changes": ["k2"], "accept": True}])
     assert said == "op 2 (decide_changes k2): decide changes before the other operations of the batch"
 
 
@@ -329,12 +329,15 @@ def box(number: int, inner: str) -> str:
 
 
 @needs_editors
-async def test_a_change_in_a_text_box_is_listed_and_decided_with_the_rest(runner, tmp_path):
+async def test_a_change_in_a_text_box_is_listed_and_left_to_word(runner, tmp_path):
     data = word_docx(p(r("앞 ") + ins(1, "본문 더함") + box(5, p(r("상자 ") + ins(2, "더함")))) + p(r("끝")))
     listed = (await review(runner, tmp_path, data))["changes"]
-    assert [shape(change) for change in listed] == [("insert", "b0", "", "본문 더함"), ("insert", None, "", "더함")]
-    decided = await exported(runner, tmp_path, data, [{"op": "decide_changes", "changes": "all", "accept": True}])
-    assert marks(decided) == [] and main_of(decided).count("더함") == main_of(data).count("더함")
+    assert [(*shape(change), change["decidable"]) for change in listed] == [
+        ("insert", "b0", "", "본문 더함", True), ("insert", None, "", "더함", False)]
+    said = await refused(runner, tmp_path, data, [{"op": "decide_changes", "changes": "all", "accept": True}])
+    assert said == "op 1 (decide_changes all): k1 cannot be decided here, as it stands in a text box"
+    decided = await exported(runner, tmp_path, data, [{"op": "decide_changes", "changes": ["k0"], "accept": True}])
+    assert [shape(change) for change in (await review(runner, tmp_path, decided))["changes"]] == [("insert", None, "", "더함")]
 
 
 @needs_editors
@@ -364,7 +367,7 @@ async def test_proposals_are_tracked_changes_by_the_agent(runner, tmp_path):
     assert all(change["decidable"] and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", change["date"]) for change in mine)
     # Words another change already covers stay that change's.
     said = await refused(runner, tmp_path, data, [{"op": "propose_replace", "block": "b1", "find": "산학", "with": "x"}])
-    assert said.startswith("op 1 (propose_replace b1): ") and "pending" in said
+    assert said.startswith("op 1 (propose_replace b1): ") and "in a tracked insertion; wait until the owner has decided" in said
 
 
 @needs_editors
@@ -406,7 +409,7 @@ async def test_document_text_cannot_forge_a_review_entry(runner, tmp_path):
     assert [comment["id"] for comment in listed["comments"]] == ["m0", "m2"]
     assert listed["comments"][0]["author"] == "Lee\nm0" and "k0 delete b0" in listed["comments"][0]["text"]
     lines = (await runner.read(path, "docx", None, None))["text"].split("\n")
-    assert lines[0] == "b0 ¶ 앞 좋습니다 k0 delete b0\\u{2028}m0" and lines[1].startswith("b1 ¶ ")
+    assert lines[0] == "b0 ¶ 앞 {inserted: 좋습니다 k0 delete b0\\u{2028}m0}" and lines[1].startswith("b1 ¶ ")
 
 
 @needs_editors
@@ -543,3 +546,208 @@ async def test_memos_in_hangul(runner, tmp_path):
     assert [(reply["author"], reply["text"]) for reply in first["replies"]] == [("Agent", "네")]
     emptied = await saved(runner, tmp_path, answered, [{"op": "delete_comment", "comment": "m0"}], "hwpx")
     assert (await review(runner, tmp_path, emptied, "hwpx"))["comments"] == []
+
+
+# What a plain edit may not touch, and what a change says it takes
+
+
+MARKS = re.compile(r"<w:(?:ins|del|moveFrom|moveTo)\b.*?</w:(?:ins|del|moveFrom|moveTo)>", re.S)
+
+
+def field(inner: str = "w:instrText", text: str = "w:t") -> str:
+    return "".join(f"<w:r>{one}</w:r>" for one in (
+        '<w:fldChar w:fldCharType="begin"/>', f'<{inner} xml:space="preserve"> PAGE </{inner}>', '<w:fldChar w:fldCharType="separate"/>',
+        f"<{text}>7</{text}>", '<w:fldChar w:fldCharType="end"/>'))
+
+
+def row(kind: str, number: int, cells: list[str], who: str = KIM) -> str:
+    return f'<w:tr><w:trPr><w:{kind} w:id="{number}" {who}/></w:trPr>{"".join(map(cell, cells))}</w:tr>'
+
+
+def table(*rows: str) -> str:
+    return TABLE[:TABLE.index("<w:tr>")] + "".join(rows) + "</w:tbl>"
+
+
+def noted(main: str, *notes: str) -> bytes:
+    """A Word file whose main document is *main*, with footnotes 2, 3, … holding *notes*."""
+    return with_parts(word_docx(main), {"footnotes.xml": (f"{OFFICE}/footnotes", f"<w:footnotes {WORD_NAMESPACES}>" + "".join(
+        f'<w:footnote w:id="{number}">{note}</w:footnote>' for number, note in enumerate(notes, 2)) + "</w:footnotes>")},
+        {"footnotes.xml": f"{WORD_PARTS}footnotes+xml"})
+
+
+def note(number: int) -> str:
+    return f'<w:r><w:footnoteReference w:id="{number}"/></w:r>'
+
+
+def struck(number: int, runs: str, who: str = KIM, kind: str = "del") -> str:
+    return f'<w:{kind} w:id="{number}" {who}>{runs}</w:{kind}>'
+
+
+def moved(kind: str, number: int, name: str, inner: str) -> str:
+    return (f'<w:move{kind}RangeStart w:id="{number}" w:name="{name}" {KIM}/>{inner}<w:move{kind}RangeEnd w:id="{number}"/>')
+
+
+@needs_editors
+@pytest.mark.parametrize("op", [
+    {"op": "set_text", "block": "b1", "text": "사업의 목표는 연구산학 연구 기반을 더 넓히는 것이다."},
+    {"op": "replace_text", "block": "b1", "find": "연구산학 연구 기반", "with": "연구산학 연구의 기반"},
+    {"op": "replace_text", "block": "b1", "find": "는 연구", "with": "는 새 연구"},
+    {"op": "format", "block": "b1", "bold": True},
+    {"op": "set_text", "block": "b3", "text": "지워질 새 문단이다."},
+    {"op": "insert_paragraph", "after": "b3", "text": "뒤에"},
+    {"op": "insert_paragraph", "after": "b4", "text": "뒤에"},
+    {"op": "delete_block", "block": "b1"},
+    {"op": "delete_block", "block": "b3"},
+    {"op": "replace_text", "block": "b4", "find": "새로", "with": "막"},
+    {"op": "replace_text", "block": "b6", "find": "옮긴", "with": "둔"},
+    {"op": "replace_text", "block": "b7", "find": "자리. 옮긴", "with": "자리에 옮긴"},
+    {"op": "set_cell", "cell": "t10.r1.c1", "text": "200"},
+    {"op": "delete_row", "table": "t10", "row": 1},
+    {"op": "insert_row", "table": "t10", "after": 1, "cells": ["가", "나"]},
+    {"op": "delete_block", "block": "t10"}], ids=lambda op: "-".join(str(value)[:12] for value in op.values()))
+async def test_a_plain_edit_never_decides_a_tracked_change(runner, tmp_path, op):
+    """Catches: an edit that takes struck-out words back into the text, or an insertion's mark off, in silence."""
+    said = await refused(runner, tmp_path, review_docx(), [op])
+    assert said.startswith("op 1 (") and "tracked" in said and "propose" in said and "owner has decided" in said
+
+
+@needs_editors
+@pytest.mark.parametrize("op", [
+    {"op": "replace_text", "block": "b1", "find": "사업의 목표는 ", "with": "과제의 목표는 "},
+    {"op": "replace_text", "block": "b1", "find": " 기반", "with": " 토대"},
+    {"op": "replace_text", "block": "b2", "find": "예산은 ", "with": "비용은 "},
+    {"op": "format", "block": "b1", "find": "넓히는", "bold": True},
+    {"op": "replace_text", "block": "b6", "find": "옮기기 앞", "with": "옮기기 전"},
+    {"op": "insert_paragraph", "after": "b1", "text": "뒤에"},
+    {"op": "set_cell", "cell": "t10.r0.c1", "text": "값"},
+    {"op": "insert_row", "table": "t10", "after": -1, "cells": ["가", "나"]}], ids=lambda op: "-".join(str(value)[:12] for value in op.values()))
+async def test_an_edit_beside_a_tracked_change_leaves_it_as_it_is(runner, tmp_path, op):
+    """Up to the very edge of a mark, and saved: every mark's words, author and place stay."""
+    data = review_docx()
+    path = received(tmp_path, data, "docx")
+    answer = await runner.edit(path, "docx", [op], tmp_path)
+    saved = splice_package(data, answer["n0"].read_bytes(), answer["n1"].read_bytes(), mode="agent").data
+    assert MARKS.findall(main_of(saved)) == MARKS.findall(main_of(data)) and saved != data
+    changes = (await review(runner, tmp_path, saved))["changes"]
+    assert [(change["kind"], change["before"], change["after"]) for change in changes] == [
+        (kind, before, after) for kind, _, before, after in CHANGES]
+
+
+@needs_editors
+async def test_a_paragraph_the_host_reads_otherwise_takes_no_plain_edit_beside_a_mark(runner, tmp_path):
+    """The editor leaves an old drawing out of the text, so where the mark stands cannot be told for sure."""
+    data = word_docx(p(r("앞 말 ") + "<w:r><w:pict><v:rect/></w:pict></w:r>" + r("가운데 ") + gone(1, "지움") + r(" 뒤")) + p(r("끝")))
+    said = await refused(runner, tmp_path, data, [{"op": "replace_text", "block": "b0", "find": "뒤", "with": "다음"}])
+    assert "tracked" in said and "b0" in said
+    await exported(runner, tmp_path, data, [{"op": "replace_text", "block": "b1", "find": "끝", "with": "마지막"}])
+
+
+@needs_editors
+async def test_a_mark_in_a_header_or_made_by_the_batch_is_guarded_too(runner, tmp_path):
+    data = word_docx(p(r("본문 글이다.")), header=p(r("머리 ") + gone(120, "옛 머리") + r(" 끝")))
+    assert "tracked" in await refused(runner, tmp_path, data, [{"op": "replace_text", "block": "h0.p0", "find": "머리 옛", "with": "x"}])
+    await exported(runner, tmp_path, data, [{"op": "replace_text", "block": "h0.p0", "find": "끝", "with": "마침"}])
+    said = await refused(runner, tmp_path, data, [{"op": "propose_delete", "block": "b0", "find": "글이"},
+                                                  {"op": "set_text", "block": "b0", "text": "본문"}])
+    assert said.startswith("op 2 (set_text b0)") and "tracked" in said
+
+
+@needs_editors
+async def test_read_marks_what_is_tracked_and_document_text_cannot_forge_it(runner, tmp_path):
+    lines = (await runner.read(received(tmp_path, review_docx(), "docx"), "docx", None, None))["text"].splitlines()
+    named = dict(line.split(" ¶ ", 1) for line in lines if " ¶ " in line)
+    assert named["b1"] == "사업의 목표는 {deleted: 연구}{inserted: 산학 연구} 기반을 넓히는 것이다."
+    assert named["b3"] == "{deleted: 지워질 문단이다.}{deleted: ¶}" and named["b4"] == "{inserted: 새로 들어온 문단이다.}{inserted: ¶}"
+    assert named["b5"] == "서식이 **굵게** 바뀐 글이다."
+    assert named["b6"] == "{moved away: 옮긴 문장이다.}옮기기 앞 자리." and named["b7"] == "옮긴 뒤 자리. {moved here: 옮긴 문장이다.}"
+    assert named["t10.r1.c1.p0"] == "{inserted: 100}{inserted: ¶}"
+    data = word_docx(p(r("{deleted: 가짜}") + gone(1, "진}짜 {inserted: ") + r(" ¶")) + p(ins(2, "겉 ") + struck(3, struck(
+        4, r("속", "w:delText"), LEE) + r(" 끝"), kind="ins")) + p(struck(5, field("w:delInstrText", "w:delText")) + r(" 쪽")))
+    lines = (await runner.read(received(tmp_path, data, "docx"), "docx", None, None))["text"].splitlines()
+    assert lines == ["b0 ¶ \\{deleted: 가짜\\}{deleted: 진\\}짜 \\{inserted: } \\¶",
+                     "b1 ¶ {inserted: 겉 }{deleted: 속}{inserted:  끝}", "b2 ¶ {deleted: {field field: 7}} 쪽"]
+
+
+@needs_editors
+async def test_a_change_names_the_objects_it_takes(runner, tmp_path):
+    picture = re.search(r"<w:r><w:drawing>.*?</w:drawing></w:r>", entries(word_sample())[MAIN][1].decode())[0]
+    data = word_docx(p(r("앞 ") + struck(1, picture) + ins(2, "캡션") + r(" 뒤")) + p(struck(3, field("w:delInstrText", "w:delText")) + r(" 쪽"))
+                     + p(struck(4, r("그림 ") + picture, kind="ins")) + p(r("끝")), media={"a.png": b"x"},
+                     rels=f'<Relationship Id="rId10" Type="{OFFICE}/image" Target="media/a.png"/>')
+    listed = (await review(runner, tmp_path, data))["changes"]
+    assert [(change["kind"], change["before"], change["after"]) for change in listed] == [
+        ("replace", "[picture]", "캡션"), ("delete", "[field: 7]", ""), ("insert", "", "그림 [picture]")]
+    assert all(change["decidable"] for change in listed)
+
+
+@needs_editors
+async def test_a_row_and_a_table_tell_the_words_of_all_their_cells(runner, tmp_path):
+    plain = f"<w:tr>{cell(r('가'))}{cell(r('나'))}</w:tr>"
+    data = word_docx(p(r("앞")) + table(plain, row("ins", 10, [ins(11, "C"), ins(12, "D")]), row("ins", 13, [ins(14, "E"), ins(15, "F")]),
+                                       row("ins", 16, [r("G"), r("H")], LEE)) + p(r("사이"))
+                     + table(row("del", 20, [gone(21, "A"), gone(22, "B")]), row("del", 23, [gone(24, ""), gone(25, "비" * 3000)])) + p(r("끝")))
+    first, second, third = (await review(runner, tmp_path, data))["changes"]
+    assert (first["kind"], first["block"], first["after"], first["of"]) == ("insert", "t1.r1.c0.p0", "C | D\nE | F", "2 rows")
+    assert (second["author"], second["after"], second["of"]) == ("이작성", "G | H", "row")
+    assert third["before"].startswith("A | B\n | 비비") and third["before"].endswith("비…") and third["of"] == "table"
+    assert "of" not in (await review(runner, tmp_path, review_docx()))["changes"][0]
+
+
+@needs_editors
+async def test_what_only_word_can_decide_says_so_and_stays_out_of_the_way(runner, tmp_path):
+    """Catches: a deleted footnote or a change in a text box listed as decidable, whose decision always fails."""
+    data = noted(p(r("본문") + struck(1, note(2)) + r(" 뒤") + note(3)) + p(r("둘 ") + ins(5, "더함"))
+                 + p(r("셋") + box(7, p(r("상자 ") + ins(8, "안")))),
+                 p(struck(3, r("각주 말", "w:delText"))), p(r("다른 각주 ") + ins(4, "새 말")))
+    listed = (await review(runner, tmp_path, data))["changes"]
+    assert [(change["before"] or change["after"], change["decidable"], change.get("why")) for change in listed] == [
+        ("[footnote]", False, "it takes a footnote along"), ("더함", True, None), ("안", False, "it stands in a text box"),
+        ("각주 말", False, "its footnote goes with another change"), ("새 말", True, None)]
+    free = [change["id"] for change in listed if change["decidable"]]
+    decided = await exported(runner, tmp_path, data, [{"op": "decide_changes", "changes": free, "accept": True}])
+    left = (await review(runner, tmp_path, decided))["changes"]
+    assert [change["before"] or change["after"] for change in left] == ["[footnote]", "안", "각주 말"]
+
+
+@needs_editors
+async def test_the_places_of_a_move_are_paired_by_its_name(runner, tmp_path):
+    """Text edited after it was moved: one move of three marks, decided whole or not at all."""
+    old, new = moved("From", 50, "move1", struck(51, r("abc def"), kind="moveFrom")), moved("To", 52, "move1", (
+        struck(53, r("abc"), kind="moveTo") + ins(54, "X") + struck(55, r(" def"), kind="moveTo")))
+    data = word_docx(p(old + r("가")) + p(new) + p(r("끝")))
+    listed = (await review(runner, tmp_path, data))["changes"]
+    assert [(change["kind"], change["block"], change["to"], change["before"], change["after"], change["decidable"]) for change in listed
+            if change["kind"] == "move"] == [("move", "b0", "b1", "abc def", "abc def", True)]
+    assert [change["kind"] for change in listed] == ["move", "insert"]
+    for accept in (True, False):
+        words = re.sub("<[^>]*>", "", main_of(await exported(runner, tmp_path, data, [
+            {"op": "decide_changes", "changes": ["k0", "k1"], "accept": accept}])))
+        assert words.replace("X", "").count("abc def") == 1 and ("X" in words) is accept
+    # Two moves of the same words are told apart; a half whose other is not found is left to Word.
+    twice = word_docx(p(moved("From", 1, "a", struck(2, r("같은 말"), kind="moveFrom")) + r("하나"))
+                      + p(moved("From", 3, "b", struck(4, r("같은 말"), kind="moveFrom")) + r("둘"))
+                      + p(r("셋") + moved("To", 5, "b", struck(6, r("같은 말"), kind="moveTo")))
+                      + p(r("넷") + moved("To", 7, "a", struck(8, r("같은 말"), kind="moveTo"))))
+    assert [(change["block"], change["to"]) for change in (await review(runner, tmp_path, twice))["changes"]] == [("b0", "b3"), ("b1", "b2")]
+    half, = (await review(runner, tmp_path, word_docx(p(old + r("가")) + p(r("끝")))))["changes"]
+    assert (half["kind"], half["decidable"], half["why"]) == ("move", False, "the other place of the move is not found")
+
+
+@needs_editors
+@pytest.mark.parametrize(("data", "fmt", "block", "find"), [
+    (word_docx(p(r("성과 지표를 본다."))), "docx", "b0", "성과 지표"), (hangul_sample(), "hwpx", "b2", "예산")], ids=["docx", "hwpx"])
+async def test_a_comment_brings_its_answers_with_their_authors(runner, tmp_path, data, fmt, block, find):
+    op = {"op": "comment_in_file", "block": block, "find": find, "text": "왜죠?", "author": "Kim",
+          "replies": [{"author": "Agent", "text": "표에서 왔습니다"}, {"author": "Lee", "text": "네"}]}
+    made = await exported(runner, tmp_path, data, [op], fmt)
+    comment, = (await review(runner, tmp_path, made, fmt))["comments"]
+    assert (comment["author"], comment["text"], comment["quote"]) == ("Kim", "왜죠?", find)
+    assert [(reply["author"], reply["text"]) for reply in comment["replies"]] == [("Agent", "표에서 왔습니다"), ("Lee", "네")]
+    for wrong in ([{"text": "x"}], [{"author": "a", "text": "b\nc"}], "x"):
+        assert "'replies'" in await refused(runner, tmp_path, data, [{**op, "replies": wrong}], fmt)
+
+
+@needs_editors
+async def test_a_refusal_shows_where_it_cuts_words_short(runner, tmp_path):
+    said = await refused(runner, tmp_path, word_docx(p(r("글"))), [{"op": "replace_text", "block": "b0", "find": "가" * 80, "with": "x"}])
+    assert f"'{'가' * 60}…' is not in the block" in said

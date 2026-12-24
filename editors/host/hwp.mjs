@@ -486,14 +486,16 @@ class Hangul {
     if (target.where === 'line') throw new Refusal(`${at}: Hangul puts no memo in a header or footer`);
     const place = nthPlace(this.textOf(target), op.find, op.nth ?? 1);
     if (!place) throw new Refusal(`${at}: ${quote(op.find)} is not in the block${(op.nth ?? 1) > 1 ? ` ${op.nth} times` : ''}`);
-    const memo = JSON.stringify({ author, text: op.text });
+    const memo = JSON.stringify({ author: op.author ?? author, text: op.text });
+    let made;
     try {
-      if (target.where === 'body') answered(this.doc.insertMemo(target.sec, target.para, place[0], place[1], memo), 'insertMemo');
-      else answered(this.doc.insertMemoByPath(target.sec, target.para, target.path, place[0], place[1], memo), 'insertMemoByPath');
+      if (target.where === 'body') made = answered(this.doc.insertMemo(target.sec, target.para, place[0], place[1], memo), 'insertMemo');
+      else made = answered(this.doc.insertMemoByPath(target.sec, target.para, target.path, place[0], place[1], memo), 'insertMemoByPath');
     } catch (error) {
       if (String(error).includes('memo_overlap')) throw new Refusal(`${at}: these words already carry a memo`);
       throw error;
     }
+    for (const reply of op.replies ?? []) answered(this.doc.insertMemoReply(made.id, JSON.stringify(reply)), 'insertMemoReply');
     this.changed(blocks, target);
   }
 
