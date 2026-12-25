@@ -256,6 +256,26 @@ def test_the_hook_refuses_writing_the_servers_own_state(tmp_path: Path, run) -> 
     assert run("before-edit", edit_event("s1", plain, plain / ".html-mcp-web.yaml")) is None
 
 
+def test_the_hook_follows_an_artifact_made_a_file(tmp_path: Path, run) -> None:
+    """Catches: the agent editing the page a file was made from, which is shown nowhere, or the file
+    and the config with its file tools; the same page kept from it once the owner has gone back."""
+    project = deck_project(tmp_path / "deck")
+    config = project / ".html-mcp-web.yaml"
+    plain = ("artifacts:\n  talk:\n    layout: slides\n    main: docs/talk/slides.html\n"
+             "    content: docs/talk/content.html\n")
+    config.write_text(plain + "    file: docs/talk/file-pptx/document.pptx\n", encoding="utf-8")
+    (project / "docs/talk/file-pptx").mkdir(parents=True)
+    for name in ("content.html", "slides.html"):
+        refused = reason(run("before-edit", edit_event("s1", project, project / "docs/talk" / name)))
+        assert "no longer followed" in refused and "edit_document" in refused, name
+    for name in ("document.pptx", "received.pptx", "received.json", "content.html"):
+        assert "edit_document" in reason(run("before-edit", edit_event("s1", project, project / "docs/talk/file-pptx" / name)))
+    assert "server" in reason(run("before-edit", edit_event("s1", project, config)))
+    config.write_text(plain, encoding="utf-8")
+    assert "guide(artifact='talk')" in reason(
+        run("before-edit", edit_event("s1", project, project / "docs/talk/content.html")))
+
+
 def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     """Review mutants. Catches: a revision below 1 sent on; a native page cropped as html-mcp's own
     pages are; the agent's calls given the client's 10 s default instead of the host's 120 s."""

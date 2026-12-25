@@ -65,7 +65,10 @@ const presentation = createPresentation({ pages, layout: () => project.artifact(
 
 const zoom = createZoom({ showing: presentation.showing, layout: () => project.artifact()?.layout ?? null });
 
-const anchors = createAnchors({ digest: () => project.artifact().artifact_digest });
+const anchors = createAnchors({
+  digest: () => project.artifact().artifact_digest,
+  made: () => project.artifact().native?.made === true,
+});
 
 const marks = createPageMarks({ marked: () => markedComments, anchors });
 
