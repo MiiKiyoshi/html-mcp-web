@@ -79,7 +79,7 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
         if op["op"] in does.OPERATIONS:
             _check(op, at, does.OPERATIONS[op["op"]])
     does.check(ops, labels)
-    ops = [{**op, "html": still(op["html"], at, coordinator.project_dir, coordinator.fmt)}
+    ops = [{**op, "html": still(op["html"], at, coordinator.project_dir)}
            if op["op"] in does.OPERATIONS and "html" in op else op for op, at in zip(ops, labels)]
     hosts = [at for at, op in enumerate(ops) if op["op"] not in does.OPERATIONS]
     data, blocks, notes = then, [], []

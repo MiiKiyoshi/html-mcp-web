@@ -47,7 +47,7 @@ def project(tmp_path: Path) -> Path:
     ("<script>1</script>", "<script>"),
     (DRAWN.format('<SCRIPT href="x"/>'), "<script>"),
     ('<iframe src="figures/a.png"></iframe>', "<iframe>"),
-    (DRAWN.format('<foreignObject><iframe src="file:///etc/hosts"></iframe></foreignObject>'), "<(foreignobject|iframe)>"),
+    (DRAWN.format('<foreignObject><iframe src="file:///etc/hosts"></iframe></foreignObject>'), "<iframe>"),
     ('<object data="figures/a.png"></object>', "<object>"),
     ('<embed src="figures/a.png">', "<embed>"),
     ('<base href="http://a.test/"><p>x</p>', "<base>"),
@@ -85,9 +85,8 @@ def project(tmp_path: Path) -> Path:
     ("<style>p { background: url(http://a.test/a.png) }</style><p>x</p>", "<style>"),
 ])
 def test_html_that_runs_or_loads_something_is_refused(project: Path, held: str, named: str) -> None:
-    for fmt in ("docx", "hwpx", "pptx"):
-        with pytest.raises(ReceivedFileError, match=f"^op 2: .*{named}.*nothing was written$" if "\\" not in named else named):
-            markup.still(held, "op 2", project, fmt)
+    with pytest.raises(ReceivedFileError, match=f"^op 2: .*{named}.*nothing was written$" if "\\" not in named else named):
+        markup.still(held, "op 2", project)
 
 
 @pytest.mark.parametrize("held", [
@@ -100,12 +99,12 @@ def test_html_that_runs_or_loads_something_is_refused(project: Path, held: str, 
     '<section data-title="A &lt;em&gt;b&lt;/em&gt; &amp; c"><p>$x^2$</p><aside class="script"><p>Say it.</p></aside></section>',
 ])
 def test_what_the_kits_take_stays_as_it_is(project: Path, held: str) -> None:
-    assert markup.still(held, "op 1", project, "docx") == held
+    assert markup.still(held, "op 1", project) == held
 
 
-def test_a_formula_in_a_figure_of_a_slide_stays(project: Path) -> None:
+def test_a_formula_in_a_figure_stays(project: Path) -> None:
     held = DRAWN.format('<foreignObject x="1"><div>$x^2$</div></foreignObject>').lower()
-    assert markup.still(held, "op 1", project, "pptx") == held
+    assert markup.still(held, "op 1", project) == held
 
 
 @pytest.mark.parametrize("held, kept", [
@@ -116,7 +115,7 @@ def test_a_formula_in_a_figure_of_a_slide_stays(project: Path) -> None:
 def test_what_a_browser_would_read_otherwise_is_not_left(project: Path, held: str, kept: str) -> None:
     """Catches: a tag that is a comment, or no tag at all, for the check and one for the browser."""
     try:
-        assert markup.still(held, "op 1", project, "docx") == kept
+        assert markup.still(held, "op 1", project) == kept
     except ReceivedFileError:  # another Python ends the comment where the browser does
         assert "--!>" in held
 

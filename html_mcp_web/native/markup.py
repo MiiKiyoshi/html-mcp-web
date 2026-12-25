@@ -29,7 +29,7 @@ class _Parser(ContentParser):
         super().handle_data(data.replace("<", "&lt;"))
 
 
-def still(markup: str, at: str, project_dir: Path, fmt: str) -> str:
+def still(markup: str, at: str, project_dir: Path) -> str:
     """The html *markup* of the operation *at*, without its comments; refused where it runs or loads something."""
     parser = _Parser()
     try:
@@ -38,12 +38,11 @@ def still(markup: str, at: str, project_dir: Path, fmt: str) -> str:
     except ValueError as error:
         raise refused(f"{at}: {error}") from None
     for element in _all(parser.root):
-        # Slides have formulas in their figures there (KITS.md 5.2).
-        if element.tag in _RUNS or element.tag == "foreignobject" and fmt != "pptx":
+        if element.tag in _RUNS:
             raise refused(f"{at}: the html holds <{element.tag}>, which new blocks and slides do not take")
         for name, value in element.attributes.items():
             if name in _WRITTEN and "<" in value:
-                element.attributes[name] = still(value, at, project_dir, fmt)
+                element.attributes[name] = still(value, at, project_dir)
             if name.startswith("on"):
                 raise refused(f"{at}: the html holds {name} on <{element.tag}>; it runs no scripts")
             if name in _LOADS and element.tag != "a":
