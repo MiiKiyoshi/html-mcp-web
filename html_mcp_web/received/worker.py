@@ -44,6 +44,7 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     from dataclasses import asdict
 
     from html_mcp_web.config import write_bytes_atomically
+    from html_mcp_web.received.page_total import recounted, same_totals
     from html_mcp_web.received.save import Rewrite, splice_package
 
     def read(name: str) -> bytes | None:
@@ -55,12 +56,20 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         return json.loads(Path(value).read_text("utf-8")) if isinstance(value, str) else value
 
     out = Path(job["out"])
-    spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
+    o, n0, n1 = read("o"), read("n0"), read("n1")
+    # A deck's page total is kept here (page_total.py), so it tells no two versions apart.
+    kept = out.suffix == ".pptx" and not (job["mode"] == "file" and o == n0)
+    if kept and job["mode"] == "file":
+        n0, n1 = same_totals(o, n0, n1)
+    spliced = splice_package(o, n0, n1, mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
                              known=loaded("known"), since=loaded("since"),
                              earlier=loaded("earlier"))
-    write_bytes_atomically(out, spliced.data)
-    notes = spliced.notes
+    data, notes = spliced.data, spliced.notes
+    if kept:
+        data, count = recounted(o, data)
+        notes = notes if count is None else [*notes, f"the page numbers say {count} pages now"]
+    write_bytes_atomically(out, data)
     if out.suffix == ".hwpx" and job["mode"] != "file":
         from html_mcp_web.received.review import memos_gone
 
