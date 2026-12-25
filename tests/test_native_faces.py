@@ -67,12 +67,12 @@ return doc.readyState === 'complete' && doc.fonts.status === 'loaded'"""
 
 @needs_browser
 @needs_editors
-@pytest.mark.parametrize("choice", ["Word", "Hangul"])
-def test_a_documents_lines_stay_where_they_stood(tmp_path: Path, choice: str, monkeypatch) -> None:
+@pytest.mark.parametrize(("choice", "lang"), [("Word", "ko"), ("Hangul", "ko"), ("Word", "en"), ("Hangul", "en")])
+def test_a_documents_lines_stay_where_they_stood(tmp_path: Path, choice: str, lang: str, monkeypatch) -> None:
     """Catches: the whole document in one family, whose widths break the lines elsewhere; a small line as
     high as the text's; a list's text moved by its label, out of the margin; a page break or a page's
-    number that the page no longer follows."""
-    monkeypatch.setattr("tests.test_native_made_browser.MEMO", MEMO)
+    number that the page no longer follows; an English page set as a Korean one for the Korean in it."""
+    monkeypatch.setattr("tests.test_native_made_browser.MEMO", MEMO.replace('data-lang="ko"', f'data-lang="{lang}"'))
     with project(tmp_path, "document") as page:
         wait_until(lambda: page.run(FACES_IN))
         before = page.run(LETTERS)

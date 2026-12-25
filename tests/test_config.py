@@ -671,3 +671,22 @@ def test_normalization_duplicates_are_refused_in_config_and_on_disk(tmp_path: Pa
         with pytest.raises(ValueError, match="normalis|duplicate"):
             Config.from_dict({"artifacts": {nfc: artifact(main=f"artifacts/{nfc}/{nfc_file}")}},
                              config_path=dup_files / ".html-mcp-web.yaml")
+
+
+def test_a_made_files_page_is_built_by_a_document_template(tmp_path: Path, monkeypatch) -> None:
+    """Catches: a document's file read in the plain template's faces when its page had its own template; a
+    deck's file given to a slides template, which cannot build it."""
+    from html_mcp_web.config import get_builder_dir
+
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", tmp_path)
+    own = tmp_path / "templates" / "own-memo"
+    own.mkdir(parents=True)
+    (own / "build.py").write_text("from html_mcp_web.document import build\n", encoding="utf-8")
+    config = Config.from_dict({"artifacts": {
+        "Memo": {"layout": "document", "main": "memo/page.html", "content": "memo/content.html", "template": "own-memo",
+                 "file": "memo/file-docx/document.docx"},
+        "Talk": {"layout": "slides", "main": "talk/page.html", "content": "talk/content.html",
+                 "template": "neutral-slides", "file": "talk/file-pptx/document.pptx"},
+    }})
+    assert get_builder_dir(config, "Memo") == own
+    assert get_builder_dir(config, "Talk").name == "neutral-document"

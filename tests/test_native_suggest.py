@@ -104,6 +104,22 @@ def test_a_suggestion_is_refused_where_the_deck_changed_since(deck) -> None:
     assert status == 200 and said["thread"][-1]["text"] == "Rejected suggestion.\n− 장비비\n+ 장비"
 
 
+@pytest.mark.parametrize(("op", "answered"), [({"op": "delete_slide", "slide": "s4"}, 409),
+                                              ({"op": "move_slide", "slide": "s4", "after": "s1"}, 200)])
+def test_a_suggestion_on_a_whole_slide_keeps_what_was_written_on_it_since(deck, op: dict, answered: int) -> None:
+    """Catches: words written on a slide after its deletion was suggested gone with it, or the slide moved as
+    it was before them."""
+    mcp, base, open_thread = deck
+    answer(tool(mcp, "read_document", artifact="Deck"))
+    thread = suggest(mcp, open_thread(), [op], 1)
+    answer(tool(mcp, "edit_document", artifact="Deck", revision=1, ops=[
+        {"op": "set_cell", "cell": "s4.sh1.r3.c0", "text": "차량"}]))
+    status, said = press(base, thread, "apply")
+    text = answer(tool(mcp, "read_document", artifact="Deck"))["text"]
+    assert status == answered, said
+    assert "차량" in text and "장비비" not in text
+
+
 def test_a_suggestion_that_cannot_be_written_is_told_to_the_agent(deck) -> None:
     """Catches: a suggestion kept that only Apply finds impossible, made on a revision that has passed, or
     put on a Word file, which holds proposals of its own."""
@@ -112,6 +128,8 @@ def test_a_suggestion_that_cannot_be_written_is_told_to_the_agent(deck) -> None:
     answer(tool(mcp, "read_document", artifact="Deck"))
     with pytest.raises(Exception, match="equation"):
         suggest(mcp, thread, [{"op": "set_text", "block": "s12.sh1.p0", "text": "x"}], 1)
+    with pytest.raises(Exception, match="takes no 'author'"):
+        suggest(mcp, thread, [{**OPS[0], "author": "x"}], 1)
     with pytest.raises(Exception, match="read_document has not given revision 9"):
         suggest(mcp, thread, OPS, 9)
     answer(tool(mcp, "edit_document", artifact="Deck", revision=1, ops=OPS[:1]))

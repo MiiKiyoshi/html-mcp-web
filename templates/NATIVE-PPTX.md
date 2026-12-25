@@ -24,7 +24,7 @@ s4.n ¶ the slide's notes, their paragraphs parted by \n
 
 `review=true` adds the `comments` in the file, each with the `block` and the `quote` it is on. They are read only: tell the reviewer what they ask for, and answer review threads with `write_comments`.
 
-PowerPoint has no tracked changes. Asked for suggestions, put them on a thread: `write_comments(action="suggest", id, rev, text=why, ops, revision)` takes the operations below and changes nothing until the reviewer applies them. Where the file changed since, applying is refused: read it and suggest again.
+PowerPoint has no tracked changes. Put suggestions on a thread: `write_comments(action="suggest", id, rev, text=why, ops, revision)` takes the operations below and changes nothing until the reviewer applies them. Applying is refused where a box they change was changed since: read it and suggest again.
 
 ## edit_document
 

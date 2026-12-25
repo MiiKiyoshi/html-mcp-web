@@ -183,6 +183,34 @@ def test_a_deck_edited_read_and_gone_back_from(tmp_path: Path) -> None:
         assert page.choices() == ["Open the kept PowerPoint file", "PowerPoint from the page"]
 
 
+def test_a_suggestion_is_applied_from_read(tmp_path: Path) -> None:
+    """Catches: a made deck whose reader has to go into Edit to apply what the agent suggests, or whose page
+    shows the old words after it; one more than a step of Undo."""
+    from tests.test_native_mcp import asked
+
+    with project(tmp_path) as page:
+        page.first_edit()
+        page.choose("Read")
+        page.reads("Beta words")
+        base = page.base + "/artifacts/Talk"
+        read = json.loads(asked(f"{base}/native/read", {})[1])
+        block = next(line.split()[0] for line in read["text"].splitlines() if "Beta words" in line)
+        comment = json.loads(asked(f"{base}/comments", {"text": "Say it otherwise", "anchor": {"kind": "artifact"}})[1])
+        status, said = asked(f"{base}/comments/{comment['id']}/suggest", {
+            "updated": comment["updated"], "text": "Otherwise", "revision": read["revision"],
+            "ops": [{"op": "replace_text", "block": block, "find": "Beta", "with": "Gamma"}]})
+        assert status == 200, said
+        wait_until(lambda: page.run("return document.querySelector('.sugg-apply') !== null"))
+        assert "Gamma" not in page.run(READ)
+        page.press(".sugg-apply")
+        page.reads("Gamma words stand here.")
+        assert page.run(SHOWN) == "Read" and page.revision("Talk") == read["revision"] + 1
+        wait_until(lambda: page.run("return document.querySelector('.sugg-apply') === null"))
+        batch = json.loads(asked(f"{base}/native/revisions")[1])["revisions"][0]["batch"]
+        assert asked(f"{base}/native/undo", {"batch": batch})[0] == 200
+        page.reads("Beta words stand here.")
+
+
 def test_a_page_being_read_stays_in_read_when_another_makes_the_file(tmp_path: Path) -> None:
     with project(tmp_path, "document") as page:
         driver = page.browser.driver

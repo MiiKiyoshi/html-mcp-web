@@ -222,7 +222,7 @@ class Coordinator:
     def __init__(self, alias: str, folder: Path, fmt: str, revisions: Revisions, host: Any,
                  child: Callable[[dict], Awaitable[dict]], broadcast: Callable[[dict], Awaitable[None]], *,
                  editor_open: Callable[[], bool] = lambda: False, project_seconds: float = PROJECT_SECONDS,
-                 flush_seconds: float = FLUSH_SECONDS):
+                 flush_seconds: float = FLUSH_SECONDS, lang: str | None = None):
         from html_mcp_web.received.importer import file_stem, media_dir_for
         from html_mcp_web.received.record import read_record
 
@@ -242,6 +242,8 @@ class Coordinator:
         self.received = self.folder / record.received
         self.imported = (record.sha256, record.imported_at)
         self.title = file_stem(record.source_name)
+        # The language of the page a made file came from; None for a received one.
+        self.lang = lang
         self.media_dir = media_dir_for(self.folder.resolve().relative_to(self.project_dir.resolve()).as_posix())
         # The message of a file copied over document.<ext> that was refused, until the next revision.
         self.disk_refused: str | None = None
@@ -1091,7 +1093,7 @@ class Coordinator:
                 file.write_bytes(self.revisions.bytes(current.number))
                 answer = await self.child({"do": "project", "folder": str(self.folder), "file": str(file),
                                            "title": self.title, "media_dir": self.media_dir,
-                                           "made": self.revisions.made})
+                                           "made": self.revisions.made, "lang": self.lang})
             if "result" not in answer:
                 raise Failed(f"the Read view could not be made: {answer.get('refused') or answer.get('failed')}")
             made = marker(current.sha256, answer["result"].get("drawn_by"))

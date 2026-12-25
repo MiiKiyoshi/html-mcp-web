@@ -1102,9 +1102,14 @@ class HtmlReviewServer:
         from .native.revisions import Revisions
         from .native.session import Coordinator
 
+        lang = None
+        if made:
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                page = resolve_on_disk(self.project_dir, self.config.artifacts[alias].main).read_text("utf-8")
+                lang = (said := re.search(r"<html[^>]*\slang=[\"']?([\w-]+)", page)) and said[1]
         return Coordinator(
             alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
-            announcing(self.broadcast),
+            announcing(self.broadcast), lang=lang,
             editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
 
     # Files made from an artifact's page (native/routes.py, _make)

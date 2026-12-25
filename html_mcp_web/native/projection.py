@@ -30,12 +30,13 @@ if TYPE_CHECKING:
 PAINT_SECONDS = 60.0
 
 
-def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "media", made: bool = False) -> str | None:
+def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "media", made: bool = False,
+                     lang: str | None = None) -> str | None:
     """content.html and its pictures under media/ in *folder*, made from the file *data* as the
     import makes them, with *title*; a picture's src is under *media_dir*, the folder's media/
     relative to the project (the import's media_dir). Each file is written atomically, the
     pictures before the content that names them. *made*: the file was made from an artifact's
-    page, whose faces the page keeps (faces.py). Returns the editors that drew a deck, as
+    page, whose faces the page keeps (faces.py), and whose language is *lang* where it is known. Returns the editors that drew a deck, as
     read_deck does."""
     from html_mcp_web.config import find_config
     from html_mcp_web.received.docx_import import import_docx
@@ -63,7 +64,7 @@ def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "me
         (folder / "media").mkdir(exist_ok=True)
         for name, payload in imported.media.items():
             _written(folder / "media" / name, payload)
-    content = _content(title, imported)
+    content = _content(title, imported, lang)
     _written(folder / "content.html", content.encode("utf-8"))
     if package.format == "pptx":
         # The page shown until the next build names faces of its own.
