@@ -32,6 +32,7 @@ from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W, Styles, _apply_paragraph, _outline_level
 from html_mcp_web.received.hwpx_import import HC, HH, HP
 from html_mcp_web.received.package import DOCX_MAIN, Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.registry import sniffed
 from html_mcp_web.received.splice import PartEdit
 
 #: The text of the paragraph before each operation's blocks in the fragment, its number after it, and
@@ -707,7 +708,7 @@ class _Word(_File):
 
     def unlink(self, rid: str) -> None:
         """Drops the relationship *rid* of the main document when nothing there uses it any more, and its part
-        when no other part does."""
+        when no other part does. A picture of a kind a save does not add stays, or an Undo could not show it."""
         used = {value for node in self.edit(DOCX_MAIN).root.iter(etree.Element) for name, value in node.attrib.items()
                 if name.startswith(f"{{{R}}}")}
         edit = self.edit(_RELS)
@@ -715,8 +716,10 @@ class _Word(_File):
         if rid in used or entry is None:
             return
         links = {name: self.package.relationships(name) for name in self.package.names}
-        edit.remove(entry)
         _, target, external = links[DOCX_MAIN][rid]
+        if not external and target in self.package.names and sniffed(self.package.read(target)) is None:
+            return
+        edit.remove(entry)
         left = [(name, one) for name, found in links.items() for one, (_, part, away) in found.items()
                 if part == target and not away and (name, one) != (DOCX_MAIN, rid)]
         if external or left or target in self.media.values():
@@ -1179,13 +1182,14 @@ class _Hangul(_File):
         self.unlist(before)
 
     def unlist(self, ref: str) -> None:
-        """Drops the picture item *ref* and its part when nothing in the file shows it any more."""
+        """Drops the picture item *ref* and its part when nothing in the file shows it any more, as unlink does."""
         edit = self.edit(_MANIFEST)
         item = next((one for one in edit.root.iter(etree.Element) if one.get("id") == ref and one.get("href")), None)
         used = any(node.get("binaryItemIDRef") == ref for name in self.package.names if name.endswith(".xml")
                    and (name in self.edits or b"binaryItemIDRef" in self.package.read(name))
                    for node in (self.edits[name].root if name in self.edits else self.package.xml(name)).iter(etree.Element))
-        if used or item is None or item.get("isEmbeded", "1") != "1" or item.get("href") in self.media.values():
+        if used or item is None or item.get("isEmbeded", "1") != "1" or item.get("href") in self.media.values() \
+                or item.get("href") not in self.package.names or sniffed(self.package.read(item.get("href"))) is None:
             return
         self.dropped.add(item.get("href"))
         edit.remove(item)

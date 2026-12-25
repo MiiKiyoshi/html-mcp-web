@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 from lxml import etree
 
-pytest.importorskip("hwpx")
+docx = pytest.importorskip("docx")
+hwpx = pytest.importorskip("hwpx")
 
 from html_mcp_web.config import _template_dir  # noqa: E402
 from html_mcp_web.native.host import HostRefused, HostRunner  # noqa: E402
@@ -21,11 +22,12 @@ from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.native.session import Coordinator  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
-from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.received.docx_import import W  # noqa: E402
+from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from html_mcp_web.document.model import Cell, Table  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
-from tests.received import hangul_sample, sample_png, word_docx, word_sample  # noqa: E402
+from tests.received import hangul_sample, sample_png, tracked_hwpx, word_docx, word_sample  # noqa: E402
 from tests.test_received_insert import MAIN, OTHER, figure, table, text, words, written  # noqa: E402
 
 FORMATS = ("docx", "hwpx")
@@ -101,23 +103,7 @@ async def test_a_batch_put_onto_a_file_that_moved_meanwhile(fmt, tmp_path):
     typing, saved first, made the batch go onto a later revision."""
     data = written(fmt, [text("Alpha"), text("Beta"), text("Gamma")], tmp_path)
     coordinator = opened(tmp_path, data, fmt)
-    first, draw = bytes_of(coordinator), coordinator.render
-
-    async def typed_meanwhile(ops, then):
-        drawn = await draw(ops, then)
-        after = _retyped(first, fmt, "Gamma", "Gamma typed")
-        coordinator.flush_seconds, coordinator.editor_open = 5, lambda: True
-
-        async def save():
-            while not coordinator._flushes:
-                await asyncio.sleep(0.01)
-            await coordinator.save(after, 1, await coordinator.baseline(first))
-            for flushed in coordinator._flushes.values():
-                flushed.set()
-        coordinator.typing = asyncio.ensure_future(save())
-        return drawn
-
-    coordinator.render = typed_meanwhile
+    _typing(coordinator, fmt, "Gamma", "Gamma typed")
     answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html":
         "<p>New <a href='https://example.com/'>link</a></p><ul><li>dot</li></ul><ol><li>one</li></ol>"
         "<table><tr><td>1</td></tr></table><figure><img src='figures/a.png'></figure>"}])
@@ -125,6 +111,27 @@ async def test_a_batch_put_onto_a_file_that_moved_meanwhile(fmt, tmp_path):
     assert answer["revision"] == 3
     out = bytes_of(coordinator)
     assert words(out)[:4] == ["Alpha", "New link", "dot", "one"] and words(out)[-1] == "Gamma typed"
+
+
+def _typing(coordinator: Coordinator, fmt: str, old: str, new: str) -> None:
+    """An editor open on *coordinator*'s file, whose typing (*old* now *new*) is saved when a batch asks."""
+    first, draw = bytes_of(coordinator), coordinator.render
+    after = _retyped(first, fmt, old, new)
+    coordinator.flush_seconds, coordinator.editor_open = 5, lambda: True
+
+    async def save():
+        while not coordinator._flushes:
+            await asyncio.sleep(0.01)
+        await coordinator.save(after, 1, await coordinator.baseline(first))
+        for flushed in coordinator._flushes.values():
+            flushed.set()
+
+    async def typed_meanwhile(ops, then):
+        drawn = await draw(ops, then)
+        coordinator.typing = asyncio.ensure_future(save())
+        return drawn
+
+    coordinator.render = typed_meanwhile
 
 
 def _retyped(data: bytes, fmt: str, old: str, new: str) -> bytes:
@@ -256,3 +263,112 @@ async def test_a_picture_in_a_cell_beside_a_merged_one_is_replaced(fmt, tmp_path
     lines = (await coordinator.read(None, None))["text"].splitlines()
     assert f"{ref.replace('.r1.', '.r0.')} ¶ {{picture source: here}}" in lines
     assert _pictures(bytes_of(coordinator)) == {OTHER}
+
+
+def _whole(data: bytes, fmt: str) -> None:
+    """Every picture shown is in the file, which opens."""
+    package = Package.open(data)
+    root = package.xml(MAIN[fmt])
+    if fmt == "docx":
+        links = package.relationships(MAIN[fmt])
+        used = {value for node in root.iter(etree.Element) for name, value in node.attrib.items() if "relationships}" in name}
+        assert all(links[rid][2] or links[rid][1] in package.names for rid in used)
+        docx.Document(io.BytesIO(data))
+    else:
+        items = package.manifest()
+        assert all(items[node.get("binaryItemIDRef")] in package.names for node in root.iter("{*}img"))
+        assert not hwpx.validate_editor_open_safety(data).blocking_package_errors
+        with hwpx.HwpxDocument.open(data) as document:
+            assert not document.validate().issues
+
+
+def _emf(data: bytes, fmt: str) -> bytes:
+    """*data* with its png a picture of a kind a save does not add."""
+    source, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename.endswith(".png") and "Preview" not in info.filename:
+                payload, info.filename = b"\1\0\0\0" + payload, info.filename[:-3] + "emf"
+            elif info.filename.endswith((".xml", ".rels", ".hpf")):
+                payload = re.sub(rb'((?:image\d+|BIN\d+)\.)png', rb"\1emf", payload).replace(
+                    b'"image/png"', b'"image/x-emf"').replace(b'Extension="png"', b'Extension="emf"')
+            archive.writestr(info, payload)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["png", "emf"])
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_replaced_picture_comes_back_by_an_undo_after_a_later_edit(fmt, kind, tmp_path):
+    """Catches: the old picture's part gone for good once another revision follows."""
+    data = written(fmt, [text("Alpha"), *figure(), text("Beta")], tmp_path)
+    data = _emf(data, fmt) if kind == "emf" else data
+    coordinator = opened(tmp_path, data, fmt)
+    before = _pictures(bytes_of(coordinator))
+    answer = await coordinator.agent_edit(1, [{"op": "replace_picture", "block": "b1", "path": "figures/a.png"}])
+    await coordinator.agent_edit(2, [{"op": "replace_text", "block": "b3", "find": "Beta", "with": "Beta 2"}])
+    _whole(bytes_of(coordinator), fmt)
+    await coordinator.undo(answer["batch"])
+    out = bytes_of(coordinator)
+    assert words(out)[-1] == "Beta 2"
+    _whole(out, fmt)
+    assert before <= _pictures(out)
+    package = Package.open(out)
+    shown = ({package.relationships(MAIN[fmt])[node.get(name)][1] for node in package.xml(MAIN[fmt]).iter("{*}blip")
+              for name in node.attrib if name.endswith("}embed")} if fmt == "docx" else
+             {package.manifest()[node.get("binaryItemIDRef")] for node in package.xml(MAIN[fmt]).iter("{*}img")})
+    assert {package.read(name) for name in shown} == before
+
+
+async def test_a_list_goes_into_a_word_file_that_has_no_numbering(tmp_path):
+    data = word_docx("<w:p><w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>")
+    assert "word/numbering.xml" not in Package.open(data).names
+    coordinator = opened(tmp_path, data, "docx", made=False)
+    answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html": "<ol><li>one</li><li>two</li></ol>"}])
+    package = Package.open(bytes_of(coordinator))
+    numbers = {node.get(f"{{{W}}}numId") for node in package.xml("word/numbering.xml").iter(f"{{{W}}}num")}
+    assert {node.get(f"{{{W}}}val") for node in package.xml(MAIN["docx"]).iter(f"{{{W}}}numId")} == numbers == {"1"}
+    _whole(bytes_of(coordinator), "docx")
+    assert "one" in (await coordinator.read(None, None))["text"]
+    await coordinator.agent_edit(2, [{"op": "replace_text", "block": "b3", "find": "Beta", "with": "Beta 2"}])
+    await coordinator.undo(answer["batch"])
+    assert words(bytes_of(coordinator)) == ["Alpha", "Beta 2"]
+    _whole(bytes_of(coordinator), "docx")
+
+
+async def test_a_received_hangul_file_without_bullets_through_a_rebase_and_a_later_undo(tmp_path):
+    """Catches: a rebase that begins the file's list of bullets wrongly, or names shapes by other ids."""
+    data = hangul_sample()
+    assert b"<hh:bullets" not in Package.open(data).read("Contents/header.xml")
+    coordinator = opened(tmp_path, data, "hwpx", made=False)
+    had = words(data)
+    _typing(coordinator, "hwpx", "둘째 문단: 예산 검토", "둘째 문단: 예산 확인")
+    answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html":
+        "<p>New <b>bold</b></p><ul><li>dot</li></ul><ol><li>one</li></ol><table><tr><td>1</td></tr></table>"
+        "<figure><img src='figures/a.png'></figure>"}])
+    await coordinator.typing
+    assert answer["revision"] == 3
+    out = bytes_of(coordinator)
+    assert words(out)[:4] == [had[0], "New bold", "dot", "one"] and "둘째 문단: 예산 확인" in words(out)
+    _whole(out, "hwpx")
+    package = Package.open(out)
+    header = package.xml("Contents/header.xml")
+    shape = next(block for block in package.xml(MAIN["hwpx"]).findall("{*}p") if "dot" in "".join(block.itertext())).get("paraPrIDRef")
+    heading = next(one for one in header.iter("{*}paraPr") if one.get("id") == shape).find("{*}heading")
+    assert heading.get("type") == "BULLET"
+    assert heading.get("idRef") in {one.get("id") for one in header.iter("{*}bullet")}
+    await coordinator.undo(answer["batch"])
+    assert words(bytes_of(coordinator)) == [word.replace("검토", "확인") if word.startswith("둘째") else word for word in had]
+    _whole(bytes_of(coordinator), "hwpx")
+
+
+async def test_blocks_in_a_hangul_file_with_tracked_changes(tmp_path):
+    """Catches: a file whose editor sees it without its struck-out words refused, or its changes lost."""
+    data = tracked_hwpx()
+    coordinator = opened(tmp_path, data, "hwpx", made=False)
+    had = words(data)
+    await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html": "<p>New</p>"}])
+    out = bytes_of(coordinator)
+    assert words(out) == [had[0], "New", *had[1:]]
+    header = "Contents/header.xml"
+    assert Package.open(out).read(header).count(b"<hh:trackChange ") == Package.open(data).read(header).count(b"<hh:trackChange ") > 0
