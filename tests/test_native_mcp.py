@@ -8,6 +8,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import shutil
 import urllib.error
 import urllib.request
@@ -24,6 +25,7 @@ from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, word_docx  # noqa: E402
 from tests.received_pptx import commented, korean_pptx  # noqa: E402
+from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_session import CONTRACT, edit  # noqa: E402
 from tests.test_plugin_hooks import call, deck_project, read, reason, run  # noqa: E402,F401
@@ -404,7 +406,7 @@ def test_guide_of_a_file_made_from_a_page(tmp_path: Path, layout: str, fmt: str,
     folder = tmp_path / "talk"
     folder.mkdir()
     (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
-    make(tmp_path, "Talk", folder / f"file-{fmt}", fmt, commented(korean_pptx()) if fmt == "pptx" else LETTER)
+    assert make(tmp_path, "Talk", folder / f"file-{fmt}", fmt, commented(korean_pptx()) if fmt == "pptx" else LETTER) == []
     (tmp_path / ".html-mcp-web.yaml").write_text(
         f"artifacts:\n  Talk:\n    layout: {layout}\n    main: talk/page.html\n    file: talk/file-{fmt}/document.{fmt}\n"
         f"guideline: neutral-{layout}\nport: {available_port()}\n", "utf-8")
@@ -418,6 +420,94 @@ def test_guide_of_a_file_made_from_a_page(tmp_path: Path, layout: str, fmt: str,
     assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
     assert guided["read"] == [str(TEMPLATES / "README.md"), str(TEMPLATES / rules), *guideline]
     assert "no longer apply" in guided["note"] and guided["folder"] == str((folder / f"file-{fmt}").resolve())
+
+
+@pytest.fixture
+def turned(tmp_path: Path):
+    """A deck whose agent has called guide(), and then its owner made the file (*make*) and went back to the
+    page (*back*), as the running server applies the config."""
+    from html_mcp_web.native.session import make
+
+    folder, config = tmp_path / "talk", tmp_path / ".html-mcp-web.yaml"
+    folder.mkdir()
+    (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
+    port = available_port()
+    page = f"artifacts:\n  Talk:\n    layout: slides\n    main: talk/page.html\nport: {port}\n"
+    config.write_text(page, "utf-8")
+    binding = ProjectBinding(tmp_path)
+    mcp = create_server(binding)
+
+    def follow(text: str, native: bool) -> None:
+        config.write_text(text, "utf-8")
+        wait_until(lambda: ("native" in json.loads(asked(f"http://127.0.0.1:{port}/state")[1])["artifacts"]["Talk"]) is native)
+
+    def made() -> None:
+        make(tmp_path, "Talk", folder / "file-pptx", "pptx", commented(korean_pptx()))
+        follow(page.replace("port:", "    file: talk/file-pptx/document.pptx\nport:"), True)
+
+    try:
+        assert answer(tool(mcp, "guide", artifact="Talk"))["edit_file"] == str((folder / "page.html").resolve())
+        yield mcp, made, lambda: follow(page, False)
+    finally:
+        binding.stop()
+
+
+NOW = r"Talk is a file now, document\.pptx, made from its page, whose HTML is shown nowhere any more: call guide\(\) again"
+
+
+def test_an_agent_on_the_html_is_told_of_the_file(turned) -> None:
+    """Catches: an agent that called guide() before the first Edit writing the HTML on, and told by layout() that a
+    file keeps its own layout."""
+    mcp, make, back = turned
+    make()
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "layout", artifact="Talk")
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "image", artifact="Talk", save=True)
+    for crop in ({"target": "p1:0"}, {"bbox": [0, 0, 10, 10]}):
+        with pytest.raises(Exception, match=NOW):
+            tool(mcp, "image", artifact="Talk", page=1, **crop)
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "write_comments", artifact="Talk", action="suggest", id="c-00000000", rev="x", text="why",
+             changes=[{"old": "a", "new": "b"}])
+    # Once with what is new, and not to an agent that has asked since.
+    assert re.fullmatch(NOW, answer(tool(mcp, "read_comments", artifact="Talk", new=True))["note"])
+    assert "note" not in answer(tool(mcp, "read_comments", artifact="Talk", new=True))
+    back()
+    with pytest.raises(Exception, match=r"call guide\(\) again"):
+        tool(mcp, "read_document", artifact="Talk")
+    tool(mcp, "guide", artifact="Talk")
+    make()
+    tool(mcp, "guide", artifact="Talk")
+    assert "note" not in answer(tool(mcp, "read_comments", artifact="Talk", new=True))
+
+
+@needs_browser
+@needs_editors
+def test_a_picture_of_the_file_says_it_once(turned) -> None:
+    """Catches: image() showing the file to an agent that takes it for the HTML it writes."""
+    mcp, make, _ = turned
+    make()
+    first, second = (tool(mcp, "image", artifact="Talk", page=1) for _ in range(2))
+    assert re.fullmatch(NOW, first[-1].text) and len(first) == len(second) + 1
+
+
+def test_guide_of_a_file_that_cannot_be_opened(turned, tmp_path: Path) -> None:
+    """Catches: guide() handing the page generated from the file, or the page's own HTML, as the file to edit."""
+    mcp, make, _ = turned
+    make()
+    shutil.rmtree(tmp_path / "talk/file-pptx")
+    shutil.rmtree(tmp_path / ".html-mcp-web/revisions")
+    config = tmp_path / ".html-mcp-web.yaml"
+    before = answer(tool(mcp, "guide", artifact="Talk"))
+    assert before["tools"] == ["read_document", "edit_document"]
+    config.write_text(config.read_text("utf-8") + "watch: ['*.html']\n", "utf-8")
+    guided = wait_until(lambda: (said := answer(tool(mcp, "guide", artifact="Talk")))["tools"] == [] and said)
+    assert guided["edit_file"] is None and guided["read"] == [] and "talk/file-pptx/document.pptx cannot be opened" in guided["note"]
+    assert "Tell the owner" in guided["note"]
+    for name in ("read_document", "layout"):
+        with pytest.raises(Exception, match="cannot be opened|is a file now"):
+            tool(mcp, name, artifact="Talk")
 
 
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:

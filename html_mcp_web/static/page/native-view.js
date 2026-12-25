@@ -80,7 +80,7 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
   const band = $("#native-band");
   // What the band says, by its kind; the first of these that is set shows. "gone" is of a file no
   // longer shown, and stays until it is dismissed; "typing" is told while Edit shows.
-  const said = { problem: null, gone: null, disk: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
+  const said = { unreadable: null, problem: null, gone: null, disk: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
   // What waits for the editor to have nothing unsaved, or null.
   let waiting = null;
 
@@ -298,6 +298,22 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     show(wanted).catch((error) => say("notice", refusal(error), [dismiss("notice")]));
   };
 
+  // The file made from the artifact's page cannot be opened: its page is there to go back to.
+  function tellUnreadable(words) {
+    const ask = async (path, event) => {
+      event.target.disabled = true;
+      try {
+        await fetchJson(file(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      } catch (error) {
+        tellUnreadable(refusal(error));
+      }
+    };
+    say("unreadable", words, viewer.ownerView ? [
+      button("Try again", "Open the file, once it is put back", (event) => ask("convert", event)),
+      button("Go back to the page", "Show and edit the page again; nothing of the file is removed", (event) => ask("back", event)),
+    ] : []);
+  }
+
   const lost = (words) => say("gone", words, [dismiss("gone")]);
 
   function forget() {
@@ -369,6 +385,7 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
       offered = project.alias();
       reveal("read");
     }
+    if (artifact?.unreadable) tellUnreadable(artifact.unreadable);
     if (!native) return;
     shown = project.alias();
     pressed = null;

@@ -211,6 +211,42 @@ def test_a_suggestion_is_applied_from_read(tmp_path: Path) -> None:
         page.reads("Beta words stand here.")
 
 
+BAND = "return document.querySelector('#native-band').hidden ? '' : document.querySelector('#native-band').innerText"
+
+
+def test_a_file_that_cannot_be_opened_is_told_and_its_page_there_to_go_back_to(tmp_path: Path) -> None:
+    """Catches: a page generated from a file nobody can open, shown with no word of it and no way on; the next
+    Edit moving what is left of the file without a word of where."""
+    with project(tmp_path) as page:
+        page.first_edit()
+        folder, kept = tmp_path / "artifacts/Talk/file-pptx", tmp_path / ".html-mcp-web/revisions"
+        away = [path.rename(tmp_path / f"away{number}") for number, path in enumerate((folder / "received.json", kept))]
+        (folder / "received.pptx").rename(tmp_path / "away2")
+        config = tmp_path / ".html-mcp-web.yaml"
+        config.write_text(config.read_text("utf-8") + "watch: ['*.html']\n", "utf-8")
+        said = wait_until(lambda: "cannot be opened" in told(page) and told(page), 30)
+        assert "artifacts/Talk/file-pptx/document.pptx" in said and "Nothing of it is removed" in said
+        assert not page.run(SWITCH)
+        # Still away: said again. Put back: opened.
+        page.button("#native-band", "Try again")
+        time.sleep(1)
+        assert "cannot be opened" in told(page)
+        page.button("#native-band", "Go back to the page")
+        wait_until(lambda: "file:" not in config.read_text("utf-8"), 30)
+        wait_until(lambda: page.run(SWITCH) and told(page) == "")
+        page.reads("Alpha words")
+        page.choose("Edit")
+        page.choices()
+        words = page.run("return document.querySelector('#native-first-words').innerText")
+        assert "The PowerPoint file from before cannot be opened" in words and "artifacts/Talk/file-pptx-kept-1" in words
+        page.confirm("Edit")
+        assert (tmp_path / "artifacts/Talk/file-pptx-kept-1/document.pptx").is_file() and len(away) == 2
+
+
+def told(page: Made) -> str:
+    return page.run(BAND)
+
+
 def test_a_page_being_read_stays_in_read_when_another_makes_the_file(tmp_path: Path) -> None:
     with project(tmp_path, "document") as page:
         driver = page.browser.driver

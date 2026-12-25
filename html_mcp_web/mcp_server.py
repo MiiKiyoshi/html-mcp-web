@@ -184,6 +184,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         entry = artifacts[artifact]
         on_html.discard(artifact)
         docs = Path(__file__).resolve().parent.parent / "templates"
+        if entry.get("unreadable") is not None:
+            return {"edit_file": None, "tools": [], "read": [], "consult": [],
+                    "note": f"Edit nothing of {artifact}. Tell the owner: {entry['unreadable']}."}
         if entry.get("native") is not None:
             # A file edited in place: no file to edit, two tools to edit it with. One made from the
             # artifact's page goes on following the artifact's guideline.

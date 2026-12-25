@@ -354,7 +354,7 @@ def test_an_old_record_reads_as_html(tmp_path: Path) -> None:
 def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_files(tmp_path: Path,
                                                                                      monkeypatch) -> None:
     """Catches (F19): revisions that outlive a failed import or a removed artifact, read by the
-    next import under the same alias as its own history."""
+    next import under the same alias as its own history; or those of somebody's edits removed."""
     config = tmp_path / ".html-mcp-web.yaml"
     stale = Revisions(tmp_path, "Letter", "docx")
     for text in ("old one", "old two"):
@@ -371,7 +371,8 @@ def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_fi
     assert not stale.folder.exists()
 
     # A failed import that made .html-mcp-web/ takes it back whole.
-    assert not any((tmp_path / ".html-mcp-web/revisions").iterdir())
+    aside, = (tmp_path / ".html-mcp-web/revisions").iterdir()
+    assert aside.name == f"{stale.folder.name}-kept-1" and (aside / "2.docx").read_bytes() == b"old two"
     shutil.rmtree(tmp_path / ".html-mcp-web")
     expected = snapshot(tmp_path)
     monkeypatch.setattr(importer, "add_artifact", refused)

@@ -1051,7 +1051,8 @@ class HtmlReviewServer:
 
     def _sync_natives(self) -> None:
         """A coordinator for each artifact whose record says it is edited in place, kept while its
-        artifact stays the same; one whose artifact is gone or changed is closed."""
+        artifact stays the same; one whose artifact is gone or changed is closed. The file of an artifact
+        edited in one made from its page is mended first, where that is certain."""
         wanted: dict[str, tuple[Path, str, tuple[str, str]]] = {}
         for alias, runtime in self.artifacts.items():
             if runtime.config.received is None or runtime.content_file is None:
@@ -1060,6 +1061,8 @@ class HtmlReviewServer:
             from .received.record import read_record
 
             folder = runtime.content_file.parent
+            if runtime.config.file is not None:
+                self._mend(alias, folder, Path(runtime.config.file).suffix[1:])
             try:
                 record = read_record(folder)
             except ReceivedFileError:
@@ -1067,7 +1070,9 @@ class HtmlReviewServer:
             if record.mode == "native":
                 # Another file imported under the name since is not the coordinator's.
                 wanted[alias] = (folder, record.format, (record.sha256, record.imported_at))
-        self.native_records = set(wanted)
+        # One that cannot be read is edited in its file too, and its page's HTML is not its source.
+        self.native_records = set(wanted) | {alias for alias, runtime in self.artifacts.items()
+                                             if runtime.config.file is not None}
         for alias in list(self.natives):
             coordinator = self.natives[alias]
             if wanted.get(alias) != (coordinator.folder, coordinator.fmt, coordinator.imported):
@@ -1076,6 +1081,27 @@ class HtmlReviewServer:
         for alias, (folder, fmt, _) in wanted.items():
             if alias not in self.natives:
                 self.add_native(alias, folder, fmt)
+
+    def _mend(self, alias: str, folder: Path, fmt: str) -> None:
+        from .native.session import mend
+        from .received.package import ReceivedFileError
+
+        with contextlib.suppress(ReceivedFileError, OSError):
+            mend(self.project_dir, alias, folder, fmt)
+
+    def unreadable(self, runtime: ArtifactRuntime) -> str | None:
+        """Why the file made from an artifact's page is not shown for editing, and what is safe to do; None
+        when it is, or there is none."""
+        from .native.revisions import Revisions
+
+        file = runtime.config.file
+        if file is None or runtime.alias in self.natives:
+            return None
+        kept = Revisions(self.project_dir, runtime.alias, Path(file).suffix[1:], made=True).folder
+        return (f"{file} cannot be opened: files beside it, or its versions in "
+                f"{kept.relative_to(self.project_dir).as_posix()}, are missing, damaged or closed to this server. Nothing "
+                "of it is removed. Put them back and try again, or go back to the page: the next Edit then makes a new "
+                "file, and keeps this one under another name")
 
     def add_native(self, alias: str, folder: Path | None = None, fmt: str | None = None) -> Any:
         """The coordinator of the native artifact *alias*, made now; None when its files cannot be
@@ -1121,17 +1147,13 @@ class HtmlReviewServer:
 
     # Files made from an artifact's page (native/routes.py, _make)
 
-    def made_folder(self, runtime: ArtifactRuntime, fmt: str) -> tuple[Path, bool]:
+    def made_folder(self, runtime: ArtifactRuntime, fmt: str) -> tuple[Path, str]:
         """The folder of the file of format *fmt* made from the page of *runtime*, beside the page's
-        source, and whether a file of before is in it, whole."""
-        from .received.package import ReceivedFileError
-        from .received.record import read_record
+        source, and what is in it of a file of before (native/session.py, Kept)."""
+        from .native.session import kept
 
         folder = (runtime.content_file or runtime.main_file).parent / f"file-{fmt}"
-        try:
-            return folder, read_record(folder).mode == "native"
-        except ReceivedFileError:
-            return folder, False
+        return folder, kept(self.project_dir, runtime.alias, folder, fmt).state
 
     def made_coordinator(self, alias: str, folder: Path, fmt: str) -> Any:
         """The coordinator of the file in *folder*: the one a tab may still save to, or a new one."""
@@ -1274,6 +1296,8 @@ class HtmlReviewServer:
             **({"native": {**self._native_revision(native), **self.native_editors(),
                            "made": runtime.config.file is not None}}
                if native is not None else {}),
+            # A file made from the page that cannot be opened: neither it nor its page's HTML is edited.
+            **({"unreadable": why} if (why := self.unreadable(runtime)) is not None else {}),
             # What the artifact looks like, not the builder of the page made from its file.
             **({"template_dir": str(own) if (own := get_template_dir(self.config, runtime.alias)) else None}
                if runtime.config.file is not None else {}),
@@ -1426,8 +1450,8 @@ class HtmlReviewServer:
             page = [resolve_on_disk(self.project_dir, name).resolve() for name in (artifact.main, artifact.content) if name]
             if artifact.file is not None and changed in page:
                 return self.artifacts[alias]
-            if any(parent == page[-1].parent / f"file-{fmt}" for parent in changed.parents
-                   for fmt in FILE_FORMATS.get(artifact.layout, ())):
+            if any(parent.parent == page[-1].parent and re.fullmatch(rf"file-{fmt}(-kept-[0-9]+)?", parent.name)
+                   for parent in changed.parents for fmt in FILE_FORMATS.get(artifact.layout, ())):
                 return self.artifacts[alias]
         return None
 

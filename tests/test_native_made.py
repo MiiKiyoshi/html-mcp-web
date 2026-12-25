@@ -336,7 +336,8 @@ async def test_a_change_of_the_kept_page_is_told_and_not_shown(project) -> None:
 async def test_going_back_shows_the_page_and_keeps_the_file(project, tmp_path: Path) -> None:
     await project.edit("Memo", format="docx")
     coordinator = project.server.natives["Memo"]
-    await coordinator.remake(changed := edit(LETTER, "Alpha one", "Alpha edited"))
+    coordinator.document.write_bytes(changed := edit(LETTER, "Alpha one", "Alpha edited"))
+    await coordinator.disk_changed()
     await project.back("Memo")
     assert project.config == CONFIG and "native" not in project.state("Memo")
     assert "Alpha one" in await (await project.client.get("/artifacts/Memo/artifact")).text()
@@ -354,8 +355,47 @@ async def test_going_back_shows_the_page_and_keeps_the_file(project, tmp_path: P
     status, answer = await project.edit("Memo", format="docx")
     assert (status, answer["revision"]) == (200, 3)
     kept = Revisions(tmp_path, "Memo", "docx", made=True)
-    assert [one.by for one in kept.list()] == ["import"] * 3 and kept.bytes(2) == changed
+    assert [one.by for one in kept.list()] == ["import", "disk", "import"] and kept.bytes(2) == changed
     assert (folder / "document.docx").read_bytes() == LETTER
+
+
+@pytest.mark.parametrize("fails", ["the projection", "the build", "the page changed"])
+async def test_a_failed_from_the_page_leaves_the_kept_file_as_it_was(project, monkeypatch, fails: str) -> None:
+    """Catches: "Open the kept file" opening the export a failed "from the page" left on top of it."""
+    await project.edit("Memo", format="docx")
+    coordinator = project.server.natives["Memo"]
+    coordinator.document.write_bytes(changed := edit(LETTER, "Alpha one", "Alpha edited"))
+    await coordinator.disk_changed()
+    await project.back("Memo")
+    # Another export than the first, so the two are told apart.
+    monkeypatch.setitem(FILES, "docx", lambda: edit(LETTER, "Alpha one", "Alpha again"))
+    await project.again()
+    server, page = project.server, project.page("Memo").with_suffix(".html")
+    with monkeypatch.context() as patch:
+        if fails == "the projection":
+            child = server.native_child
+
+            async def failing(job):
+                return {"failed": "it did not finish"} if job["do"] == "project" else await child(job)
+            patch.setattr(server, "native_child", failing)
+        else:
+            build = server.build_made
+
+            async def built(*given):
+                if fails == "the build":
+                    raise ValueError("the page of the file could not be built")
+                await build(*given)
+                page.write_text(PAGE.replace("Alpha one", "Alpha late"), "utf-8")
+            patch.setattr(server, "build_made", built)
+        status, why = await project.edit("Memo", format="docx")
+    assert status in (400, 503), why
+    kept = Revisions(project.root, "Memo", "docx", made=True)
+    assert project.config == CONFIG and [one.number for one in kept.list()] == [2, 1] and kept.bytes(2) == changed
+    assert coordinator.document.read_bytes() == changed
+    status, answer = await project.edit("Memo", format="docx", again=True)
+    assert (status, answer["revision"]) == (200, 2) and coordinator.document.read_bytes() == changed
+    shown = await (await project.client.get("/artifacts/Memo/artifact")).text()
+    assert "Alpha edited" in shown and "Alpha again" not in shown
 
 
 async def test_a_save_on_its_way_when_somebody_goes_back_is_in_the_file(project, tmp_path: Path) -> None:
