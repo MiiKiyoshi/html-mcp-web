@@ -29,6 +29,7 @@ from html_mcp_web.shared import accounts  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
 from tests.received import _zip, entries, hangul_sample, review_docx, tracked_hwpx, word_docx  # noqa: E402
+from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_session import edit, main_part, sha  # noqa: E402
 
 BASE = "/artifacts/Letter/native"
@@ -126,12 +127,12 @@ async def opened(tmp_path: Path):
 
     async def open_(data: bytes, fmt: str = "docx") -> Opened:
         config = tmp_path / ".html-mcp-web.yaml"
-        import_file(tmp_path, config, data, f"Letter.{fmt}")
+        import_file(tmp_path, config, data, f"Letter.{fmt}", port=available_port())
         server = HtmlReviewServer(load_config(config))
         app = server.create_app()
         app.on_startup.clear()
         app.on_cleanup.clear()
-        client = TestClient(TestServer(app))
+        client = TestClient(TestServer(app, port=server.config.port))  # where its own browser looks for it
         await client.start_server()
         clients.append((client, server))
         return Opened(client, server)

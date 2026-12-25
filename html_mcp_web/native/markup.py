@@ -13,6 +13,8 @@ from html_mcp_web.template_content import ContentParser, Element
 
 _RUNS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "meta", "base",
          "set", "animate", "animatemotion", "animatetransform"}
+#: What the slides' kit writes into the page as html (slides/build.py).
+_WRITTEN = {"data-title", "data-no"}
 _LOADS = {"src", "srcset", "poster", "background", "href", "xlink:href"}
 
 
@@ -40,6 +42,8 @@ def still(markup: str, at: str, project_dir: Path, fmt: str) -> str:
         if element.tag in _RUNS or element.tag == "foreignobject" and fmt != "pptx":
             raise refused(f"{at}: the html holds <{element.tag}>, which new blocks and slides do not take")
         for name, value in element.attributes.items():
+            if name in _WRITTEN and "<" in value:
+                element.attributes[name] = still(value, at, project_dir, fmt)
             if name.startswith("on"):
                 raise refused(f"{at}: the html holds {name} on <{element.tag}>; it runs no scripts")
             if name in _LOADS and element.tag != "a":
