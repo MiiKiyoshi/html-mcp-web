@@ -58,6 +58,7 @@ from .config import (
     get_content_file,
     NEUTRAL,
     guideline_files_for,
+    now_a_file,
     get_main_file,
     get_project_dir,
     get_builder_dir,
@@ -1968,7 +1969,7 @@ class HtmlReviewServer:
         handed a deck's pages took one call per page, each answer spent in the transcript."""
         runtime = self.runtime(request)
         if runtime.alias in self.native_records:
-            raise web.HTTPBadRequest(text="a file's pages are drawn by its editor: render one page at a time")
+            raise self._not_a_page(runtime, "a file's pages are drawn by its editor: render one page at a time")
         dpi, gray = self._render_options(request)
         if "save" not in request.query:
             raise web.HTTPBadRequest(text="save names the folder the pages go into")
@@ -1994,7 +1995,7 @@ class HtmlReviewServer:
         drawn = request.query.get("bbox")
         if runtime.alias in self.native_records:
             if target_ref is not None or drawn is not None:
-                raise web.HTTPBadRequest(text="a file's page is drawn whole: give page alone")
+                raise self._not_a_page(runtime, "a file's page is drawn whole: give page alone")
             png = await self._native_page(runtime, page, dpi, gray)
             if "save" not in request.query:
                 return web.Response(body=png, content_type="image/png")
@@ -2214,6 +2215,12 @@ class HtmlReviewServer:
         if not shown.quote:
             raise web.HTTPNotFound(text="the selection holds markup alone, which the page does not show")
         return web.json_response(asdict(shown))
+
+    @staticmethod
+    def _not_a_page(runtime: ArtifactRuntime, why: str) -> web.HTTPBadRequest:
+        """The refusal of what only a page of HTML is asked, *why*; after the news, for a file made from one."""
+        made = runtime.config.file
+        return web.HTTPBadRequest(text=why if made is None else f"{now_a_file(runtime.alias, made)}; {why}")
 
     def _refuse_native_source(self, runtime: ArtifactRuntime) -> None:
         """A native artifact's content file is made from its working file, never edited."""
@@ -2454,7 +2461,7 @@ class HtmlReviewServer:
         """
         runtime = self.runtime(request)
         if runtime.alias in self.native_records:
-            raise web.HTTPBadRequest(text="a file keeps its own layout; check it with image()")
+            raise self._not_a_page(runtime, "a file keeps its own layout; check it with image()")
         if runtime.digest() is None:
             # Nothing to check: say what is missing now rather than wait on a browser.
             return web.json_response({"revision": runtime.revision, "errors": None,
