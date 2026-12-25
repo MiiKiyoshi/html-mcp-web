@@ -1511,7 +1511,8 @@ def test_write_comments_takes_edits_of_the_agents_own_entries(tmp_path: Path) ->
     mcp = create_server(ProjectBinding(tmp_path))
     schemas = {tool.name: tool.inputSchema for tool in asyncio.run(mcp.list_tools())}
     assert set(schemas["write_comments"]["properties"]) == {
-        "artifact", "action", "text", "anchor", "edited_files", "draft", "id", "rev", "changes"}
+        "artifact", "action", "text", "anchor", "edited_files", "draft", "id", "rev", "changes", "ops",
+        "revision"}
     assert schemas["write_comments"]["properties"]["action"]["enum"] == ["add", "reply", "edit", "suggest", "withdraw"]
     assert "'c-1a2b3c4d/e-5e6f7a8b@<rev>: '" in json.dumps(schemas["write_comments"]["properties"]["text"])
 

@@ -3,7 +3,8 @@
 // to each of its ends and the digest of the document it was taken from; it is found again by its
 // path while the words there are still the same, else by its words and the text around them.
 //
-// createAnchors takes digest(), the digest of the artifact shown. It gives
+// createAnchors takes digest(), the digest of the artifact shown, and made(), whether its page is made
+// of a file that was itself made from the page comments were written on. It gives
 // captureTextAnchor(range); resolveAnchor(anchor), the range of an anchor's words, or null when
 // they are gone; lastKnownPlace(anchor), the element the words were in, as deep as the page still
 // has it; rangeFromShown(shown), the words the server says a stretch of the source shows; and, for
@@ -12,7 +13,7 @@
 
 import { frameDocument } from "./deck-dom.js";
 
-export function createAnchors({ digest }) {
+export function createAnchors({ digest, made = () => false }) {
 
   function ignoredTextNode(node) {
     const parent = node.parentElement;
@@ -292,6 +293,11 @@ export function createAnchors({ digest }) {
     return matched + ahead;
   }
 
+  // How many characters next to the words say that they are the ones chosen, and how many of their own
+  // when they stand once (rangeFromPageBefore).
+  const MADE_CONTEXT = 8;
+  const MADE_ALONE = 16;
+
   // The words a received file's editor names are the file's: without the list numbers the page
   // writes, and without the header and footer each page repeats between the lines of the body.
   const FURNITURE = ".page-header, .page-footer";
@@ -447,15 +453,38 @@ export function createAnchors({ digest }) {
     return after === null ? null : rangeFromAbsolute(doc, snapshot, raw[after], raw[after]);
   }
 
+  // Words chosen on the HTML page a file was made from, on the page made of that file: it writes a
+  // list's numbers and a header where the other had none, so the text around the words is compared
+  // without them, and only as far as it goes on being the same. Two places alike are not told apart, and
+  // words long enough to be told by themselves need nothing of it when they stand once.
+  function rangeFromPageBefore(anchor) {
+    const doc = frameDocument();
+    const snapshot = textSnapshot(doc);
+    const plain = (words) => words.replace(/\s+/gu, "");
+    const quote = plain(anchor.quote);
+    if (!quote) return null;
+    const [before, after] = [plain(anchor.prefix), plain(anchor.suffix)];
+    const { raw, text } = squeezed(snapshot, fileText(false));
+    const [first, second] = allOccurrences(text, quote)
+      .map((at) => ({ at, score: around(text, at, quote.length, before, after) }))
+      .sort((a, b) => b.score - a.score);
+    if (first === undefined || first.score === second?.score) return null;
+    if (first.score < MADE_CONTEXT && (second !== undefined || quote.length < MADE_ALONE)) return null;
+    return rangeFromAbsolute(doc, snapshot, raw[first.at], raw[first.at + quote.length - 1] + 1);
+  }
+
   function resolveAnchor(anchor) {
-    return rangeFromPath(anchor) ?? rangeFromQuote(anchor);
+    return rangeFromPath(anchor) ?? rangeFromQuote(anchor)
+      ?? (made() && anchor.block === undefined ? rangeFromPageBefore(anchor) : null);
   }
 
   // Where the reader was pointing when they wrote a comment whose text has since gone.
   // The stored path is walked as deep as the page still allows, so a rewritten sentence
   // gives back the paragraph and a rewritten paragraph the block around it; a page that
-  // is gone altogether gives back nothing, since a place off the pages is no place.
+  // is gone altogether gives back nothing, since a place off the pages is no place. The page made of
+  // a file has other elements at the paths of the page before it, so there the words alone tell.
   function lastKnownPlace(anchor) {
+    if (made() && anchor.block === undefined) return null;
     const doc = frameDocument();
     if (doc === null || doc.body === null) return null;
     for (let depth = anchor.start.path.length; depth > 0; depth--) {

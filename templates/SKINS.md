@@ -46,7 +46,8 @@ Sans Mono that the builder embeds whenever a document sets code. A skin that set
 `--mono` to another face embeds that face the same way.
 
 The pptx export rebuilds every deck the same way from its rendered HTML, so a skin needs
-no pptx of its own; its look already lives in `skin.css`. The only thing `skin.json` can
+no pptx of its own; its look already lives in `skin.css`, and the ground, title bar, logos and footer
+it draws become the file's slide layouts, one for each kind of page. The only thing `skin.json` can
 add for pptx is the deck font, so the file renders the same on a machine that lacks it:
 
 ```json

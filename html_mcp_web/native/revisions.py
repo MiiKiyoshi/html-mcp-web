@@ -18,9 +18,11 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
+import zipfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +85,20 @@ def alias_folder(alias: str) -> str:
     return f"{alias_file_name(alias)}-{hashlib.sha256(alias.encode('utf-8')).hexdigest()[:8]}"
 
 
+def free_name(path: Path) -> Path:
+    """The first name <name>-kept-<n> nothing beside *path* has, its suffix kept when it is a file's."""
+    suffix = path.suffix if path.is_file() else ""
+    stem, number = path.name.removesuffix(suffix), 1
+    while (found := path.with_name(f"{stem}-kept-{number}{suffix}")).exists():
+        number += 1
+    return found
+
+
+def set_aside(path: Path) -> Path:
+    """*path*, which may hold what somebody wrote, out of the way of what is written there next."""
+    return path.rename(free_name(path))
+
+
 def _sync_folder(folder: Path) -> None:
     # Windows cannot open a folder to sync it; its renames are durable without.
     with contextlib.suppress(OSError):
@@ -124,14 +140,47 @@ def _revision(line: bytes) -> Revision | None:
 
 
 class Revisions:
-    """The revisions of the artifact *alias* in the project *project_dir*, files of format *fmt*."""
+    """The revisions of the artifact *alias* in the project *project_dir*, files of format *fmt*. A file
+    *made* from an artifact's page has a folder for each format: its document may have been made both a
+    Word and a Hangul file."""
 
-    def __init__(self, project_dir: Path, alias: str, fmt: str):
-        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / alias_folder(alias)
+    def __init__(self, project_dir: Path, alias: str, fmt: str, made: bool = False):
+        self.made = made
+        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / f"{alias_folder(alias)}{f'-{fmt}' if made else ''}"
         self.fmt = fmt
 
     def path(self, number: int) -> Path:
         return self.folder / f"{number}.{self.fmt}"
+
+    def files(self) -> dict[int, Path]:
+        """The kept files, by their number, those no log line names too."""
+        try:
+            names = os.listdir(self.folder)
+        except FileNotFoundError:
+            return {}
+        return {int(name[:name.index(".")]): self.folder / name for name in names
+                if re.fullmatch(rf"[1-9][0-9]*\.{self.fmt}", name)}
+
+    def mend(self, working: str | None) -> None:
+        """The lines a damaged log lacks written again, each from its version's file; who made it is
+        not known any more. The file of the next number is a crash's leftover, a write that never was,
+        unless the working file, whose sha256 is *working*, was written from it since."""
+        named = {revision.number: revision for revision in self._all()}
+        lost = {number: path for number, path in self.files().items() if number not in named and zipfile.is_zipfile(path)}
+        if list(lost) == [max(named, default=0) + 1] and named:
+            number, path = next(iter(lost.items()))
+            if hashlib.sha256(path.read_bytes()).hexdigest() != working:
+                return
+        if not lost:
+            return
+        for number, path in lost.items():
+            data = path.read_bytes()
+            at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            named[number] = Revision(number=number, at=at, by="import" if number == 1 else "restore", batch=None,
+                                     blocks=[], sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        write_atomically(self.folder / LOG, b"".join(
+            json.dumps(asdict(named[number]), ensure_ascii=False).encode("utf-8") + b"\n" for number in sorted(named)))
+        logger.warning("the log in %s was damaged; the lines of %s are written again", self.folder, sorted(lost))
 
     def _all(self) -> list[Revision]:
         """Every revision the log names, oldest first; a line that is not one is passed over, and
@@ -154,6 +203,10 @@ class Revisions:
         """The revision the owner's save *save_id* made, or None."""
         return next((revision for revision in self._all()
                      if save_id is not None and revision.by == "owner" and revision.batch == save_id), None)
+
+    def names(self, sha256: str) -> bool:
+        """Whether the log names a revision of these bytes, its file kept or not."""
+        return any(revision.sha256 == sha256 for revision in self._all())
 
     def last(self) -> Revision | None:
         return (self._all() or [None])[-1]
@@ -188,8 +241,11 @@ class Revisions:
                             at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), by=by, batch=batch,
                             blocks=list(blocks), sha256=hashlib.sha256(data).hexdigest(), size=len(data))
         self.folder.mkdir(parents=True, exist_ok=True)
-        # A file of this number with no line naming it is a crash's leftover, written over here.
-        write_atomically(self.path(revision.number), data)
+        # A file of this number with no line naming it is a crash's leftover, or a version whose line
+        # was lost since the server started.
+        if (path := self.path(revision.number)).exists() and path.read_bytes() != data:
+            set_aside(path)
+        write_atomically(path, data)
         self._log(json.dumps(asdict(revision), ensure_ascii=False).encode("utf-8"))
         self.prune()
         return revision
@@ -242,6 +298,19 @@ class Revisions:
             except OSError as error:
                 logger.warning("revision %s could not be pruned: %s", revision.number, error)
 
-    def clear(self) -> None:
-        """Remove every revision, the log and the folder."""
+    def first_only(self) -> bool:
+        """Whether nothing but a first revision, by import, was ever written here, whole or cut short."""
+        try:
+            log = (self.folder / LOG).read_bytes() if (self.folder / LOG).exists() else b""
+            lines = [_revision(line) for line in log.split(b"\n") if line.strip()]
+            return set(self.files()) <= {1} and (lines in ([], [None]) or len(lines) == 1 and lines[0].by == "import")
+        except OSError:
+            return False
+
+    def clear(self) -> Path | None:
+        """Leave no revisions here: those of somebody's edits are set aside, and their new folder given; a
+        first one alone is removed."""
+        if not self.first_only():
+            return set_aside(self.folder)
         shutil.rmtree(self.folder, ignore_errors=True)
+        return None

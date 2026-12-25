@@ -100,8 +100,8 @@ def _loss_lines(conversion: dict[str, dict[str, int]]) -> list[str]:
     return lines
 
 
-def _content(title: str, imported: Imported) -> str:
-    lang = "ko" if _HANGUL.search(_TAG.sub("", imported.html)) else "en"
+def _content(title: str, imported: Imported, lang: str | None = None) -> str:
+    lang = lang or ("ko" if _HANGUL.search(_TAG.sub("", imported.html)) else "en")
     style = f"<style>\n{imported.style}\n</style>\n" if imported.style else ""
     return (f'<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>{html.escape(title)}</title>\n'
             f'{style}</head>\n<body data-lang="{lang}" data-page="{html.escape(imported.page)}" '
@@ -220,6 +220,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     # are not this file's history: they are removed before revision 1 is written.
     revisions_made = _first_made(revisions.folder) if revisions is not None else None
     config_before = config_path.read_bytes() if config_path.exists() else None
+    cleared = False
     try:
         try:
             target.mkdir(parents=True, exist_ok=True)
@@ -232,6 +233,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         if revisions is not None:
             (target / f"document.{kind}").write_bytes(data)
             revisions.clear()
+            cleared = True
             revisions.append(data, "import", None, [])
             # The content file written below is the projection of revision 1 (native/session.py).
             (revisions.folder / "projected").write_text(marker(record.sha256, drawn_by), "utf-8")
@@ -250,7 +252,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         except ValueError as error:
             raise ReceivedFileError(str(error)) from error
     except BaseException:
-        if revisions is not None:
+        if cleared:
             _undo_revisions(revisions.folder, revisions_made)
         _undo(target, made, config_path, config_before, alias)
         raise

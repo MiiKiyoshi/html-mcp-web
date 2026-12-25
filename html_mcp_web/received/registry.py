@@ -44,7 +44,11 @@ _HH = "http://www.hancom.co.kr/hwpml/2011/head"
 #: those before it (a character shape to a border fill).
 _HEADER_LISTS = (("borderFills", "borderFill", "borderFill"), ("charProperties", "charPr", "charPr"),
                  ("numberings", "numbering", "numbering"), ("paraProperties", "paraPr", "paraPr"))
-_HWPX_REFS = {"charPrIDRef": "charPr", "paraPrIDRef": "paraPr", "borderFillIDRef": "borderFill"}
+#: Those merged when one version of the file is put on another: the lists html-mcp itself adds to with new
+#: blocks (insert.py), which no editor may change.
+_FILE_LISTS = (*_HEADER_LISTS[:2], ("tabProperties", "tabPr", "tabPr"), _HEADER_LISTS[2], ("bullets", "bullet", "bullet"),
+               _HEADER_LISTS[3], ("binDataList", "binItem", "binItem"))
+_HWPX_REFS = {"charPrIDRef": "charPr", "paraPrIDRef": "paraPr", "borderFillIDRef": "borderFill", "tabPrIDRef": "tabPr"}
 #: A character shape's font of each script (hh:fontRef's attribute) is an id in the header's
 #: hh:fontface of that language; the map of each is "font:<language>".
 _FONT_LANGUAGES = {"HANGUL": "hangul", "LATIN": "latin", "HANJA": "hanja", "JAPANESE": "japanese",
@@ -195,16 +199,19 @@ def _entries(holder: etree._Element | None, name: str) -> dict[str, etree._Eleme
     return {kid.get("id", ""): kid for kid in holder if kid.tag == f"{{{_HH}}}{name}"} if holder is not None else {}
 
 
-def _without_lists(root: etree._Element) -> bytes:
-    """The header without the entries of the lists merge_header merges and their counts."""
+def _without_lists(root: etree._Element, lists: tuple = _HEADER_LISTS) -> bytes:
+    """The header without the entries of the lists merge_header merges and their counts, and in file mode
+    (_FILE_LISTS) without those lists, which one version may not have."""
     bare = copy.deepcopy(root)
     for face in bare.iter(f"{{{_HH}}}fontface"):
         face.attrib.pop("fontCnt", None)
         for font in face.findall(f"{{{_HH}}}font"):
             face.remove(font)
-    for holder_name, entry, _ in _HEADER_LISTS:
+    for holder_name, entry, _ in lists:
         holder = _holder(bare, holder_name)
-        if holder is not None:
+        if holder is not None and lists is _FILE_LISTS:
+            holder.getparent().remove(holder)
+        elif holder is not None:
             holder.attrib.pop("itemCnt", None)
             for kid in holder.findall(f"{{{_HH}}}{entry}"):
                 holder.remove(kid)
@@ -248,8 +255,8 @@ def _derived(o_base: etree._Element, n0_base: etree._Element, n1_entry: etree._E
         fresh = copy.deepcopy(kid)
         remap(fresh, maps, "hwpx")
         for heading in fresh.iter(f"{{{_HH}}}heading"):
-            if heading.get("type") not in (None, "NONE", "BULLET"):
-                _remap_attribute(heading, "idRef", maps.get("numbering"))
+            if heading.get("type") not in (None, "NONE"):
+                _remap_attribute(heading, "idRef", maps.get("bullet" if heading.get("type") == "BULLET" else "numbering"))
         if key in mine:
             fresh.tail = mine[key].tail
             new.replace(mine[key], fresh)
@@ -352,7 +359,7 @@ def merge_changes(o: bytes, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
     return graft(o, n0, since, HEADER, "hwpx", "file").data, since
 
 
-def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> tuple[bytes, Maps]:
+def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None, mode: str = "editor") -> tuple[bytes, Maps]:
     """Hangul's Contents/header.xml *o* with the character shapes, paragraph shapes, border fills
     and numberings new in *n1* appended, and the maps from the editor's references to the file's.
 
@@ -360,12 +367,14 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
     and children differing; the lowest such), with only what differs set, as PR 3's patcher
     makes one: the editor's ways of writing every entry (rhwp writes shadeColor "none" as
     "#FFFFFFFF") stay out. It goes last, under the next id, and raises the list's itemCnt. An entry
-    n0 has that n1 changed, or any other change to the header, is refused."""
+    n0 has that n1 changed, or any other change to the header, is refused. In *mode* "file" bullets and
+    tabs are merged too, and a list the file has not is begun."""
+    lists = _FILE_LISTS if mode == "file" else _HEADER_LISTS
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items()}
     if n0 == n1:
         return o, {kind: ids for kind, ids in maps.items() if ids}
     before, after = parse_xml(n0, HEADER), parse_xml(n1, HEADER)
-    if _without_lists(before) != _without_lists(after):
+    if _without_lists(before, lists) != _without_lists(after, lists):
         raise _refused(HEADER, say(_header_change(before, after)))
     edit = PartEdit(o, HEADER)
     wrote = _merge_fonts(edit, before, after, maps)
@@ -382,8 +391,10 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
             children[element] = _keyed(element)
         return children[element]
 
-    for holder_name, entry_name, kind in _HEADER_LISTS:
+    for holder_name, entry_name, kind in lists:
         holder = _holder(edit.root, holder_name)
+        if holder is None and mode == "file" and _holder(after, holder_name) is not None:
+            holder = _begun(edit, _holder(after, holder_name))
         mine = _entries(holder, entry_name)
         theirs_before = _entries(_holder(before, holder_name), entry_name)
         theirs = _entries(_holder(after, holder_name), entry_name)
@@ -401,11 +412,18 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
                 continue
             if ref in theirs_before and _key(theirs_before[ref]) == _key(entry):
                 continue  # the editor's own entry, which it had before the edit: not the owner's
-            if not standing or holder is None:
+            if holder is None or not standing and mode != "file":
                 raise _refused(HEADER, say("a look with nothing to copy", kind=entry_name))
-            base = min(standing, key=lambda candidate: (_distance(theirs_before[candidate], entry, key, keyed),
-                                                       _integer(candidate) if _integer(candidate) is not None else 0))
-            new = _derived(mine[standing[base]], theirs_before[base], entry, maps)
+            if standing:
+                base = min(standing, key=lambda candidate: (_distance(theirs_before[candidate], entry, key, keyed),
+                                                           _integer(candidate) if _integer(candidate) is not None else 0))
+                new = _derived(mine[standing[base]], theirs_before[base], entry, maps)
+            else:
+                new = copy.deepcopy(entry)
+                new.tail = None
+                remap(new, maps, "hwpx")
+            if not entries:
+                next_id = _integer(entry.get("id")) or 0
             new.set("id", str(next_id))
             if entries:
                 entries[-1].addnext(new)
@@ -423,9 +441,24 @@ def merge_header(o: bytes, n0: bytes, n1: bytes, known: Maps | None = None) -> t
         if added:
             count = _integer(holder.get("itemCnt"))
             holder.set("itemCnt", str(count + added if count is not None else len(entries)))
-            edit.retagged(holder)
+            if edit.received_path(holder) is not None:
+                edit.retagged(holder)
             wrote = True
     return (edit.to_bytes() if wrote else o), {kind: ids for kind, ids in maps.items() if ids}
+
+
+def _begun(edit: PartEdit, theirs: etree._Element) -> etree._Element:
+    """The list *theirs* of another version of the header, begun empty in the file's where it stands there."""
+    before = theirs.getprevious()
+    while before is not None and next(edit.root.iter(before.tag), None) is None:
+        before = before.getprevious()
+    if before is None:
+        raise _refused(HEADER, say("the document's settings"))
+    new = etree.Element(theirs.tag, theirs.attrib, nsmap=theirs.nsmap)
+    new.set("itemCnt", "0")
+    next(edit.root.iter(before.tag)).addnext(new)
+    edit.added(new)
+    return new
 
 
 # Word's styles, numbering, relationships and content types

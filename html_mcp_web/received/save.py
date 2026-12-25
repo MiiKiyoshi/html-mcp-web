@@ -414,7 +414,7 @@ class _Save:
                     header, before = self.o_parts[_HEADER], self.n0_parts[_HEADER]
                     if self.mode == "file":
                         header, before = merge_changes(header, before, self.n1_parts[_HEADER])
-                    header, maps = merge_header(header, before, self.n1_parts[_HEADER], maps)
+                    header, maps = merge_header(header, before, self.n1_parts[_HEADER], maps, self.mode)
                     if header is not self.o_parts[_HEADER]:
                         self.written[_HEADER] = self.as_received(_HEADER, header)
                 if all(_MANIFEST in parts for parts in (self.o_parts, self.n0_parts, self.n1_parts)):

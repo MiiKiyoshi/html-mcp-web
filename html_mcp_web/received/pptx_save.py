@@ -938,7 +938,7 @@ class _PptxSave:
         if entry.get("Type") == _IMAGE and entry.get("TargetMode") != "External":
             target = _target(name, entry)
             data = self.n1_parts.get(target) if target.startswith(_MEDIA) else None
-            if data is None or sniffed(data) is None and not self.before.picture(data):
+            if data is None or self.mode == "editor" and sniffed(data) is None and not self.before.picture(data):
                 # Never a picture for this check, so it says which: no such part, or no picture.
                 parts = {part.lower(): held for part, held in self.n1_parts.items()}
                 _check_relationship(_rels_of(name), entry, parts, lambda part: "", [])

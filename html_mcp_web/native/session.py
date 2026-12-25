@@ -20,7 +20,8 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
   lock (at most FLUSH_SECONDS, without the lock, so its save goes first); the host edits that
   revision's bytes, so the agent's refs hold; the result is spliced in editor mode and, when the
   file moved meanwhile, onto the current file in file mode as a late save is. The editor is told
-  to unlock whatever happens.
+  to unlock whatever happens. A batch with something to draw (own.py) is made of that revision
+  before the editor is asked anything, since the browser may be busy with an export.
 - The owner's decisions on tracked changes and comments in the file (review.py) go the way an agent
   batch does, as revisions by the owner whose batch starts with "review-".
 - An undo of a batch is the file-mode splice that takes the batch back; a restore writes an old
@@ -79,11 +80,12 @@ import zipfile
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal, NamedTuple
 
+from html_mcp_web.native import own
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.projection import is_current, marker
-from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, write_atomically
+from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, set_aside, write_atomically
 from html_mcp_web.received.package import HWPX_MIMETYPE, ReceivedFileError
 
 logger = logging.getLogger(__name__)
@@ -178,10 +180,12 @@ def convert(project_dir: Path, alias: str, folder: Path, record: Any, data: byte
     *data* (PR 3's export of its content): revision 1 by "import", the working file and the sha last
     written. converted() then has the record say native, last, so a convert cut short is made again
     whole."""
-    revisions = Revisions(project_dir, alias, record.format)
+    revisions, document = Revisions(project_dir, alias, record.format), Path(folder) / f"document.{record.format}"
+    if document.exists() and _bytes(revisions.path(1)) != document.read_bytes():
+        set_aside(document)
     revisions.clear()
     revisions.append(data, "import", None, [])
-    write_atomically(Path(folder) / f"document.{record.format}", data)
+    write_atomically(document, data)
     write_atomically(revisions.folder / "written", _sha(data).encode("utf-8"))
 
 
@@ -192,16 +196,134 @@ def converted(folder: Path, record: Any) -> None:
     write_record(Path(folder), record, write=write_atomically)
 
 
+def _bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+class Kept(NamedTuple):
+    """What is in the folder of a file made from an artifact's page: "none"; "first", what the first
+    Edit alone wrote, cut short or with its record lost; "whole", a file that can be opened; or "lost",
+    one that cannot, and may hold what somebody wrote. *record* is None where it has to be written
+    again, and *received* the bytes of received.<fmt>, from its revision where the file is damaged."""
+    state: Literal["none", "first", "whole", "lost"]
+    record: Any = None
+    received: bytes | None = None
+
+
+def kept(project_dir: Path, alias: str, folder: Path, fmt: str) -> Kept:
+    """The file of format *fmt* made before in *folder*, as Kept says; nothing is written."""
+    from html_mcp_web.received.record import read_record
+
+    revisions = Revisions(project_dir, alias, fmt, made=True)
+    record = None
+    with contextlib.suppress(ReceivedFileError):
+        record = read_record(folder)
+        if (record.mode, record.format) != ("native", fmt):
+            record = None
+    try:
+        received, working = _bytes(folder / f"received.{fmt}"), _bytes(folder / f"document.{fmt}")
+        files, line, last = revisions.files(), revisions.find(1), revisions.last()
+        first = _bytes(files[1]) if 1 in files else None
+        only_first = revisions.first_only()
+        # The working file is written again from the newest version.
+        newest = max(files, default=0)
+        if working is None and files:
+            if last is not None and newest <= last.number:
+                revisions.bytes(last.number)
+            elif not zipfile.is_zipfile(files[newest]):
+                return Kept("lost")
+    except (OSError, ReceivedFileError):
+        return Kept("lost")
+    if received is None and working is None and not files and line is None:
+        return Kept("none")
+    sha = record.sha256 if record is not None else line.sha256 if line is not None else None
+    if sha is None and None not in (received, first) and received != first:
+        return Kept("lost")
+    good = next((data for data in (received, first) if data is not None and sha in (None, _sha(data))), None)
+    if good is None and (record is None or not files):
+        return Kept("lost")
+    if record is None and only_first and working in (None, good):
+        return Kept("first", received=good)
+    return Kept("whole", record, good)
+
+
+def mend(project_dir: Path, alias: str, folder: Path, fmt: str) -> bool:
+    """Write again what the folder of a file made before lacks, from what its revisions and its other
+    files hold (its working file and its log are the coordinator's, _recover); False when that cannot
+    be done for certain, and nothing is written."""
+    before = kept(project_dir, alias, folder, fmt)
+    if before.state not in ("first", "whole"):
+        return False
+    folder.mkdir(exist_ok=True)
+    if before.received is not None:
+        _write_received(folder / f"received.{fmt}", before.received)
+    if before.record is None:
+        # One closed to this server would leave its mode to the new one.
+        (folder / "received.json").unlink(missing_ok=True)
+        _made_record(folder, alias, fmt, before.received, Revisions(project_dir, alias, fmt, made=True).find(1))
+    return True
+
+
+def _write_received(path: Path, data: bytes) -> None:
+    """received.<fmt> holding *data*; another file there, which somebody may have saved over it, is set aside."""
+    there = _bytes(path)
+    if there == data:
+        return
+    if there is not None:
+        set_aside(path)
+    write_atomically(path, data)
+
+
+def _made_record(folder: Path, alias: str, fmt: str, data: bytes, first: Revision | None) -> None:
+    """The record of a file made from a page, as an import writes one, last: without it the first Edit
+    was cut short, and is made again whole."""
+    from html_mcp_web.received.record import ImportRecord, write_record
+
+    at = first.at if first is not None else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    write_record(folder, ImportRecord(
+        format=fmt, received=f"received.{fmt}", source_name=f"{alias}.{fmt}", sha256=_sha(data),
+        converted_from_hwp=False, conversion_report=None, imported_at=at, content="", mode="native"),
+        write=write_atomically)
+
+
+def make(project_dir: Path, alias: str, folder: Path, fmt: str, data: bytes) -> list[Path]:
+    """Write in *folder* what an artifact of the pages is edited in from now on, the file *data* exported
+    from its page: kept as received.<fmt>, revision 1, and the working file, with a record as an import
+    writes one. Nothing follows them until the config names the file (server.follow). What is there of a
+    file of before is set aside, and its new folders given, unless it is a first Edit's alone."""
+    from html_mcp_web.received.record import RECORD
+
+    folder, revisions = Path(folder), Revisions(project_dir, alias, fmt, made=True)
+    aside, before = [], kept(project_dir, alias, folder, fmt)
+    if before.state in ("whole", "lost"):
+        aside = [set_aside(path) for path in (folder, revisions.folder) if path.exists()]
+    elif before.state == "first":
+        _write_received(folder / f"received.{fmt}", before.received)
+    folder.mkdir(exist_ok=True)
+    (folder / RECORD).unlink(missing_ok=True)
+    revisions.clear()
+    write_atomically(folder / f"received.{fmt}", data)
+    write_atomically(folder / f"document.{fmt}", data)
+    first = revisions.append(data, "import", None, [])
+    write_atomically(revisions.folder / "written", first.sha256.encode("utf-8"))
+    _made_record(folder, alias, fmt, data, first)
+    return aside
+
+
 class Coordinator:
     """The writes to the working file document.<fmt> of the artifact *alias* in *folder*, one at a
     time. *host* edits for the agent (None without the editors or Node); *child* runs a worker job
     and gives its answer; *broadcast* tells the review pages. *editor_open* says whether an editor
-    of this artifact is open on a page, which is asked to flush before an agent batch."""
+    of this artifact is open on a page, which is asked to flush before an agent batch. *kit* makes the
+    file's slides or blocks from html, and its pictures (slides.Kit, blocks.Kit)."""
 
     def __init__(self, alias: str, folder: Path, fmt: str, revisions: Revisions, host: Any,
                  child: Callable[[dict], Awaitable[dict]], broadcast: Callable[[dict], Awaitable[None]], *,
                  editor_open: Callable[[], bool] = lambda: False, project_seconds: float = PROJECT_SECONDS,
-                 flush_seconds: float = FLUSH_SECONDS):
+                 flush_seconds: float = FLUSH_SECONDS, kit: Any = None, lang: str | None = None):
         from html_mcp_web.received.importer import file_stem, media_dir_for
         from html_mcp_web.received.record import read_record
 
@@ -209,7 +331,7 @@ class Coordinator:
         self.revisions, self.child, self.broadcast = revisions, child, broadcast
         self._resolve_host: Callable[[], Any] | None = host if callable(host) else None
         self._host: Any = None if self._resolve_host is not None else host
-        self.editor_open = editor_open
+        self.editor_open, self.kit = editor_open, kit
         self.project_seconds, self.flush_seconds = project_seconds, flush_seconds
         self.lock = asyncio.Lock()
         self.project_dir = revisions.folder.parent.parent.parent
@@ -221,6 +343,8 @@ class Coordinator:
         self.received = self.folder / record.received
         self.imported = (record.sha256, record.imported_at)
         self.title = file_stem(record.source_name)
+        # The language of the page a made file came from; None for a received one.
+        self.lang = lang
         self.media_dir = media_dir_for(self.folder.resolve().relative_to(self.project_dir.resolve()).as_posix())
         # The message of a file copied over document.<ext> that was refused, until the next revision.
         self.disk_refused: str | None = None
@@ -237,6 +361,9 @@ class Coordinator:
         self._disk_wanted = False
         # How many agent batches hold the editor locked.
         self._locks = 0
+        #: Whether the artifact is edited in this file: not after its owner went back to the page (server.follow),
+        #: when only what a tab still held is saved here, nor once it is closed.
+        self.followed = True
         self._recover()
 
     @property
@@ -264,31 +391,46 @@ class Coordinator:
                      *(self.folder / "media").glob("*.tmp"), *self.revisions.folder.glob("*.tmp"),
                      *self.conflicts.glob("*.tmp"), *self.cache.glob("*.tmp")]:
             left.unlink(missing_ok=True)
-        if not self.revisions.list(limit=1):
+        data = _bytes(self.document)
+        sha = None if data is None else _sha(data)
+        self.revisions.mend(sha)
+        last = self.revisions.last()
+        if last is not None and sha == last.sha256:
+            # The newest version's file, lost or damaged, is the working file still.
+            if _bytes(path := self.revisions.path(last.number)) != data:
+                write_atomically(path, data)
+        elif not self.revisions.list(limit=1):
             # A record with no revisions (removed by hand): the received file, as checked at import, is
-            # revision 1, and a working file that differs is judged as any other.
+            # the first there is, and a working file that differs is somebody's, not one left behind.
             self.revisions.append(check_received(self.folder, read_record(self.folder)), "import", None, [])
+            (self.revisions.folder / "written").unlink(missing_ok=True)
+            if data is not None and sha != self.revisions.current().sha256:
+                self._disk_pending = True
+                return
         current = self.revisions.current()
-        try:
-            data = self.document.read_bytes()
-        except FileNotFoundError:
-            data = None
         written = self._written_sha()
-        if data is not None and _sha(data) == current.sha256:
+        if data is not None and sha == current.sha256:
             if written != current.sha256:
                 self._set_written(current.sha256)
             return
         if written is not None:
-            behind = data is None or _sha(data) == written
+            behind = data is None or self._left_behind(sha)
         else:
             previous = self.revisions.find(current.number - 1)
-            behind = data is None or (previous is not None and _sha(data) == previous.sha256)
+            behind = data is None or (previous is not None and sha == previous.sha256)
         if behind:
             if data is not None and written is None:
-                self._set_written(_sha(data))
+                self._set_written(sha)
             self._write_document(self.revisions.bytes(current.number))
         else:
             self._disk_pending = True
+
+    def _left_behind(self, sha: str) -> bool:
+        """Whether a working file with *sha*, not the current revision's, is an older one a failed write
+        left there: a version the log does not name, or one whose successor's file is gone, is kept."""
+        current = self.revisions.current()
+        return (sha == self._written_sha() and self.revisions.path(current.number).is_file()
+                and self.revisions.names(sha))
 
     def _written_sha(self) -> str | None:
         """The sha256 last written to, or taken from, document.<ext>."""
@@ -311,6 +453,7 @@ class Coordinator:
             self.schedule_projection()
 
     def close(self) -> None:
+        self.followed = False
         if self._waiting is not None:
             self._waiting.cancel()
             self._waiting = None
@@ -515,10 +658,17 @@ class Coordinator:
         before = self.behind
         revision, kept = await asyncio.get_running_loop().run_in_executor(
             None, self._commit, data, by, batch, blocks, after)
+        await self._tell_written(revision, kept, before, notes)
+        return revision
+
+    async def _tell_written(self, revision: Revision, kept: Path | None, before: str | None,
+                            notes: list[str] | None = None) -> None:
+        """The page told of *revision*, just written, and of the copy *kept* of a file it was written over."""
         self.disk_refused = None
         self.schedule_projection()
         await self.broadcast({"type": "native-revision", "alias": self.alias, "revision": revision.number,
-                              "by": by, "batch": batch, "blocks": blocks, **({"notes": notes} if notes else {})})
+                              "by": revision.by, "batch": revision.batch, "blocks": revision.blocks,
+                              **({"notes": notes} if notes else {})})
         await self._tell_behind(before)
         if kept is not None:
             message = (f"{self.document.name} was changed on disk while revision {revision.number} was written; "
@@ -526,7 +676,6 @@ class Coordinator:
             self.disk_refused = message
             await self.broadcast({"type": "native-disk-refused", "alias": self.alias, "message": message,
                                   "conflict": kept.name})
-        return revision
 
     def _blocks(self, data: bytes, placed: list[dict]) -> list[str]:
         """The host's refs of the body blocks a splice wrote (Placed paths into *data*), in order, as
@@ -772,24 +921,77 @@ class Coordinator:
 
         return await display(self.child, data) if self.fmt == "hwpx" else data
 
+    def earlier(self, revision: int, sha256: str | None = None) -> Revision:
+        """The revision *revision* of this file, which may have changed since."""
+        self._same_file(revision, sha256)
+        if (found := self.revisions.find(revision)) is None:
+            raise ReceivedFileError(f"revision {revision} is no longer kept")
+        return found
+
+    async def tried(self, revision: int, ops: list[dict], sha256: str | None = None) -> bool:
+        """Whether the agent's batch *ops* changes *revision*, the current one. Nothing is written."""
+        current = self.fresh(revision, sha256)
+        if self.host is None:
+            raise Failed("the editors are not installed here, so the agent cannot edit the file")
+        then = self.revisions.bytes(current.number)
+        with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+            return (await self.edited(Path(folder), then, ops, "Agent", revision))[0] != then
+
     async def agent_edit(self, revision: int, ops: list[dict], sha256: str | None = None, *, author: str = "Agent",
-                         by: str = "agent") -> dict:
+                         by: str = "agent", late: bool = False) -> dict:
         """Apply the agent's batch *ops*, made on *revision*, whose sha256 is given, as the module says; or
-        with *by* "owner" the owner's, *author* the name its comments get."""
-        self.fresh(revision, sha256)
+        with *by* "owner" the owner's, *author* the name its comments get. One applied *late*, as a suggestion
+        is, may be on an earlier revision, and is refused where the file changed since."""
+        (self.earlier if late else self.fresh)(revision, sha256)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
 
         async def edited(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             return await self.edited(work, then, ops, author, revision)
 
-        return await self.batch(revision, sha256, edited, by)
+        if not own.among(ops, self.fmt):
+            return await self.batch(revision, sha256, edited, by, late)
+        # What is new is built and drawn, which waits for whatever else the browser draws, before the
+        # editor is locked; what the owner writes meanwhile is met as a save that came first is.
+        before, since = self.revisions.bytes(revision), self.revisions.current().number
+        try:
+            with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+                made = await edited(Path(folder), before)
+        except Exception:
+            self._still_edited(since)  # what went away meanwhile, if it did, is why
+            raise
+
+        async def drawn(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
+            if then != before:
+                raise Replaced
+            current = self.revisions.current().number
+            if self.fmt == "pptx" and current != revision:
+                from html_mcp_web.native.slides import still_there
+
+                await asyncio.get_running_loop().run_in_executor(
+                    None, still_there, ops, before, self.revisions.bytes(current))
+            return made
+
+        return await self.batch(revision, sha256, drawn, by, late=True, since=since)
+
+    def _still_edited(self, since: int) -> None:
+        """Refuse a batch begun when the current revision was *since*, once the file is not edited any more or
+        was made from the artifact's page again."""
+        if not self.followed:
+            raise ReceivedFileError(f"{self.document.name} is not edited here any more: its owner went back to the page, or "
+                                    "it cannot be opened; call guide() again; nothing was written")
+        if any(revision.by == "import" and revision.number > since for revision in self.revisions.list(limit=10**9)):
+            raise ReceivedFileError("the file was made from its page again meanwhile; read it again; nothing was written")
 
     async def batch(self, revision: int, sha256: str | None,
-                    make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str) -> dict:
+                    make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str,
+                    late: bool = False, since: int | None = None) -> dict:
         """Write what *make* makes of the bytes of *revision* in a work folder ((the file, the refs of the
-        blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile."""
-        current = self.fresh(revision, sha256)
+        blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile.
+        *since*: the revision that was current when the work on it began, when that is not now."""
+        since = self.revisions.current().number if since is None else since
+        self._still_edited(since)
+        current = (self.earlier if late else self.fresh)(revision, sha256)
         token = uuid.uuid4().hex
         flushed = self._flushes[token] = asyncio.Event()
         await self.broadcast({"type": "native-flush", "alias": self.alias, "token": token})
@@ -801,6 +1003,7 @@ class Coordinator:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(flushed.wait(), self.flush_seconds)
             async with self.lock:
+                self._still_edited(since)
                 return await self._batch(current, make, by)
         finally:
             self._flushes.pop(token, None)
@@ -813,6 +1016,8 @@ class Coordinator:
                      number: int = 0) -> tuple[bytes, list[str], list[str]]:
         """The file *then*, which is revision *number*, with the host's edit *ops* spliced in, the refs of the
         blocks it wrote, its notes."""
+        if own.among(ops, self.fmt):
+            return await own.edited(self, work, then, ops, author, number)
         file = work / f"file.{self.fmt}"
         file.write_bytes(await self.shown(then))
         answer = await self.host.edit(file, self.fmt, ops, work, author=author)
@@ -858,8 +1063,9 @@ class Coordinator:
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"file.{self.fmt}"
             file.write_bytes(await self.shown(self.revisions.bytes(current.number)))
-            answer = await self.host.read(file, self.fmt, find, blocks)
-        return {"revision": current.number, "sha256": current.sha256, "text": answer["text"]}
+            text = (await self.host.read(file, self.fmt, find, blocks))["text"]
+            text = await asyncio.get_running_loop().run_in_executor(None, own.with_sources, text, file.read_bytes(), self.fmt)
+        return {"revision": current.number, "sha256": current.sha256, "text": text}
 
     async def locate(self, quote: str, prefix: str, suffix: str) -> dict:
         """Where *quote* stands in the current revision: {"revision", "at"} (None when not found)."""
@@ -900,6 +1106,8 @@ class Coordinator:
                     data, result = await self._splice(Path(folder), "undo", now, after, before, "file", made.number)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the batch was not undone") from None
+            if now == after:
+                data = before  # to the byte: a splice keeps the parts and the list entries the batch added
             if data == now:
                 return {"revision": current.number, "blocks": [], "notes": result.get("notes", [])}
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
@@ -917,6 +1125,24 @@ class Coordinator:
                 return {"revision": current.number}
             revision = await self._written(data, "restore", None, [], current)
             return {"revision": revision.number}
+
+    async def remake(self, data: bytes, ready: Callable[[], None], follow: Callable[[], Awaitable[None]]) -> None:
+        """Write *data*, exported again from the artifact's page, as a new revision, and follow() it at
+        once, unless ready() raises: a remake that fails before leaves no revision, one whose follow() fails
+        the file as it was, and nothing else runs on this loop from that look at the page and the config
+        until follow() has written the config."""
+        async with self.lock:
+            await self._take_disk()
+            ready()
+            before, last = self.behind, self.revisions.current()
+            was = self.revisions.bytes(last.number)
+            revision, kept = self._commit(data, "import", None, [], last)
+            try:
+                await follow()
+            except BaseException:
+                self._commit(was, "restore", None, [], revision)
+                raise
+            await self._tell_written(revision, kept, before)
 
     def disk_soon(self) -> None:
         """disk_changed() in a task of its own, the watcher not waiting on the lock; changes that
@@ -965,7 +1191,7 @@ class Coordinator:
             self.behind = None
             await self._tell_behind(before)
             return
-        if sha is None or sha == self._written_sha():
+        if sha is None or self._left_behind(sha):
             await loop.run_in_executor(None, self._write_document, self.revisions.bytes(current.number))
             await self._tell_behind(before)
             return
@@ -1035,20 +1261,26 @@ class Coordinator:
         except Exception as error:  # noqa: BLE001 - the Read view stays a revision behind, and says nothing
             logger.warning("the projection of %s failed: %s", self.alias, error)
 
-    async def project_now(self) -> None:
-        """Write content.html from the current revision, unless it was made from it already."""
+    async def project_now(self, data: bytes | None = None) -> None:
+        """Write content.html from the current revision, or from *data*, which is to be the next, unless it
+        was made from it already."""
+        if data is not None and self._waiting is not None:
+            self._waiting.cancel()
+            self._waiting = None
         async with self._projecting:
             current = self.revisions.current()
-            if is_current(self._projected(), current.sha256, self.fmt):
+            sha = current.sha256 if data is None else _sha(data)
+            if is_current(self._projected(), sha, self.fmt):
                 return
             with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
                 file = Path(folder) / f"project.{self.fmt}"
-                file.write_bytes(self.revisions.bytes(current.number))
+                file.write_bytes(self.revisions.bytes(current.number) if data is None else data)
                 answer = await self.child({"do": "project", "folder": str(self.folder), "file": str(file),
-                                           "title": self.title, "media_dir": self.media_dir})
+                                           "title": self.title, "media_dir": self.media_dir,
+                                           "made": self.revisions.made, "lang": self.lang})
             if "result" not in answer:
                 raise Failed(f"the Read view could not be made: {answer.get('refused') or answer.get('failed')}")
-            made = marker(current.sha256, answer["result"].get("drawn_by"))
+            made = marker(sha, answer["result"].get("drawn_by"))
             write_atomically(self.revisions.folder / "projected", made.encode("utf-8"))
 
     # The page

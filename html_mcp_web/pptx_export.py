@@ -9,10 +9,14 @@ the html (a 1280x720 px page is 12192000x6858000 EMU, 9525 EMU per px):
   - a div that paints a background or border                            -> a rounded panel, then its content
   - inline <svg> (self-contained)                                       -> real vector, with a screenshot fallback
   - KaTeX, canvas, anything else                                        -> a 3x screenshot of that element
-The title bar, footer, and corner logos bake into the slide background so they cannot be
-grabbed; only the content stays editable over them, with the bar's title and the page
-number. A page number "N / M" carries N as PowerPoint's slide-number field, so it follows
-the slide when slides move; M and an appendix label ("A1 / A3") are plain text. A page
+The title bar, footer, and corner logos bake into the background of the slide's layout so they
+cannot be grabbed; only the content stays editable over them, with the bar's title, which is the
+slide's title placeholder, and the page number. The deck has one layout for each kind of page it
+uses (cover, contents, divider, body, closing), named so, and no other; a slide whose ground differs
+from its layout's, a divider with a picture of its own, carries its own background. A page number
+"N / M" is the slide-number placeholder, in a shape named "Page total": N is PowerPoint's
+slide-number field, so it follows the slide when slides move, and M is plain text, the count of the
+pages before any appendix. An appendix label ("A1 / A3") is a text box of plain text. A page
 without a body box (cover, contents, divider) lays every piece of its text over the page as an
 editable box, numbers a skin draws with ::before or ::after included, and every ring, bar,
 capsule and rule of its content area as a shape, a ring carrying its number. The rest, the
@@ -39,6 +43,7 @@ import urllib.parse
 import struct
 import time
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +116,13 @@ for (const [attribute, marks] of [['data-pptx-hide', arguments[1]], ['data-pptx-
 }
 """
 
+# What a page holds of its own and a new page of its kind would not: its body, the bar's title,
+# the page number and the pictures of a full-bleed page's content area. With these hidden the
+# page is its layout's ground.
+JS_HIDE_OWN = ("const page = document.querySelectorAll('section.page')[arguments[0]];"
+               "for (const el of page.querySelectorAll('.body, .tbar h2, .pageno, "
+               "[data-layout-guard] :is(img, svg, canvas, video)')) el.style.visibility = 'hidden';")
+
 # Walk a page's DOM into a flat list of shapes. Containers descend; a container that
 # paints something becomes a panel first so its content sits on it.
 JS_EXTRACT = r"""
@@ -122,6 +134,9 @@ const rel = (r) => [r.left - pr.left, r.top - pr.top, r.width, r.height];
 // A page without a body box (cover, contents, divider) is baked whole with every piece of its
 // text laid over it, so its text is taken piece by piece where it is drawn.
 const fullBleed = page.querySelector('.body') === null;
+// The kind names the page's layout; a closing page is a cover too, so it is asked first.
+const kind = !fullBleed ? 'body'
+  : ['closing', 'cover', 'contents', 'divider'].find((name) => page.classList.contains(name)) || 'page';
 
 // Text a skin draws with ::before or ::after, a contents number in its ring, is in no node
 // the page holds, so it stayed in the picture. On a full-bleed page each piece becomes a real
@@ -621,7 +636,7 @@ const lift = (el, extra) => {
   const item = marked === null ? undefined : items.find((it) => String(it.i) === marked && it.kind === 'text');
   if (item) Object.assign(item, {body: true}, extra);
 };
-lift(titleEl, {});
+lift(titleEl, {heading: true});
 lift(page.querySelector('.pageno'), {pageno: true});
 const chromeCount = items.length;
 if (body) for (const ch of body.children) emit(ch);
@@ -681,7 +696,7 @@ const place = (item) => {
   if (item.kind === 'text') item.rect = [left - pr.left, top - pr.top, right - left, bottom - top];
 };
 if (fullBleed) for (const item of items) if (item.kind === 'text' || item.lifted) place(item);
-return {title: title.trim(), hasBody: !!body, items};
+return {title: title.trim(), hasBody: !!body, kind, items};
 """
 
 # The box of a whole page, in the document's pixels, once it is scrolled into view.
@@ -867,7 +882,7 @@ def _fill_paragraph(p, para: dict[str, Any], font: str,
             run.hyperlink.address = piece["link"]
 
 
-def _add_text(slide, item: dict[str, Any], font: str) -> None:
+def _add_text(slide, item: dict[str, Any], font: str):
     from pptx.enum.text import MSO_ANCHOR
     from pptx.oxml.ns import qn
     x, y, w, h = item["rect"]
@@ -910,7 +925,27 @@ def _add_text(slide, item: dict[str, Any], font: str) -> None:
     if item.get("pageno"):
         from pptx.enum.text import PP_ALIGN
         frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+        total = re.fullmatch(r"\d+\s*/\s*\d+", "".join(run.text for run in frame.paragraphs[0].runs))
         _slide_number_field(frame.paragraphs[0])
+        if total:
+            _as_placeholder(box, "Page total", "sldNum", sz="quarter", idx="12")
+    if item.get("heading"):
+        _as_placeholder(box, "Title", "title")
+    return box
+
+
+def _as_placeholder(box, name: str, kind: str, **attributes: str) -> None:
+    """The text box as its layout's placeholder of *kind*. What the master would give a placeholder
+    and a text box does not have, shrinking its text to fit, is switched off."""
+    from pptx.oxml.ns import qn
+    non_visual = box._element.nvSpPr
+    non_visual.cNvSpPr.attrib.pop("txBox")
+    holder = non_visual.nvPr.get_or_add_ph()
+    for key, value in {"type": kind, **attributes}.items():
+        holder.set(key, value)
+    box.name = name
+    body = box.text_frame._txBody.find(qn("a:bodyPr"))
+    body.append(body.makeelement(qn("a:noAutofit"), {}))
 
 
 def _slide_number_field(p) -> None:
@@ -1318,8 +1353,46 @@ def _add_notes(slide, lines: list[str]) -> None:
         frame.add_paragraph().text = line
 
 
-def _blank_slide(prs):
-    return prs.slides.add_slide(prs.slide_layouts[6])
+def _set_up_layout(layout, kind: str) -> None:
+    """One of the default layouts, emptied and named for a kind of page."""
+    element = layout._element
+    for attribute in ("type", "preserve"):
+        element.attrib.pop(attribute, None)
+    element.set("userDrawn", "1")
+    element.cSld.set("name", kind)
+    for shape in list(layout.shapes):
+        shape._element.getparent().remove(shape._element)
+
+
+def _layout_placeholder(layout, shape) -> None:
+    """A slide's title or page number as its layout's placeholder, in the same place. Its look is
+    the placeholder's own list style, which a new slide's empty title is typed in; the title is
+    left empty."""
+    from pptx.oxml.ns import qn
+    element = copy.deepcopy(shape._element)
+    paragraph = element.txBody.find(qn("a:p"))
+    level = copy.deepcopy(paragraph.find(qn("a:pPr")))
+    level.tag = qn("a:lvl1pPr")
+    look = copy.deepcopy(paragraph.find(f"*/{qn('a:rPr')}"))
+    look.tag = qn("a:defRPr")
+    # A link is the slide's own relationship, which the layout does not have.
+    for link in look.findall(qn("a:hlinkClick")):
+        look.remove(link)
+    level.append(look)
+    element.txBody.find(qn("a:lstStyle")).append(level)
+    if element.nvSpPr.nvPr.ph.get("type") == "title":
+        for child in list(paragraph):
+            paragraph.remove(child)
+    layout.shapes._spTree.append(element)
+
+
+def _same_ground(one: bytes, other: bytes) -> bool:
+    """Whether two page pictures show the same ground. Chrome smooths an edge a little another
+    way from page to page, up to 8 of 255 over a 6x6 block in decks that were measured."""
+    from PIL import Image, ImageChops
+    pictures = [Image.open(io.BytesIO(data)).convert("RGB") for data in (one, other)]
+    difference = ImageChops.difference(*pictures).reduce(2 * DPR)
+    return max(high for _, high in difference.getextrema()) <= 16
 
 
 REL_FONT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
@@ -1479,7 +1552,10 @@ def load_pptx_config(skin_dir: Path | None) -> dict[str, Any]:
     return dict(config.get("pptx", {}))
 
 
-def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path | None) -> dict[str, Any]:
+def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path | None,
+                keep_to: Sequence[str] = ()) -> dict[str, Any]:
+    """The deck at *html_url* as the pptx *out_path*. With *keep_to* the browser loads nothing but it and what
+    lies there (chrome.Page.keep_to)."""
     from pptx import Presentation
 
     from .chrome import chrome
@@ -1496,6 +1572,8 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
         font = config.get("font", DEFAULT_FONT)
 
     with chrome("--window-size=1400,900", f"--force-device-scale-factor={DPR}") as client:
+        if keep_to:
+            client.keep_to(html_url, *keep_to)
         client.navigate(html_url)
         client.execute_script(JS_SETUP)
         for _ in range(100):
@@ -1512,11 +1590,39 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
         prs.slide_width = _px(PAGE_WIDTH_PX)
         prs.slide_height = _px(PAGE_HEIGHT_PX)
         report = []
+        # One layout for each kind of page, made of one of the default ones when the kind is
+        # first met: its ground is that page's with what is the page's own hidden.
+        spare = list(prs.slide_layouts)
+        layouts, grounds, placeholders = {}, {}, {}
+
+        def new_slide(index: int, kind: str):
+            if kind not in layouts:
+                layouts[kind] = spare.pop(0)
+                _set_up_layout(layouts[kind], kind)
+            return prs.slides.add_slide(layouts[kind])
+
+        def set_ground(slide, index: int, kind: str) -> None:
+            """The page as it stands now, under its shapes: the layout's where that is the same."""
+            box = client.execute_script(JS_PAGE, [index])
+            png = client.screenshot(box)
+            if kind not in grounds:
+                client.execute_script(JS_HIDE_OWN, [index])
+                grounds[kind] = client.screenshot(box)
+                _set_slide_background(layouts[kind], grounds[kind])
+            if not _same_ground(png, grounds[kind]):
+                _set_slide_background(slide, png)
+
+        def add_text(slide, item: dict[str, Any], kind: str) -> None:
+            box = _add_text(slide, item, font)
+            if box.is_placeholder:
+                placeholders.setdefault((kind, box.name), box)
+
         for index in range(page_count):
             info = client.execute_script(JS_EXTRACT, [index])
             script = client.execute_script(JS_SCRIPT, [index])
+            kind = info["kind"]
             if not info["hasBody"]:
-                slide = _blank_slide(prs)
+                slide = new_slide(index, kind)
                 _add_notes(slide, script)
                 # A full-bleed page's text becomes editable text boxes and the shapes of its
                 # content area become shapes, in the page's order so each lies over what it
@@ -1527,16 +1633,16 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
                 client.execute_script(JS_HIDE_TEXT, [
                     index, [item["i"] for item in overlaid if "paras" in item],
                     [item["i"] for item in overlaid if item["kind"] == "panel"]])
-                _set_slide_background(slide, client.screenshot(client.execute_script(JS_PAGE, [index])))
+                set_ground(slide, index, kind)
                 for item in overlaid:
                     if item["kind"] == "text":
-                        _add_text(slide, item, font)
+                        add_text(slide, item, kind)
                     else:
                         _add_panel(slide, item, font)
                 report.append({"page": index + 1, "title": info["title"], "shapes": len(overlaid),
                                "screenshot": True, "notes": len(script)})
                 continue
-            slide = _blank_slide(prs)
+            slide = new_slide(index, kind)
             _add_notes(slide, script)
             overlay = [item for item in info["items"] if item.get("body")]
             # An element screenshot (an svg, a KaTeX block) is taken while the element is
@@ -1546,10 +1652,10 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
                 if item["kind"] == "shot":
                     item["_shot"] = client.screenshot(client.execute_script(JS_ELEMENT, [index, item["i"]]))
             client.execute_script(JS_HIDE, [index, [item["i"] for item in overlay]])
-            _set_slide_background(slide, client.screenshot(client.execute_script(JS_PAGE, [index])))
+            set_ground(slide, index, kind)
             for item in overlay:
                 if item["kind"] == "text":
-                    _add_text(slide, item, font)
+                    add_text(slide, item, kind)
                 elif item["kind"] == "table":
                     _add_table(slide, item, font)
                 elif item["kind"] == "panel":
@@ -1582,6 +1688,12 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
             report.append({"page": index + 1, "title": info["title"], "shapes": len(overlay),
                            "screenshot": True, "vector_svgs": sum(1 for item in overlay if "svg" in item),
                            "notes": len(script)})
+        # Put on the layouts once every slide is made: a new slide takes a copy of its layout's
+        # title placeholder, and these slides have theirs.
+        for (kind, _), box in placeholders.items():
+            _layout_placeholder(layouts[kind], box)
+        for layout in spare:
+            prs.slide_layouts.remove(layout)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(out_path))
     if faces:

@@ -214,7 +214,9 @@ def received(root: Path, *files: tuple[str, bytes], opened: bool = True, address
             for name, _ in files:
                 page.run("localStorage.setItem(arguments[0], arguments[1])", f"htmlMcpNativeTold:{Path(name).stem}", STRUCK)
             if KIND == "chrome":
-                window.console_errors()  # that address has no icon
+                until = time.monotonic() + 2
+                while not window.console_errors() and time.monotonic() < until:  # that address has no icon
+                    time.sleep(0.02)
         window.navigate(page.base + address)
         if opened:
             page.opened()

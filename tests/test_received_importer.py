@@ -354,7 +354,7 @@ def test_an_old_record_reads_as_html(tmp_path: Path) -> None:
 def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_files(tmp_path: Path,
                                                                                      monkeypatch) -> None:
     """Catches (F19): revisions that outlive a failed import or a removed artifact, read by the
-    next import under the same alias as its own history."""
+    next import under the same alias as its own history; or those of somebody's edits removed."""
     config = tmp_path / ".html-mcp-web.yaml"
     stale = Revisions(tmp_path, "Letter", "docx")
     for text in ("old one", "old two"):
@@ -371,7 +371,8 @@ def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_fi
     assert not stale.folder.exists()
 
     # A failed import that made .html-mcp-web/ takes it back whole.
-    assert not any((tmp_path / ".html-mcp-web/revisions").iterdir())
+    aside, = (tmp_path / ".html-mcp-web/revisions").iterdir()
+    assert aside.name == f"{stale.folder.name}-kept-1" and (aside / "2.docx").read_bytes() == b"old two"
     shutil.rmtree(tmp_path / ".html-mcp-web")
     expected = snapshot(tmp_path)
     monkeypatch.setattr(importer, "add_artifact", refused)
@@ -385,6 +386,30 @@ def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_fi
     revisions = Revisions(tmp_path, "Letter", "docx")
     assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
     assert revisions.bytes(1) == data
+
+
+def test_an_import_that_fails_leaves_the_versions_of_a_gone_artifact(tmp_path: Path, monkeypatch) -> None:
+    """Catches: an import that failed before it wrote its own revision, or that was killed, taking away versions
+    somebody made in an artifact of that name before."""
+    from html_mcp_web.server import _taken_back
+
+    versions = Revisions(tmp_path, "Letter", "docx")
+    for text in ("old one", "old two"):
+        versions.append(text.encode(), "owner", None, [])
+
+    def full(path: Path, data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "write_bytes", full)
+        with pytest.raises(OSError, match="No space left"):
+            import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", letter(), "Letter.docx")
+    assert versions.bytes(2) == b"old two"
+    target = tmp_path / "artifacts/Letter"
+    _taken_back(tmp_path / ".html-mcp-web.yaml", "Letter", target, [target, target.parent], "docx")
+    assert not versions.folder.exists()
+    aside, = versions.folder.parent.iterdir()
+    assert (aside / "2.docx").read_bytes() == b"old two"
 
 
 @pytest.mark.parametrize("kind", ["docx", "hwpx"])

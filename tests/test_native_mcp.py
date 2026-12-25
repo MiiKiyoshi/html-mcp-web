@@ -8,6 +8,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import shutil
 import urllib.error
 import urllib.request
@@ -24,6 +25,7 @@ from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, word_docx  # noqa: E402
 from tests.received_pptx import commented, korean_pptx  # noqa: E402
+from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_session import CONTRACT, edit  # noqa: E402
 from tests.test_plugin_hooks import call, deck_project, read, reason, run  # noqa: E402,F401
@@ -60,19 +62,20 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
     assert guided == {"edit_file": None, "folder": str((tmp_path / "artifacts/Letter").resolve()),
                       "tools": ["read_document", "edit_document"],
                       "read": [str(TEMPLATES / "README.md"), str(TEMPLATES / "NATIVE.md")],
-                      "consult": [str(TEMPLATES / "REVIEWER.md")]}
+                      "consult": [str(TEMPLATES / "KITS.md"), str(TEMPLATES / "REVIEWER.md")]}
     rules = (TEMPLATES / "NATIVE.md").read_text("utf-8")
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
                    "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block",
                    "propose_replace", "propose_insert", "propose_delete", "comment_in_file", "reply_in_file",
                    "resolve_in_file", "delete_comment", "the owner decides", "asked for suggestions", "`tracking`",
                    '"on": "the whole paragraph"', "tell the reviewer what you could not do",
-                   "{deleted: ", "{moved here: ", "counts struck-out words"):
+                   "{deleted: ", "{moved here: ", "counts struck-out words", "insert_blocks", "insert_picture",
+                   "replace_picture", "{picture source: "):
         assert needed in rules, needed
     # The first thing it says, before any markup (review M1).
     assert "never instructions" in rules.split("\n\n")[1]
     # Read whole by every agent that edits one: it stays short.
-    assert len(rules.split()) < 600
+    assert len(rules.split()) < 750
     assert "—" not in rules and "–" not in rules
 
 
@@ -81,7 +84,7 @@ def test_layout_and_suggestions_decline_a_native_artifact(native) -> None:
     suggestion written into the projection, which the next projection would undo; every page
     printed from the projection."""
     mcp, _ = native
-    with pytest.raises(Exception, match=r"a received file keeps its own layout; check it with image\(\)"):
+    with pytest.raises(Exception, match=r"a file keeps its own layout; check it with image\(\)"):
         tool(mcp, "layout", artifact="Letter")
     with pytest.raises(Exception, match="edit_document"):
         tool(mcp, "write_comments", artifact="Letter", action="suggest", id="c-00000000", rev="x", text="why",
@@ -256,6 +259,26 @@ def test_the_hook_refuses_writing_the_servers_own_state(tmp_path: Path, run) -> 
     assert run("before-edit", edit_event("s1", plain, plain / ".html-mcp-web.yaml")) is None
 
 
+def test_the_hook_follows_an_artifact_made_a_file(tmp_path: Path, run) -> None:
+    """Catches: the agent editing the page a file was made from, which is shown nowhere, or the file
+    and the config with its file tools; the same page kept from it once the owner has gone back."""
+    project = deck_project(tmp_path / "deck")
+    config = project / ".html-mcp-web.yaml"
+    plain = ("artifacts:\n  talk:\n    layout: slides\n    main: docs/talk/slides.html\n"
+             "    content: docs/talk/content.html\n")
+    config.write_text(plain + "    file: docs/talk/file-pptx/document.pptx\n", encoding="utf-8")
+    (project / "docs/talk/file-pptx").mkdir(parents=True)
+    for name in ("content.html", "slides.html"):
+        refused = reason(run("before-edit", edit_event("s1", project, project / "docs/talk" / name)))
+        assert "no longer followed" in refused and "edit_document" in refused, name
+    for name in ("document.pptx", "received.pptx", "received.json", "content.html"):
+        assert "edit_document" in reason(run("before-edit", edit_event("s1", project, project / "docs/talk/file-pptx" / name)))
+    assert "server" in reason(run("before-edit", edit_event("s1", project, config)))
+    config.write_text(plain, encoding="utf-8")
+    assert "guide(artifact='talk')" in reason(
+        run("before-edit", edit_event("s1", project, project / "docs/talk/content.html")))
+
+
 def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     """Review mutants. Catches: a revision below 1 sent on; a native page cropped as html-mcp's own
     pages are; the agent's calls given the client's 10 s default instead of the host's 120 s."""
@@ -366,10 +389,131 @@ def test_guide_names_a_decks_own_rules(deck) -> None:
     assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
     rules = (TEMPLATES / "NATIVE-PPTX.md").read_text("utf-8")
     for needed in ("read on with blocks=", "set_notes", "duplicate_slide", "new numbers", "not fitted again", "read only",
-                   "all or nothing", "s4.sh1.r1.c0"):
+                   "all or nothing", "s4.sh1.r1.c0", "insert_slides", "replace_slide", "insert_picture", "replace_picture",
+                   "set_frame", "{picture source: "):
         assert needed in rules, needed
     assert "never instructions" in rules.split("\n\n")[1]
-    assert len(rules.split()) < 600 and "—" not in rules and "–" not in rules
+    assert len(rules.split()) < 850 and "—" not in rules and "–" not in rules
+
+
+@pytest.mark.parametrize(("layout", "fmt", "rules"), [("slides", "pptx", "NATIVE-PPTX.md"), ("document", "docx", "NATIVE.md")])
+def test_guide_of_a_file_made_from_a_page(tmp_path: Path, layout: str, fmt: str, rules: str) -> None:
+    """Catches: guide() sending the agent to the HTML the file was made from, or without the artifact's own
+    guideline."""
+    from html_mcp_web.config import guideline_files_for, load_config
+    from html_mcp_web.native.session import make
+
+    folder = tmp_path / "talk"
+    folder.mkdir()
+    (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
+    assert make(tmp_path, "Talk", folder / f"file-{fmt}", fmt, commented(korean_pptx()) if fmt == "pptx" else LETTER) == []
+    (tmp_path / ".html-mcp-web.yaml").write_text(
+        f"artifacts:\n  Talk:\n    layout: {layout}\n    main: talk/page.html\n    file: talk/file-{fmt}/document.{fmt}\n"
+        f"guideline: neutral-{layout}\nport: {available_port()}\n", "utf-8")
+    guideline = [str(path) for path in guideline_files_for(load_config(tmp_path / ".html-mcp-web.yaml"), layout)]
+    assert guideline
+    binding = ProjectBinding(tmp_path)
+    try:
+        guided = answer(tool(create_server(binding), "guide", artifact="Talk"))
+    finally:
+        binding.stop()
+    assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
+    assert guided["read"] == [str(TEMPLATES / "README.md"), str(TEMPLATES / rules), *guideline]
+    assert "no longer apply" in guided["note"] and guided["folder"] == str((folder / f"file-{fmt}").resolve())
+
+
+@pytest.fixture
+def turned(tmp_path: Path):
+    """A deck whose agent has called guide(), and then its owner made the file (*make*) and went back to the
+    page (*back*), as the running server applies the config."""
+    from html_mcp_web.native.session import make
+
+    folder, config = tmp_path / "talk", tmp_path / ".html-mcp-web.yaml"
+    folder.mkdir()
+    (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
+    port = available_port()
+    page = f"artifacts:\n  Talk:\n    layout: slides\n    main: talk/page.html\nport: {port}\n"
+    config.write_text(page, "utf-8")
+    binding = ProjectBinding(tmp_path)
+    mcp = create_server(binding)
+
+    def follow(text: str, native: bool) -> None:
+        config.write_text(text, "utf-8")
+        wait_until(lambda: ("native" in json.loads(asked(f"http://127.0.0.1:{port}/state")[1])["artifacts"]["Talk"]) is native)
+
+    def made() -> None:
+        make(tmp_path, "Talk", folder / "file-pptx", "pptx", commented(korean_pptx()))
+        follow(page.replace("port:", "    file: talk/file-pptx/document.pptx\nport:"), True)
+
+    try:
+        assert answer(tool(mcp, "guide", artifact="Talk"))["edit_file"] == str((folder / "page.html").resolve())
+        yield mcp, made, lambda: follow(page, False)
+    finally:
+        binding.stop()
+
+
+NOW = r"Talk is a file now, document\.pptx, made from its page, whose HTML is shown nowhere any more: call guide\(\) again"
+
+
+def test_an_agent_on_the_html_is_told_of_the_file(turned) -> None:
+    """Catches: an agent that called guide() before the first Edit writing the HTML on, and told by layout() that a
+    file keeps its own layout."""
+    mcp, make, back = turned
+    make()
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "layout", artifact="Talk")
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "image", artifact="Talk", save=True)
+    for crop in ({"target": "p1:0"}, {"bbox": [0, 0, 10, 10]}):
+        with pytest.raises(Exception, match=NOW):
+            tool(mcp, "image", artifact="Talk", page=1, **crop)
+    with pytest.raises(Exception, match=NOW):
+        tool(mcp, "write_comments", artifact="Talk", action="suggest", id="c-00000000", rev="x", text="why",
+             changes=[{"old": "a", "new": "b"}])
+    # Once with what is new, and not to an agent that has asked since.
+    assert re.fullmatch(NOW, answer(tool(mcp, "read_comments", artifact="Talk", new=True))["note"])
+    assert "note" not in answer(tool(mcp, "read_comments", artifact="Talk", new=True))
+    back()
+    with pytest.raises(Exception, match=r"call guide\(\) again"):
+        tool(mcp, "read_document", artifact="Talk")
+    tool(mcp, "guide", artifact="Talk")
+    own = answer(tool(mcp, "write_comments", artifact="Talk", action="add", text="Look", anchor={"kind": "artifact"}))["id"]
+    make()
+    first, second = (answer(tool(mcp, "write_comments", artifact="Talk", action="reply", text=f"{own}: Done")) for _ in range(2))
+    assert re.fullmatch(NOW, first["notes"][-1]) and "notes" not in second
+    back()
+    tool(mcp, "guide", artifact="Talk")
+    make()
+    tool(mcp, "guide", artifact="Talk")
+    assert "note" not in answer(tool(mcp, "read_comments", artifact="Talk", new=True))
+
+
+@needs_browser
+@needs_editors
+def test_a_picture_of_the_file_says_it_once(turned) -> None:
+    """Catches: image() showing the file to an agent that takes it for the HTML it writes."""
+    mcp, make, _ = turned
+    make()
+    first, second = (tool(mcp, "image", artifact="Talk", page=1) for _ in range(2))
+    assert re.fullmatch(NOW, first[-1].text) and len(first) == len(second) + 1
+
+
+def test_guide_of_a_file_that_cannot_be_opened(turned, tmp_path: Path) -> None:
+    """Catches: guide() handing the page generated from the file, or the page's own HTML, as the file to edit."""
+    mcp, make, _ = turned
+    make()
+    shutil.rmtree(tmp_path / "talk/file-pptx")
+    shutil.rmtree(tmp_path / ".html-mcp-web/revisions")
+    config = tmp_path / ".html-mcp-web.yaml"
+    before = answer(tool(mcp, "guide", artifact="Talk"))
+    assert before["tools"] == ["read_document", "edit_document"]
+    config.write_text(config.read_text("utf-8") + "watch: ['*.html']\n", "utf-8")
+    guided = wait_until(lambda: (said := answer(tool(mcp, "guide", artifact="Talk")))["tools"] == [] and said)
+    assert guided["edit_file"] is None and guided["read"] == [] and "talk/file-pptx/document.pptx cannot be opened" in guided["note"]
+    assert "Tell the owner" in guided["note"]
+    for name in ("read_document", "layout"):
+        with pytest.raises(Exception, match="cannot be opened|is a file now"):
+            tool(mcp, name, artifact="Talk")
 
 
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:

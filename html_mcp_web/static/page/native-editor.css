@@ -4,6 +4,7 @@
 .native-switch { display: flex; align-items: center; gap: .8rem; align-self: stretch; }
 .native-switch nav { display: flex; align-self: stretch; }
 .native-switch[hidden] { display: none; }
+.shared-teammate .native-offer { display: none; }
 .native-view { min-width: 48px; padding: .1rem .6rem; border: 2px solid transparent; border-width: 2px 0; border-radius: 0; background: transparent; color: var(--fg-dim); font-size: var(--text-fine); }
 .native-view.active { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
 .native-status { color: var(--fg-dim); font-size: var(--text-fine); white-space: nowrap; }
@@ -36,6 +37,10 @@
 /* What works on the artifact's page has nothing to work on in the editor, which has its own. */
 .native-edit :is(#thumbs-btn, #area-btn, #search-btn, #scripts-btn, #zoom-reset-btn, #fit-column-btn, #thumbs-pane, .search-bar, #selection-menu, .build-band) { display: none !important; }
 
+#native-first { max-width: 30rem; }
+#native-first h3 { margin: 0 0 .5rem; font-size: 1rem; }
+#native-first-words p { margin: 0 0 .6rem; font-size: var(--text-body); }
+#native-first-note[data-state="busy"] { color: var(--fg-dim); }
 #native-versions h3 { margin: 0 0 .5rem; font-size: 1rem; }
 .native-versions-note { margin: 0 0 .4rem; color: var(--err); font-size: var(--text-body); overflow-wrap: anywhere; }
 .native-versions-note:empty { display: none; }

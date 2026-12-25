@@ -245,6 +245,7 @@ class Page:
     def __init__(self, port: int):
         self.loop = asyncio.new_event_loop()
         self.calls = 0
+        self.kept: tuple[str, tuple[str, ...]] = ("", ())
         try:
             self.loop.run_until_complete(self._connect(port))
         except BaseException:
@@ -277,14 +278,39 @@ class Page:
                 if "error" in message:
                     raise RuntimeError(f"{method}: {message['error'].get('message')}")
                 answer = message["result"]
+            elif message.get("method") == "Fetch.requestPaused":
+                await self._judge(message["params"])
             elif message.get("method") == until:
                 seen = True
         return answer
+
+    async def _judge(self, asked: dict) -> None:
+        """Let a request go on that keep_to() allows, and fail any other. The answers, which nobody
+        waits for, have the number no call has."""
+        (document, folders), request, kind = self.kept, asked["request"], asked["resourceType"]
+        allowed = request["method"] == "GET" and (
+            request["url"] == document if kind == "Document" else
+            kind in ("Image", "Stylesheet", "Font") and request["url"].startswith(("data:", *folders)))
+        await self.socket.send_json({"id": 0, "method": f"Fetch.{'continue' if allowed else 'fail'}Request", "params": {
+            "requestId": asked["requestId"], **({} if allowed else {"errorReason": "BlockedByClient"})}})
 
     def call(self, method: str, until: str | None = None, **params) -> dict:
         """Send *method* with *params* and give its answer, once the event *until* has come
         too when it is named."""
         return self.loop.run_until_complete(self._call(method, params, until))
+
+    def keep_to(self, document: str, *folders: str) -> None:
+        """From here on load nothing but the document at the address *document*, pictures, styles and
+        fonts under the addresses *folders*, and data: addresses: for a page that holds html which
+        someone else than the owner may have written. That html may hold no script: what one tells Chrome
+        to prefetch (speculation rules) goes past this."""
+        self.kept = (document, folders)
+        self.call("Fetch.enable", patterns=[{"urlPattern": "*"}])
+        # What reaches the network past that.
+        self.call("Page.addScriptToEvaluateOnNewDocument", source=(
+            "for (const name of ['WebSocket', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'Worker', "
+            "'SharedWorker']) delete window[name];"
+            "delete Navigator.prototype.serviceWorker;"))
 
     def give_token(self, url: str) -> None:
         """Give the browser the reviewer's page token as a cookie of *url*'s host, which a

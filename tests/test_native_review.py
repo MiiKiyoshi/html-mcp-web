@@ -26,8 +26,10 @@ from html_mcp_web.received import hwpx_tracking, worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.server import HtmlReviewServer  # noqa: E402
 from html_mcp_web.shared import accounts  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
 from tests.received import _zip, entries, hangul_sample, review_docx, tracked_hwpx, word_docx  # noqa: E402
+from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_session import edit, main_part, sha  # noqa: E402
 
 BASE = "/artifacts/Letter/native"
@@ -125,12 +127,12 @@ async def opened(tmp_path: Path):
 
     async def open_(data: bytes, fmt: str = "docx") -> Opened:
         config = tmp_path / ".html-mcp-web.yaml"
-        import_file(tmp_path, config, data, f"Letter.{fmt}")
+        import_file(tmp_path, config, data, f"Letter.{fmt}", port=available_port())
         server = HtmlReviewServer(load_config(config))
         app = server.create_app()
         app.on_startup.clear()
         app.on_cleanup.clear()
-        client = TestClient(TestServer(app))
+        client = TestClient(TestServer(app, port=server.config.port))  # where its own browser looks for it
         await client.start_server()
         clients.append((client, server))
         return Opened(client, server)
@@ -458,6 +460,38 @@ async def test_an_agents_edit_never_decides_a_tracked_change(opened, tmp_path: P
     assert [(one["id"], one["before"], one["after"]) for one in now["changes"]] == [
         (one["id"], one["before"], one["after"]) for one in was["changes"]]
     assert "과제" in main_part(word.bytes)
+
+
+@needs_editors
+@needs_browser
+async def test_new_blocks_in_a_file_with_tracked_changes(opened) -> None:
+    """Catches: new blocks put beside a paragraph's tracked end, which would be decided with it; a Hangul file's
+    changes gone, or new blocks taken for proposals; an operation without a name answered as a fault."""
+    new = {"op": "insert_blocks", "after": "b0", "html": "<p>New <b>words</b></p>"}
+    data = word_docx("<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>"
+                     '<w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="Kim" w:date="2026-12-20T09:00:00Z"/></w:rPr></w:pPr>'
+                     '<w:ins w:id="2" w:author="Kim" w:date="2026-12-20T09:00:00Z"><w:r><w:t>Beta</w:t></w:r></w:ins></w:p>'
+                     "<w:p><w:r><w:t>Gamma</w:t></w:r></w:p>")
+    word = await opened(data)
+    assert (await word.post("read"))["text"].splitlines()[1].endswith("{inserted: ¶}")
+    assert "end of b1 is a tracked change" in (await word.edit({**new, "after": "b1"}, status=400))["refused"]
+    assert "op 2: it names no operation" in (await word.edit(new, {"foo": 1}, status=400))["refused"]
+    assert word.bytes == data
+    assert (await word.edit(new))["changed"] == ["b1"]
+    assert [one["after"] for one in (await word.get("review"))["changes"]] != []
+
+
+@needs_editors
+@needs_browser
+async def test_new_blocks_in_a_hangul_file_leave_its_tracked_changes(opened) -> None:
+    hangul = await opened(tracked_hwpx(), "hwpx")
+    was = (await hangul.get("review"))["changes"]
+    new = {"op": "insert_blocks", "after": "b0", "html": "<p>New words</p>"}
+    said = await hangul.edit(new, {"op": "propose_insert", "block": "b2", "text": "x"}, status=400)
+    assert "a batch of their own" in said["refused"]
+    assert (await hangul.edit(new))["changed"] == ["b1"]
+    now = (await hangul.get("review"))["changes"]
+    assert len(was) == 3 and [(one["before"], one["after"]) for one in now] == [(one["before"], one["after"]) for one in was]
 
 
 @needs_editors

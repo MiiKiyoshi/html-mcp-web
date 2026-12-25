@@ -65,7 +65,10 @@ const presentation = createPresentation({ pages, layout: () => project.artifact(
 
 const zoom = createZoom({ showing: presentation.showing, layout: () => project.artifact()?.layout ?? null });
 
-const anchors = createAnchors({ digest: () => project.artifact().artifact_digest });
+const anchors = createAnchors({
+  digest: () => project.artifact().artifact_digest,
+  made: () => project.artifact().native?.made === true,
+});
 
 const marks = createPageMarks({ marked: () => markedComments, anchors });
 
@@ -287,7 +290,7 @@ const socket = createSocket({
 
 // A received Word or Hangul file in its own editor, over the page made from it.
 const native = createNativeView({
-  project, socket, prefix: PREFIX, anchors, commentOn, showRange: marks.showRange, showTab: strip.show,
+  project, saveSource: source.save, socket, prefix: PREFIX, anchors, commentOn, showRange: marks.showRange, showTab: strip.show,
 });
 
 // ----- What the parts follow of each other, once they all exist -----
@@ -491,6 +494,10 @@ async function handleSocketMessage(message) {
     layout.show();
     if (gone) await panel.refreshComments();
     if (changed) deck.load(true);
+    // The Source of an artifact edited in a file now, or gone back to its page.
+    if (message.type === "config_reloaded" && source.path() !== null && source.path() !== artifact.edit_file) {
+      await source.changedOnDisk(source.path(), workspace.view() !== "preview");
+    }
     if (message.type === "artifacts_changed") await source.changedOnDisk(message.path, workspace.view() !== "preview");
     return;
   }

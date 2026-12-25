@@ -18,7 +18,8 @@ line; or null. It writes the file to "out". Four more read the working file "fil
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
 changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
-writes to "out" the file "file" as a copy for sending holds it (sending.py). The process is given no input, as every process the
+writes to "out" the file "file" as a copy for sending holds it (sending.py). "compose" writes to "out"
+the file "file" with the "plan" of native/own.py done (pptx_compose.py, insert.py). The process is given no input, as every process the
 package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
 true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
 place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
@@ -44,6 +45,7 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     from dataclasses import asdict
 
     from html_mcp_web.config import write_bytes_atomically
+    from html_mcp_web.received.page_total import as_the_file, numbered, recounted, same_totals
     from html_mcp_web.received.save import Rewrite, splice_package
 
     def read(name: str) -> bytes | None:
@@ -55,12 +57,25 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         return json.loads(Path(value).read_text("utf-8")) if isinstance(value, str) else value
 
     out = Path(job["out"])
-    spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
+    o, n0, n1 = read("o"), read("n0"), read("n1")
+    # A deck's page total is kept here (page_total.py), so it tells no two versions apart.
+    kept = out.suffix == ".pptx" and not (job["mode"] == "file" and o == n0)
+    if kept and job["mode"] == "file":
+        from html_mcp_web.received.pptx_compose import same_masters
+
+        o, n0, n1 = same_masters(o, n0, n1)
+        n0, n1 = same_totals(o, n0, n1)
+    elif kept:
+        n0, n1 = as_the_file(o, n0, n1)
+    spliced = splice_package(o, n0, n1, mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
                              known=loaded("known"), since=loaded("since"),
                              earlier=loaded("earlier"))
-    write_bytes_atomically(out, spliced.data)
-    notes = spliced.notes
+    data, notes = spliced.data, spliced.notes
+    if kept:
+        data, count = recounted(o, data if job["mode"] == "file" else numbered(o, data))
+        notes = notes if count is None else [*notes, f"the page numbers say {count} pages now"]
+    write_bytes_atomically(out, data)
     if out.suffix == ".hwpx" and job["mode"] != "file":
         from html_mcp_web.received.review import memos_gone
 
@@ -72,6 +87,28 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     return {"parts": spliced.parts, "added": spliced.added, "notes": notes, "maps": spliced.maps,
             "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}
+
+
+def compose(job: dict[str, Any]) -> dict[str, Any]:
+    """Do the "plan" of native/slides.py or native/blocks.py (a JSON file) on the file "file", what the kit's
+    exporter wrote for it in "made"."""
+    from html_mcp_web.config import write_bytes_atomically
+
+    plan, out = json.loads(Path(job["plan"]).read_text("utf-8")), Path(job["out"])
+    data, made = Path(job["file"]).read_bytes(), Path(job["made"]).read_bytes() if job["made"] else None
+    if out.suffix == ".pptx":
+        from html_mcp_web.received.pptx_compose import compose as composed
+
+        for step in plan["shapes"]:
+            step |= {name: Path(step[name]).read_bytes() for name in ("data", "svg") if name in step}
+        data, refs, notes = composed(data, plan, made)
+    else:
+        from html_mcp_web.received.insert import insert, named
+
+        data, put = insert(data, made, plan["ops"], plan["held"], plan["places"], plan["made"])
+        refs, notes = named(plan["blocks"], put), []
+    write_bytes_atomically(out, data)
+    return {"refs": refs, "notes": notes}
 
 
 def tracking(job: dict[str, Any]) -> dict[str, Any]:
@@ -155,6 +192,8 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 return {"result": splice(job)}
             except SpliceConflict as conflict:
                 return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
+        if job["do"] == "compose":
+            return {"result": compose(job)}
         if job["do"] == "tracking":
             return {"result": tracking(job)}
         if job["do"] in ("clean", "display", "decide", "propose"):
@@ -165,7 +204,8 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
             from html_mcp_web.native.projection import write_projection
 
             drawn_by = write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
-                                        media_dir=job.get("media_dir") or "media")
+                                        media_dir=job.get("media_dir") or "media", made=job.get("made", False),
+                                        lang=job.get("lang"))
             return {"result": {"drawn_by": drawn_by} if drawn_by else {}}
         if job["do"] != "import":
             return {"failed": f"no job {job['do']!r}"}
