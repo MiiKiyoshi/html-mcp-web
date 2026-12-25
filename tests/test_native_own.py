@@ -75,6 +75,7 @@ def test_places_that_cannot_be_are_refused(ops, said):
     ({"op": "insert_picture", "after": "b0", "path": "a.png"}, "needs 'width'"),
     ({"op": "insert_picture", "after": "b0", "path": "a.png", "width": 0}, "'width' cannot be 0"),
     ({"op": "replace_picture", "block": "b0", "path": "a.png", "source": "a\nb"}, "'source' cannot be"),
+    ({"foo": 1}, "op 1: it names no operation"),
 ])
 async def test_fields_are_checked_before_anything_is_done(op, said):
     class Untouched:

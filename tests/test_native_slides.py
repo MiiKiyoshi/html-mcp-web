@@ -502,3 +502,21 @@ async def test_a_slide_is_replaced_in_the_batch_that_puts_others_in(talk: Talk) 
                     {"op": "replace_slide", "slide": "s2", "html": NEW.replace("New page", "Another first")})
     assert [title.split(" | ")[0] for title in titles(talk.data)][1:5] == ["Another first", "New page", "Second page", "Third page"]
     whole(talk.data, before)
+
+
+async def test_suggested_slides_go_into_a_deck_changed_since(talk: Talk) -> None:
+    """Catches: a late batch of new slides that takes back what was written meanwhile, or is refused for it; one
+    that replaces a slide whose words were changed since written over them."""
+    asked = [{"op": "insert_slides", "after": "s2", "html": NEW}]
+    over = [{"op": "replace_slide", "slide": "s3", "html": NEW}]
+    beta = next(line.split()[0] for line in (await talk.lines()).splitlines() if "Beta two" in line)
+    await talk.edit({"op": "replace_text", "block": beta, "find": "Beta", "with": "Second"})
+    before = talk.data
+    await talk.of.agent_edit(1, asked, late=True)
+    text = await talk.lines()
+    assert "Epsilon five" in text and "Second two" in text and "Beta two" not in text
+    whole(talk.data, before)
+    now = talk.data
+    with pytest.raises(ReceivedFileError):
+        await talk.of.agent_edit(1, over, late=True)
+    assert talk.data == now

@@ -178,7 +178,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             # artifact's page goes on following the artifact's guideline.
             folder = resolve_on_disk(Path(state["project_dir"]), entry["edit_file"]).resolve().parent
             rules = "NATIVE-PPTX.md" if entry["received"] == "pptx" else "NATIVE.md"
-            made_deck = entry["native"]["made"] and entry["received"] == "pptx"
+            takes_html = entry["native"]["made"] or entry["received"] != "pptx"
             note = ("The owner made this file from the artifact's page, and it is what is edited now. The guideline goes "
                     "on ruling what it says; its rules on HTML, templates and layout() no longer apply, and an edit of "
                     "the page's HTML is shown nowhere.")
@@ -186,7 +186,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                     **({"note": note} if entry["native"]["made"] else {}),
                     "read": [str(docs / "README.md"), str(docs / rules),
                              *(entry["guideline"] if entry["native"]["made"] else [])],
-                    "consult": [*([str(docs / "KITS.md")] if made_deck else []), str(docs / "REVIEWER.md")]}
+                    "consult": [*([str(docs / "KITS.md")] if takes_html else []), str(docs / "REVIEWER.md")]}
         read = [str(docs / "README.md"), str(docs / "PRODUCTION.md")]
         if "template_dir" in entry and entry["template_dir"] is not None:
             notes = Path(entry["template_dir"]) / "README.md"

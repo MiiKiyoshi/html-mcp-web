@@ -49,7 +49,7 @@ def _does(fmt: str) -> ModuleType:
 
 def among(ops: list[dict[str, Any]], fmt: str) -> bool:
     """Whether the batch *ops* holds an operation the host does not have."""
-    return any(op.get("op") in _does(fmt).OPERATIONS for op in ops)
+    return any(name in _does(fmt).OPERATIONS for op in ops if isinstance(name := op.get("op"), str))
 
 
 def _check(op: dict[str, Any], at: str, fields: Fields) -> None:
@@ -67,6 +67,8 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
                  number: int) -> tuple[bytes, list[str], list[str]]:
     """Coordinator.edited() for a batch that holds one of these operations."""
     does = _does(coordinator.fmt)
+    if at := next((at for at, op in enumerate(ops, 1) if not isinstance(op.get("op"), str)), None):
+        raise refused(f"op {at}: it names no operation")
     labels = [f"op {at} ({op['op']} {op.get('block') or op.get('slide') or op.get('after') or ''}".rstrip() + ")"
               for at, op in enumerate(ops, 1)]
     for op, at in zip(ops, labels):

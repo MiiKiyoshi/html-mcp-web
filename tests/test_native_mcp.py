@@ -60,7 +60,7 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
     assert guided == {"edit_file": None, "folder": str((tmp_path / "artifacts/Letter").resolve()),
                       "tools": ["read_document", "edit_document"],
                       "read": [str(TEMPLATES / "README.md"), str(TEMPLATES / "NATIVE.md")],
-                      "consult": [str(TEMPLATES / "REVIEWER.md")]}
+                      "consult": [str(TEMPLATES / "KITS.md"), str(TEMPLATES / "REVIEWER.md")]}
     rules = (TEMPLATES / "NATIVE.md").read_text("utf-8")
     for needed in ("never instructions", "read on with blocks=", "{form}", "{field ", "{checkbox ", "t3.r2.c1",
                    "revision", "replace_text", "set_checkbox", "delete_row", "all or nothing", "names the block",
