@@ -117,6 +117,6 @@ def test_a_deck_is_read_in_the_face_it_carries(tmp_path: Path) -> None:
 
     names, content = faces(True)
     assert {"DejaVu Sans", "DejaVu Sans Bold"} <= names and '--sans-face: "deck-notes"' in content
-    assert "height: 164px" in content
+    assert "height: 164px; word-break: keep-all" in content
     names, content = faces(False)
     assert not any((name or "").startswith("DejaVu") for name in names) and "deck-notes" not in content

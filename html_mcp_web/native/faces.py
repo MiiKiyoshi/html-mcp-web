@@ -94,9 +94,9 @@ def painter_with(faces: list[dict], bundle: Path, out: Path) -> Path:
 
 
 def with_notes_face(imported: Imported, faces: list[dict], painted: Path, media_dir: str, kept: Path | None) -> Imported:
-    """The deck's page with the notes under its slides as its script was: as high, and in the deck's own face
-    of *faces*, whose files are in *painted* (painter_with), or without one in a deck's plain face
-    (slides/skeleton.css)."""
+    """The deck's page with the notes under its slides as its script was: as high, its words whole, and in
+    the deck's own face of *faces*, whose files are in *painted* (painter_with), or without one in a deck's
+    plain face (slides/skeleton.css)."""
     from html_mcp_web.received.pptx_import import face_rule
 
     words = html.unescape(re.sub(r"<svg\b.*?</svg>|<[^>]+>", "", imported.html, flags=re.S))
@@ -107,7 +107,7 @@ def with_notes_face(imported: Imported, faces: list[dict], painted: Path, media_
         name, data, rule = face_rule(named, painted / face["file"], face["file"], words, media_dir, kept)
         media = {**media, name: data}
         rules.append(rule)
-    rules.append(f':root {{ --sans-face: "{named}"; }}\n.script-block {{ height: 164px; }}')
+    rules.append(f':root {{ --sans-face: "{named}"; }}\n.script-block {{ height: 164px; word-break: keep-all; }}')
     return replace(imported, media=media, style="\n".join(rules))
 
 
