@@ -15,7 +15,7 @@ const WHY = { 'locked-content': 'a locked field holds it', 'bound-content': 'a f
 const MOST_WORDS = 2000;
 
 /** *text* as an entry tells it: an object as one, and not past MOST_WORDS, with a sign where it is cut. */
-function told(text) {
+export function told(text) {
   const plain = String(text ?? '').replaceAll('￼', '[object]');
   return plain.length > MOST_WORDS ? `${plain.slice(0, MOST_WORDS).replace(/[\uD800-\uDBFF]$/, '')}…` : plain;
 }

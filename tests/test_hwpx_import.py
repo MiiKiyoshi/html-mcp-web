@@ -989,7 +989,7 @@ def test_a_tracked_change_paragraph_shows_its_break():
                         '</span>보존새 글</p>')
     assert lines[1] == ('<p data-src="/1" data-locked="tracked change"><span data-src="/1" data-locked="mark">'
                         '</span>보존새 글</p>')
-    content = _content("t", result.html, result.page, result.look)
+    content = _content("t", result)
     diff = compare(content, content)
     assert (diff.changes, diff.errors) == ([], [])
 

@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import warnings
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -384,3 +385,34 @@ def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_fi
     revisions = Revisions(tmp_path, "Letter", "docx")
     assert [(revision.number, revision.by) for revision in revisions.list()] == [(1, "import")]
     assert revisions.bytes(1) == data
+
+
+@pytest.mark.parametrize("kind", ["docx", "hwpx"])
+def test_an_svg_in_a_received_file_is_never_written_where_the_project_serves_it(tmp_path: Path, kind: str) -> None:
+    """An SVG opened by its address runs as a page of the review server's own. One in the file, as
+    itself or under a picture's name, stays inside the received file."""
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    for name in ("image1.svg", "image1.png"):
+        project = tmp_path / name
+        project.mkdir()
+        if kind == "docx":
+            data = letter()
+        else:
+            document = hwpx.HwpxDocument.new()
+            document.add_picture(png(), "png", width=7200, height=7200)
+            data = document.to_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            parts = {entry: archive.read(entry) for entry in archive.namelist()}
+        old = next(entry for entry in parts if entry.endswith(".png") and "Preview" not in entry)
+        new = old.replace(Path(old).name, name)
+        del parts[old]
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            for entry, payload in {**parts, new: svg}.items():
+                archive.writestr(entry, payload if entry == new else payload.replace(
+                    Path(old).name.encode(), name.encode()))
+        data = packed.getvalue()
+        folder = project / import_file(project, project / ".html-mcp-web.yaml", data, f"a.{kind}")["folder"]
+        assert not (folder / "media").exists()
+        assert "<img" not in (folder / "content.html").read_text(encoding="utf-8")
+        assert svg not in b"".join(path.read_bytes() for path in folder.rglob("*") if path.suffix in (".html", ".json", ".svg"))

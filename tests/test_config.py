@@ -352,7 +352,7 @@ def test_a_received_file_belongs_to_a_document_with_a_template() -> None:
                                                        content="a/c.html", received="a/r.docx")}})
     with pytest.raises(ValueError, match="artifact 'x' received applies to document artifacts with a template"):
         Config.from_dict({"artifacts": {"x": artifact("document", "a/m.html", received="a/r.docx")}})
-    with pytest.raises(ValueError, match="artifact 'x' received must name a .docx or .hwpx file"):
+    with pytest.raises(ValueError, match="artifact 'x' received must name a .docx, .hwpx or .pptx file"):
         Config.from_dict({"artifacts": {"x": {**doc(), "received": "deck/r.hwp"}}})
     with pytest.raises(ValueError, match="artifact 'x' received must sit in the content's folder"):
         Config.from_dict({"artifacts": {"x": {**doc(), "received": "other/r.docx"}}})

@@ -23,6 +23,10 @@ RECEIVED = HERE / "received.css"
 
 
 def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
+    from .deck import build_deck, is_deck
+
+    if is_deck(content_path):
+        return build_deck(content_path, output_path, skin_dir)
     # An import is compared with what the import wrote before anything else is read, so a
     # mistake in it is named as the import's.
     diff = _received_diff(content_path)

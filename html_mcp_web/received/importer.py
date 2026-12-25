@@ -1,4 +1,4 @@
-"""Import a received .docx, .hwpx or .hwp into the project as a document artifact.
+"""Import a received .docx, .hwpx, .pptx or .hwp into the project as a document artifact.
 
 The artifact's folder holds the received file (an .hwp's as the .hwpx it is converted to), its
 pictures under media/, the content file the import writes and the record of the import. A native
@@ -35,6 +35,7 @@ from ..config import (
 from ..template_content import read_look, read_page
 from .docx_import import import_docx
 from .hwpx_import import import_hwpx
+from .importing import Imported
 from .package import Package, ReceivedFileError, convert_hwp, sniff
 from .record import ImportRecord, write_record
 
@@ -99,11 +100,12 @@ def _loss_lines(conversion: dict[str, dict[str, int]]) -> list[str]:
     return lines
 
 
-def _content(title: str, imported_html: str, page: str, look: str) -> str:
-    lang = "ko" if _HANGUL.search(_TAG.sub("", imported_html)) else "en"
+def _content(title: str, imported: Imported) -> str:
+    lang = "ko" if _HANGUL.search(_TAG.sub("", imported.html)) else "en"
+    style = f"<style>\n{imported.style}\n</style>\n" if imported.style else ""
     return (f'<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>{html.escape(title)}</title>\n'
-            f'</head>\n<body data-lang="{lang}" data-page="{html.escape(page)}" data-look="{html.escape(look)}">\n'
-            f'{imported_html}\n</body>\n</html>\n')
+            f'{style}</head>\n<body data-lang="{lang}" data-page="{html.escape(imported.page)}" '
+            f'data-look="{html.escape(imported.look)}">\n{imported.html}\n</body>\n</html>\n')
 
 
 def media_dir_for(folder: str) -> str:
@@ -129,6 +131,8 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     and the report's lines.
     """
     kind = sniff(data)
+    if kind == "pptx" and not native:
+        raise ReceivedFileError("a .pptx is edited in place only")
     stem = file_stem(file_name)
     alias = stem if alias is None else alias
     if cannot_name_an_artifact(alias):
@@ -177,18 +181,26 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         kind = "hwpx"
     package = Package.open(data)
     media_dir = media_dir_for(folder)
-    imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=media_dir)
+    drawn_by = None
+    if kind == "pptx":
+        from html_mcp_web.native.projection import read_deck
+
+        imported, drawn_by = read_deck(package, stem, media_dir, config_path)
+    else:
+        imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=media_dir)
     try:
         read_page(imported.page)
         read_look(imported.look)
     except ValueError as error:
         raise ReceivedFileError(f"{file_name}: {error}") from None
-    content = _content(stem, imported.html, imported.page, imported.look)
+    content = _content(stem, imported)
     received = f"received.{kind}"
     record = ImportRecord(
         format=kind, received=received, source_name=file_name, sha256=hashlib.sha256(data).hexdigest(),
         converted_from_hwp=conversion is not None, conversion_report=conversion,
-        imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), content=content,
+        imported_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # A deck's pages are never edited, so nothing is compared with what the import wrote.
+        content="" if kind == "pptx" else content,
         headings=imported.headings, mode="native" if native else "html")
     entry = {"layout": "document", "main": f"{folder}/document.html", "template": "neutral-document",
              "content": f"{folder}/content.html", "received": f"{folder}/{received}"}
@@ -200,6 +212,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     made = _first_made(target)
     revisions = None
     if native:
+        from html_mcp_web.native.projection import marker
         from html_mcp_web.native.revisions import Revisions
 
         revisions = Revisions(project, alias, kind)
@@ -221,7 +234,7 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
             revisions.clear()
             revisions.append(data, "import", None, [])
             # The content file written below is the projection of revision 1 (native/session.py).
-            (revisions.folder / "projected").write_text(record.sha256, "utf-8")
+            (revisions.folder / "projected").write_text(marker(record.sha256, drawn_by), "utf-8")
             # And document.<ext> holds what was last written to it (native/session.py).
             (revisions.folder / "written").write_text(record.sha256, "utf-8")
         if imported.media:

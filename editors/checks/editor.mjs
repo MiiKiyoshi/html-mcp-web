@@ -6,7 +6,7 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
   const base = `${url}/artifacts/${encodeURIComponent(alias)}/native`;
   const state = await (await fetch(`${base}/state`)).json();
   if (!state.editors) throw new Error(state.reason ?? `${alias}: no editors`);
-  const app = state.format === 'docx' ? 'docx' : 'hwp';
+  const app = { docx: 'docx', pptx: 'pptx' }[state.format] ?? 'hwp';
   const started = Date.now();
   await page.goto(`${url}/?artifact=${encodeURIComponent(alias)}`);
   const saved = () => page.waitForFunction(() => document.querySelector('#native-status')?.dataset.state === 'saved',
@@ -33,8 +33,18 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
       await send({ type: 'find', quote: words, prefix: '', suffix: '', block });
       await page.waitForTimeout(700);
     }
+    if (app === 'pptx') { // the same; a box takes the caret by a double click. A locator's own misses the line in WebKit
+      const [x, y] = await page.evaluate((word) => {
+        const frame = document.querySelector('#native-frame');
+        const piece = [...frame.contentDocument.querySelectorAll('.pptx-surface__slide text')].find((one) => one.textContent.includes(word));
+        const [box, at] = [piece.getBoundingClientRect(), frame.getBoundingClientRect()];
+        return [at.left + box.left + box.width / 2, at.top + box.top + box.height / 2];
+      }, words.split(' ')[0]);
+      await page.mouse.dblclick(x, y);
+      await page.waitForTimeout(300);
+    }
     // The studio's ArrowRight goes one further than the end of what is selected.
-    await page.keyboard.press(app === 'hwp' ? 'End' : 'ArrowRight');
+    await page.keyboard.press(app === 'docx' ? 'ArrowRight' : 'End');
     await page.waitForTimeout(200);
   };
   /** Saves what was typed: the page does by itself after a pause. */
@@ -49,7 +59,7 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
     /** What read_document shows of the file now. */
     text,
 
-    /** The first body paragraph and the first cell with words, as {block, words}. */
+    /** The first body paragraph (of a deck, the first on a slide) and the first cell with words, as {block, words}. */
     async places() {
       const read = await text();
       const first = (test) => {
@@ -57,7 +67,7 @@ export async function openEditor(page, url, alias, edit = async () => {}) {
         return block ? { block, words: words.trim() } : null;
       };
       // A style's name stands in brackets before a paragraph's words, which it is never taken for.
-      return { body: first(/^(b\d+) ¶ (?:\[[^\]]*\] )?([^*{}\n[]{4,})$/m), cell: first(/^(t\d+\.r\d+\.c\d+\.p0) ¶ ([^*{}\n]+)$/m) };
+      return { body: first(/^(b\d+|s\d+\.sh\d+\.p\d+) ¶ (?:\[[^\]]*\] )?([^*{}\n[]{4,})$/m), cell: first(/^((?:t\d+|s\d+\.sh\d+)\.r\d+\.c\d+\.p0) ¶ ([^*{}\n]+)$/m) };
     },
 
     caret,

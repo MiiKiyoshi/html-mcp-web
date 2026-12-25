@@ -16,7 +16,7 @@ from pathlib import Path
 from .package import ReceivedFileError
 
 RECORD = "received.json"
-_FORMATS = ("docx", "hwpx")
+_FORMATS = ("docx", "hwpx", "pptx")
 #: How the artifact is edited: "html", its content file (PR 3's import, and a record written before
 #: there was a mode); "native", its working file document.<ext> in the editors.
 MODES = ("html", "native")

@@ -23,7 +23,7 @@ export const TO_EDITOR = {
 
 /** Editor to page, with each message's fields. */
 export const TO_PAGE = {
-  ready: ['format', 'version'], // the editor is up; `format` is 'hwpx' or 'docx'
+  ready: ['format', 'version'], // the editor is up; `format` is 'hwpx', 'docx' or 'pptx'
   // `baseline` is the editor's export right after the load; `tracking` is whether the document asks
   // for what is typed in it to be tracked (Word only).
   loaded: ['revision', 'baseline', 'tracking'],

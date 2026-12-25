@@ -237,7 +237,7 @@ def before_edit(event: dict) -> None:
             if name.startswith("received."):
                 GATE.deny((NATIVE_EDIT if native else RECEIVED_EDIT).format(name=Path(path).name, alias=alias))
                 return
-            if native and name in ("document.docx", "document.hwpx", "content.html"):
+            if native and name in ("document.docx", "document.hwpx", "document.pptx", "content.html"):
                 GATE.deny(NATIVE_EDIT.format(name=Path(path).name, alias=alias))
                 return
         for alias, (main, content) in artifact_files(project).items():

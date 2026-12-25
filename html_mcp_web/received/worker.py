@@ -10,9 +10,11 @@ line: an import's received file is read from "data" (made native unless "native"
 projection reads the working file from "file" and writes the content file of "folder", titled
 "title", its pictures named under "media_dir" (html_mcp_web/native/projection.py); a check reads
 "file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
-"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known" (each
-given as is, or as the path of a JSON file holding it, so a long batch need not be on the command
-line; or null), and writes the file to "out". Four more read the working file "file" for its review
+"pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known", and
+for a PowerPoint file the paths of the revisions before o, newest first, as "earlier" (any mode but
+file), or who made each revision after n0 and its path, o the last, as "since" (file mode); each is
+given as is, or as the path of a JSON file holding it, so a long one need not be on the command
+line; or null. It writes the file to "out". Four more read the working file "file" for its review
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
 changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
@@ -55,7 +57,8 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     out = Path(job["out"])
     spliced = splice_package(read("o"), read("n0"), read("n1"), mode=job["mode"], pristine=read("pristine"),
                              rewrites=[Rewrite(**rewrite) for rewrite in loaded("rewrites") or []],
-                             known=loaded("known"))
+                             known=loaded("known"), since=loaded("since"),
+                             earlier=loaded("earlier"))
     write_bytes_atomically(out, spliced.data)
     notes = spliced.notes
     if out.suffix == ".hwpx" and job["mode"] != "file":
@@ -161,9 +164,9 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
         if job["do"] == "project":
             from html_mcp_web.native.projection import write_projection
 
-            write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
-                             media_dir=job.get("media_dir") or "media")
-            return {"result": {}}
+            drawn_by = write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
+                                        media_dir=job.get("media_dir") or "media")
+            return {"result": {"drawn_by": drawn_by} if drawn_by else {}}
         if job["do"] != "import":
             return {"failed": f"no job {job['do']!r}"}
         from html_mcp_web.received.importer import NeedsConfirmation, import_file

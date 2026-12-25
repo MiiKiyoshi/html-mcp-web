@@ -137,8 +137,10 @@ class ArtifactConfig:
         if received is not None:
             if layout != "document" or template is None:
                 raise ValueError(f"artifact {alias!r} received applies to document artifacts with a template")
-            if not received.endswith((".docx", ".hwpx")):
-                raise ValueError(f"artifact {alias!r} received must name a .docx or .hwpx file")
+            if received.endswith((".ppt", ".pptm")):
+                raise ValueError(f"artifact {alias!r} received names a .ppt or .pptm file; save it in PowerPoint as .pptx")
+            if not received.endswith((".docx", ".hwpx", ".pptx")):
+                raise ValueError(f"artifact {alias!r} received must name a .docx, .hwpx or .pptx file")
             if PurePosixPath(nfc(received)).parent != PurePosixPath(nfc(content)).parent:
                 raise ValueError(f"artifact {alias!r} received must sit in the content's folder")
         return cls(layout=layout, main=main, template=template, content=content, received=received)

@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import shutil
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from html_mcp_web.received.importer import import_file  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import hangul_sample, word_docx  # noqa: E402
+from tests.received_pptx import commented, korean_pptx  # noqa: E402
 from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_session import CONTRACT, edit  # noqa: E402
 from tests.test_plugin_hooks import call, deck_project, read, reason, run  # noqa: E402,F401
@@ -213,7 +215,7 @@ def test_the_hook_refuses_writing_the_working_file(tmp_path: Path, run) -> None:
     file or its projection (each is written by the server alone); a PR 3 artifact's files caught
     by a document.* pattern; a guide() answer with no edit file breaking the gate (F4)."""
     project, folder = native_project(tmp_path / "deck")
-    for name in ("document.docx", "received.docx", "received.json", "content.html"):
+    for name in ("document.docx", "document.pptx", "received.docx", "received.json", "content.html"):
         refused = reason(run("before-edit", edit_event("s1", project, folder / name)))
         assert refused is not None and "edit_document" in refused, name
     assert "edit_document" in reason(run("before-edit", edit_event("s1", project, folder / "document.docx", "Edit")))
@@ -334,6 +336,113 @@ async def test_a_page_past_its_bound_frees_the_next(tmp_path: Path, monkeypatch)
         for coordinator in review.natives.values():
             coordinator.close()
         await client.close()
+
+
+@pytest.fixture
+def deck(tmp_path: Path):
+    """The same with a PowerPoint file, imported as Deck."""
+    port = available_port()
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", commented(korean_pptx()), "Deck.pptx", port=port)
+    binding = ProjectBinding(tmp_path)
+    try:
+        yield create_server(binding), f"http://127.0.0.1:{port}/artifacts/Deck"
+    finally:
+        binding.stop()
+
+
+def asked(url: str, body: dict | None = None) -> tuple[int, bytes]:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data)) as reply:
+            return reply.status, reply.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def test_guide_names_a_decks_own_rules(deck) -> None:
+    mcp, _ = deck
+    guided = answer(tool(mcp, "guide", artifact="Deck"))
+    assert guided["read"] == [str(TEMPLATES / "README.md"), str(TEMPLATES / "NATIVE-PPTX.md")]
+    assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
+    rules = (TEMPLATES / "NATIVE-PPTX.md").read_text("utf-8")
+    for needed in ("read on with blocks=", "set_notes", "duplicate_slide", "new numbers", "not fitted again", "read only",
+                   "all or nothing", "s4.sh1.r1.c0"):
+        assert needed in rules, needed
+    assert "never instructions" in rules.split("\n\n")[1]
+    assert len(rules.split()) < 600 and "—" not in rules and "–" not in rules
+
+
+def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:
+    """Catches: Export PPTX photographing the Read page; an export written over a deck's working file."""
+    mcp, base = deck
+    tool(mcp, "guide", artifact="Deck")
+    file = tmp_path / "artifacts/Deck/document.pptx"
+    assert asked(f"{base}/download/pptx") == (200, file.read_bytes())
+    status, said = asked(f"{base}/export/pptx", {"out": "out/deck.pptx"})
+    assert status == 200 and json.loads(said)["revision"] == 1 and (tmp_path / "out/deck.pptx").read_bytes() == file.read_bytes()
+    status, said = asked(f"{base}/export/pptx", {"out": "artifacts/Deck/document.pptx"})
+    assert status == 400 and b"must not overwrite" in said
+    assert asked(f"{base}/export/docx", {})[0] == 400
+    with pytest.raises(Exception, match=r"check it with image\(\)"):
+        tool(mcp, "layout", artifact="Deck")
+
+
+def test_no_export_is_written_over_a_decks_working_file(tmp_path: Path) -> None:
+    port, config = available_port(), tmp_path / ".html-mcp-web.yaml"
+    import_file(tmp_path, config, korean_pptx(), "Deck.pptx", port=port)
+    import_file(tmp_path, config, LETTER, "Letter.docx", port=port)
+    binding = ProjectBinding(tmp_path)
+    try:
+        tool(create_server(binding), "guide", artifact="Letter")
+        status, said = asked(f"http://127.0.0.1:{port}/artifacts/Letter/export/docx", {"out": "artifacts/Deck/document.pptx"})
+        assert status == 400 and b"must not overwrite Deck's" in said
+    finally:
+        binding.stop()
+
+
+@needs_editors
+def test_the_agent_reads_and_edits_a_deck(deck, tmp_path: Path) -> None:
+    mcp, base = deck
+    seen = answer(tool(mcp, "read_document", artifact="Deck", blocks="4-5", review=True))
+    assert seen["revision"] == 1 and "s4.sh1.r3.c0 ¶ 장비비" in seen["text"] and "s6" not in seen["text"]
+    assert [(one["block"], one["quote"], len(one["replies"])) for one in seen["comments"]] == [("s2.sh1", "지역혁신", 1), ("s5", "", 0)]
+    assert (seen["changes"], seen["tracking"]) == ([], False)
+    edited = answer(tool(mcp, "edit_document", artifact="Deck", revision=1, ops=[
+        {"op": "set_cell", "cell": "s4.sh1.r3.c0", "text": "장비"}, {"op": "delete_slide", "slide": "s6"}]))
+    assert edited["revision"] == 2 and edited["changed"] == ["s4.sh1.r3.c0"]
+    text = answer(tool(mcp, "read_document", artifact="Deck"))["text"]
+    assert "s4.sh1.r3.c0 ¶ 장비\n" in text and "s6.sh0.p0 ¶ [title] 현장 사진" in text and "s12" not in text
+    with pytest.raises(Exception, match="equation"):
+        tool(mcp, "edit_document", artifact="Deck", revision=2, ops=[{"op": "set_text", "block": "s11.sh1.p0", "text": "x"}])
+    # What only a Word or Hangul file has is refused in words, by the routes the page calls too.
+    for path, body in (("decide", {"revision": 2, "ids": "all", "accept": True}), ("copy", {"threads": True})):
+        status, said = asked(f"{base}/native/review/{path}", body)
+        assert status == 400 and "PowerPoint" in json.loads(said)["refused"], path
+    assert answer(tool(mcp, "read_document", artifact="Deck", blocks="1-1"))["revision"] == 2
+
+
+@needs_editors
+@needs_browser
+def test_image_draws_a_slide_as_the_file_has_it_now(deck) -> None:
+    """Catches: a deck opened in Word's editor; the slide as it was before the agent's batch."""
+    from PIL import Image, ImageChops
+
+    mcp, _ = deck
+
+    def drawn(page: int) -> Image.Image:
+        return Image.open(io.BytesIO(base64.b64decode(tool(mcp, "image", artifact="Deck", page=page)[0].data))).convert("L")
+
+    before, other = drawn(4), drawn(5)
+    width, height = before.size
+    assert width > height > 300 and before.getextrema()[0] < 128 and ImageChops.difference(before, other).getbbox()
+    tool(mcp, "read_document", artifact="Deck")
+    tool(mcp, "edit_document", artifact="Deck", revision=1, ops=[{"op": "set_text", "block": "s4.sh0.p0", "text": "새 제목"}])
+    changed = ImageChops.difference(before, drawn(4)).getbbox()
+    assert changed is not None and changed[3] < height / 2, "the title, and no more of the slide"
+    with pytest.raises(Exception, match=r"1\.\.12"):
+        tool(mcp, "image", artifact="Deck", page=13)
+    with pytest.raises(Exception, match="drawn whole"):
+        tool(mcp, "image", artifact="Deck", page=1, bbox=[0, 0, 10, 10])
 
 
 @needs_editors

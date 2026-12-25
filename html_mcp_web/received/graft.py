@@ -132,8 +132,8 @@ class Grafted:
 class SpliceConflict(ReceivedFileError):
     """In file mode, a place the file changed at since the version the splice takes back from."""
 
-    def __init__(self, ref: str, text: str):
-        super().__init__(say("changed since", where=say("block", ref=ref, text=shown(text[:40]))))
+    def __init__(self, ref: str, text: str, where: str | None = None):
+        super().__init__(say("changed since", where=where or say("block", ref=ref, text=shown(text[:40]))))
         self.ref = ref
         self.text = text
 
@@ -235,6 +235,10 @@ def _unpair_rows(pairs: Pairs, kids_0: list, kids_1: list) -> Pairs:
         else:
             out.append((i, j))
     return out
+
+
+#: The elements of a slide whose children stand in the order the owner gave them.
+_FREE_LISTS = frozenset(("spTree", "grpSp", "txBody", "tbl", "tr"))
 
 
 def _own_text(element: etree._Element) -> tuple:
@@ -682,6 +686,13 @@ class _Graft:
         (None for the start or end of the list), or SpliceConflict when o does not say."""
         before = o_of[previous] if previous is not None and previous in exact else None
         after = o_of[following] if following is not None and following in exact else None
+        if self.fmt == "opc" and etree.QName(o).localname not in _FREE_LISTS:
+            # The schema fixes the order of o's children: a look the file has gained there since (a
+            # second fill, or a line where a fill goes) is no place to put another beside.
+            left = None if previous is None else o_of.get(previous)
+            right = None if following is None else o_of.get(following)
+            if (len(o) if right is None else o.index(right)) != (0 if left is None else o.index(left) + 1):
+                raise self.conflict(o)
         if previous is None and following is None:
             if len(o):
                 raise self.conflict(o)

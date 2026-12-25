@@ -742,13 +742,13 @@ def test_the_import_button_is_in_the_menu(tmp_path: Path, monkeypatch) -> None:
     try:
         button = browser.execute_script('return document.querySelector("#import-btn").outerHTML')
         assert button == ('<button id="import-btn" class="download-btn" type="button" role="menuitem" '
-                          'data-label="Import DOCX, HWPX or HWP" title="Make a document artifact from a received '
-                          'Word or Hangul file">Import DOCX, HWPX or HWP</button>')
+                          'data-label="Import DOCX, HWPX, HWP or PPTX" title="Make an artifact from a received '
+                          'Word, Hangul or PowerPoint file">Import DOCX, HWPX, HWP or PPTX</button>')
         picker = browser.execute_script(
             'const input = document.querySelector("#import-file");'
             'return {type: input.type, accept: input.accept, hidden: input.hidden,'
             ' inMenu: !!input.closest("#more-menu"), inMore: !!input.closest(".more")}')
-        assert picker == {"type": "file", "accept": ".docx,.hwpx,.hwp", "hidden": True, "inMenu": False,
+        assert picker == {"type": "file", "accept": ".docx,.hwpx,.hwp,.pptx", "hidden": True, "inMenu": False,
                           "inMore": True}
 
         def menu_shows_import(owner: bool) -> bool:
@@ -778,7 +778,7 @@ def test_the_import_button_is_in_the_menu(tmp_path: Path, monkeypatch) -> None:
             return browser.execute_script('return document.querySelector("#export-notes").textContent')
 
         pick(b"PK\x03\x04 not a zip", "bad.docx", True)
-        assert wait_until(notes) == "not a .docx, .hwpx or .hwp file"
+        assert wait_until(notes) == "not a .docx, .hwpx, .pptx or .hwp file"
         assert "bad" not in get_json(f"http://127.0.0.1:{port}/state")["artifacts"]
 
         plain = hwpx.HwpxDocument.new().to_bytes(format="hwp")

@@ -80,8 +80,9 @@ jobs:
           - {os: windows-latest, part: "1/3"}
           - {os: windows-latest, part: "2/3"}
           - {os: windows-latest, part: "3/3"}
-          - {os: macos-latest, part: "1/2"}
-          - {os: macos-latest, part: "2/2"}
+          - {os: macos-latest, part: "1/3"}
+          - {os: macos-latest, part: "2/3"}
+          - {os: macos-latest, part: "3/3"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

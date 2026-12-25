@@ -1,4 +1,4 @@
-// The Changes panel of a received Word or Hangul file, a tab of the sidebar that the Changes button in
+// The Changes panel of a received Word, Hangul or PowerPoint file, a tab of the sidebar that the Changes button in
 // the artifact's bar opens: the file's tracked changes and the agent's proposals, which the owner
 // accepts or rejects, and the comments in the file, answered and, in Word, resolved. The editors show
 // none of them, so each is listed with its words. It needs no editor, so it works beside Read too.
@@ -8,6 +8,8 @@
 // owner was typing is saved; as that save makes a revision, the server may answer that the list is
 // stale. It is then read again and the same change looked for in it by its words, author and date. One
 // that cannot be told for sure is not decided. One thing is done at a time.
+//
+// A PowerPoint file has no tracked changes, and its comments are listed to be read only.
 //
 // All text of the file (words, names, comments) and all that quotes it is set as text.
 //
@@ -188,6 +190,12 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     return row;
   }
 
+  // The words a comment is on; in a deck after their slide, which a comment may be on as a whole.
+  function quoted({ block, quote }) {
+    const slide = open.format === "pptx" && /^s(\d+)/.exec(block)?.[1];
+    return slide ? `Slide ${slide}${quote ? `: ${quote}` : ""}` : quote;
+  }
+
   function commentRow() {
     const node = h("li", { class: "native-file-comment" });
     const thread = h("div");
@@ -196,9 +204,9 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
       node.classList.toggle("resolved", comment.resolved);
       const said = (entry) => h("div", { class: "native-said" }, head(entry), h("p", { text: entry.text }));
       thread.replaceChildren(
-        ...(comment.quote ? [pointing(h("blockquote", { text: comment.quote }), row)] : []),
+        ...(quoted(comment) ? [pointing(h("blockquote", { text: quoted(comment) }), row)] : []),
         said(comment), ...comment.replies.map(said),
-        h("div", { class: "native-review-acts" },
+        open.format === "pptx" ? "" : h("div", { class: "native-review-acts" },
           h("button", { type: "button", text: "Reply", title: "Answer in the file", onclick: () => write(row, form) }),
           open.format !== "docx" ? null : act(comment.resolved ? "Reopen" : "Resolve",
             comment.resolved ? "Mark the comment as open again" : "Mark the comment as done",

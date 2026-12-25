@@ -109,8 +109,8 @@ BASE = word_docx("<w:p/>")
     pytest.param(lambda: added(BASE, "word/media/zeros.bin", bytes(100_000)), "compression ratio", id="ratio"),
     pytest.param(lambda: BASE, "too many entries", id="entries"),
     pytest.param(lambda: encrypted(BASE, MAIN), "encrypted", id="encrypted"),
-    pytest.param(lambda: b"PK\x03\x04broken", "not a .docx, .hwpx or .hwp file", id="not-a-zip"),
-    pytest.param(lambda: b"", "not a .docx, .hwpx or .hwp file", id="empty"),
+    pytest.param(lambda: b"PK\x03\x04broken", "not a .docx, .hwpx, .pptx or .hwp file", id="not-a-zip"),
+    pytest.param(lambda: b"", "not a .docx, .hwpx, .pptx or .hwp file", id="empty"),
     pytest.param(lambda: rewritten(hangul_hwpx(FIRST_PARAGRAPH), "Contents/content.hpf",
                                    b'<opf:package xmlns:opf="http://www.idpf.org/2007/opf/"/>'),
                  "Contents/content.hpf names no section", id="no-spine"),
@@ -198,9 +198,9 @@ def test_a_hwp_file_converts_and_reports():
     assert sniff(converted) == "hwpx"
     assert set(report) == {"unconverted", "dropped", "damaged"}
     assert all(type(value) is dict for value in report.values())
-    with pytest.raises(ReceivedFileError, match="password-protected Word file"):
+    with pytest.raises(ReceivedFileError, match="password-protected Word or PowerPoint file"):
         convert_hwp(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600))
-    with pytest.raises(ReceivedFileError, match="not a .docx, .hwpx or .hwp file"):
+    with pytest.raises(ReceivedFileError, match="not a .docx, .hwpx, .pptx or .hwp file"):
         sniff(b"%PDF-1.7")
 
 

@@ -1,7 +1,11 @@
 // Builds the editors bundle html-mcp-web downloads (html_mcp_web/native/editors.json) into one
 // folder, which pack.mjs then packs:
-//   host/host.mjs        the headless host, bundled by esbuild, with @rhwp/core's WebAssembly beside it
-//   apps/docx/           the Word editor's page (apps/docx), by Vite
+//   host/host.mjs        the headless host, bundled by esbuild, with the WebAssembly of @rhwp/core and of
+//                        pptx-editor's text shaper beside it
+//   host/fonts.json      the fonts slides are drawn with: [{family, bold, italic, file}], the pages' own
+//   apps/docx/, apps/pptx/, apps/assets/
+//                        the Word and PowerPoint editors' pages (apps/docx, apps/pptx), by Vite in one
+//                        build, so that what both use, the fonts above all, is there once
 //   apps/hwp/            the Hangul editor's page (apps/hwp), by Vite
 //   apps/hwp/studio/     rhwp-studio, built from rhwp's source at editors/rhwp.json's commit
 //   licenses/            the licence texts of every package and font in the bundle
@@ -54,6 +58,10 @@ const EIGENPAL_FONTS = [
   [/^TeXGyreAdventor-/, 'LicenseRef-GUST-Font-License', 'fonts/licenses/GUST-FONT-LICENSE.txt'],
   [/^NotoSansCJKjp-/, 'OFL-1.1', 'fonts-cjk/licenses/NotoSansCJK-OFL.txt'],
 ];
+// The family each of them is, by the start of its file's name (@docx-editor.dev/fonts/assets).
+const FAMILIES = { Caladea: 'Caladea', Carlito: 'Carlito', LiberationSans: 'Liberation Sans', LiberationSerif: 'Liberation Serif',
+  LiberationMono: 'Liberation Mono', Selawik: 'Selawik', NotoSansArabic: 'Noto Sans Arabic', NotoSansMath: 'Noto Sans Math',
+  NotoSansSymbols2: 'Noto Sans Symbols 2', TeXGyreAdventor: 'TeX Gyre Adventor', NotoSansCJKjp: 'Noto Sans CJK JP' };
 // A studio font rhwp's font-notices.json does not list: its derivation, sha256 and licence are in
 // assets/fonts/MANIFEST-RHWP-LMM-VariableOutline.txt.
 const RHWP_FONTS_UNLISTED = {
@@ -120,11 +128,12 @@ function shipInstalled(root, lockfile, file) {
 const editorsRoot = path.dirname(fs.realpathSync(MODULES));
 const appsRoot = path.join(EDITORS, 'apps');
 const hostRoot = path.join(EDITORS, 'host');
+const sharedRoot = path.join(EDITORS, 'shared');
 function shipEditorsModule(id) {
   if (id.startsWith('\0') || !path.isAbsolute(id)) return;
   const bare = id.split('?')[0];
   const file = fs.existsSync(bare) ? fs.realpathSync(bare) : bare;
-  if ([appsRoot, hostRoot].some((root) => file.startsWith(root + path.sep))) return; // html-mcp-web's own
+  if ([appsRoot, hostRoot, sharedRoot].some((root) => file.startsWith(root + path.sep))) return; // html-mcp-web's own
   if (!shipInstalled(editorsRoot, lock, file)) fail(`a module no package installed reached the bundle: ${id}`);
 }
 const recorder = (root, seen) => ({
@@ -139,9 +148,12 @@ const recorder = (root, seen) => ({
 
 // ---------------------------------------------------------------- the host
 const esbuild = await import('esbuild');
+// emf-converter turns an EMF picture into a PNG on a canvas, which Node does not have: the host never
+// calls it (pptx-paint.mjs draws no such picture), so it stays out.
 const host = await esbuild.build({
   entryPoints: [path.join(EDITORS, 'host', 'host.mjs')], bundle: true, platform: 'node', format: 'esm',
   target: 'node20.16', outfile: path.join(OUT, 'host', 'host.mjs'), metafile: true, logLevel: 'warning',
+  external: ['emf-converter'],
 });
 for (const input of Object.keys(host.metafile.inputs)) {
   const file = path.resolve(input);
@@ -149,19 +161,21 @@ for (const input of Object.keys(host.metafile.inputs)) {
 }
 fs.copyFileSync(path.join(MODULES, '@rhwp', 'core', 'rhwp_bg.wasm'), path.join(OUT, 'host', 'rhwp_bg.wasm'));
 ship('@rhwp/core', lock.packages['node_modules/@rhwp/core'], path.join(MODULES, '@rhwp', 'core'));
+fs.copyFileSync(path.join(MODULES, '@pptx-editor.dev', 'core', 'dist', 'harfbuzz.wasm'), path.join(OUT, 'host', 'harfbuzz.wasm'));
 
-// ---------------------------------------------------------------- the two pages
+// ---------------------------------------------------------------- the pages
 const { build } = await import('vite');
 const react = (await import('@vitejs/plugin-react')).default;
-for (const app of ['hwp', 'docx']) {
+async function page(root, out, plugins, input) {
   const seen = new Set();
   await build({
-    configFile: false, root: path.join(appsRoot, app), base: './', publicDir: false, logLevel: 'warn',
-    plugins: [...(app === 'docx' ? [react()] : []), recorder(path.join(appsRoot, app), seen)],
-    build: { outDir: path.join(OUT, 'apps', app), emptyOutDir: true, chunkSizeWarningLimit: 20000 },
+    configFile: false, root, base: './', publicDir: false, logLevel: 'warn', plugins: [...plugins, recorder(root, seen)],
+    build: { outDir: out, emptyOutDir: false, chunkSizeWarningLimit: 20000, rolldownOptions: input ? { input } : {} },
   });
   for (const id of seen) shipEditorsModule(id);
 }
+await page(path.join(appsRoot, 'hwp'), path.join(OUT, 'apps', 'hwp'), []);
+await page(appsRoot, path.join(OUT, 'apps'), [react()], ['docx', 'pptx'].map((app) => path.join(appsRoot, app, 'index.html')));
 
 // ---------------------------------------------------------------- rhwp-studio
 // As rhwp's own build-desktop.mjs builds it: relative URLs, a public folder of our own (which
@@ -282,7 +296,7 @@ for (const pack of ['fonts', 'fonts-cjk']) {
     fs.copyFileSync(path.join(MODULES, '@docx-editor.dev', rule[2]), text);
     if (rule[1].includes('GUST')) fs.copyFileSync(path.join(MODULES, '@docx-editor.dev', 'fonts', 'licenses', 'LPPL-1.3c.txt'),
       path.join(OUT, 'licenses', 'fonts', 'LPPL-1.3c.txt'));
-    known.set(sha256(fs.readFileSync(path.join(assets, file))), { license: rule[1], texts: [posix(path.relative(OUT, text))] });
+    known.set(sha256(fs.readFileSync(path.join(assets, file))), { license: rule[1], texts: [posix(path.relative(OUT, text))], face: file });
   }
 }
 const fonts = [];
@@ -294,6 +308,11 @@ for (const file of walk(OUT).filter((name) => FONT.test(name))) {
   for (const text of font.texts) if (!fs.existsSync(path.join(OUT, text))) fail(`no licence text at ${text}`);
   fonts.push({ file: posix(path.relative(OUT, file)), ...font });
 }
+fs.writeFileSync(path.join(OUT, 'host', 'fonts.json'), `${JSON.stringify(fonts.filter(({ file }) => file.startsWith('apps/assets/')).map(({ file, face }) => {
+  const [, stem, style] = /^(\w+)-(Regular|Bold|Italic|BoldItalic)\./.exec(face) ?? [];
+  if (!Object.hasOwn(FAMILIES, stem)) fail(`the family of the font ${face} is not known`);
+  return { family: FAMILIES[stem], bold: style.startsWith('Bold'), italic: style.endsWith('Italic'), file };
+}), null, 1)}\n`);
 
 // ---------------------------------------------------------------- notices and the manifest
 const lockSha = sha256(lockBytes);

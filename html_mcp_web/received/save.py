@@ -56,11 +56,11 @@ import posixpath
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import unquote
 
 from html_mcp_web.received import package as limits
-from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.package import Package, ReceivedFileError, parse_xml, shown, sniff
 from html_mcp_web.received.wording import say, thing
 
 if TYPE_CHECKING:
@@ -144,17 +144,26 @@ class Spliced:
 
 def splice_package(o: bytes, n0: bytes, n1: bytes, *, mode: Literal["editor", "agent", "decision", "file"],
                    pristine: bytes | None = None, rewrites: list[Rewrite] = [],
-                   known: Maps | None = None) -> Spliced:
+                   known: Maps | None = None, since: list[tuple[str, Any]] | None = None,
+                   earlier: list[Any] | None = None) -> Spliced:
     """*o* with the change from *n0* to *n1* and the *rewrites* written in, as the module says: what the
     owner did in the editor, an agent's edit, which may not take a tracked change of a Word file away, the
     owner's decision on such changes, or, in mode "file", one version of the file put on another. A
     ReceivedFileError (a graft.SpliceConflict in file mode) names what could not be written, and
-    nothing is."""
+    nothing is. *since* and *earlier* are for a PowerPoint file (pptx_save.splice_pptx)."""
     if mode not in ("editor", "agent", "decision", "file"):
         raise ValueError(f"no splice mode {mode!r}")
     maps: Maps = {kind: dict(ids) for kind, ids in (known or {}).items() if ids}
     if n0 == n1 and not rewrites:
         return Spliced(o, [], [], {}, [_NOTHING], maps)
+    if sniff(o) == "pptx":
+        from html_mcp_web.received.pptx_save import splice_pptx
+
+        if rewrites:
+            raise ValueError("a PowerPoint file takes no rewrites")
+        # An agent's edit and the owner's decision are the editor's output too.
+        return splice_pptx(o, n0, n1, mode="file" if mode == "file" else "editor", pristine=pristine,
+                           known=known, since=since, earlier=earlier)
     work = _Save(o, n0, n1, mode, pristine)
     return work.run(list(rewrites), maps)
 
@@ -1037,5 +1046,9 @@ def check_written(data: bytes, received: bytes, fmt: str) -> None:
             docx.Document(io.BytesIO(data))
         except Exception as error:  # noqa: BLE001 - whatever python-docx raises, the file does not reopen
             raise ReceivedFileError(say("word reopen", why=shown(str(error) or type(error).__name__))) from None
+    elif fmt == "pptx":
+        from html_mcp_web.received.pptx_save import check_written_pptx
+
+        check_written_pptx(data, len(Package.open(data).sections))
     else:
         raise ValueError(f"no check for {fmt!r}")

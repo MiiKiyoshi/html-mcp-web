@@ -39,6 +39,7 @@
 #native-versions h3 { margin: 0 0 .5rem; font-size: 1rem; }
 .native-versions-note { margin: 0 0 .4rem; color: var(--err); font-size: var(--text-body); overflow-wrap: anywhere; }
 .native-versions-note:empty { display: none; }
+#native-versions-room { margin: 0 0 .4rem; color: var(--fg-dim); font-size: var(--text-fine); }
 #native-versions-list, #native-copies-list { max-height: 50vh; margin: 0 0 .8rem; padding: 0; overflow-y: auto; list-style: none; font-size: var(--text-body); }
 #native-copies h4 { margin: 0 0 .2rem; font-size: var(--text-body); }
 #native-copies-list { max-height: 25vh; }

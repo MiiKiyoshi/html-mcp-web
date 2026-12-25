@@ -41,6 +41,8 @@ class Imported:
     look: str
     # The addresses of the paragraphs that are headings (Word's outline levels, Hangul's 개요).
     headings: list[str] = field(default_factory=list)
+    # The rules of a deck's faces, for the content's head.
+    style: str = ""
 
 
 #: Words naming a sans face, read first ("Microsoft Sans Serif" is sans), then words naming a serif

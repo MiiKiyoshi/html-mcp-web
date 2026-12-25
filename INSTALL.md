@@ -49,7 +49,7 @@ When Chrome is offered, give both outcomes so the user can choose:
 
 When Node is offered, give both outcomes:
 
-- Install: a received Word or Hangul file is edited in place, by the agent now and in its own
+- Install: a received Word, Hangul or PowerPoint file is edited in place, by the agent now and in its own
   editor on the page, and its tracked changes and comments are listed there to decide and answer.
   The editors are one download of about 76 MB, fetched once into the user's cache, checked
   against the sha256 html-mcp-web pins, and used offline from then on.

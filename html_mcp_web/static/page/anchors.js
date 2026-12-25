@@ -326,9 +326,17 @@ export function createAnchors({ digest }) {
     return { cell: null, line: null };
   }
 
+  // What a deck's page has of the slide a block's *ref* such as s5.sh1.p0 is on, or of its notes (s5.n), which
+  // stand under it; null for another ref.
+  function slideOf(doc, ref) {
+    const [, number, notes] = /^s(\d+)(\.n)?/.exec(ref) ?? [];
+    const slide = number === undefined ? null : doc.querySelector(`[data-slide="${number}"]`);
+    return slide !== null && notes ? slide.nextElementSibling : slide;
+  }
+
   // Words chosen in a received file's editor: *quote* between *prefix* and *suffix*, starting in
   // the block *block* (b3, or t5.r2.c1.p0 in a table; h0.p0 and f0.p0 are a header's and a
-  // footer's). Where they stand more than once, their own cell is looked in first, then the text
+  // footer's; of a deck's s5.sh1.p0 only that slide is looked in). Where they stand more than once, their own cell is looked in first, then the text
   // around them tells, then the block nearest; where two places are left, they are not told apart.
   // The page draws a checkbox or a field's hint where the editor has a character: of such words,
   // as many from the first on as their own block shows. The anchor keeps the block. Where the editor
@@ -341,9 +349,13 @@ export function createAnchors({ digest }) {
     const [before, after] = [plain(prefix), plain(suffix)];
     const doc = frameDocument();
     const snapshot = textSnapshot(doc);
-    const kept = fileText(/^[hf]/.test(block ?? ""));
+    const deck = slideOf(doc, block ?? "");
+    const own = fileText(/^[hf]/.test(block ?? ""));
+    const kept = deck === null ? own : (parent) => own(parent) && deck.contains(parent);
     const number = Number(/^[bt](\d+)/.exec(block ?? "")?.[1] ?? NaN);
+    const known = deck !== null || !Number.isNaN(number);
     const { cell, line } = cellOf(doc, block ?? "", format);
+    const within = (parent, part) => deck !== null || (part?.contains(parent) ?? parent.closest(`[data-block="${number}"]`) !== null);
     const best = ({ raw, text }, words) => {
       const found = allOccurrences(text, words).map((at) => {
         const range = rangeFromAbsolute(doc, snapshot, raw[at], raw[at + words.length - 1] + 1);
@@ -359,20 +371,18 @@ export function createAnchors({ digest }) {
       const order = (a, b) => rank(b) - rank(a) || b.score - a.score || a.far - b.far;
       const [first, second] = found.sort(order);
       // Of a header's words, which each page repeats, any will do.
-      return second !== undefined && !Number.isNaN(number) && order(first, second) === 0 ? undefined : first?.range;
+      return second !== undefined && known && order(first, second) === 0 ? undefined : first?.range;
     };
     let range = best(squeezed(snapshot, kept), wanted);
-    if (range === undefined && !Number.isNaN(number)) {
-      const own = squeezed(snapshot, (parent) => kept(parent)
-        && (cell === null ? parent.closest(`[data-block="${number}"]`) !== null : cell.contains(parent)));
+    if (range === undefined && known) {
+      const near = squeezed(snapshot, (parent) => kept(parent) && within(parent, cell));
       for (let length = wanted.length - 1; length > 1 && range === undefined; length -= 1) {
-        range = best(own, wanted.slice(0, length));
+        range = best(near, wanted.slice(0, length));
       }
     }
     let whole = exact === false;
-    if (range === undefined && !Number.isNaN(number)) {
-      const { raw } = squeezed(snapshot, (parent) => kept(parent)
-        && ((line ?? cell)?.contains(parent) ?? parent.closest(`[data-block="${number}"]`) !== null));
+    if (range === undefined && known) {
+      const { raw } = squeezed(snapshot, (parent) => kept(parent) && within(parent, line ?? cell));
       if (raw.length > 0) range = rangeFromAbsolute(doc, snapshot, raw[0], raw[Math.min(raw.length, 80) - 1] + 1);
       whole = true;
     }
