@@ -48,6 +48,16 @@ def deck(tmp_path: Path) -> Path:
     return output
 
 
+def _background(owner) -> bytes | None:
+    """The picture a slide or a layout has as its own background."""
+    from pptx.oxml.ns import qn
+
+    background = owner._element.find(qn("p:cSld")).find(qn("p:bg"))
+    if background is None:
+        return None
+    return owner.part.related_part(background.find(f".//{qn('a:blip')}").get(qn("r:embed"))).blob
+
+
 def shapes_by_kind(slide) -> dict[str, list]:
     kinds: dict[str, list] = {}
     for shape in slide.shapes:
@@ -56,7 +66,9 @@ def shapes_by_kind(slide) -> dict[str, list]:
 
 
 @needs_browser
-def test_export_bakes_chrome_into_background_and_keeps_body_editable(tmp_path: Path) -> None:
+def test_export_bakes_chrome_into_layouts_and_keeps_body_editable(tmp_path: Path) -> None:
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
     html = deck(tmp_path)
     out = tmp_path / "out" / "deck.pptx"
     result = export_pptx(html.as_uri(), out, tmp_path, None)
@@ -64,28 +76,29 @@ def test_export_bakes_chrome_into_background_and_keeps_body_editable(tmp_path: P
     assert result["slides"] == 3
     prs = pptx.Presentation(str(out))
     assert (prs.slide_width, prs.slide_height) == (12192000, 6858000)
-    # A full-bleed page (cover, contents) is a locked background screenshot the mouse cannot
-    # grab, with its words overlaid as editable text boxes, and on a contents page its rings
-    # and rule as shapes, while its ground and art stay in the picture.
+    # A full-bleed page (cover, contents) has its ground and art in its layout's locked background,
+    # which the mouse cannot grab, with its words overlaid as editable text boxes, and on a contents
+    # page its rings and rule as shapes. Its page number is the slide-number placeholder.
     from pptx.oxml.ns import qn as _qn
-    for slide in list(prs.slides)[:2]:
-        blip = slide._element.find(_qn("p:cSld")).find(_qn("p:bg"))
-        assert blip is not None and blip.find(f".//{_qn('a:blip')}") is not None
-    assert list(shapes_by_kind(prs.slides[0])) == ["TEXT_BOX"]
-    assert set(shapes_by_kind(prs.slides[1])) == {"TEXT_BOX", "AUTO_SHAPE"}
+    assert [slide.slide_layout.name for slide in prs.slides] == ["cover", "contents", "body"]
+    for slide in prs.slides:
+        assert slide._element.find(_qn("p:cSld")).find(_qn("p:bg")) is None
+        assert _background(slide.slide_layout) is not None
+    assert set(shapes_by_kind(prs.slides[0])) == {"TEXT_BOX", "PLACEHOLDER"}
+    assert set(shapes_by_kind(prs.slides[1])) == {"TEXT_BOX", "AUTO_SHAPE", "PLACEHOLDER"}
     cover_texts = [s.text_frame.text for s in prs.slides[0].shapes]
     assert "Export Deck" in cover_texts and "Export Author" in cover_texts
     body = prs.slides[2]
-    # The chrome (title bar, footer, corner logos) bakes into a locked background the mouse
-    # cannot grab; only the body's own blocks stay editable over it.
-    body_bg = body._element.find(_qn("p:cSld")).find(_qn("p:bg"))
-    assert body_bg is not None and body_bg.find(f".//{_qn('a:blip')}") is not None
+    # The chrome (title bar, footer, corner logos) is in the layout's locked background; only
+    # the body's own blocks stay editable over it.
     kinds = shapes_by_kind(body)
     texts = [shape.text_frame.text for shape in kinds["TEXT_BOX"]]
-    assert "Numbers" in texts   # the bar's title stays editable: decks are retitled per page
+    # The bar's title stays editable, as the slide's title placeholder.
+    assert body.shapes.title.text == "Numbers"
     # The page number comes back too, its number as the slide-number field so it follows
     # the slide when slides move, and the total as text that can be corrected.
-    number = next(shape for shape in kinds["TEXT_BOX"] if shape.text_frame.text == "3 / 3")
+    number = next(shape for shape in kinds["PLACEHOLDER"] if shape.text_frame.text == "3 / 3")
+    assert number.name == "Page total" and number.placeholder_format.type == PP_PLACEHOLDER.SLIDE_NUMBER
     paragraph = number.text_frame.paragraphs[0]._p
     field = paragraph.find(_qn("a:fld"))
     assert field is not None and field.get("type") == "slidenum" and field.find(_qn("a:t")).text == "3"
@@ -721,8 +734,7 @@ def test_contents_and_divider_pages_come_over_as_text_and_shapes(tmp_path: Path,
     def marks_left(slide, shape, margin: float) -> int:
         """Pixels under the shape that stand out from the colour most of it shows, its edges
         left out by margin. A number's text box reaches near the ring drawn around it."""
-        blip = slide._element.find(qn("p:cSld")).find(qn("p:bg")).find(f".//{qn('a:blip')}")
-        picture = Image.open(io.BytesIO(slide.part.related_part(blip.get(qn("r:embed"))).blob)).convert("L")
+        picture = Image.open(io.BytesIO(_background(slide) or _background(slide.slide_layout))).convert("L")
         scale = picture.width / 1280
         left, top = shape.left / px * scale, shape.top / px * scale
         width, height = shape.width / px * scale, shape.height / px * scale
@@ -980,3 +992,151 @@ def test_callouts_export_as_circled_numbers_in_the_rings_colour(tmp_path: Path) 
         assert str(ring.font.color.rgb) == accent
         # As wide as the ring, which is 1.7 times the ring's type: well above the words' size.
         assert ring.font.size.pt > paragraph.runs[1].font.size.pt * 1.2, (ring.font.size.pt, paragraph.runs[1].font.size.pt)
+
+
+SECTIONED = '''<!doctype html>
+<meta charset="utf-8">
+<title>Sections</title>
+<body data-author="A" data-meta="B">
+<section data-layout="contents" data-title="Contents"><ol><li>Alpha</li></ol></section>
+<section data-layout="divider" data-no="1"><p class="label">With a picture</p><img class="shot" src="fig/box.png" alt=""></section>
+<section data-title="&lt;a href='https://example.com/'>First&lt;/a>"><p>One.</p></section>
+<section data-layout="divider" data-no="2"><p class="label">Plain</p></section>
+<section data-title="Second"><p>Two.</p></section>
+<section data-layout="closing"></section>
+<section data-title="Backup" data-appendix><p>Asked.</p></section>
+</body>
+'''
+
+
+def sectioned(tmp_path: Path) -> Path:
+    from html_mcp_web.slides import build
+    from PIL import Image
+
+    (tmp_path / "fig").mkdir()
+    Image.new("RGB", (480, 270), "#3366aa").save(tmp_path / "fig" / "box.png")
+    content = tmp_path / "content.html"
+    content.write_text(SECTIONED, encoding="utf-8")
+    build(content, tmp_path / "slides.html", NEUTRAL)
+    out = tmp_path / "deck.pptx"
+    export_pptx((tmp_path / "slides.html").as_uri(), out, tmp_path, None)
+    return out
+
+
+@needs_browser
+def test_the_deck_has_one_named_layout_per_kind_of_page(tmp_path: Path) -> None:
+    """With every ground baked into its own slide and python-pptx's layouts left as they came, a
+    slide added later was a blank white page."""
+    from pptx.enum.shapes import PP_PLACEHOLDER
+    from pptx.oxml.ns import qn
+
+    prs = pptx.Presentation(str(sectioned(tmp_path)))
+    layouts = {layout.name: layout for layout in prs.slide_layouts}
+    assert list(layouts) == ["cover", "contents", "divider", "body", "closing"]
+    assert all(_background(layout) for layout in layouts.values())
+    assert [slide.slide_layout.name for slide in prs.slides] == [
+        "cover", "contents", "divider", "body", "divider", "body", "closing", "body"]
+    # A divider with a picture of its own keeps it, and the layout does not take it.
+    own = [number for number, slide in enumerate(prs.slides, 1) if _background(slide) is not None]
+    assert own == [3]
+
+    title, number = sorted(layouts["body"].placeholders, key=lambda shape: shape.placeholder_format.idx)
+    assert title.placeholder_format.type == PP_PLACEHOLDER.TITLE and title.text_frame.text == ""
+    assert number.placeholder_format.type == PP_PLACEHOLDER.SLIDE_NUMBER and number.name == "Page total"
+    # An empty title typed into takes the bar title's look.
+    body = prs.slides[3]
+    drawn = body.shapes.title.text_frame.paragraphs[0].runs[0].font
+    default = title._element.txBody.find(qn("a:lstStyle")).find(qn("a:lvl1pPr")).find(qn("a:defRPr"))
+    assert int(default.get("sz")) == int(drawn.size.pt * 100)
+    assert default.find(f"{qn('a:solidFill')}/{qn('a:srgbClr')}").get("val") == str(drawn.color.rgb)
+    assert (title.left, title.top) == (body.shapes.title.left, body.shapes.title.top)
+
+    # M counts the pages before the appendix; an appendix label stays a text box of its own.
+    totals = [next((shape.text_frame.text for shape in slide.shapes if shape.name == "Page total"), None)
+              for slide in prs.slides]
+    assert totals == [f"{page} / 7" for page in range(1, 8)] + [None]
+    assert any(shape.has_text_frame and shape.text_frame.text == "A1 / A1" and not shape.is_placeholder
+               for shape in prs.slides[7].shapes)
+
+    # A new slide of the body layout has the layout's ground and an empty title to type into.
+    added = prs.slides.add_slide(layouts["body"])
+    assert _background(added) is None and [shape.has_text_frame for shape in added.placeholders] == [True]
+    assert added.shapes.title is not None
+
+
+@needs_browser
+def test_the_package_holds_nothing_loose(tmp_path: Path) -> None:
+    """PowerPoint refuses a file with a relationship to nothing or a layout its master does not
+    list, which python-pptx and LibreOffice open all the same."""
+    import posixpath
+    import zipfile
+
+    from lxml import etree
+
+    out = sectioned(tmp_path)
+    with zipfile.ZipFile(out) as archive:
+        names = archive.namelist()
+        parts = {name: archive.read(name) for name in names}
+    assert len(set(names)) == len(names)
+    package = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    types = etree.fromstring(parts["[Content_Types].xml"])
+    defaults = {node.get("Extension").lower() for node in types if node.tag.endswith("}Default")}
+    overrides = {node.get("PartName").lstrip("/") for node in types if node.tag.endswith("}Override")}
+    assert overrides <= set(parts), overrides - set(parts)
+
+    def relationships(part: str) -> dict[str, tuple[str, str]]:
+        folder, _, name = part.rpartition("/")
+        rels = posixpath.join(folder, "_rels", name + ".rels")
+        if rels not in parts:
+            return {}
+        return {node.get("Id"): (node.get("Type").rsplit("/", 1)[1],
+                                 posixpath.normpath(posixpath.join(folder, node.get("Target"))).lstrip("/"))
+                for node in etree.fromstring(parts[rels]).iter(f"{package}Relationship")
+                if node.get("TargetMode") != "External"}
+
+    reached, waiting = set(), [""]
+    while waiting:
+        for _, target in relationships(waiting.pop()).values():
+            assert target in parts, target
+            if target not in reached:
+                reached.add(target)
+                waiting.append(target)
+    loose = {name for name in parts if not name.endswith(".rels") and name != "[Content_Types].xml"}
+    assert loose == reached, loose ^ reached
+    assert all(name in overrides or name.rsplit(".", 1)[1].lower() in defaults for name in reached)
+
+    ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    master = "ppt/slideMasters/slideMaster1.xml"
+    listed = etree.fromstring(parts[master]).findall("p:sldLayoutIdLst/p:sldLayoutId", ns)
+    led = relationships(master)
+    layouts = {name for name in parts if re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", name)}
+    assert sorted(led[node.get(f"{{{ns['r']}}}id")][1] for node in listed) == sorted(layouts)
+    assert sorted(target for kind, target in led.values() if kind == "slideLayout") == sorted(layouts)
+    ids = [node.get("id") for node in listed]
+    ids += [node.get("id") for node in etree.fromstring(parts["ppt/presentation.xml"]).findall(
+        "p:sldMasterIdLst/p:sldMasterId", ns)]
+    assert len(set(ids)) == len(ids) and all(int(value) >= 2 ** 31 for value in ids)
+    for name, data in parts.items():
+        if name.endswith(".xml") and name != "[Content_Types].xml":
+            named = {value for node in etree.fromstring(data).iter() for key, value in node.attrib.items()
+                     if key.startswith(f"{{{ns['r']}}}")}
+            every = relationships(name).keys() | {node.get("Id") for node in etree.fromstring(
+                parts.get(posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels"),
+                          b"<none/>")).iter(f"{package}Relationship")}
+            assert named - {""} <= every, (name, named - every)
+    # A link's id has to name a link: the id a slide's title carries is some other part's elsewhere.
+    for name, data in parts.items():
+        if re.fullmatch(r"ppt/(slides|slideLayouts)/\w+\.xml", name):
+            links = {node.get("Id"): node.get("Type").rsplit("/", 1)[1] for node in etree.fromstring(
+                parts[posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels")])}
+            for node in etree.fromstring(data).iter("{http://schemas.openxmlformats.org/drawingml/2006/main}hlinkClick"):
+                assert links[node.get(f"{{{ns['r']}}}id")] == "hyperlink", name
+    for name in sorted(layouts):
+        assert [target for _, target in relationships(name).values() if "slideMaster" in target] == [master]
+    for name in parts:
+        if re.fullmatch(r"ppt/(slides|slideLayouts)/\w+\.xml", name):
+            shapes = [node.get("id") for node in etree.fromstring(parts[name]).iter(f"{{{ns['p']}}}cNvPr")]
+            assert len(set(shapes)) == len(shapes), name
+        if re.fullmatch(r"ppt/slides/\w+\.xml", name):
+            assert [kind for kind, _ in relationships(name).values()].count("slideLayout") == 1
