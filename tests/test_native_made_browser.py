@@ -74,7 +74,7 @@ class Made(Page):
 
     def files(self) -> dict[str, str]:
         return {path.relative_to(self.root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in self.root.rglob("*") if path.is_file()}
+                for path in self.root.rglob("*") if path.is_file() and path.suffix != ".lock"}  # locked on Windows
 
     def again(self) -> None:
         self.browser.navigate(self.base + "/")

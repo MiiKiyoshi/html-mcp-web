@@ -304,7 +304,7 @@ async def test_asking_writes_nothing(project, tmp_path: Path) -> None:
 
 async def test_edit_pressed_twice_makes_one_file(project) -> None:
     first, second = await asyncio.gather(project.edit("Memo", format="docx"), project.edit("Memo", format="hwpx"))
-    assert first[0] == second[0] == 200 and first[1]["format"] == second[1]["format"]
+    assert first[0] == second[0] == 200 and first[1]["format"] == second[1]["format"], (first, second)
     assert len(project.exports) == 1
     assert [one["type"] for one in project.told].count("config_reloaded") == 1
 
