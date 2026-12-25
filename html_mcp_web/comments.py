@@ -293,17 +293,24 @@ class SuggestedEdit:
     ``new`` is what it becomes. Nothing that stays the same is carried, so a proposal
     that touches three words costs three words rather than the paragraph twice. A
     thread holds at most one: proposing again replaces it, applying it clears it.
+
+    One for a deck edited as a file is a *batch* of edit_document's operations, as given, with the
+    revision it was written on (native/suggest.py). Its changes only say what it does, each with no
+    ``old`` a line of its own, and nothing looks for them.
     """
 
     file: str
     changes: list[tuple[str, str]]
+    batch: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"file": self.file, "changes": [{"old": old, "new": new} for old, new in self.changes]}
+        return {"file": self.file, "changes": [{"old": old, "new": new} for old, new in self.changes],
+                **({"batch": self.batch} if self.batch is not None else {})}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SuggestedEdit":
-        return cls(file=str(data["file"]), changes=[(str(c["old"]), str(c["new"])) for c in data["changes"]])
+        return cls(file=str(data["file"]), changes=[(str(c["old"]), str(c["new"])) for c in data["changes"]],
+                   batch=data.get("batch"))
 
 
 def _all_occurrences(text: str, needle: str) -> list[int]:
@@ -924,7 +931,7 @@ class CommentStore:
             comment = self._current_thread(comments, comment_id, expected_updated)
             if comment.suggestion is None:
                 raise ValueError("the comment carries no suggestion")
-            pieces = "".join(f"\n− {old}\n+ {new}" for old, new in comment.suggestion.changes)
+            pieces = "".join(f"\n− {old}\n+ {new}" if old else f"\n{new}" for old, new in comment.suggestion.changes)
             now = _now()
             comment.thread.append(ThreadEntry(author="human", at=now, text=f"Rejected suggestion.{pieces}",
                                               rejected=True))

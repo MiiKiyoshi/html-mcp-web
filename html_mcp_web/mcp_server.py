@@ -312,6 +312,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         rev: Annotated[str | None, Field(description="suggest, withdraw: the comment's rev as read.")] = None,
         changes: Annotated[list[dict[str, str]] | None, Field(description=(
             "suggest: [{old, new}], each old found once in guide()'s edit_file, as the file spells it."))] = None,
+        ops: Annotated[list[dict[str, Any]] | None, Field(max_length=200, description=(
+            "suggest, on a PowerPoint file: edit_document's operations, in place of changes."))] = None,
+        revision: Annotated[int | None, Field(description="With ops: the revision read_document gave.")] = None,
     ) -> dict[str, Any]:
         """Open a comment, reply, rewrite your own entries, or propose a source change for the
         reviewer to apply, replacing that thread's proposal. A stale rev is refused. A reply
@@ -346,10 +349,14 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         if action in ("suggest", "withdraw"):
             if id is None or rev is None or text is None:
                 raise ValueError(f"{action} needs id, rev and text")
-            if action == "suggest" and (await client.request_json("GET", "/state"))["artifacts"][artifact].get("native"):
+            if ops is not None and (action != "suggest" or changes is not None or revision is None):
+                raise ValueError("ops go with suggest and a revision, in place of changes")
+            if ops is not None and (artifact, revision) not in native_seen:
+                raise ValueError(f"read_document has not given revision {revision} of {artifact} here; read it first")
+            if ops is None and action == "suggest" and (await client.request_json("GET", "/state"))["artifacts"][artifact].get("native"):
                 raise ValueError(f"{artifact} is a file edited in place, whose content.html is made from it; "
-                                 "change the file with edit_document")
-            if (action == "suggest") != (changes is not None):
+                                 "change the file with edit_document, or suggest ops for a PowerPoint file")
+            if (action == "suggest") != (changes is not None or ops is not None):
                 raise ValueError("changes go with suggest, and only with it")
             comment = await client.request_json("GET", f"{artifact_address(artifact)}/comments/{id}")
             # A rev may come from the agent's own reply, and says then that nothing changed
@@ -360,7 +367,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             body: dict[str, Any] = {"updated": comment["updated"], "text": text}
             if changes is not None:
                 body["changes"] = changes
-            result = await client.request_json("POST", f"{artifact_address(artifact)}/comments/{id}/{action}", body)
+            if ops is not None:
+                body.update(ops=ops, revision=revision, sha256=native_seen[artifact, revision])
+            result = await client.request_json("POST", f"{artifact_address(artifact)}/comments/{id}/{action}", body, timeout=120.0)
             return {"id": id, "rev": revision_of(result["updated"])}
         if draft is not None:
             if action != "reply" or text is not None:

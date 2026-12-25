@@ -793,24 +793,42 @@ class Coordinator:
 
         return await display(self.child, data) if self.fmt == "hwpx" else data
 
+    def earlier(self, revision: int, sha256: str | None = None) -> Revision:
+        """The revision *revision* of this file, which may have changed since."""
+        self._same_file(revision, sha256)
+        if (found := self.revisions.find(revision)) is None:
+            raise ReceivedFileError(f"revision {revision} is no longer kept")
+        return found
+
+    async def tried(self, revision: int, ops: list[dict], sha256: str | None = None) -> bool:
+        """Whether the agent's batch *ops* changes *revision*, the current one. Nothing is written."""
+        current = self.fresh(revision, sha256)
+        if self.host is None:
+            raise Failed("the editors are not installed here, so the agent cannot edit the file")
+        then = self.revisions.bytes(current.number)
+        with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+            return (await self.edited(Path(folder), then, ops, "Agent", revision))[0] != then
+
     async def agent_edit(self, revision: int, ops: list[dict], sha256: str | None = None, *, author: str = "Agent",
-                         by: str = "agent") -> dict:
+                         by: str = "agent", late: bool = False) -> dict:
         """Apply the agent's batch *ops*, made on *revision*, whose sha256 is given, as the module says; or
-        with *by* "owner" the owner's, *author* the name its comments get."""
-        self.fresh(revision, sha256)
+        with *by* "owner" the owner's, *author* the name its comments get. One applied *late*, as a suggestion
+        is, may be on an earlier revision, and is refused where the file changed since."""
+        (self.earlier if late else self.fresh)(revision, sha256)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
 
         async def edited(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             return await self.edited(work, then, ops, author, revision)
 
-        return await self.batch(revision, sha256, edited, by)
+        return await self.batch(revision, sha256, edited, by, late)
 
     async def batch(self, revision: int, sha256: str | None,
-                    make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str) -> dict:
+                    make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str,
+                    late: bool = False) -> dict:
         """Write what *make* makes of the bytes of *revision* in a work folder ((the file, the refs of the
         blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile."""
-        current = self.fresh(revision, sha256)
+        current = (self.earlier if late else self.fresh)(revision, sha256)
         token = uuid.uuid4().hex
         flushed = self._flushes[token] = asyncio.Event()
         await self.broadcast({"type": "native-flush", "alias": self.alias, "token": token})
