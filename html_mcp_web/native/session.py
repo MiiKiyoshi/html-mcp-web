@@ -192,6 +192,27 @@ def converted(folder: Path, record: Any) -> None:
     write_record(Path(folder), record, write=write_atomically)
 
 
+def make(project_dir: Path, alias: str, folder: Path, fmt: str, data: bytes) -> None:
+    """Write in *folder* what an artifact of the pages is edited in from now on, the file *data* exported
+    from its page: kept as received.<fmt>, revision 1, and the working file, with a record as an import
+    writes one. Nothing follows them until the config names the file (server.follow). The record is
+    last: a folder without one was cut short, and is written again whole."""
+    from html_mcp_web.received.record import RECORD, ImportRecord, write_record
+
+    folder, revisions = Path(folder), Revisions(project_dir, alias, fmt, made=True)
+    folder.mkdir(exist_ok=True)
+    (folder / RECORD).unlink(missing_ok=True)
+    revisions.clear()
+    write_atomically(folder / f"received.{fmt}", data)
+    write_atomically(folder / f"document.{fmt}", data)
+    first = revisions.append(data, "import", None, [])
+    write_atomically(revisions.folder / "written", first.sha256.encode("utf-8"))
+    write_record(folder, ImportRecord(
+        format=fmt, received=f"received.{fmt}", source_name=f"{alias}.{fmt}", sha256=first.sha256,
+        converted_from_hwp=False, conversion_report=None, imported_at=first.at, content="", mode="native"),
+        write=write_atomically)
+
+
 class Coordinator:
     """The writes to the working file document.<fmt> of the artifact *alias* in *folder*, one at a
     time. *host* edits for the agent (None without the editors or Node); *child* runs a worker job
@@ -917,6 +938,12 @@ class Coordinator:
                 return {"revision": current.number}
             revision = await self._written(data, "restore", None, [], current)
             return {"revision": revision.number}
+
+    async def remake(self, data: bytes) -> None:
+        """Write *data*, exported again from the artifact's page, as a new revision."""
+        async with self.lock:
+            await self._take_disk()
+            await self._written(data, "import", None, [], self.revisions.current())
 
     def disk_soon(self) -> None:
         """disk_changed() in a task of its own, the watcher not waiting on the lock; changes that

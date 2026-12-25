@@ -154,6 +154,12 @@ in each browser. If restarting the MCP process remains necessary, say that the f
 prepared but this session is not ready yet, and state the remaining action. With the plugin, a
 Claude Code session started in the folder later listens on its own.
 
+For slides or a document, say too that **Edit** above the page lets them edit it themselves: the
+first press asks, then makes a PowerPoint, Word or Hangul file from the page, and from then on that
+file is what they and you edit. `guide()` then answers `edit_file: null` and names `read_document` and
+`edit_document`, and an edit of the HTML content is shown nowhere. **Versions…** goes back to the HTML.
+A paper has no Edit. Do not press it for them.
+
 ## 6. Change an artifact's kind
 
 A user who picked the wrong kind, such as a paper where they wanted a document, asks to change

@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from urllib.parse import quote
@@ -32,6 +32,8 @@ KIND_DESCRIPTIONS = {
 }
 # The layout key of each kind a person may name: "paper" is written `report` in the config.
 LAYOUT_OF_KIND = {"document": "document", "slides": "slides", "paper": "report", "report": "report"}
+# The Office files each layout can be edited in (ArtifactConfig.file). A paper's two columns have none.
+FILE_FORMATS = {"slides": ("pptx",), "document": ("docx", "hwpx")}
 
 
 class DuplicateNameError(ValueError):
@@ -103,10 +105,22 @@ class ArtifactConfig:
     template: str | None = None
     content: str | None = None
     received: str | None = None
+    # The Office file a slides or document artifact is edited in since somebody pressed Edit on it.
+    # main and content name the page it was made from, which is kept and no longer followed.
+    file: str | None = None
+
+    def served(self) -> "ArtifactConfig":
+        """The artifact as the server shows it: with a file, the page made from that file, all in the
+        file's folder, as a received file's is; otherwise itself."""
+        if self.file is None:
+            return self
+        path = PurePosixPath(self.file)
+        return replace(self, main=str(path.with_name("document.html")), content=str(path.with_name("content.html")),
+                       received=str(path.with_name(f"received{path.suffix}")))
 
     @classmethod
     def from_dict(cls, alias: str, data: dict[str, Any]) -> "ArtifactConfig":
-        unknown = set(data) - {"layout", "main", "template", "content", "received"}
+        unknown = set(data) - {"layout", "main", "template", "content", "received", "file"}
         if unknown:
             raise ValueError(f"artifact {alias!r} has unknown keys: {', '.join(sorted(unknown))}")
         if not alias.strip() or alias != alias.strip():
@@ -143,7 +157,17 @@ class ArtifactConfig:
                 raise ValueError(f"artifact {alias!r} received must name a .docx, .hwpx or .pptx file")
             if PurePosixPath(nfc(received)).parent != PurePosixPath(nfc(content)).parent:
                 raise ValueError(f"artifact {alias!r} received must sit in the content's folder")
-        return cls(layout=layout, main=main, template=template, content=content, received=received)
+        file = str(data["file"]) if "file" in data and data["file"] else None
+        if file is not None:
+            if received is not None:
+                raise ValueError(f"artifact {alias!r} has received and file; a received file is edited in its own folder")
+            formats = FILE_FORMATS.get(layout, ())
+            if PurePosixPath(file).name not in {f"document.{fmt}" for fmt in formats}:
+                raise ValueError(f"artifact {alias!r} file must name document.pptx for slides, or document.docx or "
+                                 "document.hwpx for a document")
+            if PurePosixPath(nfc(file)).parent in {PurePosixPath(nfc(name)).parent for name in (main, content) if name}:
+                raise ValueError(f"artifact {alias!r} file must sit in a folder of its own")
+        return cls(layout=layout, main=main, template=template, content=content, received=received, file=file)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"layout": self.layout, "main": self.main}
@@ -152,6 +176,8 @@ class ArtifactConfig:
             data["content"] = self.content
             if self.received is not None:
                 data["received"] = self.received
+        if self.file is not None:
+            data["file"] = self.file
         return data
 
 
@@ -211,7 +237,7 @@ class Config:
         # file. Two artifacts with a file in one folder stop the configuration.
         folders: dict[str, str] = {}
         for alias, artifact in artifacts.items():
-            for name in (artifact.main, artifact.content, artifact.received):
+            for name in (artifact.main, artifact.content, artifact.received, artifact.file):
                 if name is None:
                     continue
                 folder = PurePosixPath(nfc(name)).parent.as_posix()
@@ -224,7 +250,7 @@ class Config:
         if config_path is not None:
             root = config_path.parent.resolve()
             for alias, artifact in artifacts.items():
-                for name in (artifact.main, artifact.content, artifact.received):
+                for name in (artifact.main, artifact.content, artifact.received, artifact.file):
                     if name is not None and not resolve_on_disk(root, name).resolve().is_relative_to(root):
                         raise ValueError(
                             f"artifact {alias!r} names {name!r} outside {root}. An artifact's files sit in "
@@ -497,7 +523,7 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
 
     def folders(entry: ArtifactConfig) -> set[str]:
         return {nfc(str(resolve_on_disk(root, name).resolve().parent)).casefold()
-                for name in (entry.main, entry.content, entry.received) if name is not None}
+                for name in (entry.main, entry.content, entry.received, entry.file) if name is not None}
 
     forbidden = {nfc(str(root)).casefold(), nfc(str(root / "artifacts")).casefold()}
     mine = folders(config.artifacts[alias])
@@ -525,10 +551,9 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
     return config_path
 
 
-def _without_entry(text: str, alias: str) -> str | None:
-    """text with the entry *alias* of its block-style `artifacts:` mapping taken out, every other
-    byte as it was, or None when that cannot be done safely."""
-    lines = text.splitlines(keepends=True)
+def _entry_at(lines: list[str], alias: str) -> tuple[int, int] | None:
+    """The first line of the entry *alias* of a block-style `artifacts:` mapping and the line after
+    its last, or None when it is not written that way."""
     heads = [i for i, line in enumerate(lines) if re.match(r"artifacts\s*:\s*(#.*)?$", line.rstrip("\r\n"))]
     if len(heads) != 1:
         return None
@@ -552,7 +577,49 @@ def _without_entry(text: str, alias: str) -> str | None:
         while end < len(lines) and lines[end].strip() and lines[end][0].isspace() and (
                 len(lines[end]) - len(lines[end].lstrip()) > depth):
             end += 1
-    return "".join(lines[:start] + lines[end:])
+    return start, end
+
+
+def _without_entry(text: str, alias: str) -> str | None:
+    """text with the entry *alias* of its block-style `artifacts:` mapping taken out, every other
+    byte as it was, or None when that cannot be done safely."""
+    lines = text.splitlines(keepends=True)
+    found = _entry_at(lines, alias)
+    return None if found is None else "".join(lines[:found[0]] + lines[found[1]:])
+
+
+def with_file(text: str, alias: str, file: str | None) -> str:
+    """The config *text* with the artifact *alias* edited in *file*, one line added to its entry, or
+    with None that line taken out: every other byte as it was. A config not written in block style is
+    written whole; one that holds comments then is refused (ValueError), as add_artifact refuses it."""
+    data = yaml.safe_load(text)
+    actual = next(key for key in data["artifacts"] if nfc(str(key)) == nfc(alias))
+    entry = {key: value for key, value in data["artifacts"][actual].items() if key != "file"}
+    if file is not None:
+        entry["file"] = file
+    expected = {**data, "artifacts": {**data["artifacts"], actual: entry}}
+    lines = text.splitlines(keepends=True)
+    if (found := _entry_at(lines, actual)) is not None:
+        start, end = found
+        block = [line for line in lines[start:end] if not re.match(r"\s*file\s*:", line)]
+        if file is not None:
+            first = next(line for line in block[1:] if line.strip() and not line.lstrip().startswith("#"))
+            # After the entry's last key: comments and empty lines under it stay under it.
+            last = max(i for i, line in enumerate(block) if line.strip() and not line.lstrip().startswith("#"))
+            if not block[last].endswith("\n"):
+                block[last] += "\n"
+            ending = block[last][len(block[last].rstrip("\r\n")):]
+            value = yaml.safe_dump({"file": file}, allow_unicode=True, width=2**20).strip()
+            block.insert(last + 1, first[:len(first) - len(first.lstrip())] + value + ending)
+        out = "".join(lines[:start] + block + lines[end:])
+        with contextlib.suppress(yaml.YAMLError):
+            if yaml.safe_load(out) == expected:
+                return out
+    if re.search(r"(?m)(^|\s)#", text):
+        raise ValueError(f"{DEFAULT_CONFIG_NAME} holds comments, and the entry of {actual!r} cannot be changed without "
+                         "writing the whole file again, which loses them: write artifacts: in block style, one entry "
+                         "under another")
+    return yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
 
 
 def remove_artifact(config_path: Path, alias: str, folder: Path) -> bool:
@@ -597,12 +664,12 @@ def _resolve_alias_key(config: Config, alias: str) -> str:
 
 def get_main_file(config: Config, alias: str) -> Path:
     key = _resolve_alias_key(config, alias)
-    return resolve_on_disk(get_project_dir(config), config.artifacts[key].main)
+    return resolve_on_disk(get_project_dir(config), config.artifacts[key].served().main)
 
 
 def get_content_file(config: Config, alias: str) -> Path | None:
     key = _resolve_alias_key(config, alias)
-    content = config.artifacts[key].content
+    content = config.artifacts[key].served().content
     return None if content is None else resolve_on_disk(get_project_dir(config), content)
 
 
@@ -614,7 +681,8 @@ def alias_file_name(alias: str) -> str:
 
 def find_alias(config: Config, name: str) -> str:
     """The alias of the artifact a name gives: the alias itself, or the path of the
-    artifact's main or content file, relative to the project folder or absolute."""
+    artifact's main or content file, relative to the project folder or absolute, those of the
+    page a file was made from included."""
     if name in config.artifacts:
         return name
     wanted = nfc(name)
@@ -624,7 +692,9 @@ def find_alias(config: Config, name: str) -> str:
     path = resolve_on_disk(get_project_dir(config), name).resolve()
     norm_path = nfc(str(path))
     for alias in config.artifacts:
-        files = (get_main_file(config, alias), get_content_file(config, alias))
+        artifact = config.artifacts[alias]
+        kept = [resolve_on_disk(get_project_dir(config), name) for name in (artifact.main, artifact.content) if name]
+        files = (get_main_file(config, alias), get_content_file(config, alias), *kept)
         if any(norm_path == nfc(str(file.resolve())) for file in files if file is not None):
             return alias
     raise ValueError(f"unknown artifact: {name}. The artifacts are {', '.join(map(repr, config.artifacts))}")
@@ -728,8 +798,18 @@ def guideline_files_for(config: Config, layout: str) -> list[Path]:
 
 def get_template_dir(config: Config, alias: str) -> Path | None:
     template = config.artifacts[_resolve_alias_key(config, alias)].template
-    if template is None:
-        return None
+    return None if template is None else _template_dir(template)
+
+
+def get_builder_dir(config: Config, alias: str) -> Path | None:
+    """The template whose build.py makes the artifact's main file: its own, or for one edited in a
+    file the plain document's, whose engine sets the page made from any Office file."""
+    if config.artifacts[_resolve_alias_key(config, alias)].file is not None:
+        return _template_dir(NEUTRAL["document"])
+    return get_template_dir(config, alias)
+
+
+def _template_dir(template: str) -> Path:
     roots = _roots("templates")
     if (roots["user"] / template).is_dir():
         return roots["user"] / template

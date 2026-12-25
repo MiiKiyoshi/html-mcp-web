@@ -64,10 +64,12 @@ GATE = Gate("html-mcp-web", CONFIG, REMINDER, NO_GUIDE, open_tools=("guide", "se
 NO_GUIDE_EDIT = ("guide() has not answered for the artifact {alias!r} in this context. Call "
                  "guide(artifact={alias!r}), then use Read without offset or limit for every file in "
                  "its read list. Read each file in full before retrying this edit.")
-NATIVE_EDIT = ("{name} belongs to the received file {alias!r}, edited in place: the server writes it. "
+NATIVE_EDIT = ("{name} belongs to the file {alias!r}, edited in place: the server writes it. "
                "Change the file with read_document and edit_document.")
+PAGE_EDIT = ("{name} is the page {alias!r}'s file was made from, kept and no longer followed: an edit of it is "
+             "not shown. Change the file with read_document and edit_document.")
 RECEIVED_EDIT = ("{name} is {alias!r}'s received file or its record, kept as it came; it is never edited.")
-STATE_EDIT = ("{name} is the review server's own record of a received file edited in place; the server "
+STATE_EDIT = ("{name} is the review server's own record of a file edited in place; the server "
               "alone writes it. Change the file with read_document and edit_document.")
 
 
@@ -154,9 +156,12 @@ def artifacts(project: Path) -> dict[str, dict[str, object]]:
 
 def received_files(project: Path) -> dict[str, tuple[str, bool]]:
     """Each imported document's folder, as a real path, and whether its record says it is edited
-    in place."""
+    in place, as an artifact is whose file was made from its page."""
     found = {}
     for alias, keys in artifacts(project).items():
+        if isinstance(keys.get("file"), str) and keys["file"]:
+            found[alias] = (str(Path(os.path.realpath(project / keys["file"])).parent), True)
+            continue
         received = keys.get("received")
         if isinstance(received, str) and received:
             folder = Path(os.path.realpath(project / received)).parent
@@ -240,8 +245,12 @@ def before_edit(event: dict) -> None:
             if native and name in ("document.docx", "document.hwpx", "document.pptx", "content.html"):
                 GATE.deny(NATIVE_EDIT.format(name=Path(path).name, alias=alias))
                 return
+        made = {alias for alias, keys in artifacts(project).items() if keys.get("file")}
         for alias, (main, content) in artifact_files(project).items():
             if path in (main, content):
+                if alias in made:
+                    GATE.deny(PAGE_EDIT.format(name=Path(path).name, alias=alias))
+                    return
                 files = GATE.unread(event).get(EDIT + (content or main))
                 if files is None:
                     GATE.deny(NO_GUIDE_EDIT.format(alias=alias))

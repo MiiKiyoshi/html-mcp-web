@@ -124,10 +124,12 @@ def _revision(line: bytes) -> Revision | None:
 
 
 class Revisions:
-    """The revisions of the artifact *alias* in the project *project_dir*, files of format *fmt*."""
+    """The revisions of the artifact *alias* in the project *project_dir*, files of format *fmt*. A file
+    *made* from an artifact's page has a folder for each format: its document may have been made both a
+    Word and a Hangul file."""
 
-    def __init__(self, project_dir: Path, alias: str, fmt: str):
-        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / alias_folder(alias)
+    def __init__(self, project_dir: Path, alias: str, fmt: str, made: bool = False):
+        self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / f"{alias_folder(alias)}{f'-{fmt}' if made else ''}"
         self.fmt = fmt
 
     def path(self, number: int) -> Path:

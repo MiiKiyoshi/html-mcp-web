@@ -130,6 +130,28 @@ a command to its end, and starts it again after it has answered.
   **Help (?)** in the ⋯ menu, opens Help, whose **Keys** page lists every key. In the slide
   show the keys move the slides.
 
+## Editing slides and documents yourself
+
+Slides and documents have **Edit** and **Read** in the bar above the page. An artifact the agent made
+opens in Read, the page as the agent wrote it, and nothing about it changes until you press Edit.
+The first Edit, which only the project's owner can press, asks once: from then on you and the agent
+edit a PowerPoint file, or for a document the Word or Hangul file you pick there, made from the page.
+Making it takes as long as an export. A paper, whose two columns none of the three formats holds, has
+no Edit.
+
+- The artifact keeps its name, its kind, its guideline and its comments. A comment whose words the
+  file's page does not show stays in the list with what it quotes.
+- It goes on opening in Read until you choose Edit in that browser. Read never writes to the file.
+- After the first Edit, Read shows pages made from the file. Its words may be set in other typefaces than on the HTML
+  page, and in a document a page may end elsewhere.
+- The HTML stays where it was and is no longer followed. **Versions…** in the ⋯ menu can go back to
+  it. The file and its versions are kept, and the next Edit offers to open that file again or to make a
+  new version of it from the page. What was edited in the file does not go into the HTML.
+- The M in a deck's page numbers "N / M" follows when slides are added, copied or deleted. The
+  editor itself shows the new M when it next opens the file.
+
+The rest works as for a file you received, which the next section describes.
+
 ## Received Word, Hangul and PowerPoint files
 
 An imported `.docx`, `.hwpx` or `.pptx` opens on the page in an editor for its format, and the
@@ -367,6 +389,7 @@ port: 8765
 | `artifacts.<alias>` | The artifact's one name. The review page shows it on the artifact's tab, the agent's tools take it or the path of the artifact's `main` or `content` file, and the artifact's comments are kept in `.html-mcp-web/comments/<alias>.json`, a slash in the alias written `%2F`. Any name without a space at either end. |
 | `artifacts.<alias>.layout` | `document` (A4, one column, exports Word, Hangul and PDF), `slides` (16:9, exports PowerPoint) or `report`, a paper (A4, two columns like a journal, exports PDF). The layout and the template are one choice: `html-mcp-web config` refuses a template of another layout, and sets both in one command, `html-mcp-web config artifacts.<alias>.layout document artifacts.<alias>.template neutral-document`. |
 | `artifacts.<alias>.main` | The HTML file the page shows. Each artifact keeps its `main` and `content` in a folder of its own, and two artifacts with either file in one folder stop the configuration with an error naming both. |
+| `artifacts.<alias>.file` | The file the artifact is edited in since its first Edit, in a folder beside `main` or `content`, which then name the page it was made from. The review page writes this line and takes it out; removing it by hand shows that page again. |
 | `artifacts.<alias>.template`, `.content` | A template name and the content file it builds `main` from. |
 | `frame_hosts` | Origins besides this machine's own (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) whose pages may frame the review page and be told which artifact it shows, as `[https://tool.example.org]`. None by default. |
 | `guideline` | A writing guideline the agent follows, such as the built-in `neutral-slides`, `neutral-report`, or `neutral-document` (which extends `neutral-report`). A guideline built on the neutral guideline of one layout applies to that layout's artifacts, and an artifact of any other layout follows that layout's own neutral guideline. |

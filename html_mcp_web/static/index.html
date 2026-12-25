@@ -114,7 +114,7 @@
               <rect x="7.8" y="1.5" width="6.7" height="13" rx=".8" fill="none" stroke="currentColor" stroke-width="1.2"/>
             </svg>
           </button>
-          <!-- A received Word or Hangul file: its editor or the page made from it, and whether the
+          <!-- A deck or document as a file: its editor or the page made from it, and whether the
                file holds what was typed (page/native-view.js). -->
           <div id="native-switch" class="native-switch" hidden>
             <nav aria-label="View of the file">
@@ -267,6 +267,16 @@
       <div class="dialog-actions">
         <button value="close" autofocus>Close</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- The first Edit of a deck or document made of HTML (page/native-first.js). -->
+  <dialog id="native-first" aria-labelledby="native-first-title">
+    <form method="dialog">
+      <h3 id="native-first-title"></h3>
+      <div id="native-first-words"></div>
+      <p id="native-first-note" class="native-versions-note" role="status"></p>
+      <div id="native-first-actions" class="dialog-actions"></div>
     </form>
   </dialog>
 

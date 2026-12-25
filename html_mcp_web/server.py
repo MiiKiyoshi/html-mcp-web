@@ -50,6 +50,7 @@ from .config import (
     ArtifactConfig,
     Config,
     DuplicateNameError,
+    FILE_FORMATS,
     alias_file_name,
     artifact_address,
     cannot_name_an_artifact,
@@ -59,11 +60,14 @@ from .config import (
     guideline_files_for,
     get_main_file,
     get_project_dir,
+    get_builder_dir,
     get_template_dir,
     load_config,
     nfc,
     remove_artifact,
     resolve_on_disk,
+    with_file,
+    write_bytes_atomically,
 )
 from . import chrome
 from . import page_token
@@ -819,7 +823,7 @@ class ArtifactRuntime:
             # The format of the file an imported document was made from, which it exports to alone.
             "received": Path(self.config.received).suffix[1:] if self.config.received else None,
         }
-        if self.config.template is not None:
+        if self.config.content is not None:
             data["template"] = self.config.template
             data["content_file"] = self.config.content
             data["template_dir"] = str(self.template_dir) if self.template_dir else None
@@ -965,6 +969,9 @@ class HtmlReviewServer:
         # The artifacts whose record says native, with a coordinator or not: one whose files cannot
         # be read is still never exported from, or edited through, its content file.
         self.native_records: set[str] = set()
+        # The coordinators of files whose artifacts went back to their pages, for what a tab with an
+        # editor still open had not saved.
+        self.natives_left: dict[str, Any] = {}
         self._native_host: Any = None
         self._editors: dict[str, Any] | None = None
         self._editors_bundle: Path | None = None
@@ -977,11 +984,11 @@ class HtmlReviewServer:
         comment_path = self.project_dir / ".html-mcp-web" / "comments" / f"{alias_file_name(alias)}.json"
         return ArtifactRuntime(
             alias=alias,
-            config=config.artifacts[alias],
+            config=config.artifacts[alias].served(),
             main_file=get_main_file(config, alias).resolve(),
             content_file=(get_content_file(config, alias).resolve()
                           if get_content_file(config, alias) is not None else None),
-            template_dir=get_template_dir(config, alias),
+            template_dir=get_builder_dir(config, alias),
             store=CommentStore(comment_path),
             project_dir=self.project_dir,
         )
@@ -1068,20 +1075,15 @@ class HtmlReviewServer:
     def add_native(self, alias: str, folder: Path | None = None, fmt: str | None = None) -> Any:
         """The coordinator of the native artifact *alias*, made now; None when its files cannot be
         read (the artifact then reports nothing native)."""
-        from .native.review import announcing
-        from .native.revisions import Revisions
-        from .native.session import Coordinator
         from .received.package import ReceivedFileError
         from .received.record import read_record
 
+        runtime = self.artifacts[alias]
         try:
             if folder is None or fmt is None:
-                folder = self.artifacts[alias].content_file.parent
+                folder = runtime.content_file.parent
                 fmt = read_record(folder).format
-            coordinator = Coordinator(
-                alias, folder, fmt, Revisions(self.project_dir, alias, fmt), self.native_host, self.native_child,
-                announcing(self.broadcast),
-                editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
+            coordinator = self._coordinator(alias, folder, fmt, made=runtime.config.file is not None)
         except (ReceivedFileError, OSError, ValueError) as error:
             # A record or revisions that cannot be read, or a folder outside the project.
             logger.warning("%s cannot be edited in place: %s", alias, error)
@@ -1092,6 +1094,69 @@ class HtmlReviewServer:
             asyncio.get_running_loop()
             asyncio.ensure_future(coordinator.start())
         return coordinator
+
+    def _coordinator(self, alias: str, folder: Path, fmt: str, made: bool) -> Any:
+        from .native.review import announcing
+        from .native.revisions import Revisions
+        from .native.session import Coordinator
+
+        return Coordinator(
+            alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
+            announcing(self.broadcast),
+            editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
+
+    # Files made from an artifact's page (native/routes.py, _make)
+
+    def made_folder(self, runtime: ArtifactRuntime, fmt: str) -> tuple[Path, bool]:
+        """The folder of the file of format *fmt* made from the page of *runtime*, beside the page's
+        source, and whether a file of before is in it, whole."""
+        from .received.package import ReceivedFileError
+        from .received.record import read_record
+
+        folder = (runtime.content_file or runtime.main_file).parent / f"file-{fmt}"
+        try:
+            return folder, read_record(folder).mode == "native"
+        except ReceivedFileError:
+            return folder, False
+
+    def made_coordinator(self, alias: str, folder: Path, fmt: str) -> Any:
+        """The coordinator of the file in *folder*: the one a tab may still save to, or a new one."""
+        left = self.natives_left.get(alias)
+        return left if left is not None and left.folder == folder else self._coordinator(alias, folder, fmt, made=True)
+
+    async def export_page(self, runtime: ArtifactRuntime, fmt: str, out: Path) -> dict[str, Any]:
+        if fmt == "pptx":
+            return await self._export_pptx(runtime, out)
+        return await self._export_document(runtime, fmt, _written_whole(export_docx if fmt == "docx" else export_hwpx), out)
+
+    def config_with_file(self, alias: str, file: str | None) -> tuple[str, Config]:
+        """The config's text with the artifact edited in *file*, or in its page again with None, and the
+        config it is. A ValueError says why it cannot be."""
+        text = with_file(self.config.config_path.read_bytes().decode("utf-8"), alias, file)
+        config = Config.from_dict(yaml.safe_load(text), self.config.config_path)
+        if config.port != self.config.port:
+            raise ValueError(f"port changed in {DEFAULT_CONFIG_NAME}, and applies when the agent restarts")
+        return text, config
+
+    async def build_made(self, alias: str, file: str) -> None:
+        """Build the page made from *file* before the artifact shows it."""
+        runtime = self._runtime_of(self.config_with_file(alias, file)[1], alias)
+        await asyncio.get_running_loop().run_in_executor(None, runtime.rebuild)
+        if runtime.build_error is not None:
+            raise ValueError(f"the page of the file could not be built: {runtime.build_error}")
+
+    async def follow(self, alias: str, file: str | None, coordinator: Any) -> None:
+        """Make the artifact's one source *file*, written by *coordinator*, or with None its page again:
+        one line of the config, written atomically, and applied here before anything else runs."""
+        text, _ = self.config_with_file(alias, file)
+        write_bytes_atomically(self.config.config_path, text.encode("utf-8"))
+        if file is None:
+            if (left := self.natives.pop(alias, None)) is not None:
+                self.natives_left[alias] = left
+        else:
+            self.natives_left.pop(alias, None)
+            self.natives[alias] = coordinator
+        await self.apply_config()
 
     def native_editors(self) -> dict[str, Any]:
         """The editors' URL prefix under /_editors/ ({"editors": the first 12 hex digits of the
@@ -1190,10 +1255,14 @@ class HtmlReviewServer:
         native = self.natives.get(runtime.alias)
         return {
             **runtime.state(),
-            # A received file edited in place: its revision, and the editors' URL prefix or why
-            # they cannot run here.
-            **({"native": {**self._native_revision(native), **self.native_editors()}}
+            # A file edited in place: its revision, the editors' URL prefix or why
+            # they cannot run here, and whether the file was made from the artifact's page.
+            **({"native": {**self._native_revision(native), **self.native_editors(),
+                           "made": runtime.config.file is not None}}
                if native is not None else {}),
+            # What the artifact looks like, not the builder of the page made from its file.
+            **({"template_dir": str(own) if (own := get_template_dir(self.config, runtime.alias)) else None}
+               if runtime.config.file is not None else {}),
             # The guideline this artifact follows and the ones it extends, base first.
             "guideline": [str(path) for path in guidelines],
             # The checks that carry a neutral guideline's own rules run only where it applies.
@@ -1289,6 +1358,9 @@ class HtmlReviewServer:
                 state = changed.stat()
                 if (state.st_mtime_ns, state.st_size) == self.saved_renders[changed]:
                     return
+        if (runtime := self._beside_page(changed)) is not None:
+            await self._beside_changed(runtime, changed)
+            return
         affected: list[ArtifactRuntime] = []
         for runtime in self.artifacts.values():
             with contextlib.suppress(DuplicateNameError):
@@ -1329,6 +1401,28 @@ class HtmlReviewServer:
             host = self.review_host(runtime.alias)
             if host is not None:
                 asyncio.ensure_future(self._ensure_layout_checked(runtime, host))
+
+    def _beside_page(self, changed: Path) -> ArtifactRuntime | None:
+        """The artifact of *changed*, a file no artifact shows now: the page its file was made from, or
+        something in the folder of a file made or kept."""
+        for runtime in self.artifacts.values():
+            if changed in (runtime.content_file, runtime.main_file):
+                return None
+        for alias, artifact in self.config.artifacts.items():
+            page = [resolve_on_disk(self.project_dir, name).resolve() for name in (artifact.main, artifact.content) if name]
+            if artifact.file is not None and changed in page:
+                return self.artifacts[alias]
+            if any(parent == page[-1].parent / f"file-{fmt}" for parent in changed.parents
+                   for fmt in FILE_FORMATS.get(artifact.layout, ())):
+                return self.artifacts[alias]
+        return None
+
+    async def _beside_changed(self, runtime: ArtifactRuntime, changed: Path) -> None:
+        """Nothing is built from *changed*. Somebody who wrote the kept page is told it is not shown."""
+        kept = runtime.content_file is not None and runtime.content_file.parent not in changed.parents
+        if runtime.config.file is not None and kept and changed.suffix in (".html", ".htm"):
+            await self.broadcast({"type": "native-page-changed", "alias": runtime.alias,
+                                  "path": changed.relative_to(self.project_dir).as_posix()})
 
     def static_tag(self) -> str:
         """The newest change among the files the page loads, as one path segment.
@@ -1477,12 +1571,18 @@ class HtmlReviewServer:
     def default_pptx_path(self, runtime: ArtifactRuntime) -> Path:
         return self.project_dir / "export" / f"{alias_file_name(runtime.alias)}.pptx"
 
+    def _pages_kept(self, alias: str) -> list[Path]:
+        """The files of the page the artifact's file was made from; none for an artifact without one."""
+        artifact = self.config.artifacts[alias]
+        return [] if artifact.file is None else [
+            resolve_on_disk(self.project_dir, name).resolve() for name in (artifact.main, artifact.content) if name]
+
     def _refuse_own_files(self, runtime: ArtifactRuntime, out: Path) -> None:
         """An export never overwrites the artifact's own content or main file, whatever the case,
         as a file system that ignores it would open them; nor anything in the server's own folder,
         nor any imported document's received file, record or working file."""
         if any(own is not None and nfc(str(own)).casefold() == nfc(str(out)).casefold()
-               for own in (runtime.main_file, runtime.content_file)):
+               for own in (runtime.main_file, runtime.content_file, *self._pages_kept(runtime.alias))):
             raise web.HTTPBadRequest(text="out must not overwrite the artifact's own content or main file")
         state = nfc(str(self.project_dir / ".html-mcp-web")).casefold()
         if nfc(str(out)).casefold().startswith(state + os.sep.casefold()):
@@ -1633,10 +1733,10 @@ class HtmlReviewServer:
         """A document artifact written as *kind* by *write* at *out*, under pdf_lock, from the
         screen URL; a failure is a 503 naming the format. An imported document is written by
         _export_received instead."""
-        if runtime.config.layout != "document":
-            raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
         if runtime.alias in self.native_records:
             return await self._export_native(runtime, kind, out)
+        if runtime.config.layout != "document":
+            raise web.HTTPBadRequest(text=f"{kind} export applies to document artifacts")
         if runtime.config.received is not None:
             return await self._export_received(runtime, kind, out)
         url = f"http://127.0.0.1:{self.config.port}{artifact_address(runtime.alias)}/artifact"
@@ -1851,7 +1951,7 @@ class HtmlReviewServer:
         handed a deck's pages took one call per page, each answer spent in the transcript."""
         runtime = self.runtime(request)
         if runtime.alias in self.native_records:
-            raise web.HTTPBadRequest(text="a received file's pages are drawn by its editor: render one page at a time")
+            raise web.HTTPBadRequest(text="a file's pages are drawn by its editor: render one page at a time")
         dpi, gray = self._render_options(request)
         if "save" not in request.query:
             raise web.HTTPBadRequest(text="save names the folder the pages go into")
@@ -1877,7 +1977,7 @@ class HtmlReviewServer:
         drawn = request.query.get("bbox")
         if runtime.alias in self.native_records:
             if target_ref is not None or drawn is not None:
-                raise web.HTTPBadRequest(text="a received file's page is drawn whole: give page alone")
+                raise web.HTTPBadRequest(text="a file's page is drawn whole: give page alone")
             png = await self._native_page(runtime, page, dpi, gray)
             if "save" not in request.query:
                 return web.Response(body=png, content_type="image/png")
@@ -2027,6 +2127,10 @@ class HtmlReviewServer:
                                and runtime.content_file.is_relative_to(self.project_dir)
                                else posixpath.normpath(artifact.content))
                 named[content_rel] = f"the content the artifact {alias} is built from"
+            for path in self._pages_kept(alias):
+                named[path.relative_to(self.project_dir).as_posix()] = f"the page the file of the artifact {alias} was made from"
+            if artifact.file is not None:
+                named[posixpath.normpath(artifact.file)] = f"the file the artifact {alias} is edited in"
         return named
 
     def named_stay(self, moves: dict[str, str]) -> Callable[[], Awaitable[None]]:
@@ -2098,7 +2202,7 @@ class HtmlReviewServer:
         """A native artifact's content file is made from its working file, never edited."""
         if runtime.alias in self.native_records:
             raise web.HTTPBadRequest(
-                text=f"{runtime.alias} is a received file edited in place: its content.html is made from its "
+                text=f"{runtime.alias} is a file edited in place: its content.html is made from its "
                      f"working file, document.{Path(runtime.config.received).suffix[1:]}; edit the file with "
                      "edit_document")
 
@@ -2333,7 +2437,7 @@ class HtmlReviewServer:
         """
         runtime = self.runtime(request)
         if runtime.alias in self.native_records:
-            raise web.HTTPBadRequest(text="a received file keeps its own layout; check it with image()")
+            raise web.HTTPBadRequest(text="a file keeps its own layout; check it with image()")
         if runtime.digest() is None:
             # Nothing to check: say what is missing now rather than wait on a browser.
             return web.json_response({"revision": runtime.revision, "errors": None,

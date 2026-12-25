@@ -12,7 +12,7 @@
 // panel with the keys taken there; focusComment(id), which opens it and leaves the keys; and
 // showWherePrinted(shown), which shows on the pages the words the server says a stretch of the
 // file shows. It gives load(force), the file read into the editor, answering whether it holds it;
-// path(); revision(); mayLeave(), whether changes not yet saved may go, as the reader answers;
+// path(); revision(); save(), what is typed written to it; mayLeave(), whether changes not yet saved may go, as the reader answers;
 // forget(), the file let go for another artifact's; changedOnDisk(path, reload), told of a file
 // the watcher saw change; showAnchor(anchor, focus) and showPlace(place), a comment's words or a
 // place of the file selected; markComments(); clearSelection(); resize(); setTheme();
@@ -301,6 +301,7 @@ export function createSourceEditor({
     load,
     path: () => sourcePath,
     revision: () => sourceRevision,
+    save: saveSource,
     mayLeave: () => !sourceDirty || confirm(`Discard unsaved changes to ${sourcePath}?`),
     forget() {
       sourcePath = null;

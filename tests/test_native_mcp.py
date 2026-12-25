@@ -81,7 +81,7 @@ def test_layout_and_suggestions_decline_a_native_artifact(native) -> None:
     suggestion written into the projection, which the next projection would undo; every page
     printed from the projection."""
     mcp, _ = native
-    with pytest.raises(Exception, match=r"a received file keeps its own layout; check it with image\(\)"):
+    with pytest.raises(Exception, match=r"a file keeps its own layout; check it with image\(\)"):
         tool(mcp, "layout", artifact="Letter")
     with pytest.raises(Exception, match="edit_document"):
         tool(mcp, "write_comments", artifact="Letter", action="suggest", id="c-00000000", rev="x", text="why",

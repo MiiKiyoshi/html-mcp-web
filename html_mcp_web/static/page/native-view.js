@@ -10,9 +10,12 @@
 // Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
 // or as the reader last chose for it. On a touch device it opens in Read, and the editor, tens of
 // megabytes, is loaded once Edit is tapped; so does a page that was ended while its editor loaded.
+// A deck or document made of the page's own HTML has the switch too, for its owner (native-first.js):
+// it opens in Read, the page as it always was, and its first Edit, once confirmed, makes the file. It
+// goes on opening in Read until the reader chooses Edit; Versions goes back to its page.
 // Every message is shown as text: a refusal quotes the file.
 //
-// createNativeView takes project; the socket (open(), send(message)); prefix, what the browser
+// createNativeView takes project; saveSource(), what is typed in the Source saved; the socket (open(), send(message)); prefix, what the browser
 // keeps the choice under; anchors and commentOn(anchor), for the comments on the editor's words
 // (native-comments.js); and for the Changes panel showRange(range), words of the page marked a
 // moment, and showTab(name), a tab of the sidebar shown. It gives render(), the artifact shown
@@ -24,12 +27,14 @@
 // the server's; connected() and lost(), the socket's; and attach().
 
 import { $, h, scrollToShow } from "../shared/dom.js";
+import { viewer } from "../shared/share.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
 import { frameDocument } from "./deck-dom.js";
 import { fetchJson, refusedWith } from "./fetch-json.js";
 import { nativeComments } from "./native-comments.js";
 import { attachCopy } from "./native-copy.js";
 import { loadingKey, nativeEditor } from "./native-editor.js";
+import { firstEdit } from "./native-first.js";
 import { createNativeReview } from "./native-review.js";
 
 // An owner's save may be a teammate's on a shared page: the versions keep no account.
@@ -61,11 +66,15 @@ function changedWords(blocks) {
 // What the server refused in its own words, out of its JSON answer.
 export const refusal = (error) => refusedWith(error).error;
 
-export function createNativeView({ project, socket, prefix, anchors, commentOn, showRange, showTab }) {
+export function createNativeView({ project, saveSource, socket, prefix, anchors, commentOn, showRange, showTab }) {
   // The artifact whose file is open, its editor, and the view shown of it.
   let shown = null;
   let editor = null;
   let view = null;
+  // The artifact shown as its own page, whose first Edit makes its file, and the one whose Edit was
+  // pressed here.
+  let offered = null;
+  let pressed = null;
   const pane = $("#artifact-pane");
   const band = $("#native-band");
   // What the band says, by its kind; the first of these that is set shows. "gone" is of a file no
@@ -271,8 +280,19 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     if (editor === session) await fetchJson(file("project"), { method: "POST" });
   }
 
+  const made = () => project.project().artifacts[shown]?.native?.made === true;
+  const ask = firstEdit({
+    base: () => project.base(),
+    saveSource,
+    making: (alias) => { pressed = alias; },
+  });
+
   const choose = (wanted) => {
     if (wanted === view) return;
+    if (offered !== null) {
+      ask(offered, project.artifact().layout);
+      return;
+    }
     localStorage.setItem(chosen(shown), wanted);
     show(wanted).catch((error) => say("notice", refusal(error), [dismiss("notice")]));
   };
@@ -284,6 +304,7 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     editor = null;
     shown = null;
     view = null;
+    offered = null;
     waiting?.();
     for (const kind of Object.keys(said)) if (kind !== "gone") said[kind] = null;
     drawBand();
@@ -302,7 +323,10 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
   function renderFile() {
     const artifact = project.project().artifacts[project.alias()];
     const native = artifact?.native !== undefined;
-    $("#native-switch").hidden = !native;
+    const offer = !native && artifact !== undefined && !artifact.received && artifact.layout !== "report";
+    $("#native-switch").hidden = !native && !offer;
+    // The first Edit is the owner's: share.css hides it from the others (native-editor.css).
+    $("#native-switch").classList.toggle("native-offer", offer);
     $("#native-versions-btn").hidden = !native;
     // A deck takes none of the page's comments along: Export PPTX gives the file.
     $("#native-copy-btn").hidden = !native || artifact.received === "pptx";
@@ -321,19 +345,41 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
       });
       return;
     }
+    if (offer && offered === project.alias()) return;
+    if (offer && editor !== null && shown === project.alias()) {
+      // Gone back to its page, from another tab perhaps: what is typed here goes into the file first.
+      const before = editor;
+      before.leave().then((why) => {
+        if (editor !== before) return;
+        if (why !== null) lost(`${shown} went back to its page, and your last changes to the file are not in it: ${why}`);
+        forget();
+        render();
+      });
+      return;
+    }
     if (editor?.unsaved() && project.project().artifacts[shown]?.native === undefined) {
       lost(`${shown} is not in the project any more. What you typed last may not be in its file`);
     }
+    // A page being read stays so when somebody else, or another tab, makes the file.
+    const reading = offered === project.alias() && pressed !== offered;
+    const asked = pressed === project.alias();
     forget();
+    if (offer) {
+      offered = project.alias();
+      reveal("read");
+    }
     if (!native) return;
     shown = project.alias();
+    pressed = null;
+    if (asked) localStorage.setItem(chosen(shown), "edit");
     editor = nativeEditor({ alias: shown, format: artifact.received, frame: $("#native-frame"), bar, socket, fetchJson });
     editor.known(artifact.native.revision, artifact.native.sha256);
     tellCopies().catch((error) => console.error(error));
     editor.look().catch((error) => console.error(error));
     const stopped = sessionStorage.getItem(loadingKey(shown)) !== null;
     sessionStorage.removeItem(loadingKey(shown));
-    show(stopped || navigator.maxTouchPoints > 1 ? "read" : localStorage.getItem(chosen(shown)) ?? "edit")
+    const usual = localStorage.getItem(chosen(shown)) ?? (artifact.native.made ? "read" : "edit");
+    show(asked ? "edit" : stopped || reading || navigator.maxTouchPoints > 1 ? "read" : usual)
       .catch((error) => say("notice", refusal(error), [dismiss("notice")]));
     if (stopped) {
       say("shut", "The editor stopped while loading on this device; the file is shown read only. "
@@ -348,7 +394,8 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     $("#native-versions-room").hidden = room === null;
     $("#native-versions-room").textContent = `The last ${room} or so versions of a file this size are kept, 500 MB in all.`;
     $("#native-versions-list").replaceChildren(...revisions.map((revision) => h("li", {},
-      h("span", { class: "native-version", text: `${revision.number}. ${BY[revision.by] ?? revision.by}` }),
+      h("span", { class: "native-version",
+        text: `${revision.number}. ${made() && revision.by === "import" ? "Made from the page" : BY[revision.by] ?? revision.by}` }),
       h("time", { datetime: revision.at, text: time(revision.at) }),
       revision.number === current ? h("span", { class: "native-version-now", text: "Now" })
         : button("Restore", `Make version ${revision.number} the file as it is now`, async (event) => {
@@ -360,8 +407,25 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
             $("#native-versions-note").textContent = `Not restored: ${refusal(error)}`;
             event.target.disabled = false;
           }
-        }))));
+        }))), ...(made() && viewer.ownerView ? [h("li", {},
+      h("span", { class: "native-version", text: "The page the file was made from" }),
+      button("Go back", "Show and edit the page again; the file is kept", goBack))] : []));
     await drawCopies();
+  }
+
+  async function goBack(event) {
+    if (!confirm(`Go back to the page ${shown} was made from? The page is shown and edited again, as it was. The file `
+      + "is kept with its versions, and Edit can open it again.")) return;
+    const alias = shown;
+    event.target.disabled = true;
+    try {
+      await editor.during("Going back to the page…", () => fetchJson(file("back"), { method: "POST" }));
+      localStorage.removeItem(chosen(alias));
+      $("#native-versions").close();
+    } catch (error) {
+      $("#native-versions-note").textContent = `Not gone back: ${refusal(error)}`;
+      event.target.disabled = false;
+    }
   }
 
   async function drawCopies() {
@@ -421,6 +485,15 @@ export function createNativeView({ project, socket, prefix, anchors, commentOn, 
     rests: () => editor?.rests() ?? false,
     heard(message) {
       if (editor === null || message.alias !== shown) return;
+      if (message.type === "native-page-changed") {
+        say("notice", `${message.path} was changed on disk. It is the page this file was made from, so the change is not `
+          + "shown here. Versions can go back to that page", [dismiss("notice")]);
+        return;
+      }
+      // Read follows the agent as the page did before there was a file.
+      if (message.type === "native-revision" && view === "read" && made()) {
+        fetchJson(file("project"), { method: "POST" }).catch((error) => console.error(error));
+      }
       if (message.type === "native-conflict") tellCopies().catch((error) => console.error(error));
       else if (message.type !== "native-review") editor.heard(message);
       review.heard(message);
