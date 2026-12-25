@@ -245,7 +245,9 @@ layout, and the browser keeps the arrangement.
 
 **Export PPTX** in the ⋯ menu makes an editable PowerPoint deck of the slides, **Export DOCX**
 and **Export HWPX**, shown for a document, make an editable Word file and an editable Hangul file
-of it, and **Export PDF** prints every page. [`templates/KITS.md`](templates/KITS.md) 12.4 and 12.5
+of it, and **Export PDF** prints every page. The PowerPoint deck has a slide layout for each kind of page
+it uses (cover, contents, divider, body, closing), so a slide you add to it has the deck's ground, title
+bar, logos and footer. [`templates/KITS.md`](templates/KITS.md) 12.4 and 12.5
 say what each part of a document becomes in Word and in Hangul.
 
 **Import DOCX, HWPX, HWP or PPTX** in the same menu, shown to the project's owner, makes an artifact of
