@@ -124,6 +124,7 @@ def test_a_deck_is_read_in_the_face_it_carries(tmp_path: Path) -> None:
 
 @needs_browser
 @needs_editors
+@pytest.mark.timeout(300)  # two projects, each opened in the editor
 @pytest.mark.parametrize("choice", ["Word", "Hangul"])
 def test_blocks_the_agent_puts_in_are_read_in_the_pages_look(tmp_path: Path, choice: str, monkeypatch) -> None:
     """Catches: new blocks drawn in another face, or their lines broken elsewhere, than in a page that had

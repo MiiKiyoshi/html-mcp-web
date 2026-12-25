@@ -24,6 +24,7 @@ from html_mcp_web.native import revisions as revisions_module  # noqa: E402
 from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.server import ArtifactRuntime, HtmlReviewServer  # noqa: E402
 from html_mcp_web.shared import accounts  # noqa: E402
+from tests.received import hangul_sample  # noqa: E402
 from tests.received_pptx import korean_pptx  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
@@ -47,7 +48,7 @@ artifacts:
 watch: ['*.html', '*.png']
 port: 8765
 """
-FILES = {"pptx": korean_pptx, "docx": lambda: LETTER}
+FILES = {"pptx": korean_pptx, "docx": lambda: LETTER, "hwpx": hangul_sample}
 
 
 class Project:
@@ -302,8 +303,9 @@ async def test_asking_writes_nothing(project, tmp_path: Path) -> None:
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
-async def test_edit_pressed_twice_makes_one_file(project) -> None:
-    first, second = await asyncio.gather(project.edit("Memo", format="docx"), project.edit("Memo", format="hwpx"))
+@pytest.mark.parametrize("formats", [("docx", "hwpx"), ("hwpx", "docx")])
+async def test_edit_pressed_twice_makes_one_file(project, formats: tuple[str, str]) -> None:
+    first, second = await asyncio.gather(*(project.edit("Memo", format=fmt) for fmt in formats))
     assert first[0] == second[0] == 200 and first[1]["format"] == second[1]["format"], (first, second)
     assert len(project.exports) == 1
     assert [one["type"] for one in project.told].count("config_reloaded") == 1

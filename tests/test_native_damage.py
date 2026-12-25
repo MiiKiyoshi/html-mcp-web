@@ -105,6 +105,8 @@ DAMAGES = {
     "revisions unreadable": (lambda f: f.revisions.folder.chmod(0), None),
     "all missing": (lambda f: (shutil.rmtree(f.folder), shutil.rmtree(f.revisions.folder)), None),
 }
+#: Root reads everything, and Windows has no such modes.
+CLOSES = os.name != "nt" and os.geteuid() != 0
 #: A working file that is no file is told on the page, the newest version still served, and written over next.
 REFUSED = ("working file empty", "working file truncated")
 
@@ -166,8 +168,8 @@ async def settled(project: Project, alias: str) -> None:
 # A server does not start with an artifact whose page it may not read.
 @pytest.mark.parametrize("damage", [damage for damage in DAMAGES if damage != "folder unreadable"])
 async def test_a_damaged_file_still_followed_loses_nothing(tmp_path: Path, stood_in, fmt: str, damage: str) -> None:
-    if "unreadable" in damage and os.geteuid() == 0:
-        pytest.skip("root reads everything")
+    if "unreadable" in damage and not CLOSES:
+        pytest.skip("a file cannot be closed to this user")
     project, files = await edited(tmp_path, fmt, back=False)
     theirs = left_by(damage, files, tmp_path)
     await project.start()
@@ -213,8 +215,8 @@ async def test_a_damaged_file_still_followed_loses_nothing(tmp_path: Path, stood
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("damage", DAMAGES)
 async def test_the_next_edit_loses_nothing_of_a_damaged_kept_file(tmp_path: Path, stood_in, fmt: str, damage: str) -> None:
-    if "unreadable" in damage and os.geteuid() == 0:
-        pytest.skip("root reads everything")
+    if "unreadable" in damage and not CLOSES:
+        pytest.skip("a file cannot be closed to this user")
     project, files = await edited(tmp_path, fmt, back=True)
     theirs = left_by(damage, files, tmp_path)
     await project.start()
