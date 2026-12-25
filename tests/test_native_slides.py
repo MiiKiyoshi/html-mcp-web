@@ -493,3 +493,12 @@ async def test_a_picture_from_outside_the_project_is_refused(talk: Talk, tmp_pat
 def write(path: Path, data: bytes) -> Path:
     path.write_bytes(data)
     return path
+
+
+async def test_a_slide_is_replaced_in_the_batch_that_puts_others_in(talk: Talk) -> None:
+    """Catches: the place of new slides looked for by a slide the batch has replaced by then."""
+    before = talk.data
+    await talk.edit({"op": "insert_slides", "after": "s2", "html": NEW},
+                    {"op": "replace_slide", "slide": "s2", "html": NEW.replace("New page", "Another first")})
+    assert [title.split(" | ")[0] for title in titles(talk.data)][1:5] == ["Another first", "New page", "Second page", "Third page"]
+    whole(talk.data, before)

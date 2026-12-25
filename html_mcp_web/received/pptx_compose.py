@@ -535,14 +535,15 @@ def compose(data: bytes, plan: dict[str, Any], made: bytes | None) -> tuple[byte
     replaced = {page: old for old, page in plan["replaced"].items()}
     brought = {int(page): deck.bring_slide(pages, pages.slides[at], replaced.get(int(page)))
                for page, at in plan["pages"].items()}
+    # By the file's own slides, so before one is replaced.
+    if any(isinstance(slide, int) for slide in plan["order"]):
+        deck.place(plan["order"], brought)
     for page, old in replaced.items():
         said = {entry.get("Type", "").rpartition("/")[2] for entry in _links(deck.parts, old).values()}
         if said & {"comments", "comment"}:
             number = str(deck.slides.index(old) + 1)
             notes.append(say("deleted with", where=say("slide", number=number), what=say("its comments")))
         deck.replace(old, brought[page])
-    if any(isinstance(slide, int) for slide in plan["order"]):
-        deck.place(plan["order"], brought)
     out = deck.package()
     if plan["total"] is not None:
         out = with_total(out, plan["total"])
