@@ -210,6 +210,10 @@ The thread shows the source the agent would change as a −/+ pair, and the Sour
 the same text in red. **Apply suggestion** writes the change into the file, and **Reject** turns it
 down, which the thread records. Proposing again replaces the proposal.
 
+For an artifact edited as a file the agent edits the file instead, or in a Word or Hangul file proposes
+the change there. A suggestion on the HTML made before the first Edit stays in its thread, and can be
+applied after going back to the page.
+
 ## Editor keys
 
 The Vim button in the editor's bar turns on Vim keys, and the page remembers the choice.

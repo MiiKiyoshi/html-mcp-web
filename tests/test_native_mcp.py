@@ -392,6 +392,32 @@ def test_guide_names_a_decks_own_rules(deck) -> None:
     assert len(rules.split()) < 600 and "—" not in rules and "–" not in rules
 
 
+@pytest.mark.parametrize(("layout", "fmt", "rules"), [("slides", "pptx", "NATIVE-PPTX.md"), ("document", "docx", "NATIVE.md")])
+def test_guide_of_a_file_made_from_a_page(tmp_path: Path, layout: str, fmt: str, rules: str) -> None:
+    """Catches: guide() sending the agent to the HTML the file was made from, or without the artifact's own
+    guideline."""
+    from html_mcp_web.config import guideline_files_for, load_config
+    from html_mcp_web.native.session import make
+
+    folder = tmp_path / "talk"
+    folder.mkdir()
+    (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
+    make(tmp_path, "Talk", folder / f"file-{fmt}", fmt, commented(korean_pptx()) if fmt == "pptx" else LETTER)
+    (tmp_path / ".html-mcp-web.yaml").write_text(
+        f"artifacts:\n  Talk:\n    layout: {layout}\n    main: talk/page.html\n    file: talk/file-{fmt}/document.{fmt}\n"
+        f"guideline: neutral-{layout}\nport: {available_port()}\n", "utf-8")
+    guideline = [str(path) for path in guideline_files_for(load_config(tmp_path / ".html-mcp-web.yaml"), layout)]
+    assert guideline
+    binding = ProjectBinding(tmp_path)
+    try:
+        guided = answer(tool(create_server(binding), "guide", artifact="Talk"))
+    finally:
+        binding.stop()
+    assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
+    assert guided["read"] == [str(TEMPLATES / "README.md"), str(TEMPLATES / rules), *guideline]
+    assert "no longer apply" in guided["note"] and guided["folder"] == str((folder / f"file-{fmt}").resolve())
+
+
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:
     """Catches: Export PPTX photographing the Read page; an export written over a deck's working file."""
     mcp, base = deck

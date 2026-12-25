@@ -128,6 +128,10 @@ def test_read_is_the_page_until_the_first_edit_is_confirmed(tmp_path: Path, layo
         # The page's own tools stand as they did.
         assert page.run("return getComputedStyle(document.querySelector('#area-btn')).display") != "none"
         page.browser.assert_quiet_console()
+        # Confirmed, the same look at the network has both.
+        page.first_edit("Edit" if layout == "slides" else "Word")
+        asked = page.run(ASKED)
+        assert any("/native/convert" in one for one in asked) and any("/_editors" in one for one in asked)
 
 
 def test_a_paper_has_no_edit(tmp_path: Path) -> None:
