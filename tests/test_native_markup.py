@@ -83,6 +83,11 @@ def project(tmp_path: Path) -> Path:
     ('<style>@import "http://a.test/a.css";</style><p>x</p>', "@import"),
     (DRAWN.format("<style>&#64;import 'http://a.test/a.css';</style>"), "@import"),
     ("<style>p { background: url(http://a.test/a.png) }</style><p>x</p>", "<style>"),
+    ('<p style="background: u\\72\r\nl(http://a.test/a.png)">x</p>', "<p style>"),
+    ('<style>@\\69\r\nmport "http://a.test/a.css";</style><p>x</p>', "@import"),
+    ("<style>p { background: url(\"figures/a.png'/../../../state\") }</style><p>x</p>", "<style>"),
+    ("<style>p { background: url(\"figures/a.png\\\"/../../../state\") }</style><p>x</p>", "<style>"),
+    ("<style>p { background: url('\"/../../link.png') }</style><p>x</p>", "<style>"),
 ])
 def test_html_that_runs_or_loads_something_is_refused(project: Path, held: str, named: str) -> None:
     with pytest.raises(ReceivedFileError, match=f"^op 2: .*{named}.*nothing was written$" if "\\" not in named else named):
@@ -96,6 +101,8 @@ def test_html_that_runs_or_loads_something_is_refused(project: Path, held: str, 
     DRAWN.format('<defs><linearGradient id="g"></linearGradient></defs><rect fill="url(#g)"></rect><use href="#g"></use>'
                  '<image href="figures/a.png"></image>').lower(),
     "<style>table > tbody td::before { content: '\\2014'; background: url('figures/a.png') }</style><table><tr><td>1</td></tr></table>",
+    '<p title="How url(x) works" aria-label="url(x)">x</p><img src="figures/a.png" alt="Why @import is slow">',
+    '<section data-title="Why @import and url(x) are slow"><p>x</p></section>',
     '<section data-title="A &lt;em&gt;b&lt;/em&gt; &amp; c"><p>$x^2$</p><aside class="script"><p>Say it.</p></aside></section>',
 ])
 def test_what_the_kits_take_stays_as_it_is(project: Path, held: str) -> None:

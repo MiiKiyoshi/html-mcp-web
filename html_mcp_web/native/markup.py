@@ -45,6 +45,8 @@ def still(markup: str, at: str, project_dir: Path) -> str:
                 element.attributes[name] = still(value, at, project_dir)
             if name.startswith("on"):
                 raise refused(f"{at}: the html holds {name} on <{element.tag}>; it runs no scripts")
+            if name in ("title", "alt") or name.startswith(("aria-", "data-")):
+                continue
             if name in _LOADS and element.tag != "a":
                 _check(value, f"{at}: <{element.tag} {name}>", project_dir)
             else:
@@ -85,9 +87,15 @@ def _check_css(text: str, where: str, project_dir: Path) -> None:
     """The same for what the style *text* loads, also where it writes a letter by its number."""
     # A <style> in an svg has its entities read, one outside has not.
     for said in {text, html.unescape(text)}:
-        said = re.sub(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))",
-                      lambda found: chr(min(int(found[1], 16), 0x10FFFF)) if found[1] else found[2], said)
+        said = re.sub(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", _letter, re.sub(r"\r\n?|\f", "\n", said))
         if found := re.search(r"@import\b|\bimage-set\(|(?<![\w-])src\(", said, re.I):
             raise refused(f"{where} holds {found[0]}, which new blocks and slides do not take")
-        for address in re.findall(r"\burl\(\s*[\"']?([^\"')]*)", said, re.I):
-            _check(address, f"{where} url()", project_dir)
+        for found in re.finditer(r"\burl\(\s*(?:\"([^\"]*)|'([^']*)|([^)]*))", said, re.I):
+            _check(next(address for address in found.groups() if address is not None), f"{where} url()", project_dir)
+
+
+def _letter(escape: re.Match) -> str:
+    """The letter a style's *escape* stands for; one that would end a string or an address stands for itself
+    alone, and as no file's name has it here, the address is refused."""
+    letter = chr(min(int(escape[1], 16), 0x10FFFF)) if escape[1] else escape[2]
+    return "\0" if letter in "\"'()" else letter

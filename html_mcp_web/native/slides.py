@@ -102,6 +102,14 @@ def _names(op: dict[str, Any]) -> str | None:
     return found[0] if found and op["op"] != "move_slide" else None
 
 
+def still_there(ops: list[dict[str, Any]], then: bytes, now: bytes) -> None:
+    """Refuse a batch made on the file *then* that replaces a slide the file *now* has no more."""
+    was, held = Package.open(then).sections, Package.open(now).sections
+    for op in ops:
+        if op["op"] == "replace_slide" and was[int(op["slide"][1:]) - 1] not in held:
+            raise refused(f"{op['slide']} was deleted meanwhile, so it cannot be replaced; read the file again")
+
+
 def _apart(ops: list[dict[str, Any]], labels: list[str]) -> None:
     replaced, deleted = ({op.get("slide"): at for at, op in enumerate(ops) if op["op"] == name}
                          for name in ("replace_slide", "delete_slide"))

@@ -388,6 +388,30 @@ def test_revisions_left_by_a_gone_artifact_or_a_failed_import_are_not_the_new_fi
     assert revisions.bytes(1) == data
 
 
+def test_an_import_that_fails_leaves_the_versions_of_a_gone_artifact(tmp_path: Path, monkeypatch) -> None:
+    """Catches: an import that failed before it wrote its own revision, or that was killed, taking away versions
+    somebody made in an artifact of that name before."""
+    from html_mcp_web.server import _taken_back
+
+    versions = Revisions(tmp_path, "Letter", "docx")
+    for text in ("old one", "old two"):
+        versions.append(text.encode(), "owner", None, [])
+
+    def full(path: Path, data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "write_bytes", full)
+        with pytest.raises(OSError, match="No space left"):
+            import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", letter(), "Letter.docx")
+    assert versions.bytes(2) == b"old two"
+    target = tmp_path / "artifacts/Letter"
+    _taken_back(tmp_path / ".html-mcp-web.yaml", "Letter", target, [target, target.parent], "docx")
+    assert not versions.folder.exists()
+    aside, = versions.folder.parent.iterdir()
+    assert (aside / "2.docx").read_bytes() == b"old two"
+
+
 @pytest.mark.parametrize("kind", ["docx", "hwpx"])
 def test_an_svg_in_a_received_file_is_never_written_where_the_project_serves_it(tmp_path: Path, kind: str) -> None:
     """An SVG opened by its address runs as a page of the review server's own. One in the file, as

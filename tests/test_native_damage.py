@@ -306,6 +306,46 @@ async def test_the_steps_of_the_review(tmp_path: Path, stood_in) -> None:
     await project.stop()
 
 
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_save_over_the_received_file_is_kept(tmp_path: Path, stood_in, fmt: str) -> None:
+    """Catches: the wrong one of the two files opened and saved in Word, and gone when the server starts."""
+    project, files = await edited(tmp_path, fmt, back=False)
+    files.received.write_bytes(wrong := file("saved over the received file"))
+    await project.start()
+    await settled(project, files.alias)
+    assert files.received.read_bytes() == EXPORT and project.state(files.alias)["native"]["revision"] == 3
+    assert (files.folder / f"received-kept-1.{fmt}").read_bytes() == wrong
+    await project.stop()
+
+
+def test_a_save_over_the_received_file_of_an_edit_cut_short_is_kept(tmp_path: Path) -> None:
+    from html_mcp_web.native.session import make
+
+    folder = tmp_path / "file-docx"
+    make(tmp_path, "Memo", folder, "docx", EXPORT)
+    (folder / "received.json").unlink()
+    (folder / "received.docx").write_bytes(wrong := file("saved over the received file"))
+    make(tmp_path, "Memo", folder, "docx", SECOND)
+    assert (folder / "received.docx").read_bytes() == SECOND and sha(wrong) in on_disk(tmp_path)
+
+
+async def test_a_config_that_cannot_be_written_leaves_the_kept_file_as_it_was(tmp_path: Path, stood_in, monkeypatch) -> None:
+    """Catches: "from the page" refused at its last step, and the kept file opened with the page's export on top."""
+    project, files = await edited(tmp_path, "pptx", back=True)
+    await project.start()
+
+    async def full(*others) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(project.server, "follow", full)
+        assert (await project.edit(format="pptx"))[0] == 503
+    assert files.document.read_bytes() == THIRD
+    assert (await project.edit(format="pptx", again=True))[0] == 200
+    assert files.document.read_bytes() == THIRD and files.revisions.bytes(files.revisions.last().number) == THIRD
+    await project.stop()
+
+
 async def test_a_file_put_back_is_opened_by_edit(tmp_path: Path, stood_in) -> None:
     project, files = await edited(tmp_path, "docx", back=False)
     away = tmp_path / "away"

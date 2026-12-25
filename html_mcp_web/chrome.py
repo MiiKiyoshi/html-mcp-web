@@ -302,7 +302,8 @@ class Page:
     def keep_to(self, document: str, *folders: str) -> None:
         """From here on load nothing but the document at the address *document*, pictures, styles and
         fonts under the addresses *folders*, and data: addresses: for a page that holds html which
-        someone else than the owner may have written."""
+        someone else than the owner may have written. That html may hold no script: what one tells Chrome
+        to prefetch (speculation rules) goes past this."""
         self.kept = (document, folders)
         self.call("Fetch.enable", patterns=[{"urlPattern": "*"}])
         # What reaches the network past that.

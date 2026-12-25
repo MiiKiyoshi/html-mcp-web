@@ -183,7 +183,7 @@ EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-
                "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 
 
-def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -> None:
+def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path], kind: str) -> None:
     """Take back what an import that ended without an answer may have left, and nothing else:
     its folder *target*, then each folder of *made* (those it would make, deepest first) that is
     left empty, and the config entry *alias* whose files are in *target*. A stopped import takes
@@ -207,10 +207,12 @@ def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path]) -
                     path.unlink(missing_ok=True)
     with contextlib.suppress(OSError, ValueError):
         remove_artifact(config_path, alias, target)
-    # A native import's revisions, which the import would have taken back itself.
-    from .native.revisions import alias_folder
+    # A native import's revisions, which the import would have taken back itself; those of an artifact
+    # of that name before are set aside, where the import did not come to it.
+    from .native.revisions import Revisions
 
-    shutil.rmtree(config_path.parent / ".html-mcp-web" / "revisions" / alias_folder(alias), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        Revisions(config_path.parent, alias, kind).clear()
 
 
 #: The steps of drawing one page of a received file in its editor's page (the app at /_editors/),
@@ -1901,7 +1903,8 @@ class HtmlReviewServer:
                         build_error = await self._build_imported(answer["result"]["alias"])
                 except ChildFailed as error:
                     if ours:
-                        _taken_back(config_path, alias, target, made)
+                        kind = Path(file_name).suffix[1:].lower()
+                        _taken_back(config_path, alias, target, made, "hwpx" if kind == "hwp" else kind)
                     answer = {"failed": str(error)}
                 finally:
                     self.importing = False

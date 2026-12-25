@@ -701,6 +701,17 @@ async def test_a_slide_is_replaced_in_the_batch_that_puts_others_in(talk: Talk) 
     whole(talk.data, before)
 
 
+async def test_a_slide_deleted_while_its_replacement_is_drawn_stays_deleted(talk: Talk) -> None:
+    async with talk.server.pdf_lock:
+        batch = asyncio.ensure_future(talk.edit({"op": "replace_slide", "slide": "s3", "html": NEW}))
+        assert not (await asyncio.wait({batch}, timeout=3))[0]
+        await talk.edit({"op": "delete_slide", "slide": "s3"})
+    deleted = talk.data
+    with pytest.raises(ReceivedFileError, match="s3 was deleted meanwhile.*nothing was written"):
+        await batch
+    assert talk.data == deleted
+
+
 async def test_a_suggestion_does_not_act_on_a_deck_made_from_the_page_again(talk: Talk) -> None:
     """Catches: the slide that has the old one's place, name and number in the new export moved for it."""
     first = '<section data-title="First page">'

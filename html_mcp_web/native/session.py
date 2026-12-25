@@ -258,13 +258,23 @@ def mend(project_dir: Path, alias: str, folder: Path, fmt: str) -> bool:
     if before.state not in ("first", "whole"):
         return False
     folder.mkdir(exist_ok=True)
-    if before.received is not None and _bytes(folder / f"received.{fmt}") != before.received:
-        write_atomically(folder / f"received.{fmt}", before.received)
+    if before.received is not None:
+        _write_received(folder / f"received.{fmt}", before.received)
     if before.record is None:
         # One closed to this server would leave its mode to the new one.
         (folder / "received.json").unlink(missing_ok=True)
         _made_record(folder, alias, fmt, before.received, Revisions(project_dir, alias, fmt, made=True).find(1))
     return True
+
+
+def _write_received(path: Path, data: bytes) -> None:
+    """received.<fmt> holding *data*; another file there, which somebody may have saved over it, is set aside."""
+    there = _bytes(path)
+    if there == data:
+        return
+    if there is not None:
+        set_aside(path)
+    write_atomically(path, data)
 
 
 def _made_record(folder: Path, alias: str, fmt: str, data: bytes, first: Revision | None) -> None:
@@ -287,9 +297,11 @@ def make(project_dir: Path, alias: str, folder: Path, fmt: str, data: bytes) -> 
     from html_mcp_web.received.record import RECORD
 
     folder, revisions = Path(folder), Revisions(project_dir, alias, fmt, made=True)
-    aside = []
-    if kept(project_dir, alias, folder, fmt).state in ("whole", "lost"):
+    aside, before = [], kept(project_dir, alias, folder, fmt)
+    if before.state in ("whole", "lost"):
         aside = [set_aside(path) for path in (folder, revisions.folder) if path.exists()]
+    elif before.state == "first":
+        _write_received(folder / f"received.{fmt}", before.received)
     folder.mkdir(exist_ok=True)
     (folder / RECORD).unlink(missing_ok=True)
     revisions.clear()
@@ -952,6 +964,12 @@ class Coordinator:
         async def drawn(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             if then != before:
                 raise Replaced
+            current = self.revisions.current().number
+            if self.fmt == "pptx" and current != revision:
+                from html_mcp_web.native.slides import still_there
+
+                await asyncio.get_running_loop().run_in_executor(
+                    None, still_there, ops, before, self.revisions.bytes(current))
             return made
 
         return await self.batch(revision, sha256, drawn, by, late=True, since=since)
@@ -1110,14 +1128,20 @@ class Coordinator:
 
     async def remake(self, data: bytes, ready: Callable[[], None], follow: Callable[[], Awaitable[None]]) -> None:
         """Write *data*, exported again from the artifact's page, as a new revision, and follow() it at
-        once, unless ready() raises: a remake that fails before leaves no revision, and nothing else runs on
-        this loop from that look at the page and the config until follow() has written the config."""
+        once, unless ready() raises: a remake that fails before leaves no revision, one whose follow() fails
+        the file as it was, and nothing else runs on this loop from that look at the page and the config
+        until follow() has written the config."""
         async with self.lock:
             await self._take_disk()
             ready()
-            before = self.behind
-            revision, kept = self._commit(data, "import", None, [], self.revisions.current())
-            await follow()
+            before, last = self.behind, self.revisions.current()
+            was = self.revisions.bytes(last.number)
+            revision, kept = self._commit(data, "import", None, [], last)
+            try:
+                await follow()
+            except BaseException:
+                self._commit(was, "restore", None, [], revision)
+                raise
             await self._tell_written(revision, kept, before)
 
     def disk_soon(self) -> None:
