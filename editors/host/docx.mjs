@@ -8,7 +8,7 @@
 // one has gone through, so a batch is still all or nothing.
 import { createServerAutomationHost } from '@docx-editor.dev/core/automation';
 import { asking, atomsOf, blocksOf, objectsOf, paragraphsOf, textOf as wordsOf } from './blocks-docx.mjs';
-import { checkbox, escape, field, inline, paragraphLine, pictureOf, sourceOf, tableLine } from './markup.mjs';
+import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
 import { hasMarks, marked, rowChange, storiesIn, trackedIn, wordOf } from './marks-docx.mjs';
 import { changesOf, commentsOf, decidable, decide, entries, threadOf } from './review.mjs';
@@ -35,7 +35,7 @@ const now = () => `${new Date().toISOString().slice(0, 19)}Z`;
  * - each paragraph eigenpal lists in the body, in the same order: its text (w:t and w:delText)
  *   and its legacy form fields: check boxes and drop-downs, in order ({name, kind, checked,
  *   chosen}; eigenpal lists them by their code alone), and text fields ({name, result}; eigenpal
- *   does not list them); and the source kept in each of its pictures (sourceOf);
+ *   does not list them);
  * - content controls by alias and by tag: {checked, items: [{display, value}]} (a box's glyph
  *   need not say whether it is ticked; a drop-down is set by an item's value, read by its text).
  * A file it cannot read this way gives no paragraphs, and its forms read unnamed.
@@ -58,7 +58,7 @@ function wordForms(bytes) {
     }
   };
   const paragraph = (nodes) => {
-    const record = { text: '', forms: [], inputs: [], sources: [] };
+    const record = { text: '', forms: [], inputs: [] };
     const open = [];
     const close = (fieldData, result) => {
       const name = valueOf(childOf(fieldData, 'w:name'), 'w:val') ?? '';
@@ -85,11 +85,6 @@ function wordForms(bytes) {
             if (kind === 'w:t' || kind === 'w:delText') {
               record.text += textOf(part);
               if (kind === 'w:t' && open.at(-1)?.result !== undefined) open.at(-1).result += textOf(part);
-            } else if (kind === 'w:drawing') {
-              const [shape] = kidsOf(part);
-              if (childOf(childOf(childOf(shape, 'a:graphic'), 'a:graphicData'), 'pic:pic')) {
-                record.sources.push(sourceOf(valueOf(childOf(shape, 'wp:docPr'), 'title')));
-              }
             } else if (kind === 'w:fldChar') {
               const type = valueOf(part, 'w:fldCharType');
               if (type === 'begin') open.push({ data: childOf(part, 'w:ffData') });
@@ -207,10 +202,8 @@ class Word {
     const forms = read.filter((found) => found && /^(FORMCHECKBOX|FORMDROPDOWN)\b/.test(found.code));
     const record = this.xmlOf.get(paragraph.ref);
     const named = record && record.forms.length === forms.length ? record.forms : null;
-    const pictures = objects.filter(({ picture }) => picture);
-    const sources = record && record.sources.length === pictures.length ? record.sources : [];
     objects.forEach(({ at, picture, field: found }) => {
-      if (picture) shown.set(at, pictureOf(sources[pictures.findIndex((one) => one.at === at)]));
+      if (picture) shown.set(at, '{picture}');
       else if (!found) shown.set(at, '{drawing}');
       else if (named && forms.includes(found)) {
         const legacy = named[forms.indexOf(found)];
@@ -465,7 +458,7 @@ class Word {
         throw new Refusal(`${at}: the editor refused it: ${String(error?.message ?? error).slice(0, 200)}`);
       }
     });
-    return { rewrites, blocks: blocks.changedRefs(), places: blocks.places() };
+    return { rewrites, blocks: blocks.changedRefs() };
   }
 
   replace_text(op, { at, blocks }) {
@@ -494,45 +487,18 @@ class Word {
       throw new Refusal(`${at}: a paragraph goes after a block of the body, as b12 or t13`);
     }
     const anchor = blocks.find(op.after, at);
-    const place = blocks.upTo(anchor.added ?? anchor);
-    const last = blocks.held[place - 1];
+    const last = anchor.added ?? anchor;
     let placed;
     if (last.kind !== 't') {
       this.untracked([last.handle], false, at, op.after);
       placed = this.ask({ op: 'insertParagraph', anchor: { paragraph: last.handle }, where: 'after', text: op.text });
     } else {
-      const next = blocks.held[place];
+      const next = blocks.live[blocks.position(last) + 1];
       if (!next || next.kind === 't') throw new Refusal(`${at}: Word takes no paragraph here, after ${op.after} and before a table or the end`);
       this.untracked([next.handle], false, at, `the paragraph after ${op.after}`);
       placed = this.ask({ op: 'insertParagraph', anchor: { paragraph: next.handle }, where: 'before', text: op.text });
     }
     blocks.insertAfter(anchor, { kind: 'p', handle: placed.handle ?? placed });
-  }
-
-  insert_blocks(op, { at, blocks, number }) {
-    this.tracksNothing(at);
-    const anchor = blocks.anchor(op.after, at);
-    if (anchor && anchor.kind !== 't') this.untracked([anchor.handle], false, at, op.after);
-    blocks.reserve(anchor, number - 1);
-  }
-
-  insert_picture(op, context) {
-    this.insert_blocks(op, context);
-  }
-
-  replace_picture(op, { at, blocks, number }) {
-    this.tracksNothing(at);
-    if (!['h', 'f'].includes(parseRef(op.block).kind)) this.untracked([this.paragraph(blocks, op.block, at).handle], true, at, op.block);
-    blocks.picture(op.block, number - 1, at);
-  }
-
-  /** Refuses new blocks and pictures where the file asks for its changes to be tracked: nothing here
-   * writes them as a change to accept or reject. */
-  tracksNothing(at) {
-    if (tracks(this.bytes)) {
-      throw new Refusal(`${at}: the file tracks its changes, and new blocks and pictures cannot be proposed as tracked changes; `
-        + 'propose words, or ask the owner to turn tracking off');
-    }
   }
 
   delete_block(op, { at, blocks, number }) {
@@ -601,7 +567,7 @@ class Word {
 
   /** The paragraphs of the body now, each with its block: [{handle, entry}]. */
   bodyParagraphs(blocks) {
-    return blocks.held.flatMap((entry) => this.inside(entry).map((handle) => ({ handle, entry })));
+    return blocks.live.flatMap((entry) => this.inside(entry).map((handle) => ({ handle, entry })));
   }
 
   /** The paragraphs of a block, and those of a table's row. */

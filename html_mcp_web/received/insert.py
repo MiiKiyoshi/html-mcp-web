@@ -24,14 +24,15 @@ import copy
 import posixpath
 import re
 from collections import Counter
-from typing import Any, Callable, NoReturn
+from collections.abc import Iterator
+from typing import Any, NoReturn
 
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W, Styles, _apply_paragraph, _outline_level
 from html_mcp_web.received.hwpx_import import HC, HH, HP
-from html_mcp_web.received.package import DOCX_MAIN, Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.package import DOCX_MAIN, Package, ReceivedFileError, shown
 from html_mcp_web.received.registry import sniffed
 from html_mcp_web.received.splice import PartEdit
 
@@ -82,14 +83,15 @@ def _number(value: str | None) -> int:
 
 def insert(data: bytes, fragment: bytes, ops: list[dict[str, Any]], held: int, places: list[dict[str, int]],
            made: bool) -> tuple[bytes, list[tuple[int, list[str]]]]:
-    """*data* with the blocks and pictures of *fragment* put where *places* say, the host's answer (ops.mjs,
-    Blocks.places) for the operations *ops* by their numbers, *held* its count of the file's blocks; and
+    """*data* with the blocks and pictures of *fragment* put where *places* say, as native/blocks.py
+    finds them for the operations *ops* by their numbers, *held* how many blocks the file has then; and
     for each place where blocks went in, after how many of the file's and of which kinds ("b" or "t").
     *made*: the kit's exporter wrote the file."""
     package = Package.open(data)
     file = (_Word if package.format == "docx" else _Hangul)(package, Package.open(fragment), made)
     if len(file.blocks) != held:
-        _refuse("the file's blocks are not counted alike by its editor, so the place cannot be told")
+        _refuse("the batch's other operations leave the file with blocks that cannot be told apart; send the new blocks and "
+                "pictures in a batch of their own")
     pictures = [place for place in places if ops[place["op"]]["op"] == "replace_picture"]
     for place in pictures:
         file.replace(place, ops[place["op"]])
@@ -146,6 +148,41 @@ def frame(data: bytes, after: str) -> str:
         values[3] += text - (text - gap * 25.4 * (count - 1)) / count
         page = " ".join(f"{value:.1f}" for value in values)
     return page
+
+
+def pictures(data: bytes) -> Iterator[tuple[str, list[str | None]]]:
+    """The host's ref of each paragraph of the body and of a cell with pictures, and the source each keeps."""
+    package = Package.open(data)
+    if package.format == "docx":
+        def of(paragraph: etree._Element) -> list[str | None]:
+            return [_source(next(drawing.iter(f"{{{_WP}}}docPr")).get("title")) for drawing in paragraph.iter(_w("drawing"))
+                    if next(drawing.iter(f"{{{_PIC}}}pic"), None) is not None]
+
+        def cells(block: etree._Element) -> Iterator[tuple[int, int, list[etree._Element]]]:
+            for row, line in enumerate(block.findall(_w("tr")) if block.tag == _w("tbl") else ()):
+                for col, cell in enumerate(line.findall(_w("tc"))):
+                    yield row, col, _word_blocks(cell)
+        blocks = _word_blocks(package.xml(DOCX_MAIN).find(_w("body")))
+    else:
+        def of(paragraph: etree._Element) -> list[str | None]:
+            return [_source(picture.findtext(_hp("shapeComment"))) for picture in paragraph.findall(f"{_hp('run')}/{_hp('pic')}")]
+
+        def cells(block: etree._Element) -> Iterator[tuple[int, int, list[etree._Element]]]:
+            table = block.find(f"{_hp('run')}/{_hp('tbl')}")
+            for cell in table.iterfind(f"{_hp('tr')}/{_hp('tc')}") if table is not None else ():
+                at = cell.find(_hp("cellAddr"))
+                yield _number(at.get("rowAddr")), _number(at.get("colAddr")), cell.findall(f"{_hp('subList')}/{_hp('p')}")
+        blocks = [block for name in package.sections for block in package.xml(name).findall(_hp("p"))]
+    for number, block in enumerate(blocks):
+        within = [(f"t{number}.r{row}.c{col}.p{at}", one) for row, col, held in cells(block) for at, one in enumerate(held)]
+        for ref, paragraph in within or [(f"b{number}", block)]:
+            if found := of(paragraph):
+                yield ref, found
+
+
+def _source(said: str | None) -> str | None:
+    """Where a picture is made, of what its title (Word) or comment (Hangul) says."""
+    return next((line[len(SOURCE):] for line in (said or "").split("\n") if line.startswith(SOURCE)), None)
 
 
 class _File:
@@ -280,8 +317,7 @@ def without(data: bytes, names: set[str]) -> bytes:
 def described(alt: str | None, source: str | None, had: str) -> str:
     """A Hangul picture's comment: *had* with its text and its source line replaced by those given."""
     lines = [line for line in had.split("\n") if not line.startswith(SOURCE)] if alt is None else [alt]
-    kept = next((line[len(SOURCE):] for line in had.split("\n") if line.startswith(SOURCE)), None)
-    source = source or kept
+    source = source or _source(had)
     return "\n".join([*(line for line in lines if line), *([SOURCE + source] if source else [])])
 
 

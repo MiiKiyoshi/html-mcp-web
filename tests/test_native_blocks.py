@@ -8,6 +8,7 @@ import io
 import re
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from lxml import etree
@@ -45,12 +46,12 @@ def opened(tmp_path: Path, data: bytes, fmt: str, made: bool = True) -> Coordina
     async def child(job: dict) -> dict:
         return await asyncio.get_running_loop().run_in_executor(None, worker.run, job)
 
-    async def drawn(ops: list[dict], then: bytes) -> bytes | None:
+    async def draw(ops: list[dict], then: bytes) -> bytes:
         return await asyncio.get_running_loop().run_in_executor(None, lambda: render(
             ops, then, fmt, template=_template_dir("neutral-document"), content=folder / "content.html", project_dir=tmp_path))
 
     return Coordinator("Letter", folder, fmt, Revisions(tmp_path, "Letter", fmt), HostRunner(NODE, BUNDLE), child, broadcast,
-                       made=made, render=drawn)
+                       kit=SimpleNamespace(made=made, draw=draw))
 
 
 def bytes_of(coordinator: Coordinator) -> bytes:
@@ -115,7 +116,7 @@ async def test_a_batch_put_onto_a_file_that_moved_meanwhile(fmt, tmp_path):
 
 def _typing(coordinator: Coordinator, fmt: str, old: str, new: str) -> None:
     """An editor open on *coordinator*'s file, whose typing (*old* now *new*) is saved when a batch asks."""
-    first, draw = bytes_of(coordinator), coordinator.render
+    first = bytes_of(coordinator)
     after = _retyped(first, fmt, old, new)
     coordinator.flush_seconds, coordinator.editor_open = 5, lambda: True
 
@@ -126,12 +127,7 @@ def _typing(coordinator: Coordinator, fmt: str, old: str, new: str) -> None:
         for flushed in coordinator._flushes.values():
             flushed.set()
 
-    async def typed_meanwhile(ops, then):
-        drawn = await draw(ops, then)
-        coordinator.typing = asyncio.ensure_future(save())
-        return drawn
-
-    coordinator.render = typed_meanwhile
+    coordinator.typing = asyncio.ensure_future(save())
 
 
 def _retyped(data: bytes, fmt: str, old: str, new: str) -> bytes:
@@ -372,3 +368,13 @@ async def test_blocks_in_a_hangul_file_with_tracked_changes(tmp_path):
     assert words(out) == [had[0], "New", *had[1:]]
     header = "Contents/header.xml"
     assert Package.open(out).read(header).count(b"<hh:trackChange ") == Package.open(data).read(header).count(b"<hh:trackChange ") > 0
+
+
+async def test_blocks_go_deep_into_a_file_longer_than_one_read(tmp_path):
+    """Catches: a block refused as not there because the host's reading stops at 200 KB."""
+    data = word_docx("".join(f"<w:p><w:r><w:t>{number} {'word ' * 60}</w:t></w:r></w:p>" for number in range(900)))
+    coordinator = opened(tmp_path, data, "docx", made=False)
+    await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b2", "html": "<p>Early</p>"},
+                                     {"op": "insert_blocks", "after": "b890", "html": "<p>Late</p>"}])
+    out = words(bytes_of(coordinator))
+    assert (out[3], out[892]) == ("Early", "Late")

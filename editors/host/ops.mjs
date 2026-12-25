@@ -20,25 +20,16 @@ const CHANGES = (value) => value === 'all' || (Array.isArray(value) && value.len
 const NAME = (value) => WORDS(value) && value.trim() !== '';
 const REPLIES = (value) => Array.isArray(value) && value.every((one) => one !== null && typeof one === 'object'
   && Object.keys(one).sort().join() === 'author,text' && NAME(one.author) && WORDS(one.text));
-const AFTER = (value) => value === 'start' || REF(value);
-const HTML = (value) => typeof value === 'string' && value.trim() !== '';
-const MM = (value) => typeof value === 'number' && value > 0 && value <= 1000;
 const CELLS = (value) => Array.isArray(value) && value.length > 0 && value.every(TEXT);
 
 // Each operation's fields: [name, test, required]. "nth" counts from 1; insert_row's "after" is
 // the row it goes below, -1 for above the first; size is in points. A comment and a change are
 // named as the review job lists them (review.mjs). A comment's own "author" and its "replies"
 // ({author, text}) are html-mcp's, for the copy it makes for sending: it takes neither from an agent.
-// insert_blocks, insert_picture and replace_picture are html-mcp's to write, once the editor is done:
-// the host says where (Blocks.places).
 const OPERATIONS = {
   replace_text: [['block', REF, true], ['find', WORDS, true], ['with', TEXT, true], ['nth', INT(1), false]],
   set_text: [['block', REF, true], ['text', TEXT, true]],
   insert_paragraph: [['after', REF, true], ['text', TEXT, true]],
-  insert_blocks: [['after', AFTER, true], ['html', HTML, true]],
-  insert_picture: [['after', AFTER, true], ['path', WORDS, true], ['width', MM, true], ['caption', WORDS, false],
-    ['source', WORDS, false], ['alt', WORDS, false]],
-  replace_picture: [['block', REF, true], ['path', WORDS, true], ['source', WORDS, false], ['alt', WORDS, false]],
   delete_block: [['block', REF, true]],
   set_cell: [['cell', REF, true], ['text', TEXT, true]],
   insert_row: [['table', REF, true], ['after', INT(-1), true], ['cells', CELLS, true]],
@@ -80,7 +71,7 @@ export function checkBatch(ops, operations = OPERATIONS) {
     for (const [name, test, required] of fields) {
       if (op[name] === undefined || op[name] === null) {
         if (required) throw new Refusal(`${label(op, index)}: it needs ${quote(name)}`);
-      } else if (test !== HTML && typeof op[name] === 'string' && /[\r\n]/.test(op[name])) {
+      } else if (typeof op[name] === 'string' && /[\r\n]/.test(op[name])) {
         throw new Refusal(`${label(op, index)}: ${quote(name)} holds a line break; a text is one paragraph`);
       } else if (!test(op[name])) {
         throw new Refusal(`${label(op, index)}: ${quote(name)} cannot be ${JSON.stringify(op[name]).slice(0, 60)}`);
@@ -146,7 +137,6 @@ export class Blocks {
     this.live = [...this.read];
     this.changed = new Set();
     this.lines = new Set();
-    this.pictures = [];
   }
 
   /** The block *ref* names, as read; refuses a ref the file did not have or the batch deleted. */
@@ -178,56 +168,6 @@ export class Blocks {
     this.changed.delete(entry);
   }
 
-  /** The block *after* names for insert_blocks and insert_picture, null for the start. */
-  anchor(after, at) {
-    if (after === 'start') return null;
-    const parts = parseRef(after);
-    if (parts.row !== undefined || parts.kind === 'h' || parts.kind === 'f') throw new Refusal(`${at}: it goes after a block of the body, as b12 or t13, or at the start`);
-    return this.find(after, at);
-  }
-
-  /** Keeps the place after *anchor* (the start for null) for what html-mcp writes for operation *op*. */
-  reserve(anchor, op) {
-    const entry = { kind: 'b', reserved: op };
-    if (anchor) this.insertAfter(anchor, entry);
-    else {
-      this.live.splice(this.top ? this.position(this.top) + 1 : 0, 0, entry);
-      this.top = entry;
-    }
-    this.changed.delete(entry);
-  }
-
-  /** The blocks the editor holds: without the places kept. */
-  get held() {
-    return this.live.filter((entry) => entry.reserved === undefined);
-  }
-
-  /** How many blocks the editor holds up to *entry*, itself included. */
-  upTo(entry) {
-    return this.live.slice(0, this.position(entry) + 1).filter((one) => one.reserved === undefined).length;
-  }
-
-  /** What html-mcp writes once the editor is done, for each operation by its number from 0: new blocks
-   * after the first *at* of the edited file, or a picture in its block *at*, a table's in the cell's
-   * paragraph {row, col, para}. *held* is how many blocks the edited file has. */
-  places() {
-    const { held } = this;
-    return { held: held.length, places: [
-      ...this.live.filter((entry) => entry.reserved !== undefined).map((entry) => ({ op: entry.reserved, at: this.upTo(entry) })),
-      // A picture whose block or row went meanwhile went with it.
-      ...this.pictures.filter(({ entry, row }) => held.includes(entry) && (row === undefined || entry.rows.live.includes(row))).map(({ op, entry, row, col, para }) => ({ op, at: held.indexOf(entry),
-        ...(row === undefined ? {} : { row: entry.rows.position(row), col, para }) }))] };
-  }
-
-  /** Notes that operation *op* gives the picture in the paragraph *ref* names another image. */
-  picture(ref, op, at) {
-    const { kind, index, row, col, para } = parseRef(ref);
-    if (kind === 'h' || kind === 'f') throw new Refusal(`${at}: a picture in a header or footer cannot be replaced here`);
-    const entry = this.find(`${kind}${index}`, at);
-    this.pictures.push({ op, entry, row: row === undefined ? undefined : entry.rows.find(row, at, `t${index}`), col, para });
-    this.changed.add(entry);
-  }
-
   /** Notes that the batch changed the block or the header line *ref* (as read) names, if it still stands. */
   touch(ref) {
     const parts = parseRef(ref);
@@ -244,7 +184,7 @@ export class Blocks {
   /** The refs of the blocks the batch changed, in the edited file's numbering, then the header
    * and footer lines it changed. */
   changedRefs() {
-    const body = this.held.flatMap((entry, index) => (this.changed.has(entry) ? [`${entry.kind === 't' ? 't' : 'b'}${index}`] : []));
+    const body = this.live.flatMap((entry, index) => (this.changed.has(entry) ? [`${entry.kind === 't' ? 't' : 'b'}${index}`] : []));
     return [...body, ...[...this.lines].sort()];
   }
 }

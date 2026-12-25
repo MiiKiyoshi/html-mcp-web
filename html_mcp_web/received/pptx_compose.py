@@ -565,7 +565,7 @@ def same_masters(*versions: bytes) -> list[bytes]:
     return [deck.package() for deck in decks]
 
 
-def pictures(data: bytes) -> Iterator[tuple[str, str]]:
+def pictures(data: bytes) -> Iterator[tuple[str, list[str | None]]]:
     """The host's ref of each picture whose source the deck keeps, with that source."""
     file = Package.open(data)
     for number, slide in enumerate(file.sections, 1):
@@ -578,4 +578,4 @@ def pictures(data: bytes) -> Iterator[tuple[str, str]]:
                 if parent.tag in (f"{{{P}}}spTree", f"{{{P}}}grpSp"):
                     place.insert(0, [kid for kid in parent if kid.tag in _SHAPES].index(shape))
                 shape = parent
-            yield f"s{number}.sh{'.'.join(map(str, place))}", one.text or ""
+            yield f"s{number}.sh{'.'.join(map(str, place))}", [one.text or ""]

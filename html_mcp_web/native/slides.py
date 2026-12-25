@@ -1,9 +1,7 @@
 """The operations of a PowerPoint batch that the editors' host does not have: slides written as a kit's
 html, pictures, and the place and size of a shape.
 
-The host does its own operations of the batch first. These are then planned on the file it made, every ref
-still naming the file as it was read, and written by the worker (received/pptx_compose.py), so the batch
-stays one revision and all or nothing.
+own.py says how they join a batch; the worker writes them (received/pptx_compose.py).
 
 The html of a slide goes the way the artifact's page went: the content it was made from lends its title,
 author, language and references, the kit's build.py makes the pages, and the pptx export makes slides of
@@ -15,8 +13,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import html
-import json
-import math
 import re
 import uuid
 from collections import Counter
@@ -25,6 +21,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from html_mcp_web.native import own
+from html_mcp_web.native.own import refused
 from html_mcp_web.received.package import PPTX_MAIN, Package, ReceivedFileError
 
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -37,16 +35,8 @@ _FAR = 10000
 _FALLBACK = (640, 360)
 
 
-def _text(value: Any) -> bool:
-    return isinstance(value, str) and not re.search(r"[\r\n]", value)
-
-
-def _named(value: Any) -> bool:
-    return _text(value) and bool(value.strip())
-
-
 def _size(value: Any, least: float = 0) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and least < value <= _FAR
+    return own.size(value, least, _FAR)
 
 
 def _place(value: Any) -> bool:
@@ -66,55 +56,28 @@ def _frame(value: Any) -> bool:
         test(value[name]) for name, test in (("x", _place), ("y", _place), ("w", _size), ("h", _size)))
 
 
-_HTML = ("html", lambda value: isinstance(value, str) and bool(value.strip()), True)
-_PICTURE = [("path", _named, True), ("source", _named, False), ("alt", _text, False)]
-#: Each operation's fields as editors/host/ops.mjs has the host's: the name, the test, whether it must be there.
-OPERATIONS: dict[str, list[tuple[str, Callable[[Any], bool], bool]]] = {
-    "insert_slides": [("after", lambda value: value == "s0" or _slide(value), True), _HTML],
-    "replace_slide": [("slide", _slide, True), _HTML],
-    "insert_picture": [("slide", _slide, True), ("frame", _frame, True), *_PICTURE],
-    "replace_picture": [("block", _shape, True), *_PICTURE],
+OPERATIONS: dict[str, own.Fields] = {
+    "insert_slides": [("after", lambda value: value == "s0" or _slide(value), True), own.HTML],
+    "replace_slide": [("slide", _slide, True), own.HTML],
+    "insert_picture": [("slide", _slide, True), ("frame", _frame, True), *own.PICTURE],
+    "replace_picture": [("block", _shape, True), *own.PICTURE],
     "set_frame": [("block", _shape, True), ("x", _place, False), ("y", _place, False), ("w", _size, False), ("h", _size, False)],
 }
 
 
-def _refused(message: str) -> ReceivedFileError:
-    return ReceivedFileError(f"{message}; nothing was written")
-
-
-def _check(op: dict[str, Any], at: str) -> None:
-    fields = OPERATIONS[op["op"]]
-    for key in op.keys() - {"op", *(name for name, _, _ in fields)}:
-        raise _refused(f"{at}: it takes no '{str(key)[:60]}'")
-    for name, test, needed in fields:
-        if op.get(name) is None:
-            if needed:
-                raise _refused(f"{at}: it needs '{name}'")
-        elif not test(op[name]):
-            raise _refused(f"{at}: '{name}' cannot be {json.dumps(op[name], ensure_ascii=False)[:60]}")
-    if op["op"] == "set_frame" and all(op.get(name) is None for name in "xywh"):
-        raise _refused(f"{at}: it needs one of x, y, w, h")
-
-
-async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, Any]], author: str,
-                 number: int) -> tuple[bytes, list[str], list[str]]:
-    """Coordinator.edited() for a batch that holds one of OPERATIONS."""
-    labels = [f"op {at} ({op['op']} {op.get('block') or op.get('slide') or op.get('after') or ''}".rstrip() + ")"
-              for at, op in enumerate(ops, 1)]
+def check(ops: list[dict[str, Any]], labels: list[str]) -> None:
+    """Refuse a frame set to nothing, a batch that changes a slide it also replaces, or one of OPERATIONS on a slide
+    it deletes."""
     for op, at in zip(ops, labels):
-        if op["op"] in OPERATIONS:
-            _check(op, at)
+        if op["op"] == "set_frame" and all(op.get(name) is None for name in "xywh"):
+            raise refused(f"{at}: it needs one of x, y, w, h")
     _apart(ops, labels)
-    hosts = [at for at, op in enumerate(ops) if op["op"] not in OPERATIONS]
-    data, blocks, notes = then, [], []
-    if hosts:
-        try:
-            data, blocks, notes = await coordinator.edited(work, then, [ops[at] for at in hosts], author, number)
-        except ReceivedFileError as error:
-            # The host counts the operations it was given.
-            raise ReceivedFileError(re.sub(r"(^|: )op (\d+)(?= )", lambda found: f"{found[1]}op {hosts[int(found[2]) - 1] + 1}",
-                                           str(error))) from None
-    loop = asyncio.get_running_loop()
+
+
+async def composed(coordinator: Any, work: Path, then: bytes, data: bytes, ops: list[dict[str, Any]], labels: list[str],
+                   blocks: list[str]) -> tuple[bytes, list[str], list[str]]:
+    """The deck *data*, which the host's part of the batch made of *then* and whose *blocks* it changed, with the
+    batch's own slides and shapes; the refs of all it changed; notes."""
     plan = _Plan(then, data, ops, labels)
     made = None
     if plan.sections:
@@ -123,24 +86,14 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
     for step in plan.shapes:
         if "path" in step:
             await _picture(coordinator, step, work)
-    (work / "plan.json").write_text(json.dumps(plan.job()), "utf-8")
-    (work / "now.pptx").write_bytes(data)
-    answer = await coordinator.child({"do": "compose", "file": str(work / "now.pptx"), "plan": str(work / "plan.json"),
-                                      "made": None if made is None else str(made), "out": str(work / "composed.pptx")})
-    if "refused" in answer:
-        raise ReceivedFileError(str(answer["refused"]))
-    if "result" not in answer:
-        from html_mcp_web.native.session import Failed
-
-        raise Failed(f"the slides could not be written: {answer.get('failed', 'no answer')}")
-    out = (work / "composed.pptx").read_bytes()
-    final = await loop.run_in_executor(None, lambda: Package.open(out).sections)
+    out, result = await own.compose(coordinator, work, data, plan.job(), made)
+    final = await asyncio.get_running_loop().run_in_executor(None, lambda: Package.open(out).sections)
     was = Package.open(data).sections
     refs = [(final.index(was[int(found[1]) - 1]) + 1, found[2]) for block in blocks
             if (found := re.fullmatch(r"s(\d+)(.*)", block)) and was[int(found[1]) - 1] in final]
-    refs += [(final.index(part) + 1, tail) for part, tail in answer["result"]["refs"]]
+    refs += [(final.index(part) + 1, tail) for part, tail in result["refs"]]
     return out, [f"s{slide}{tail}" for slide, tail in sorted(dict.fromkeys(refs), key=lambda ref: ref[0])], [
-        *notes, *plan.notes, *answer["result"]["notes"]]
+        *plan.notes, *result["notes"]]
 
 
 def _names(op: dict[str, Any]) -> str | None:
@@ -150,16 +103,15 @@ def _names(op: dict[str, Any]) -> str | None:
 
 
 def _apart(ops: list[dict[str, Any]], labels: list[str]) -> None:
-    """Refuse a batch that changes a slide it also replaces, or one of OPERATIONS on a slide it deletes."""
     replaced, deleted = ({op.get("slide"): at for at, op in enumerate(ops) if op["op"] == name}
                          for name in ("replace_slide", "delete_slide"))
     for at, op in enumerate(ops):
         inserts = op["op"] == "insert_slides"
         slide = op["after"] if inserts else _names(op)
         if not inserts and replaced.get(slide, at) != at:
-            raise _refused(f"{labels[at]}: op {replaced[slide] + 1} replaces that slide; change the new one in the next batch")
+            raise refused(f"{labels[at]}: op {replaced[slide] + 1} replaces that slide; change the new one in the next batch")
         if op["op"] in OPERATIONS and slide in deleted:
-            raise _refused(f"{labels[at]}: op {deleted[slide] + 1} deletes that slide")
+            raise refused(f"{labels[at]}: op {deleted[slide] + 1} deletes that slide")
 
 
 class _Plan:
@@ -195,7 +147,7 @@ class _Plan:
     def part(self, ref: str, at: str) -> str:
         number = int(ref[1:])
         if number > len(self.then):
-            raise _refused(f"{at}: there is no slide {ref}")
+            raise refused(f"{at}: there is no slide {ref}")
         return self.then[number - 1]
 
     def step(self, op: dict[str, Any], at: str) -> dict[str, Any]:
@@ -228,7 +180,7 @@ class _Plan:
             parser.feed(op["html"])
             parser.close()
         except ValueError as error:
-            raise _refused(f"{at}: {error}") from None
+            raise refused(f"{at}: {error}") from None
         sections = []
         for child in parser.root.children:
             if isinstance(child, Element) and child.tag == "section":
@@ -237,9 +189,9 @@ class _Plan:
                 self.references += [entry for entry in child.children if isinstance(entry, Element)]
             elif isinstance(child, Element) or child.strip() and not child.startswith("<!--"):
                 what = f"<{child.tag}>" if isinstance(child, Element) else f"'{child.strip()[:40]}'"
-                raise _refused(f"{at}: {what} stands outside a section; 'html' holds sections and ol.references")
+                raise refused(f"{at}: {what} stands outside a section; 'html' holds sections and ol.references")
         if not sections or most is not None and len(sections) > most:
-            raise _refused(f"{at}: 'html' holds {len(sections)} sections, not {'one' if most else 'one or more'}")
+            raise refused(f"{at}: 'html' holds {len(sections)} sections, not {'one' if most else 'one or more'}")
         first = len(self.sections) + 1
         self.sections += sections
         return list(range(first, first + len(sections)))
@@ -275,10 +227,10 @@ async def _exported(kit: Any, plan: _Plan, data: bytes, out: Path) -> None:
 
     source = kit.content()
     if source is None:
-        raise _refused("this file was not made from a kit's page, so it takes no slides as html; "
+        raise refused("this file was not made from a kit's page, so it takes no slides as html; "
                        "add_slide and duplicate_slide make slides of its own layouts")
     if (plan.size.get("cx"), plan.size.get("cy")) != _KIT_SIZE:
-        raise _refused("the slides of this file have another size than the kit's pages, so it takes none as html")
+        raise refused("the slides of this file have another size than the kit's pages, so it takes none as html")
     parser = ContentParser()
     parser.feed(source.read_text(encoding="utf-8"))
     parser.close()
@@ -356,9 +308,9 @@ async def _picture(coordinator: Any, step: dict[str, Any], work: Path) -> None:
             raise FileNotFoundError
         data = file.read_bytes()
     except (OSError, ValueError):
-        raise _refused(f"{at}: '{path[:200]}' is not a file inside the project") from None
+        raise refused(f"{at}: '{path[:200]}' is not a file inside the project") from None
     if len(data) > MAX_PICTURE_BYTES:
-        raise _refused(f"{at}: '{path[:200]}' is larger than {MAX_PICTURE_BYTES // 2**20} MB")
+        raise refused(f"{at}: '{path[:200]}' is larger than {MAX_PICTURE_BYTES // 2**20} MB")
     name = work / f"picture-{uuid.uuid4().hex}"
     if sniffed(data) is not None:
         from PIL import Image
@@ -367,7 +319,7 @@ async def _picture(coordinator: Any, step: dict[str, Any], work: Path) -> None:
             with Image.open(BytesIO(data)) as picture:
                 step["width"], step["height"] = picture.size
         except (OSError, ValueError, Image.DecompressionBombError):
-            raise _refused(f"{at}: '{path[:200]}' cannot be read as a picture") from None
+            raise refused(f"{at}: '{path[:200]}' cannot be read as a picture") from None
     else:
         svg, (width, height) = _drawing(data, coordinator.kit.font(), f"{at}: '{path[:200]}'")
         step["width"], step["height"] = width, height
@@ -390,7 +342,7 @@ def _drawing(data: bytes, font: str, what: str) -> tuple[bytes, tuple[float, flo
     except ReceivedFileError:
         root = None
     if root is None or etree.QName(root).localname != "svg":
-        raise _refused(f"{what} is not an svg, png, jpg or gif")
+        raise refused(f"{what} is not an svg, png, jpg or gif")
     sides = [re.fullmatch(r"\s*(\d*\.?\d+)(?:px)?\s*", root.get(name, "")) for name in ("width", "height")]
     box = re.split(r"[\s,]+", (root.get("viewBox") or "").strip())
     if all(sides):
@@ -403,7 +355,7 @@ def _drawing(data: bytes, font: str, what: str) -> tuple[bytes, tuple[float, flo
         except ValueError:
             width = height = 0
     if width <= 0 or height <= 0:
-        raise _refused(f"{what} says no size: give its svg a viewBox")
+        raise refused(f"{what} says no size: give its svg a viewBox")
     scale = min(_FALLBACK[0] / width, _FALLBACK[1] / height)
     width, height = width * scale, height * scale
     return _normalize_svg(etree.tostring(root), width, height, font), (width, height)
@@ -451,7 +403,7 @@ class Kit:
         if runtime.build_error is not None:
             # The kit says what it refuses as an error of Python's, the last line of its trace.
             why = re.sub(r"\ATraceback .*\n(?:\w+Error: )?", "", runtime.build_error, flags=re.S)
-            raise _refused(f"the slides could not be built: {why}")
+            raise refused(f"the slides could not be built: {why}")
         page.write_text(finish(page.read_text(encoding="utf-8")), encoding="utf-8")
         name = uuid.uuid4().hex
         server.pieces[name] = artifact_html(page, "slides", server.static_dir)
@@ -461,7 +413,7 @@ class Kit:
                     None, export_pptx, f"http://127.0.0.1:{server.config.port}{artifact_address(self.alias)}/artifact?piece={name}",
                     out, server.project_dir, runtime.template_dir)
         except (FileNotFoundError, ValueError) as error:
-            raise _refused(f"the slides could not be exported: {error}") from None
+            raise refused(f"the slides could not be exported: {error}") from None
         finally:
             del server.pieces[name]
 
@@ -485,15 +437,3 @@ def _painted(svg: bytes, width: float, height: float) -> bytes:
             [base64.b64encode(svg).decode("ascii"), width, height])
         wait_loaded(page)
         return page.screenshot([0, 0, width, height])
-
-
-# What read_document says of a picture
-
-def with_sources(text: str, data: bytes) -> str:
-    """The host's lines with the source each picture's shape keeps."""
-    from html_mcp_web.received.pptx_compose import pictures
-
-    for ref, source in pictures(data):
-        said = "".join(f"\\{one}" if one in "\\*_{}[]¶" else one if one.isprintable() else " " for one in source)
-        text = re.sub(rf"^{re.escape(ref)} \{{picture\}}$", lambda found: f"{found[0][:-1]} source: {said}}}", text, flags=re.M)
-    return text

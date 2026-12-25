@@ -6,9 +6,8 @@
 //   h0.p0 ¶ a header line of section 0 (f0.p0 a footer line)
 //
 // Inline, in place of what is not text: {field <name>: <value>}, {checkbox <name>: on|off},
-// {picture}, or {picture source: …} where the file keeps where it is made, {chart}, {drawing},
-// {equation}, {footnote}, {table} (a table inside a paragraph beside the one the block is), {form}
-// (a Hangul form object in a cell or a header).
+// {picture}, {chart}, {drawing}, {equation}, {footnote}, {table} (a table inside a paragraph
+// beside the one the block is), {form} (a Hangul form object in a cell or a header).
 //
 // Words of a Word file that are in a tracked change stand in {deleted: …}, {inserted: …}, {moved away: …}
 // or {moved here: …}, and a paragraph's own end or a table row's cell in one round a ¶ at the line's end.
@@ -97,11 +96,6 @@ export function inline(chars, looks, marks, tracks = []) {
 
 export const field = (name, value) => `{field ${escape(name)}: ${escape(value)}}`;
 export const checkbox = (name, on) => `{checkbox ${escape(name)}: ${on ? 'on' : 'off'}}`;
-
-/** What a picture's *description* (Word's title of it, Hangul's comment) keeps of where it is made: the line
- * "source: …", as html_mcp_web/received/insert.py writes it; null without one. */
-export const sourceOf = (description) => /^source: (.+)$/m.exec(description ?? '')?.[1] ?? null;
-export const pictureOf = (source) => (source ? `{picture source: ${escape(source)}}` : '{picture}');
 
 /** A paragraph's line: its ref, ¶, its style for a body paragraph that names one, its markup. */
 export function paragraphLine(ref, style, markup) {

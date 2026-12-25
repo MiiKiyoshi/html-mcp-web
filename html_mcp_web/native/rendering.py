@@ -14,35 +14,26 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from html_mcp_web.native.blocks import OPERATIONS
 from html_mcp_web.received.package import ReceivedFileError
 from html_mcp_web.template_content import ContentParser
 
-DRAWN = ("insert_blocks", "insert_picture", "replace_picture")
 _PICTURES = (".svg", ".png", ".jpg", ".jpeg", ".gif")
 BUILD_SECONDS = 120.0
 
 
-def draws(ops: list[dict]) -> bool:
-    return any(isinstance(op, dict) and op.get("op") in DRAWN for op in ops)
-
-
-def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: Path, project_dir: Path) -> bytes | None:
-    """The fragment of the operations *ops* for the file *data*, or None when one is not written as the
-    host takes it, which then refuses it. *template*: the document template's folder; *content*: the
+def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: Path, project_dir: Path) -> bytes:
+    """The fragment of the operations *ops*, as blocks.py takes them, for the file *data*. *template*: the document template's folder; *content*: the
     page the file has or was made from, whose language and tables hold."""
     from html_mcp_web.document.model import PageBreak, Paragraph, read_document
     from html_mcp_web.received.insert import MARK, frame
 
     groups, places = {}, set()
     for number, op in enumerate(ops):
-        if not isinstance(op, dict):
-            return None
-        if op.get("op") in DRAWN:
+        if op["op"] in OPERATIONS:
             groups[number] = _html(number, op, project_dir)
             if op["op"] != "replace_picture":  # which keeps its size, whatever the page
-                places.add(op.get("after"))
-    if None in groups.values() or not all(isinstance(place, str) and re.fullmatch(r"start|[bt]\d+", place) for place in places):
-        return None
+                places.add(op["after"])
     frames = {frame(data, place) for place in places or {"start"}}
     if len(frames) > 1:
         raise ReceivedFileError("the new blocks go on pages of different sizes; send those of each page size in a batch of "
@@ -77,12 +68,10 @@ def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: P
         return out.read_bytes()
 
 
-def _html(number: int, op: dict[str, Any], project_dir: Path) -> str | None:
+def _html(number: int, op: dict[str, Any], project_dir: Path) -> str:
     """What the operation draws, as content of the document kit."""
     if op["op"] == "insert_blocks":
-        inner = op.get("html")
-        if not isinstance(inner, str):
-            return None
+        inner = op["html"]
         if re.search(r"<(header|footer|body|html|title)\b", inner, re.I):
             raise ReceivedFileError(f"op {number + 1} (insert_blocks): the html holds blocks alone, no page, header or footer; "
                                     "nothing was written")
@@ -93,15 +82,8 @@ def _html(number: int, op: dict[str, Any], project_dir: Path) -> str | None:
         except ValueError as error:
             raise ReceivedFileError(f"op {number + 1} (insert_blocks): {error}; nothing was written") from None
         return inner
-    path, width, caption = op.get("path"), op.get("width"), op.get("caption")
-    if not isinstance(path, str) or not isinstance(caption, str | None):
-        return None
-    if op["op"] == "insert_picture":
-        if isinstance(width, bool) or not isinstance(width, int | float):
-            return None
-        width = f"{width:g}mm"
-    else:
-        width, caption = "100%", None
+    path, caption = op["path"], op.get("caption")
+    width = f"{op['width']:g}mm" if "width" in op else "100%"
     where = f"op {number + 1} ({op['op']})"
     if Path(path).suffix.lower() not in _PICTURES or re.search(r"[#?%]|^[a-z]+:", path, re.I):
         raise ReceivedFileError(f"{where}: path must name an svg, png, jpg or gif file of the project; nothing was written")

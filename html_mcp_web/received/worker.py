@@ -12,15 +12,14 @@ projection reads the working file from "file" and writes the content file of "fo
 "file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
 "pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known", and
 for a PowerPoint file the paths of the revisions before o, newest first, as "earlier" (any mode but
-file), or who made each revision after n0 and its path, o the last, as "since" (file mode), and for
-the blocks and pictures html-mcp puts in itself (insert.py) "inserts"; each is given as is, or as
-the path of a JSON file holding it, so a long one need not be on the command line; or null. It
-writes the file to "out". Four more read the working file "file" for its review
+file), or who made each revision after n0 and its path, o the last, as "since" (file mode); each is
+given as is, or as the path of a JSON file holding it, so a long one need not be on the command
+line; or null. It writes the file to "out". Four more read the working file "file" for its review
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
 changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
 writes to "out" the file "file" as a copy for sending holds it (sending.py). "compose" writes to "out"
-the PowerPoint file "file" with the "plan" of native/slides.py done (pptx_compose.py). The process is given no input, as every process the
+the file "file" with the "plan" of native/own.py done (pptx_compose.py, insert.py). The process is given no input, as every process the
 package starts. The answer is one JSON object on stdout: {"result": ...}, {"needs_confirmation":
 true, "lines": [...]}, {"conflict": message, "ref": ..., "text": ...} for a splice that meets a
 place changed since, {"refused": message} for a ReceivedFileError, or {"failed": message} for any
@@ -76,14 +75,6 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     if kept:
         data, count = recounted(o, data if job["mode"] == "file" else numbered(o, data))
         notes = notes if count is None else [*notes, f"the page numbers say {count} pages now"]
-    blocks = {}
-    if inserts := loaded("inserts"):
-        from html_mcp_web.received.insert import insert, named
-
-        data, put = insert(data, Path(inserts["fragment"]).read_bytes(), inserts["ops"], inserts["held"], inserts["places"],
-                           inserts["made"])
-        blocks = {"blocks": named(inserts["blocks"], put)}
-        notes = notes if spliced.parts else notes[1:]  # the first says what the editor's part of the batch wrote
     write_bytes_atomically(out, data)
     if out.suffix == ".hwpx" and job["mode"] != "file":
         from html_mcp_web.received.review import memos_gone
@@ -94,21 +85,29 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         except Exception as error:  # noqa: BLE001
             print(f"the memos that went could not be named: {error}", file=sys.stderr)
     return {"parts": spliced.parts, "added": spliced.added, "notes": notes, "maps": spliced.maps,
-            **blocks, "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
+            "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}
 
 
 def compose(job: dict[str, Any]) -> dict[str, Any]:
-    """Do the "plan" of native/slides.py (a JSON file) on the deck "file", the slides made for it in "made"."""
+    """Do the "plan" of native/slides.py or native/blocks.py (a JSON file) on the file "file", what the kit's
+    exporter wrote for it in "made"."""
     from html_mcp_web.config import write_bytes_atomically
-    from html_mcp_web.received.pptx_compose import compose as composed
 
-    plan = json.loads(Path(job["plan"]).read_text("utf-8"))
-    for step in plan["shapes"]:
-        step |= {name: Path(step[name]).read_bytes() for name in ("data", "svg") if name in step}
-    data, refs, notes = composed(Path(job["file"]).read_bytes(), plan,
-                                 Path(job["made"]).read_bytes() if job["made"] else None)
-    write_bytes_atomically(Path(job["out"]), data)
+    plan, out = json.loads(Path(job["plan"]).read_text("utf-8")), Path(job["out"])
+    data, made = Path(job["file"]).read_bytes(), Path(job["made"]).read_bytes() if job["made"] else None
+    if out.suffix == ".pptx":
+        from html_mcp_web.received.pptx_compose import compose as composed
+
+        for step in plan["shapes"]:
+            step |= {name: Path(step[name]).read_bytes() for name in ("data", "svg") if name in step}
+        data, refs, notes = composed(data, plan, made)
+    else:
+        from html_mcp_web.received.insert import insert, named
+
+        data, put = insert(data, made, plan["ops"], plan["held"], plan["places"], plan["made"])
+        refs, notes = named(plan["blocks"], put), []
+    write_bytes_atomically(out, data)
     return {"refs": refs, "notes": notes}
 
 

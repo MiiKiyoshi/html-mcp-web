@@ -334,5 +334,5 @@ def test_the_page_of_a_place_is_the_page_of_what_comes_after_it():
 
 def test_a_count_that_differs_from_the_hosts_is_refused(tmp_path):
     data = written("docx", [text("a")], tmp_path)
-    with pytest.raises(ReceivedFileError, match="not counted alike"):
+    with pytest.raises(ReceivedFileError, match="cannot be told apart"):
         insert(data, fragment("docx", [[text("x")]], tmp_path), [{"op": "insert_blocks"}], 5, [{"op": 0, "at": 1}], True)
