@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from html_mcp_web.native.faces import embedded, painter_with, with_notes_face, with_page_look
 from html_mcp_web.native.revisions import write_atomically
 
 if TYPE_CHECKING:
@@ -29,11 +30,12 @@ if TYPE_CHECKING:
 PAINT_SECONDS = 60.0
 
 
-def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "media") -> str | None:
+def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "media", made: bool = False) -> str | None:
     """content.html and its pictures under media/ in *folder*, made from the file *data* as the
     import makes them, with *title*; a picture's src is under *media_dir*, the folder's media/
     relative to the project (the import's media_dir). Each file is written atomically, the
-    pictures before the content that names them. Returns the editors that drew a deck, as
+    pictures before the content that names them. *made*: the file was made from an artifact's
+    page, whose faces the page keeps (faces.py). Returns the editors that drew a deck, as
     read_deck does."""
     from html_mcp_web.config import find_config
     from html_mcp_web.received.docx_import import import_docx
@@ -47,9 +49,11 @@ def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "me
     package = Package.open(data)
     drawn_by = None
     if package.format == "pptx":
-        imported, drawn_by = read_deck(package, title, media_dir, find_config(folder), folder / "media")
+        imported, drawn_by = read_deck(package, title, media_dir, find_config(folder), folder / "media", made)
     else:
         imported = (import_docx if package.format == "docx" else import_hwpx)(package, title, media_dir=media_dir)
+        if made:
+            imported = with_page_look(package, imported)
     try:
         read_page(imported.page)
         read_look(imported.look)
@@ -70,26 +74,29 @@ def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "me
 
 
 def read_deck(package: Package, title: str, media_dir: str, config_path: Path | None,
-              kept: Path | None = None) -> tuple[Imported, str | None]:
+              kept: Path | None = None, made: bool = False) -> tuple[Imported, str | None]:
     """The deck *package* as the import makes it, its slides drawn when the editors are installed
     and Node (the one the config at *config_path* names) runs them; and the name of the bundle
-    that was asked for the drawings, None when there is none to ask."""
+    that was asked for the drawings, None when there is none to ask. *made*: in the faces the deck
+    carries, and its notes too."""
     from html_mcp_web.received.package import ReceivedFileError
     from html_mcp_web.received.pptx_import import HOW_TO_DRAW, import_pptx
 
-    with _painted(package, config_path) as (painted, bundle, why):
+    faces = embedded(package) if made else []
+    with _painted(package, config_path, faces) as (painted, bundle, why):
         if painted is not None:
             try:
-                return import_pptx(package, title, painted, media_dir, kept), bundle
+                imported = import_pptx(package, title, painted, media_dir, kept)
+                return with_notes_face(imported, faces, painted, media_dir, kept) if made else imported, bundle
             except ReceivedFileError as error:
                 why = f"The slides are not drawn: {error}."
         return import_pptx(package, title, None, media_dir, why=why or HOW_TO_DRAW), bundle
 
 
 @contextlib.contextmanager
-def _painted(package: Package, config_path: Path | None) -> Iterator[tuple[Path | None, str | None, str | None]]:
+def _painted(package: Package, config_path: Path | None, faces: list[dict]) -> Iterator[tuple[Path | None, str | None, str | None]]:
     """The folder the painter drew the deck into, gone afterwards, or None; the name of the bundle
-    asked; and why it gave no drawing."""
+    asked; and why it gave no drawing. The painter knows the deck's own *faces* besides the bundle's."""
     from html_mcp_web.config import load_config
     from html_mcp_web.native import editors
     from html_mcp_web.received.package import shown
@@ -114,7 +121,8 @@ def _painted(package: Package, config_path: Path | None) -> Iterator[tuple[Path 
         job = {"do": "paint", "file": str(file), "format": "pptx", "out": str(out)}
         why = None
         try:
-            done = subprocess.run([node, str(bundle / "host" / "host.mjs")], input=json.dumps(job).encode("utf-8"),
+            host = painter_with(faces, bundle, out) if faces else bundle / "host" / "host.mjs"
+            done = subprocess.run([node, str(host)], input=json.dumps(job).encode("utf-8"),
                                   capture_output=True, timeout=PAINT_SECONDS,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             answer = json.loads(done.stdout.decode("utf-8"))

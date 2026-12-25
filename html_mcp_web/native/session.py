@@ -1072,7 +1072,8 @@ class Coordinator:
                 file = Path(folder) / f"project.{self.fmt}"
                 file.write_bytes(self.revisions.bytes(current.number))
                 answer = await self.child({"do": "project", "folder": str(self.folder), "file": str(file),
-                                           "title": self.title, "media_dir": self.media_dir})
+                                           "title": self.title, "media_dir": self.media_dir,
+                                           "made": self.revisions.made})
             if "result" not in answer:
                 raise Failed(f"the Read view could not be made: {answer.get('refused') or answer.get('failed')}")
             made = marker(current.sha256, answer["result"].get("drawn_by"))

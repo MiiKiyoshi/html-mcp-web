@@ -17,7 +17,7 @@ import html
 import io
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -153,17 +153,14 @@ class _Drawing:
         files, rules = {}, []
         for font in self.painted["fonts"]:
             letters = self.used.get(font["id"])
-            source = (bundle / font["file"]).resolve() if bundle is not None else None
-            if not letters or source is None or bundle.resolve() not in source.parents or not source.is_file():
+            # The bundle's, or one the deck itself carries (native/faces.py), which is beside the drawings.
+            source = next((file for root in (bundle, self.folder) if root is not None
+                           and root.resolve() in (file := (root / font["file"]).resolve()).parents and file.is_file()), None)
+            if not letters or source is None:
                 continue
-            text = "".join(sorted(letters))
-            name = hashlib.sha256(f"{font['file']}\n{text}".encode("utf-8", "surrogatepass")).hexdigest()[:16] + ".woff2"
-            if name not in files:
-                there = kept / name if kept is not None else None
-                files[name] = there.read_bytes() if there is not None and there.is_file() else _cut(source, text)
-            # The whole address in ASCII, so that no folder's name ends the rule or the style.
-            address = quote(self.media_dir, safe="/%") + "/" + name
-            rules.append(f'@font-face {{ font-family: "{font["id"]}"; src: url("{address}") format("woff2"); }}')
+            name, data, rule = face_rule(font["id"], source, font["file"], letters, self.media_dir, kept)
+            files[name] = data
+            rules.append(rule)
         return files, "\n".join(rules)
 
     def report(self) -> list[str]:
@@ -176,6 +173,19 @@ class _Drawing:
                                                     if False in charts else ""))
         lines += [f"not drawn: {shown(part)}, a picture no browser shows safely" for part in dict.fromkeys(self.undrawn)]
         return lines
+
+
+def face_rule(face: str, source: Path, file: str, letters: Iterable[str], media_dir: str,
+              kept: Path | None) -> tuple[str, bytes, str]:
+    """The face *source*, known as *file*, cut to *letters*: its name in the media folder, its bytes, from
+    the folder *kept* when it was cut before, and the rule that names it *face*."""
+    text = "".join(sorted(set(letters)))
+    name = hashlib.sha256(f"{file}\n{text}".encode("utf-8", "surrogatepass")).hexdigest()[:16] + ".woff2"
+    there = kept / name if kept is not None else None
+    data = there.read_bytes() if there is not None and there.is_file() else _cut(source, text)
+    # The whole address in ASCII, so that no folder's name ends the rule or the style.
+    address = quote(media_dir, safe="/%") + "/" + name
+    return name, data, f'@font-face {{ font-family: "{face}"; src: url("{address}") format("woff2"); }}'
 
 
 def _cut(source: Path, text: str) -> bytes:

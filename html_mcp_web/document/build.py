@@ -7,6 +7,7 @@ the end of the document pours the blocks one column a page.
 """
 
 import html
+import re
 import uuid
 from pathlib import Path
 
@@ -31,6 +32,7 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     # mistake in it is named as the import's.
     diff = _received_diff(content_path)
     imported = diff is not None
+    look = _made_look(content_path) if imported else ""
     content = parse_document_content(content_path, imported=imported)
     lang = content.lang
     if imported:
@@ -39,13 +41,16 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     # The pour keeps every part of a block it cuts under the block's own number.
     for index, block in enumerate(content.blocks):
         block.attributes["data-block"] = str(index)
-    flow_html = "\n".join(_prepare(block.to_html(), lang) for block in content.blocks)
+    flow_html = "\n".join(_with_break(block, _prepare(block.to_html(), lang)) if look else _prepare(block.to_html(), lang)
+                          for block in content.blocks)
     # A header or footer is copied onto every page, where the pour writes the page's number.
     parts = {}
     for name, part in (("page-header", content.header), ("page-footer", content.footer)):
         if part is None:
             continue
         for node in descendants(part):
+            if look and node.attributes.get("data-locked") == "page number":
+                node.attributes["class"] = "page-number"
             if node.tag == "span" and "page-number" in node.attributes.get("class", "").split():
                 node.children = []
         parts[name] = _prepare(part.inner_html(), lang)
@@ -55,10 +60,10 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     css = (COMPONENTS.read_text(encoding="utf-8") + "\n" + SKELETON.read_text(encoding="utf-8") + "\n"
            + inline_woff2((skin_dir / "skin.css").read_text(encoding="utf-8"), skin_dir / "fonts"))
     if imported:
-        css += "\n" + RECEIVED.read_text(encoding="utf-8") + _look_style(content.look)
+        css += "\n" + RECEIVED.read_text(encoding="utf-8") + _look_style(content.look) + look
     # A header in Korean needs its letters in the CJK subset too. A received text holds no
     # math: its dollar signs are the sender's.
-    assets = document_assets(flow_html + "".join(parts.values()), lang, math=not imported)
+    assets = document_assets(flow_html + "".join(parts.values()) + look, lang, math=not imported)
     # A pour file of this build's own: the review server and the command line may build one
     # artifact at once, and each removes its pour file when done.
     poured = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex[:12]}.pour.html")
@@ -184,6 +189,28 @@ table {{ font-size: {size}; }}
 th, td, .page-header, .page-footer {{ line-height: {pitch}; }}
 .page-header, .page-footer {{ font-family: {family}; font-size: {size}; }}
 """
+
+
+def _made_look(content_path: Path) -> str:
+    """The rules a file made from a page keeps the page's look with, which the projection writes as the
+    content's <style> (native/faces.py); nothing for any other import."""
+    from ..received.record import read_record
+
+    if read_record(content_path.parent).mode != "native":
+        return ""
+    style = re.search(r"<style>\n(.*?)</style>\n</head>", content_path.read_text(encoding="utf-8"), re.S)
+    return "" if style is None else "\n" + style[1]
+
+
+def _with_break(block, markup: str) -> str:
+    """The *markup* of a paragraph of a file made from a page, with the page ended where its page break is:
+    before the paragraph, or after one whose words come first or that holds the break alone."""
+    broken = re.search(r'<span data-src="([^"]*)" data-locked="page break"[^>]*></span>(.*)', markup, re.S)
+    if broken is None or block.tag != "p":
+        return markup
+    end = '<hr class="page-break">'
+    first = broken[1] == html.escape(block.attributes["data-src"], quote=True) or re.search(r">[^<\s]", broken[2])
+    return f"{end}\n{markup}" if first else f"{markup}\n{end}"
 
 
 def _page_style(page: tuple[float, ...] | None) -> str:
