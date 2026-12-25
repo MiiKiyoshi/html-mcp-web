@@ -18,7 +18,9 @@ from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.test_comment_panel_browser import available_port, wait_until  # noqa: E402
-from tests.test_native_browser import SAVES, WRAP, Page  # noqa: E402
+from tests.test_native_browser import SAVES, WRAP, Page, batch, entries  # noqa: E402
+from tests.test_native_mcp import asked  # noqa: E402
+from tests.test_native_pptx_browser import Deck  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
 SLIDES = """<!doctype html>
@@ -83,7 +85,7 @@ class Made(Page):
 def project(root: Path, layout: str = "slides", **browser):
     template = {"slides": "neutral-slides", "document": "neutral-document", "report": "neutral-report"}[layout]
     folder = root / "artifacts" / "Talk"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / "content.html").write_text(MEMO if layout == "document" else SLIDES, "utf-8")
     port = available_port()
     (root / ".html-mcp-web.yaml").write_text(
@@ -186,8 +188,6 @@ def test_a_deck_edited_read_and_gone_back_from(tmp_path: Path) -> None:
 def test_a_suggestion_is_applied_from_read(tmp_path: Path) -> None:
     """Catches: a made deck whose reader has to go into Edit to apply what the agent suggests, or whose page
     shows the old words after it; one more than a step of Undo."""
-    from tests.test_native_mcp import asked
-
     with project(tmp_path) as page:
         page.first_edit()
         page.choose("Read")
@@ -279,3 +279,85 @@ def test_comments_find_their_words_in_the_file(tmp_path: Path) -> None:
         wait_until(lambda: page.run(marks) == [1, 0], 30)
         cards = page.run("return document.querySelector('#comments-list').textContent")
         assert "Which cable?" in cards and "STALEtextWhich figure?" in cards
+
+
+def edit(page: Made, ops: list[dict]) -> dict:
+    with page.reloading():
+        return batch(page, ops, "Talk")
+
+
+def lines_of(page: Made) -> str:
+    return json.loads(asked(f"{page.base}/artifacts/Talk/native/read", {})[1])["text"]
+
+
+@pytest.mark.parametrize("choice", ["Edit", "Word", "Hangul"])
+def test_a_pictures_source_stays_when_the_editor_saves(tmp_path: Path, choice: str) -> None:
+    """Catches: where a picture is made, or its text for those who cannot see it, gone with the first save of an
+    editor that writes the file its own way."""
+    with project(tmp_path, "slides" if choice == "Edit" else "document") as page:
+        (tmp_path / "bars.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">'
+                                           '<rect width="80" height="40" fill="#0a7"/></svg>', "utf-8")
+        page.first_edit(choice)
+        picture = {"op": "insert_picture", "path": "bars.svg", "source": "Figma 12:34", "alt": "Two bars"}
+        if choice == "Edit":
+            edit(page, [{**picture, "slide": "s3", "frame": {"x": 900, "y": 400, "w": 200, "h": 100}}])
+            deck = Deck(page)
+            deck.turn_to(3, "Beta words")
+            deck.write_after("Beta words")
+        else:
+            edit(page, [{**picture, "after": "b1", "width": 40}])
+            fmt = {"Word": "docx", "Hangul": "hwpx"}[choice]
+            page.click(fmt, "Alpha words", line=0)
+        assert "{picture source: Figma 12:34}" in lines_of(page)
+        revision = page.revision("Talk")
+        page.type("qzj")
+        wait_until(lambda: "qzj" in lines_of(page) and page.status() == "Saved", 40)
+        assert page.revision("Talk") > revision
+        assert "{picture source: Figma 12:34}" in lines_of(page)
+        parts = entries(page.file("Talk"))
+        assert any(b"Two bars" in data for name, (_, data) in parts.items() if name.endswith(".xml"))
+
+
+def test_new_slides_and_pictures_are_suggested_and_applied_as_one(tmp_path: Path) -> None:
+    """Catches: a suggestion that takes only the operations the editors have; html shown as its source, or over
+    several lines; new slides applied in more than one step of Undo, or impossible ones kept until Apply."""
+    with project(tmp_path) as page:
+        (tmp_path / "bars.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">'
+                                           '<rect width="80" height="40"/></svg>', "utf-8")
+        page.first_edit()
+        before, was = page.file("Talk"), lines_of(page)
+        shape = next(line.split(".p")[0] for line in was.splitlines() if "Beta words" in line)
+        base = page.base + "/artifacts/Talk"
+        comment = json.loads(asked(f"{base}/comments", {"text": "Show the rest", "anchor": {"kind": "artifact"}})[1])
+
+        def suggest(ops: list[dict]) -> tuple[int, str]:
+            updated = json.loads(asked(f"{base}/comments/{comment['id']}")[1])["updated"]
+            return asked(f"{base}/comments/{comment['id']}/suggest", {
+                "updated": updated, "text": "As slides", "revision": page.revision("Talk"), "ops": ops})
+
+        new = '<section data-title="{}">\n<p class="lead">{} words &amp; more.</p>\n</section>'
+        status, said = suggest([{"op": "insert_slides", "after": "s2", "html": "<p>no section</p>"}])
+        assert status == 409 and b"outside a section" in said
+        status, said = suggest([
+            {"op": "insert_slides", "after": "s3", "html": new.format("The third", "Gamma")},
+            {"op": "replace_slide", "slide": "s2", "html": new.format("Another first", "Delta")},
+            {"op": "insert_picture", "slide": "s3", "path": "bars.svg", "frame": {"x": 900, "y": 400, "w": 200, "h": 100},
+             "source": "Figma 1:2"},
+            {"op": "set_frame", "block": shape, "x": 80}])
+        assert status == 200, said
+        assert page.file("Talk") == before
+        assert [(one["old"], one["new"]) for one in json.loads(said)["suggestion"]["changes"]] == [
+            ("", "Insert slides: after slide 3, “The third: Gamma words & more.”"),
+            ("", "Replace slide: slide 2, “Another first: Delta words & more.”"),
+            ("", "Insert picture: slide 3, path bars.svg, frame x 900 y 400 w 200 h 100, source Figma 1:2"),
+            ("", f"Set frame: block {shape}, x 80")]
+        revision = page.revision("Talk")
+        wait_until(lambda: page.run("return document.querySelector('.sugg-apply') !== null"))
+        page.press(".sugg-apply")
+        wait_until(lambda: page.revision("Talk") == revision + 1, 60)
+        now = lines_of(page)
+        assert "Gamma words" in now and "Delta words" in now and "Alpha words" not in now
+        assert "{picture source: Figma 1:2}" in now
+        made = json.loads(asked(f"{base}/native/revisions")[1])["revisions"][0]["batch"]
+        assert asked(f"{base}/native/undo", {"batch": made})[0] == 200
+        assert lines_of(page) == was

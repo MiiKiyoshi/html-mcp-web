@@ -120,3 +120,37 @@ def test_a_deck_is_read_in_the_face_it_carries(tmp_path: Path) -> None:
     assert "height: 164px; word-break: keep-all" in content
     names, content = faces(False)
     assert not any((name or "").startswith("DejaVu") for name in names) and "deck-notes" not in content
+
+
+@needs_browser
+@needs_editors
+@pytest.mark.parametrize("choice", ["Word", "Hangul"])
+def test_blocks_the_agent_puts_in_are_read_in_the_pages_look(tmp_path: Path, choice: str, monkeypatch) -> None:
+    """Catches: new blocks drawn in another face, or their lines broken elsewhere, than in a page that had
+    them from the start; the look of the rest gone with them."""
+    from tests.test_native_browser import batch
+
+    start, end = MEMO.index("<h2>What to do"), MEMO.index("<hr class")
+    figure = '<figure><img src="{}bars.svg" style="width: 60mm"><figcaption>Two bars</figcaption></figure>\n'
+    letters = {}
+    for name, memo in (("whole", MEMO[:end] + figure.format("") + MEMO[end:]), ("put", MEMO[:start] + MEMO[end:])):
+        monkeypatch.setattr("tests.test_native_made_browser.MEMO", memo)
+        root = tmp_path / name
+        (root / "artifacts/Talk").mkdir(parents=True)
+        for place in (root, root / "artifacts/Talk"):
+            (place / "bars.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">'
+                                            '<rect width="80" height="40" fill="#0a7"/></svg>', "utf-8")
+        with project(root, "document") as page:
+            page.first_edit(choice)
+            if name == "put":
+                with page.reloading():
+                    batch(page, [{"op": "insert_blocks", "after": "b1", "html": MEMO[start:end] + figure.format("")}], "Talk")
+            page.choose("Read")
+            wait_until(lambda: page.run("return document.querySelector('#artifact-frame').contentDocument"
+                                        "?.querySelector('[data-src] img, img[data-src], img') !== null"), 60)
+            wait_until(lambda: page.run(FACES_IN))
+            letters[name] = page.run(LETTERS)
+    assert [one[:3] for one in letters["put"]] == [one[:3] for one in letters["whole"]]
+    moved = [(old, new) for old, new in zip(letters["whole"], letters["put"])
+             if abs(new[3] - old[3]) > 1.5 or abs(new[4] - old[4]) > 1.5]
+    assert moved == [], moved[:5]

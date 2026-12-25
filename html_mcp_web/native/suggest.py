@@ -4,6 +4,7 @@ changes to hold one in the file.
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
 #: A block as read_document writes it: its ref, and its text after what kind of box it is in.
 _LINE = re.compile(r"(\S+) ¶ ?(.*)")
 _SLIDE = re.compile(r"s(\d+)")
+#: How many letters of a new slide's words the thread shows.
+_WORDS = 200
 
 
 async def suggested(coordinator: Coordinator, file: str, revision: int, sha256: str | None, ops: list[dict]) -> SuggestedEdit:
@@ -50,6 +53,13 @@ def _shown(op: dict[str, Any], texts: dict[str, str]) -> tuple[str, str]:
 
 
 def _field(name: str, value: Any) -> str:
+    if name == "html" and isinstance(value, str):
+        # Its words, a slide's title first, on the one line the thread has for it.
+        words = re.sub(r"<[^>]*>", " ", re.sub(r"<[^>]*\bdata-title=([\"'])(.*?)\1[^>]*>", r" \2: ", value))
+        words = " ".join(html.unescape(words).split())
+        return f"“{words if len(words) <= _WORDS else words[:_WORDS].rstrip() + '…'}”"
+    if isinstance(value, dict):
+        value = " ".join(f"{side} {length}" for side, length in value.items())
     if isinstance(value, str) and (slide := _SLIDE.fullmatch(value)):
         value = f"slide {slide[1]}"
         return value if name == "slide" else f"{name} {value}"
