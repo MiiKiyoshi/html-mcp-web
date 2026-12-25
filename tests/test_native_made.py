@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -219,6 +220,27 @@ async def test_a_suggestion_on_the_page_waits_for_the_page(project) -> None:
     await project.back()
     reply = await client.post(f"{base}/{made['id']}/apply-suggestion", json={"updated": asked["updated"]})
     assert reply.status == 200 and "<p>Alpha</p>" in page.read_text("utf-8")
+
+
+@pytest.mark.parametrize(("said", "given"), [
+    (' lang="ko"', "ko"), (' lang="ko-KR"', "ko"), (" lang='KO-kr'", "ko"), (' lang="en-US"', "en"), (' lang="ja"', "ko"),
+    (' lang=""', "ko"), ("", "ko")])
+async def test_a_page_of_any_language_is_made_a_file(project, said: str, given: str) -> None:
+    """Catches: a page whose language is not exactly ko or en, whose Korean deck could not be made a file."""
+    page = project.page().with_suffix(".html")
+    page.write_text(PAGE.replace("<html>", f"<html{said}>"), "utf-8")
+    status, answer = await project.edit()
+    assert status == 200, answer
+    assert f'data-lang="{given}"' in (page.parent / "file-pptx/content.html").read_text("utf-8")
+
+
+def test_a_file_without_hangul_keeps_its_pages_language() -> None:
+    from html_mcp_web.received.importer import _content
+    from html_mcp_web.received.importing import Imported
+
+    def lang(text: str, page: str | None) -> str:
+        return re.search('data-lang="(.*?)"', _content("x", Imported(text, {}, "", [], ""), page))[1]
+    assert (lang("Alpha", "ko"), lang("알파", "en"), lang("Alpha", None), lang("알파", None)) == ("ko", "en", "en", "ko")
 
 
 async def test_a_document_is_made_word_or_hangul_and_a_paper_neither(project) -> None:

@@ -101,7 +101,7 @@ def _loss_lines(conversion: dict[str, dict[str, int]]) -> list[str]:
 
 
 def _content(title: str, imported: Imported, lang: str | None = None) -> str:
-    lang = lang or "ko" if _HANGUL.search(_TAG.sub("", imported.html)) else "en"
+    lang = lang or ("ko" if _HANGUL.search(_TAG.sub("", imported.html)) else "en")
     style = f"<style>\n{imported.style}\n</style>\n" if imported.style else ""
     return (f'<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>{html.escape(title)}</title>\n'
             f'{style}</head>\n<body data-lang="{lang}" data-page="{html.escape(imported.page)}" '

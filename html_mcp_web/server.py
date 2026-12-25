@@ -1109,7 +1109,9 @@ class HtmlReviewServer:
         if made:
             with contextlib.suppress(OSError, UnicodeDecodeError):
                 page = resolve_on_disk(self.project_dir, self.config.artifacts[alias].main).read_text("utf-8")
-                lang = (said := re.search(r"<html[^>]*\slang=[\"']?([\w-]+)", page)) and said[1]
+                # The built page knows ko and en; one in another language is told by its Hangul, as a received file.
+                said = re.search(r"<html[^>]*\slang=[\"']?(ko|en)\b", page, re.I)
+                lang = said and said[1].lower()
         return Coordinator(
             alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
             announcing(self.broadcast), lang=lang,
