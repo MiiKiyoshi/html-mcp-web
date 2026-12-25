@@ -287,7 +287,7 @@ class Composed:
             if entry.get("TargetMode") == "External":
                 continue
             target = _target(notes, entry)
-            if entry.get("Type") == _SLIDE:
+            if entry.get("Type") == _SLIDE and other.led(target, _NOTES) == notes:
                 target = slide
             elif entry.get("Type") == _NOTES_MASTER:
                 target = master or target
@@ -347,11 +347,14 @@ class Composed:
             previous = entry
 
     def replace(self, old: str, new: str) -> None:
-        """Give the place of the slide *old* to *new*."""
-        edit = self.edit(_rels_of(PPTX_MAIN))
-        for entry in edit.root:
-            if entry.get("Type") == _SLIDE and _target(PPTX_MAIN, entry) == old:
-                _lead(edit, entry, PPTX_MAIN, new)
+        """Give the place of the slide *old* to *new*, for all that leads to it but its own notes."""
+        notes = self.led(old, _NOTES)
+        for name in [name for name in self.parts if name.endswith(".rels") and _part_of(name) != notes]:
+            part = _part_of(name)
+            for rid, link in _links(self.parts, part).items():
+                if link.get("Type") == _SLIDE and link.get("TargetMode") != "External" and _target(part, link) == old:
+                    edit = self.edit(name)
+                    _lead(edit, next(entry for entry in edit.root if entry.get("Id") == rid), part, new)
 
     # Shapes
 

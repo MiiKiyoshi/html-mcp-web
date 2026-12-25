@@ -25,7 +25,9 @@ from html_mcp_web.received.pptx_save import reachable  # noqa: E402
 from html_mcp_web.server import HtmlReviewServer  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
-from tests.received_pptx import commented, korean_pptx, parts_of, picture, slides_of, tag, zipped  # noqa: E402
+from tests.received_pptx import (  # noqa: E402
+    OFFICE, changed_parts, commented, element, korean_pptx, led_to, parts_of, picture, rels_of, slides_of, tag, zipped,
+)
 from tests.test_mcp_server import available_port  # noqa: E402
 
 pytestmark = [needs_browser, needs_editors]
@@ -221,6 +223,103 @@ async def test_a_slide_is_replaced_in_its_place(talk: Talk) -> None:
     await talk.edit({"op": "replace_slide", "slide": "s5", "html": NEW})
     assert titles(talk.data)[4] == "New page | A1 / A1" and "s5.n ¶ Say the new thing." in await talk.lines()
     whole(talk.data, before)
+
+
+def tied(data: bytes) -> bytes:
+    """*data* with a shape on slide 2 and its notes that jump to slide 3, a custom show of slides 2 and 3, and two
+    sections, slides 1 to 3 and the rest."""
+    parts = parts_of(data)
+    slides = slides_of(parts)
+    notes = next(name for name in led_to(parts, slides[1]).values() if "notesSlide" in name)
+
+    def jumping(root) -> None:
+        next(root.iter(tag("p:cNvPr"))).append(element('<a:hlinkClick r:id="rId90" action="ppaction://hlinksldjump"/>'))
+
+    def linked(root) -> None:
+        etree.SubElement(root, root[0].tag, Id="rId90", Type=f"{OFFICE}/slide", Target=f"../slides/{slides[2].rpartition('/')[2]}")
+
+    def listed(root) -> None:
+        ids = [(entry.get("id"), entry.get(tag("r:id"))) for entry in root.find(tag("p:sldIdLst"))]
+        root.find(tag("p:defaultTextStyle")).addprevious(element(
+            '<p:custShowLst><p:custShow name="Short" id="0"><p:sldLst>' + "".join(f'<p:sld r:id="{rid}"/>' for _, rid in ids[1:3])
+            + "</p:sldLst></p:custShow></p:custShowLst>"))
+        held = ["".join(f'<p14:sldId id="{number}"/>' for number, _ in part) for part in (ids[:3], ids[3:])]
+        ends = root.find(tag("p:extLst"))
+        (etree.SubElement(root, tag("p:extLst")) if ends is None else ends).append(element(
+            f'<p:ext uri="{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}"><p14:sectionLst>' + "".join(
+                f'<p14:section name="{name}" id="{{{name}}}"><p14:sldIdLst>{ids}</p14:sldIdLst></p14:section>'
+                for name, ids in zip("12", held)) + "</p14:sectionLst></p:ext>"))
+    return zipped(changed_parts(parts, (slides[1], jumping), (notes, jumping), (rels_of(slides[1]), linked),
+                                (rels_of(notes), linked), ("ppt/presentation.xml", listed)))
+
+
+def jumps(data: bytes) -> list[int]:
+    """The numbers of the slides that slide 2, its notes and the custom show lead to."""
+    parts = parts_of(data)
+    slides = slides_of(parts)
+
+    def led(part: str, name: str) -> list[int]:
+        return [slides.index(led_to(parts, part)[one.get(tag("r:id"))]) + 1 for one in etree.fromstring(parts[part]).iter(tag(name))]
+
+    notes = next(name for name in led_to(parts, slides[1]).values() if "notesSlide" in name)
+    return [*led(slides[1], "a:hlinkClick"), *led(notes, "a:hlinkClick"), *led("ppt/presentation.xml", "p:sld")]
+
+
+def shared(data: bytes) -> list[list[int]]:
+    """The numbers of the slides in each section."""
+    root = etree.fromstring(parts_of(data)["ppt/presentation.xml"])
+    ids = [entry.get("id") for entry in root.find(tag("p:sldIdLst"))]
+    return [[ids.index(one.get("id")) + 1 for one in section.iter(tag("p14:sldId"))] for section in root.iter(tag("p14:section"))]
+
+
+async def test_what_led_to_a_replaced_slide_leads_to_the_new_one(tmp_path: Path) -> None:
+    """Catches: the old slide kept in the file by a link on another slide or in its notes, which goes on leading to it;
+    the link of the notes a slide keeps turned to the slide itself; an undo that leaves the links on the new slide."""
+    before = tied(await asyncio.to_thread(exported, CONTENT))
+    state = [3, 3, 2, 3], [[1, 2, 3], [4, 5]]
+    assert (jumps(before), shared(before)) == state
+    page = '<section data-title="Rewritten"><p class="lead">New words.</p></section>'
+    talk = Talk()
+    await talk.start(tmp_path, before)
+
+    def typed(at: int, was: bytes, now: bytes):
+        def change(parts) -> None:
+            slide = slides_of(parts)[at]
+            assert was in parts[slide]
+            parts[slide] = parts[slide].replace(was, now)
+        return change
+
+    try:
+        batch = (await talk.edit({"op": "replace_slide", "slide": "s3", "html": page}))["batch"]
+        whole(talk.data, before)
+        assert (jumps(talk.data), shared(talk.data)) == state and slides_of(parts_of(before))[2] not in parts_of(talk.data)
+        assert titles(talk.data)[2] == "Rewritten | 3 / 4" and "s3.n ¶ Say the second thing." in await talk.lines()
+
+        await talk.owner(typed(3, b"Gamma three", b"Gamma typed"))
+        await talk.of.undo(batch)
+        assert (jumps(talk.data), shared(talk.data)) == state and titles(talk.data)[2] == "Second page | 3 / 4"
+        assert slides_of(parts_of(talk.data)) == slides_of(parts_of(before)) and "Gamma typed" in await talk.lines()
+        assert parts_of(talk.data).keys() == parts_of(before).keys()
+
+        # Put onto what the owner typed meanwhile on the slide that has the link.
+        async def flush(message: dict) -> None:
+            if message["type"] == "native-flush":
+                await talk.owner(typed(1, b"Alpha one", b"Alpha typed"))
+
+        talk.of.broadcast, told = flush, talk.of.broadcast
+        await talk.edit({"op": "replace_slide", "slide": "s3", "html": page})
+        talk.of.broadcast = told
+        whole(talk.data, before)
+        assert (jumps(talk.data), shared(talk.data)) == state and slides_of(parts_of(before))[2] not in parts_of(talk.data)
+        assert "Alpha typed" in await talk.lines()
+
+        await talk.edit({"op": "replace_slide", "slide": "s2", "html": page})
+        parts = parts_of(talk.data)
+        slides = slides_of(parts)
+        notes = next(name for name in led_to(parts, slides[1]).values() if "notesSlide" in name)
+        assert sorted(name for name in led_to(parts, notes).values() if "/slides/" in name) == sorted(slides[1:3])
+    finally:
+        await talk.stop()
 
 
 @pytest.mark.parametrize("ops", [
