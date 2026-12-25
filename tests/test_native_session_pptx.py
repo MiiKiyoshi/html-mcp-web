@@ -4,6 +4,7 @@ owner overtook must know from the revisions in between that the slide or the sha
 still that one. The editor's outputs and the host's are received_pptx's."""
 from __future__ import annotations
 
+import asyncio
 import zipfile
 from pathlib import Path
 
@@ -276,7 +277,7 @@ async def test_a_file_put_back_leaves_no_certainty_where_it_differs(tmp_path: Pa
         deck.of.document.write_bytes(zipped(whole))
         await deck.of.disk_changed()
     elif by == "import":
-        await deck.of.remake(zipped(whole))
+        await deck.of.remake(zipped(whole), lambda: None, lambda: asyncio.sleep(0))
     else:
         deck.load()
         await deck.owner(on(FIFTH, typed("기획", "계획")))

@@ -349,6 +349,9 @@ class Coordinator:
         self._disk_wanted = False
         # How many agent batches hold the editor locked.
         self._locks = 0
+        #: Whether the artifact is edited in this file: not after its owner went back to the page (server.follow),
+        #: when only what a tab still held is saved here, nor once it is closed.
+        self.followed = True
         self._recover()
 
     @property
@@ -438,6 +441,7 @@ class Coordinator:
             self.schedule_projection()
 
     def close(self) -> None:
+        self.followed = False
         if self._waiting is not None:
             self._waiting.cancel()
             self._waiting = None
@@ -937,22 +941,38 @@ class Coordinator:
             return await self.batch(revision, sha256, edited, by, late)
         # What is new is built and drawn, which waits for whatever else the browser draws, before the
         # editor is locked; what the owner writes meanwhile is met as a save that came first is.
-        before = self.revisions.bytes(revision)
-        with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
-            made = await edited(Path(folder), before)
+        before, since = self.revisions.bytes(revision), self.revisions.current().number
+        try:
+            with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+                made = await edited(Path(folder), before)
+        except Exception:
+            self._still_edited(since)  # what went away meanwhile, if it did, is why
+            raise
 
         async def drawn(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             if then != before:
                 raise Replaced
             return made
 
-        return await self.batch(revision, sha256, drawn, by, late=True)
+        return await self.batch(revision, sha256, drawn, by, late=True, since=since)
+
+    def _still_edited(self, since: int) -> None:
+        """Refuse a batch begun when the current revision was *since*, once the file is not edited any more or
+        was made from the artifact's page again."""
+        if not self.followed:
+            raise ReceivedFileError(f"{self.document.name} is not edited here any more: its owner went back to the page, or "
+                                    "it cannot be opened; call guide() again; nothing was written")
+        if any(revision.by == "import" and revision.number > since for revision in self.revisions.list(limit=10**9)):
+            raise ReceivedFileError("the file was made from its page again meanwhile; read it again; nothing was written")
 
     async def batch(self, revision: int, sha256: str | None,
                     make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str,
-                    late: bool = False) -> dict:
+                    late: bool = False, since: int | None = None) -> dict:
         """Write what *make* makes of the bytes of *revision* in a work folder ((the file, the refs of the
-        blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile."""
+        blocks it wrote, its notes)) as a revision by *by*, the editor flushed first and locked meanwhile.
+        *since*: the revision that was current when the work on it began, when that is not now."""
+        since = self.revisions.current().number if since is None else since
+        self._still_edited(since)
         current = (self.earlier if late else self.fresh)(revision, sha256)
         token = uuid.uuid4().hex
         flushed = self._flushes[token] = asyncio.Event()
@@ -965,6 +985,7 @@ class Coordinator:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(flushed.wait(), self.flush_seconds)
             async with self.lock:
+                self._still_edited(since)
                 return await self._batch(current, make, by)
         finally:
             self._flushes.pop(token, None)

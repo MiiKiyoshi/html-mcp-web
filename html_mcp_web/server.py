@@ -1189,9 +1189,11 @@ class HtmlReviewServer:
         if file is None:
             if (left := self.natives.pop(alias, None)) is not None:
                 self.natives_left[alias] = left
+                left.followed = False
         else:
             self.natives_left.pop(alias, None)
             self.natives[alias] = coordinator
+            coordinator.followed = True
         await self.apply_config()
 
     def native_editors(self) -> dict[str, Any]:

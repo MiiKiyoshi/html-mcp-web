@@ -186,6 +186,30 @@ async def test_a_slide_of_html_goes_in_as_the_kit_makes_it(talk: Talk) -> None:
     assert b"<p:bg>" not in parts[slides_of(parts)[3]]
 
 
+async def test_a_new_slide_has_its_formulas_pictures_and_script(talk: Talk, monkeypatch) -> None:
+    """Catches: a formula left as its source, a figure without its picture or its formula, or a script lost, because
+    the browser may load the project's files alone."""
+    from html_mcp_web.chrome import Page
+
+    page = """<section data-title="Sums"><p>The sum $\\frac{a}{b}$ is small.</p><img src="figure.svg" style="width: 300px">
+<figure><svg viewBox="0 0 400 100" width="400" height="100"><rect width="400" height="100" fill="#a07"/>
+<foreignObject x="20" y="20" width="200" height="50"><div style="font-size: 16px">$x^2$</div></foreignObject></svg>
+<figcaption>A square</figcaption></figure><aside class="script"><p>Say it slowly.</p></aside></section>"""
+    made = []
+    for kept in (True, False):
+        with monkeypatch.context() as let:
+            if not kept:
+                let.setattr(Page, "keep_to", lambda *others: None)
+            batch = (await talk.edit({"op": "insert_slides", "after": "s2", "html": page}))["batch"]
+        parts, text = parts_of(talk.data), await talk.lines()
+        slide = slides_of(parts)[2]
+        held = {name: re.sub(rb"\{[0-9A-F-]{36}\}", b"", parts[name]) for name in reachable(parts, {slide}) if name.startswith("ppt/media/")}
+        made.append((text, re.sub(rb"\{[0-9A-F-]{36}\}", b"", parts[slide]), sorted(held.values())))
+        assert "s3.n ¶ Say it slowly." in text and "$" not in text.partition("s3 slide")[2].partition("s4 slide")[0]
+        await talk.of.undo(batch)
+    assert made[0] == made[1] and len(made[0][2]) >= 3
+
+
 async def test_the_new_slides_stand_where_the_batch_puts_them(talk: Talk) -> None:
     """Catches: a ref after an inserted slide taken for another one; slides behind one anchor in another order; one put
     at the end of the talk counted as the appendix; the host's operations lost, or its refusal naming another."""
@@ -392,6 +416,52 @@ async def test_the_owner_waits_for_nothing_while_the_new_is_drawn(talk: Talk, op
     assert (saved["revision"], answer["revision"]) == (2, 3) and told.count("native-lock") == told.count("native-unlock") == 1
     assert "Alpha typed" in await talk.lines()
     whole(talk.data, talk.of.revisions.bytes(1))
+
+
+@pytest.mark.parametrize("way", ["back", "back and again", "made again", "unreadable", "out of the config"])
+async def test_what_is_drawn_for_a_file_no_longer_edited_is_refused(talk: Talk, way: str) -> None:
+    """Catches: a batch written into the file after the owner went back to the page or had the file made from it again
+    while it was drawn, or once the file could not be read; one refused though the file is edited as it was."""
+    config, record = talk.root / ".html-mcp-web.yaml", talk.root / "talk/file-pptx/received.json"
+    talk.server.native_editors = lambda: {"editors": "0123456789ab", "reason": None}
+
+    async def asked(what: str, **body) -> None:
+        reply = await talk.client.post(f"/artifacts/Talk/native/{what}", json=body)
+        assert reply.status == 200, await reply.text()
+
+    async def page_again(runtime, fmt, out) -> dict:
+        out.write_bytes(exported(CONTENT))
+        return {}
+
+    talk.server.export_page = page_again
+    async with talk.server.pdf_lock:
+        batch = asyncio.ensure_future(talk.edit({"op": "insert_slides", "after": "s2", "html": NEW}))
+        assert not (await asyncio.wait({batch}, timeout=3))[0]
+        if way.startswith("back") or way == "made again":
+            await asked("back")
+        if way == "back and again":
+            await asked("convert", format="pptx", again=True)
+        if way == "made again":
+            await asked("convert", format="pptx")
+        if way == "unreadable":
+            (talk.root / "talk/file-pptx/received.pptx").write_bytes(b"")
+            for path in talk.of.revisions.folder.glob("*.pptx"):
+                path.write_bytes(b"")
+            record.write_text("{", "utf-8")
+            await talk.server.apply_config()
+            assert "Talk" not in talk.server.natives
+        if way == "out of the config":
+            config.write_text(f"artifacts:\n  Other: {{layout: slides, main: talk/slides.html}}\nport: {talk.server.config.port}\n", "utf-8")
+            await talk.server.apply_config()
+    files = {path: path.read_bytes() for path in (talk.root / "talk/file-pptx").glob("document.*")}
+    versions = sorted(path.name for path in talk.of.revisions.folder.glob("*.pptx"))
+    if way == "back and again":
+        assert (await batch)["revision"] == 2 and "Epsilon five" in await talk.lines()
+        return
+    with pytest.raises(ReceivedFileError, match="made from its page again" if way == "made again" else "not edited here any more"):
+        await batch
+    assert {path: path.read_bytes() for path in files} == files
+    assert sorted(path.name for path in talk.of.revisions.folder.glob("*.pptx")) == versions
 
 
 async def test_a_conflict_with_the_owner_is_refused(talk: Talk) -> None:
@@ -635,7 +705,7 @@ async def test_a_suggestion_does_not_act_on_a_deck_made_from_the_page_again(talk
     """Catches: the slide that has the old one's place, name and number in the new export moved for it."""
     first = '<section data-title="First page">'
     added = CONTENT.replace(first, f'<section data-title="Added"><p>Words.</p></section>{first}')
-    await talk.of.remake(await asyncio.to_thread(exported, added))
+    await talk.of.remake(await asyncio.to_thread(exported, added), lambda: None, lambda: asyncio.sleep(0))
     made = talk.data
     with pytest.raises(ReceivedFileError, match="nothing was|not written"):
         await talk.of.agent_edit(1, [{"op": "move_slide", "slide": "s3", "after": "s1"}], late=True)
