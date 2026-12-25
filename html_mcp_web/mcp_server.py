@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
-from .config import alias_file_name, artifact_address, load_config, nfc, resolve_on_disk
+from .config import alias_file_name, artifact_address, load_config, nfc, now_a_file, resolve_on_disk
 from .shared import listening, relay, shared_file
 from .tool import TOOL
 from .mcp_contract import (
@@ -153,6 +153,22 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         """The alias of the artifact named, by which its cursor and saved files go too."""
         return (await client.request_json("GET", f"{artifact_address(artifact)}/alias"))["alias"]
 
+    # The artifacts whose HTML guide() last gave to edit: where the owner has made one a file since, the
+    # agent is told once.
+    on_html: set[str] = set()
+
+    def told_of_file(artifact: str, entry: dict[str, Any]) -> dict[str, str]:
+        if artifact not in on_html or not (entry.get("unreadable") or entry.get("native", {}).get("made")):
+            return {}
+        on_html.discard(artifact)
+        return {"note": now_a_file(artifact, entry["received"])}
+
+    async def news(client: Any, artifact: str) -> list[str]:
+        """told_of_file for an answer that has notes, and asks for no state of its own."""
+        if artifact not in on_html:
+            return []
+        return list(told_of_file(artifact, (await client.request_json("GET", "/state"))["artifacts"][artifact]).values())
+
     # Paths, not the documents: clients cap a tool result at different sizes, and the rules
     # run to some 50,000 characters. The files to read in full and the component reference,
     # looked up by the section needed, are listed apart, so a check can tell which reads the
@@ -172,7 +188,11 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         else:
             artifact = await alias_of(client, artifact)
         entry = artifacts[artifact]
+        on_html.discard(artifact)
         docs = Path(__file__).resolve().parent.parent / "templates"
+        if entry.get("unreadable") is not None:
+            return {"edit_file": None, "tools": [], "read": [], "consult": [],
+                    "note": f"Edit nothing of {artifact}. Tell the owner: {entry['unreadable']}."}
         if entry.get("native") is not None:
             # A file edited in place: no file to edit, two tools to edit it with. One made from the
             # artifact's page goes on following the artifact's guideline.
@@ -187,6 +207,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                     "read": [str(docs / "README.md"), str(docs / rules),
                              *(entry["guideline"] if entry["native"]["made"] else [])],
                     "consult": [*([str(docs / "KITS.md")] if takes_html else []), str(docs / "REVIEWER.md")]}
+        on_html.add(artifact)
         read = [str(docs / "README.md"), str(docs / "PRODUCTION.md")]
         if "template_dir" in entry and entry["template_dir"] is not None:
             notes = Path(entry["template_dir"]) / "README.md"
@@ -229,7 +250,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             if ids is not None or save or status != "open" or unanswered:
                 raise ValueError("new answers on its own; it takes no ids, status, unanswered or save")
             payload = await client.request_json("GET", f"{artifact_address(artifact)}/comments?status=open")
-            project_dir = Path((await client.request_json("GET", "/state"))["project_dir"])
+            state = await client.request_json("GET", "/state")
+            project_dir = Path(state["project_dir"])
             previous = read_cursor(project_dir, artifact)
             edge = parse_short_time(since) if since is not None else (
                 datetime.fromisoformat(previous) if previous is not None else None)
@@ -250,6 +272,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 "comments": fresh,
                 **({"from": short_time(previous)} if previous is not None else {}),
                 "cursor": short_time(latest),
+                **told_of_file(artifact, state["artifacts"][artifact]),
             }
         if ids is not None:
             if since is not None or status != "open" or unanswered:
@@ -355,7 +378,11 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 raise ValueError("ops go with suggest and a revision, in place of changes")
             if ops is not None and (artifact, revision) not in native_seen:
                 raise ValueError(f"read_document has not given revision {revision} of {artifact} here; read it first")
-            if ops is None and action == "suggest" and (await client.request_json("GET", "/state"))["artifacts"][artifact].get("native"):
+            entry = (await client.request_json("GET", "/state"))["artifacts"][artifact] if ops is None and action == "suggest" else {}
+            if entry.get("unreadable") or entry.get("native", {}).get("made"):
+                raise ValueError(f"{now_a_file(artifact, entry['received'])}; change the file with edit_document, or "
+                                 "suggest ops for a PowerPoint file")
+            if entry.get("native"):
                 raise ValueError(f"{artifact} is a file edited in place, whose content.html is made from it; "
                                  "change the file with edit_document, or suggest ops for a PowerPoint file")
             if (action == "suggest") != (changes is not None or ops is not None):
@@ -380,7 +407,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 "replies_file": draft,
                 **({"edited_files": edited_files} if edited_files is not None else {}),
             })
-            return {"updated": _revisions(result), **({"notes": [result["note"]]} if "note" in result else {})}
+            notes = [*([result["note"]] if "note" in result else []), *await news(client, artifact)]
+            return {"updated": _revisions(result), **({"notes": notes} if notes else {})}
         if text is None:
             raise ValueError("give text, or a draft")
         if action == "edit":
@@ -425,6 +453,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         if left:
             notes.append(f"unread in {', '.join(left)}: words written after you last read the thread, "
                          "which this reply does not answer; read them with new or ids")
+        notes.extend(await news(client, artifact))
         return {"updated": updated, **({"notes": notes} if notes else {})}
 
     @mcp.tool(structured_output=False)
@@ -443,8 +472,13 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         """Render one page, or one block or box of it, as an image."""
         client = binding.require_client()
         artifact = await alias_of(client, artifact)
-        # A grey picture says nothing of whether the page is grey, so a grey render says so.
-        grey = "Grayscale render. Pass grayscale=false to see colour."
+
+        async def drawn(render: Any) -> Any:
+            # A grey picture says nothing of whether the page is grey, so a grey render says so.
+            notes = ["Grayscale render. Pass grayscale=false to see colour."] if grayscale else []
+            notes += await news(client, artifact)
+            return [render, *notes] if notes else render
+
         colour = f"dpi={dpi}&gray={'1' if grayscale else '0'}"
         if page is None:
             # Pages handed to a reader one call each spent an answer per page in the
@@ -457,7 +491,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 "GET", f"{artifact_address(artifact)}/render/pages?{colour}&save={quote(folder)}{chosen}", timeout=600.0)
             written = (f"{saved['path']}: p<N>.png for pages {pages}" if pages is not None
                        else f"{saved['path']}: p1.png to p{len(saved['pages'])}.png")
-            return [written, grey] if grayscale else written
+            return await drawn(written)
         if pages is not None:
             raise ValueError("pages names the pages save writes, so it goes without page")
         params = f"?page={page}&{colour}"
@@ -467,7 +501,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             params += f"&bbox={','.join(f'{value:g}' for value in bbox)}"
         if not save:
             data = await client.get_bytes(f"{artifact_address(artifact)}/render/page{params}", timeout=120.0)
-            return [Image(data=data, format="png"), grey] if grayscale else Image(data=data, format="png")
+            return await drawn(Image(data=data, format="png"))
         # The server writes the file, so its watcher does not take the render for an edit.
         # The answer is the file's place alone: the page, scale and colour are what the
         # caller asked for.
@@ -477,7 +511,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         relative = out if out is not None else f".html-mcp-web/renders/{name}"
         saved = await client.request_json(
             "GET", f"{artifact_address(artifact)}/render/page{params}&save={quote(relative)}", timeout=120.0)
-        return [saved["path"], grey] if grayscale else saved["path"]
+        return await drawn(saved["path"])
 
     @mcp.tool(structured_output=False)
     @_compact

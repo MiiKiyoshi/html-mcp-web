@@ -20,6 +20,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -27,8 +28,8 @@ from aiohttp import web
 
 from html_mcp_web.config import FILE_FORMATS
 from html_mcp_web.native.review import COMMENTS, Review, Together
-from html_mcp_web.native.revisions import KEEP, MAX_BYTES
-from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale, make
+from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions, free_name
+from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale, make, mend
 from html_mcp_web.received.package import ReceivedFileError
 
 if TYPE_CHECKING:
@@ -108,7 +109,8 @@ class NativeRoutes:
         runtime = self.server.runtime(request)
         coordinator = self.server.natives.get(runtime.alias) or (self.server.natives_left.get(runtime.alias) if left else None)
         if coordinator is None:
-            raise web.HTTPNotFound(text=f"{runtime.alias} is not a file edited in place")
+            raise web.HTTPNotFound(text=self.server.unreadable(runtime)
+                                   or f"{runtime.alias} is not a file edited in place; call guide() again")
         return coordinator
 
     def review(self, request: web.Request) -> Review:
@@ -410,11 +412,17 @@ class NativeRoutes:
     @_answered
     async def made(self, request: web.Request) -> web.Response:
         """What the page asks before the first Edit: the formats the artifact can be edited in, those it
-        has a file of from before it went back to its page, and why the editors cannot run here."""
+        has a file of from before it went back to its page, those of one that cannot be opened, with the
+        folders Edit sets it and its versions aside in, and why the editors cannot run here."""
         runtime = self.server.runtime(request)
         formats = [] if runtime.config.received is not None else FILE_FORMATS.get(runtime.config.layout, ())
-        return web.json_response({**self.server.native_editors(), "formats": list(formats),
-                                  "kept": [fmt for fmt in formats if self.server.made_folder(runtime, fmt)[1]]})
+        found = {fmt: self.server.made_folder(runtime, fmt) for fmt in formats}
+        return web.json_response({
+            **self.server.native_editors(), "formats": list(formats),
+            "kept": [fmt for fmt, (_, state) in found.items() if state == "whole"],
+            "aside": {fmt: [free_name(path).relative_to(self.server.project_dir).as_posix() for path in
+                            (folder, Revisions(self.server.project_dir, runtime.alias, fmt, made=True).folder)
+                            if path.exists()] for fmt, (folder, state) in found.items() if state == "lost"}})
 
     async def _make(self, request: web.Request) -> web.Response:
         """A slides or document artifact edited as a file from now on, {"format": "pptx", "docx" or
@@ -432,8 +440,12 @@ class NativeRoutes:
                                           "notes": []})
             formats = FILE_FORMATS.get(runtime.config.layout, ())
             if runtime.config.file is not None:
-                raise web.HTTPBadRequest(text=f"{runtime.config.file} cannot be read; put it back, or take the line file: "
-                                              f"out of {alias} in the config to have its page back")
+                # Put back since, perhaps.
+                await self.server.apply_config()
+                if (coordinator := self.server.natives.get(alias)) is None:
+                    raise web.HTTPBadRequest(text=self.server.unreadable(runtime))
+                return web.json_response({"revision": coordinator.revisions.current().number, "format": coordinator.fmt,
+                                          "notes": []})
             if runtime.config.received is not None or not formats:
                 raise web.HTTPBadRequest(text=f"{alias} cannot be edited as a file: a paper has no Word, Hangul or "
                                               "PowerPoint form")
@@ -448,16 +460,17 @@ class NativeRoutes:
                                               "the file is made from it, so mend it first")
             source = [path for path in (runtime.content_file, runtime.main_file) if path is not None]
             before = [path.read_bytes() for path in source]
-            folder, kept = self.server.made_folder(runtime, fmt)
+            folder, state = self.server.made_folder(runtime, fmt)
+            kept = state == "whole"
+            if data.get("again") is True and not kept:
+                raise web.HTTPBadRequest(text=f"the file from before cannot be opened. {alias} can be made a file from "
+                                              "its page again, and what is left of the one before is kept beside it")
             name = f"{folder.relative_to(self.server.project_dir).as_posix()}/document.{fmt}"
             # A config that cannot take the line is refused before anything is made.
-            try:
-                self.server.config_with_file(alias, name)
-            except ValueError as error:
-                raise web.HTTPBadRequest(text=str(error)) from error
+            self._takes(alias, name)
             notes: list[str] = []
             exported = None
-            if not (kept and data.get("again") is True):
+            if data.get("again") is not True:
                 with tempfile.TemporaryDirectory(prefix="html_mcp_convert_") as scratch:
                     out = Path(scratch) / f"document.{fmt}"
                     notes = (await self.server.export_page(runtime, fmt, out)).get("notes", [])
@@ -467,25 +480,49 @@ class NativeRoutes:
                         raise Failed(f"the file made cannot be opened: {answer.get('refused') or answer.get('failed')}")
                     exported = out.read_bytes()
             self._unchanged(alias, source, before)
-            if not kept:
-                await asyncio.get_running_loop().run_in_executor(
-                    None, make, self.server.project_dir, alias, folder, fmt, exported)
+            left = self.server.natives_left.get(alias)
+            async with left.lock if left is not None else contextlib.nullcontext():
+                if kept:
+                    mend(self.server.project_dir, alias, folder, fmt)
+                else:
+                    # What a tab still open saves next is of another file.
+                    if self.server.natives_left.pop(alias, None) is not None:
+                        left.close()
+                    aside = await asyncio.get_running_loop().run_in_executor(
+                        None, make, self.server.project_dir, alias, folder, fmt, exported)
+                    if aside:
+                        notes = [*notes, "The file from before could not be opened, and is kept in " + " and ".join(
+                            path.relative_to(self.server.project_dir).as_posix() for path in aside)]
             coordinator = self.server.made_coordinator(alias, folder, fmt)
             await coordinator.start()
-            if kept and exported is not None:
-                await coordinator.remake(exported)
-            await coordinator.project_now()
+            again = exported if kept else None
+            await coordinator.project_now(again)
             await self.server.build_made(alias, name)
             # From here to the artifact counting as the file nothing else runs on this loop: an edit of
             # the page is in the file, or the page stays what is followed.
             while self.server.importing:
                 await asyncio.sleep(0.1)
-            self._unchanged(alias, source, before)
-            await self.server.follow(alias, name, coordinator)
+
+            def ready() -> None:
+                self._unchanged(alias, source, before)
+                self._takes(alias, name)
+
+            follow = partial(self.server.follow, alias, name, coordinator)
+            if again is not None:
+                await coordinator.remake(again, ready, follow)
+            else:
+                ready()
+                await follow()
         current = coordinator.revisions.current().number
         await self.server.broadcast({"type": "native-revision", "alias": alias, "revision": current,
                                      "by": "import", "batch": None, "blocks": []})
         return web.json_response({"revision": current, "format": fmt, "notes": notes})
+
+    def _takes(self, alias: str, name: str) -> None:
+        try:
+            self.server.config_with_file(alias, name)
+        except (OSError, ValueError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
 
     @staticmethod
     def _unchanged(alias: str, source: list[Path], before: list[bytes]) -> None:

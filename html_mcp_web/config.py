@@ -36,6 +36,13 @@ LAYOUT_OF_KIND = {"document": "document", "slides": "slides", "paper": "report",
 FILE_FORMATS = {"slides": ("pptx",), "document": ("docx", "hwpx")}
 
 
+def now_a_file(alias: str, received: str) -> str:
+    """What an agent still working on the HTML of the artifact *alias* is told once its owner edits it in a
+    file made from it; *received* names a file of its format, or is the format."""
+    return (f"{alias} is a file now, document.{received.rpartition('.')[2]}, made from its page, whose HTML is shown "
+            "nowhere any more: call guide() again")
+
+
 class DuplicateNameError(ValueError):
     """Two names or paths differ only in Unicode normalisation and cannot be told apart."""
 

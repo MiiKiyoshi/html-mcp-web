@@ -63,7 +63,7 @@ export function firstEdit({ base, saveSource, making }) {
       fill(`This ${what} cannot be edited here`, [`${told.reason}.`], [], "Close");
       return;
     }
-    const { formats, kept } = told;
+    const { formats, kept, aside } = told;
     const choice = (text, format, again) => h("button", {
       type: "button", text, class: "native-first-choice", onclick: () => make(alias, address, format, again),
     });
@@ -72,7 +72,9 @@ export function firstEdit({ base, saveSource, making }) {
       ["From now on you and the agent edit the file. The HTML it is made from is kept and no longer followed; Versions "
         + "can go back to it.",
       ...(kept.length === 0 ? [] : [`The ${kept.map((format) => NAMES[format]).join(" and the ")} file from before is `
-        + "kept. Open it as it was left, or make it again from the page as a new version."])],
+        + "kept. Open it as it was left, or make it again from the page as a new version."]),
+      ...Object.entries(aside).map(([format, folders]) => `The ${NAMES[format]} file from before cannot be opened. When a `
+        + `new one is made, what is left of it is moved to ${folders.join(" and ")}.`)],
       [...kept.map((format) => choice(`Open the kept ${NAMES[format]} file`, format, true)),
         ...formats.map((format) => choice(kept.length > 0 ? `${NAMES[format]} from the page`
           : formats.length > 1 ? NAMES[format] : "Edit", format, false))],

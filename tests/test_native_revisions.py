@@ -81,13 +81,15 @@ def test_aliases_a_file_system_takes_for_one_keep_their_own_revisions(tmp_path: 
         assert Revisions(tmp_path, one, "docx").folder.name == alias_folder(one)
 
 
-def test_a_revision_file_left_without_its_line_is_written_over(tmp_path: Path) -> None:
-    """Catches: an append that keeps a crash's leftover file of the next number."""
+def test_a_revision_file_left_without_its_line_makes_room(tmp_path: Path) -> None:
+    """Catches: an append that takes a crash's leftover file of the next number for its own, or removes it: it
+    may be a version whose line was lost."""
     revisions = Revisions(tmp_path, "a", "docx")
     revisions.append(b"one", "import", None, [])
     revisions.path(2).write_bytes(b"left by a crash")
     assert revisions.current().number == 1
     assert revisions.append(b"two", "owner", None, []).number == 2 and revisions.bytes(2) == b"two"
+    assert (revisions.folder / "2-kept-1.docx").read_bytes() == b"left by a crash" and revisions.current().number == 2
 
 
 def test_the_projection_follows_the_file(tmp_path: Path) -> None:

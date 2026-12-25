@@ -147,6 +147,9 @@ no Edit.
 - The HTML stays where it was and is no longer followed. **Versions…** in the ⋯ menu can go back to
   it. The file and its versions are kept, and the next Edit offers to open that file again or to make a
   new version of it from the page. What was edited in the file does not go into the HTML.
+- A file whose versions or folder were damaged is mended when that is certain. One that cannot be opened is
+  said to be so, and the next Edit moves what is left of it to a folder beside it, such as
+  `file-pptx-kept-1`, and says where.
 - The M in a deck's page numbers "N / M" follows when slides are added, copied or deleted. The
   editor itself shows the new M when it next opens the file.
 
