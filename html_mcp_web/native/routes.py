@@ -28,7 +28,7 @@ from aiohttp import web
 
 from html_mcp_web.config import FILE_FORMATS
 from html_mcp_web.native.review import COMMENTS, Review, Together
-from html_mcp_web.native.revisions import KEEP, MAX_BYTES, free_name
+from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions, free_name
 from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale, make, mend
 from html_mcp_web.received.package import ReceivedFileError
 
@@ -413,15 +413,16 @@ class NativeRoutes:
     async def made(self, request: web.Request) -> web.Response:
         """What the page asks before the first Edit: the formats the artifact can be edited in, those it
         has a file of from before it went back to its page, those of one that cannot be opened, with the
-        folder Edit sets it aside in, and why the editors cannot run here."""
+        folders Edit sets it and its versions aside in, and why the editors cannot run here."""
         runtime = self.server.runtime(request)
         formats = [] if runtime.config.received is not None else FILE_FORMATS.get(runtime.config.layout, ())
         found = {fmt: self.server.made_folder(runtime, fmt) for fmt in formats}
         return web.json_response({
             **self.server.native_editors(), "formats": list(formats),
             "kept": [fmt for fmt, (_, state) in found.items() if state == "whole"],
-            "aside": {fmt: free_name(folder).relative_to(self.server.project_dir).as_posix()
-                      for fmt, (folder, state) in found.items() if state == "lost"}})
+            "aside": {fmt: [free_name(path).relative_to(self.server.project_dir).as_posix() for path in
+                            (folder, Revisions(self.server.project_dir, runtime.alias, fmt, made=True).folder)
+                            if path.exists()] for fmt, (folder, state) in found.items() if state == "lost"}})
 
     async def _make(self, request: web.Request) -> web.Response:
         """A slides or document artifact edited as a file from now on, {"format": "pptx", "docx" or
@@ -466,10 +467,7 @@ class NativeRoutes:
                                               "its page again, and what is left of the one before is kept beside it")
             name = f"{folder.relative_to(self.server.project_dir).as_posix()}/document.{fmt}"
             # A config that cannot take the line is refused before anything is made.
-            try:
-                self.server.config_with_file(alias, name)
-            except ValueError as error:
-                raise web.HTTPBadRequest(text=str(error)) from error
+            self._takes(alias, name)
             notes: list[str] = []
             exported = None
             if data.get("again") is not True:
@@ -504,17 +502,27 @@ class NativeRoutes:
             # the page is in the file, or the page stays what is followed.
             while self.server.importing:
                 await asyncio.sleep(0.1)
-            unchanged = partial(self._unchanged, alias, source, before)
+
+            def ready() -> None:
+                self._unchanged(alias, source, before)
+                self._takes(alias, name)
+
             follow = partial(self.server.follow, alias, name, coordinator)
             if again is not None:
-                await coordinator.remake(again, unchanged, follow)
+                await coordinator.remake(again, ready, follow)
             else:
-                unchanged()
+                ready()
                 await follow()
         current = coordinator.revisions.current().number
         await self.server.broadcast({"type": "native-revision", "alias": alias, "revision": current,
                                      "by": "import", "batch": None, "blocks": []})
         return web.json_response({"revision": current, "format": fmt, "notes": notes})
+
+    def _takes(self, alias: str, name: str) -> None:
+        try:
+            self.server.config_with_file(alias, name)
+        except (OSError, ValueError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
 
     @staticmethod
     def _unchanged(alias: str, source: list[Path], before: list[bytes]) -> None:

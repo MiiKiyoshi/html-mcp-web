@@ -73,8 +73,8 @@ export function firstEdit({ base, saveSource, making }) {
         + "can go back to it.",
       ...(kept.length === 0 ? [] : [`The ${kept.map((format) => NAMES[format]).join(" and the ")} file from before is `
         + "kept. Open it as it was left, or make it again from the page as a new version."]),
-      ...Object.entries(aside).map(([format, folder]) => `The ${NAMES[format]} file from before cannot be opened. When a `
-        + `new one is made, what is left of it is moved to ${folder}.`)],
+      ...Object.entries(aside).map(([format, folders]) => `The ${NAMES[format]} file from before cannot be opened. When a `
+        + `new one is made, what is left of it is moved to ${folders.join(" and ")}.`)],
       [...kept.map((format) => choice(`Open the kept ${NAMES[format]} file`, format, true)),
         ...formats.map((format) => choice(kept.length > 0 ? `${NAMES[format]} from the page`
           : formats.length > 1 ? NAMES[format] : "Edit", format, false))],

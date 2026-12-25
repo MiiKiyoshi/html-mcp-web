@@ -1073,13 +1073,13 @@ class Coordinator:
             revision = await self._written(data, "restore", None, [], current)
             return {"revision": revision.number}
 
-    async def remake(self, data: bytes, unchanged: Callable[[], None], follow: Callable[[], Awaitable[None]]) -> None:
+    async def remake(self, data: bytes, ready: Callable[[], None], follow: Callable[[], Awaitable[None]]) -> None:
         """Write *data*, exported again from the artifact's page, as a new revision, and follow() it at
-        once, unless unchanged() raises: a remake that fails before leaves no revision, and nothing else
-        runs on this loop from that look at the page until follow() has written the config."""
+        once, unless ready() raises: a remake that fails before leaves no revision, and nothing else runs on
+        this loop from that look at the page and the config until follow() has written the config."""
         async with self.lock:
             await self._take_disk()
-            unchanged()
+            ready()
             before = self.behind
             revision, kept = self._commit(data, "import", None, [], self.revisions.current())
             await follow()

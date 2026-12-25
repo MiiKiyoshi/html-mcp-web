@@ -25,6 +25,8 @@ from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.server import ArtifactRuntime, HtmlReviewServer  # noqa: E402
 from html_mcp_web.shared import accounts  # noqa: E402
 from tests.received_pptx import korean_pptx  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
+from tests.native import needs_editors  # noqa: E402
 from tests.test_native_session import LETTER, edit, main_part  # noqa: E402
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Talk</title></head>
@@ -243,6 +245,35 @@ def test_a_file_without_hangul_keeps_its_pages_language() -> None:
     assert (lang("Alpha", "ko"), lang("알파", "en"), lang("Alpha", None), lang("알파", None)) == ("ko", "en", "en", "ko")
 
 
+@needs_browser
+@needs_editors
+@pytest.mark.parametrize("lang", ["ko-KR", "ja"])
+@pytest.mark.parametrize("fmt", ["pptx", "docx", "hwpx"])
+async def test_a_page_of_any_language_takes_the_kits_html(tmp_path: Path, monkeypatch, lang: str, fmt: str) -> None:
+    """Catches: new slides and blocks refused in a file whose page names a language the kits do not know: they are
+    built on the page's own data-lang, as it was given."""
+    from tests import test_native_blocks as blocks
+    from tests import test_native_slides as slides
+    from tests.test_received_insert import text, written
+
+    if fmt == "pptx":
+        said = slides.CONTENT.replace("<body", f'<body data-lang="{lang}"', 1)
+        monkeypatch.setattr(slides, "CONTENT", said)
+        talk = slides.Talk()
+        await talk.start(tmp_path, await asyncio.to_thread(slides.exported, said))
+        try:
+            await talk.edit({"op": "insert_slides", "after": "s2", "html": '<section data-title="둘째"><p>새 문장</p></section>'})
+            assert "새 문장" in await talk.lines()
+        finally:
+            await talk.stop()
+        return
+    coordinator = blocks.opened(tmp_path, written(fmt, [text("Alpha")], tmp_path), fmt)
+    page = coordinator.folder / "content.html"
+    page.write_text(re.sub('data-lang="[^"]*"', f'data-lang="{lang}"', page.read_text("utf-8")), "utf-8")
+    await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html": "<h2>둘째</h2><p>새 문장</p>"}])
+    assert "새 문장" in (await coordinator.read(None, None))["text"]
+
+
 async def test_a_document_is_made_word_or_hangul_and_a_paper_neither(project) -> None:
     status, why = await project.edit("Memo")
     assert status == 400 and "docx or hwpx" in why
@@ -359,7 +390,7 @@ async def test_going_back_shows_the_page_and_keeps_the_file(project, tmp_path: P
     assert (folder / "document.docx").read_bytes() == LETTER
 
 
-@pytest.mark.parametrize("fails", ["the projection", "the build", "the page changed"])
+@pytest.mark.parametrize("fails", ["the projection", "the build", "the page changed", "the config changed"])
 async def test_a_failed_from_the_page_leaves_the_kept_file_as_it_was(project, monkeypatch, fails: str) -> None:
     """Catches: "Open the kept file" opening the export a failed "from the page" left on top of it."""
     await project.edit("Memo", format="docx")
@@ -371,6 +402,7 @@ async def test_a_failed_from_the_page_leaves_the_kept_file_as_it_was(project, mo
     monkeypatch.setitem(FILES, "docx", lambda: edit(LETTER, "Alpha one", "Alpha again"))
     await project.again()
     server, page = project.server, project.page("Memo").with_suffix(".html")
+    config = project.root / ".html-mcp-web.yaml"
     with monkeypatch.context() as patch:
         if fails == "the projection":
             child = server.native_child
@@ -385,10 +417,14 @@ async def test_a_failed_from_the_page_leaves_the_kept_file_as_it_was(project, mo
                 if fails == "the build":
                     raise ValueError("the page of the file could not be built")
                 await build(*given)
-                page.write_text(PAGE.replace("Alpha one", "Alpha late"), "utf-8")
+                if fails == "the config changed":
+                    config.write_text(CONFIG.replace("8765", "8766"), "utf-8")
+                else:
+                    page.write_text(PAGE.replace("Alpha one", "Alpha late"), "utf-8")
             patch.setattr(server, "build_made", built)
         status, why = await project.edit("Memo", format="docx")
     assert status in (400, 503), why
+    config.write_text(project.config.replace("8766", "8765"), "utf-8")
     kept = Revisions(project.root, "Memo", "docx", made=True)
     assert project.config == CONFIG and [one.number for one in kept.list()] == [2, 1] and kept.bytes(2) == changed
     assert coordinator.document.read_bytes() == changed

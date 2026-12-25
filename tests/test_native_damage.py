@@ -239,8 +239,9 @@ async def test_the_next_edit_loses_nothing_of_a_damaged_kept_file(tmp_path: Path
         readable(tmp_path)
         assert theirs <= on_disk(tmp_path)
         if fmt in told["aside"]:
-            name = told["aside"][fmt]
-            assert (tmp_path / name).is_dir() and name in " ".join(answer["notes"])
+            names = told["aside"][fmt]
+            assert names and all((tmp_path / name).is_dir() and name in " ".join(answer["notes"]) for name in names)
+            assert len(names) == len(list(tmp_path.rglob("*-kept-1")))
             assert project.state(files.alias)["native"]["revision"] == 1
         else:
             assert fmt in told["kept"] or damage == "all missing"

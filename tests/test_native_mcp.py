@@ -477,6 +477,12 @@ def test_an_agent_on_the_html_is_told_of_the_file(turned) -> None:
     with pytest.raises(Exception, match=r"call guide\(\) again"):
         tool(mcp, "read_document", artifact="Talk")
     tool(mcp, "guide", artifact="Talk")
+    own = answer(tool(mcp, "write_comments", artifact="Talk", action="add", text="Look", anchor={"kind": "artifact"}))["id"]
+    make()
+    first, second = (answer(tool(mcp, "write_comments", artifact="Talk", action="reply", text=f"{own}: Done")) for _ in range(2))
+    assert re.fullmatch(NOW, first["notes"][-1]) and "notes" not in second
+    back()
+    tool(mcp, "guide", artifact="Talk")
     make()
     tool(mcp, "guide", artifact="Talk")
     assert "note" not in answer(tool(mcp, "read_comments", artifact="Talk", new=True))

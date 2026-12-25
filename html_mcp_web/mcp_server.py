@@ -163,6 +163,12 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         on_html.discard(artifact)
         return {"note": now_a_file(artifact, entry["received"])}
 
+    async def news(client: Any, artifact: str) -> list[str]:
+        """told_of_file for an answer that has notes, and asks for no state of its own."""
+        if artifact not in on_html:
+            return []
+        return list(told_of_file(artifact, (await client.request_json("GET", "/state"))["artifacts"][artifact]).values())
+
     # Paths, not the documents: clients cap a tool result at different sizes, and the rules
     # run to some 50,000 characters. The files to read in full and the component reference,
     # looked up by the section needed, are listed apart, so a check can tell which reads the
@@ -401,7 +407,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 "replies_file": draft,
                 **({"edited_files": edited_files} if edited_files is not None else {}),
             })
-            return {"updated": _revisions(result), **({"notes": [result["note"]]} if "note" in result else {})}
+            notes = [*([result["note"]] if "note" in result else []), *await news(client, artifact)]
+            return {"updated": _revisions(result), **({"notes": notes} if notes else {})}
         if text is None:
             raise ValueError("give text, or a draft")
         if action == "edit":
@@ -446,6 +453,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         if left:
             notes.append(f"unread in {', '.join(left)}: words written after you last read the thread, "
                          "which this reply does not answer; read them with new or ids")
+        notes.extend(await news(client, artifact))
         return {"updated": updated, **({"notes": notes} if notes else {})}
 
     @mcp.tool(structured_output=False)
@@ -468,8 +476,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         async def drawn(render: Any) -> Any:
             # A grey picture says nothing of whether the page is grey, so a grey render says so.
             notes = ["Grayscale render. Pass grayscale=false to see colour."] if grayscale else []
-            if artifact in on_html:
-                notes += told_of_file(artifact, (await client.request_json("GET", "/state"))["artifacts"][artifact]).values()
+            notes += await news(client, artifact)
             return [render, *notes] if notes else render
 
         colour = f"dpi={dpi}&gray={'1' if grayscale else '0'}"
