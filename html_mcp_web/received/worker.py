@@ -204,7 +204,8 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
             from html_mcp_web.native.projection import write_projection
 
             drawn_by = write_projection(Path(job["folder"]), Path(job["file"]).read_bytes(), job["title"],
-                                        media_dir=job.get("media_dir") or "media")
+                                        media_dir=job.get("media_dir") or "media", made=job.get("made", False),
+                                        lang=job.get("lang"))
             return {"result": {"drawn_by": drawn_by} if drawn_by else {}}
         if job["do"] != "import":
             return {"failed": f"no job {job['do']!r}"}

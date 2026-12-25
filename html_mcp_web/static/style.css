@@ -327,6 +327,11 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
   transform: translateY(-50%);
 }
 #source-editor .ace_gutter-cell.source-comment-line { cursor: pointer; }
+/* A line of a suggestion for a deck that replaces no text says what it does, and is no pair. */
+.cmt-suggestion .sugg-old:has(.sugg-text:empty),
+.cmt-suggestion .sugg-old:has(.sugg-text:empty) + .sugg-new .sugg-marker { display: none; }
+.cmt-suggestion .sugg-old:has(.sugg-text:empty) + .sugg-new { background: none; }
+
 /* What an open suggestion would replace, in the red of the card's − line. */
 #source-editor .ace_marker-layer .source-suggestion-highlight {
   position: absolute;

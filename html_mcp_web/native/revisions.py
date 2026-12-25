@@ -129,6 +129,7 @@ class Revisions:
     Word and a Hangul file."""
 
     def __init__(self, project_dir: Path, alias: str, fmt: str, made: bool = False):
+        self.made = made
         self.folder = Path(project_dir) / ".html-mcp-web" / "revisions" / f"{alias_folder(alias)}{f'-{fmt}' if made else ''}"
         self.fmt = fmt
 

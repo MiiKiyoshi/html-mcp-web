@@ -210,6 +210,11 @@ The thread shows the source the agent would change as a −/+ pair, and the Sour
 the same text in red. **Apply suggestion** writes the change into the file, and **Reject** turns it
 down, which the thread records. Proposing again replaces the proposal.
 
+For a deck edited as a file the suggestion is a set of operations on it: the thread shows the texts they
+change, or a line for one that changes none, and **Apply suggestion** is one step of Undo. It is refused
+where what it changes was changed since. In a Word or Hangul file the agent proposes the change in the file. A suggestion on the HTML made before the first Edit stays in its thread, and can be
+applied after going back to the page.
+
 ## Editor keys
 
 The Vim button in the editor's bar turns on Vim keys, and the page remembers the choice.

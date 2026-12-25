@@ -202,6 +202,25 @@ async def test_what_reads_the_artifact_follows_the_file(project, tmp_path: Path)
     assert {"artifacts/Talk/slides.html", "artifacts/Talk/file-pptx/document.pptx"} <= set(project.server.named_files())
 
 
+async def test_a_suggestion_on_the_page_waits_for_the_page(project) -> None:
+    """Catches: a change proposed before the file was made applied to the HTML nobody sees, and said to be."""
+    client, base, page = project.client, "/artifacts/Talk/comments", project.page().with_suffix(".html")
+    made = await (await client.post(base, json={"anchor": {"kind": "artifact"}, "text": "Shorter"})).json()
+    reply = await client.post(f"{base}/{made['id']}/suggest", json={
+        "updated": made["updated"], "text": "So", "changes": [{"old": "Alpha one", "new": "Alpha"}]})
+    asked = await reply.json()
+    assert reply.status == 200 and asked["suggestion"], asked
+    await project.edit()
+    reply = await client.post(f"{base}/{made['id']}/apply-suggestion", json={"updated": asked["updated"]})
+    assert reply.status == 400 and "edit_document" in await reply.text()
+    assert page.read_text("utf-8") == PAGE
+    kept = await (await client.get(f"{base}/{made['id']}")).json()
+    assert kept["suggestion"] == asked["suggestion"] and kept["status"] == "open"
+    await project.back()
+    reply = await client.post(f"{base}/{made['id']}/apply-suggestion", json={"updated": asked["updated"]})
+    assert reply.status == 200 and "<p>Alpha</p>" in page.read_text("utf-8")
+
+
 async def test_a_document_is_made_word_or_hangul_and_a_paper_neither(project) -> None:
     status, why = await project.edit("Memo")
     assert status == 400 and "docx or hwpx" in why

@@ -210,6 +210,16 @@ def _story(ref: str) -> str:
     return found[0] if (found := re.match(r"[hf]\d+", ref)) else ""
 
 
+def allowed(ops: list[dict]) -> None:
+    """Refuse what no batch of the agent's may hold, whatever the file."""
+    for number, op in enumerate(ops, 1):
+        if own := next((field for field in ("author", "replies") if field in op), None):
+            raise ReceivedFileError(f"op {number} ({op.get('op')}): it takes no '{own}', as whoever asks is its author; "
+                                    "nothing was written")
+    if any(op.get("op") == "decide_changes" for op in ops):
+        raise ReceivedFileError("the owner decides changes, on the page; nothing was written")
+
+
 class Review:
     """The review of *coordinator*'s file; *threads* gives the page's open threads, *owner* the name the
     owner's words are signed with."""
@@ -298,12 +308,7 @@ class Review:
     async def edit(self, revision: int, ops: list[dict], sha256: str | None = None, owner: str | None = None) -> dict:
         """The agent's batch, a Hangul file's proposals held; or comments in the name of *owner*."""
         names = [op.get("op") for op in ops]
-        for number, op in enumerate(ops, 1):
-            if own := next((field for field in ("author", "replies") if field in op), None):
-                raise ReceivedFileError(f"op {number} ({op.get('op')}): it takes no '{own}', as whoever asks is its author; "
-                                        "nothing was written")
-        if "decide_changes" in names:
-            raise ReceivedFileError("the owner decides changes, on the page; nothing was written")
+        allowed(ops)
         if owner is not None:
             if any(name not in COMMENTS for name in names):
                 raise ReceivedFileError("only comments are written in the owner's name; nothing was written")

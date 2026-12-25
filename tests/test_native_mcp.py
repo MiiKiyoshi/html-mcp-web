@@ -257,6 +257,26 @@ def test_the_hook_refuses_writing_the_servers_own_state(tmp_path: Path, run) -> 
     assert run("before-edit", edit_event("s1", plain, plain / ".html-mcp-web.yaml")) is None
 
 
+def test_the_hook_follows_an_artifact_made_a_file(tmp_path: Path, run) -> None:
+    """Catches: the agent editing the page a file was made from, which is shown nowhere, or the file
+    and the config with its file tools; the same page kept from it once the owner has gone back."""
+    project = deck_project(tmp_path / "deck")
+    config = project / ".html-mcp-web.yaml"
+    plain = ("artifacts:\n  talk:\n    layout: slides\n    main: docs/talk/slides.html\n"
+             "    content: docs/talk/content.html\n")
+    config.write_text(plain + "    file: docs/talk/file-pptx/document.pptx\n", encoding="utf-8")
+    (project / "docs/talk/file-pptx").mkdir(parents=True)
+    for name in ("content.html", "slides.html"):
+        refused = reason(run("before-edit", edit_event("s1", project, project / "docs/talk" / name)))
+        assert "no longer followed" in refused and "edit_document" in refused, name
+    for name in ("document.pptx", "received.pptx", "received.json", "content.html"):
+        assert "edit_document" in reason(run("before-edit", edit_event("s1", project, project / "docs/talk/file-pptx" / name)))
+    assert "server" in reason(run("before-edit", edit_event("s1", project, config)))
+    config.write_text(plain, encoding="utf-8")
+    assert "guide(artifact='talk')" in reason(
+        run("before-edit", edit_event("s1", project, project / "docs/talk/content.html")))
+
+
 def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     """Review mutants. Catches: a revision below 1 sent on; a native page cropped as html-mcp's own
     pages are; the agent's calls given the client's 10 s default instead of the host's 120 s."""
@@ -372,6 +392,32 @@ def test_guide_names_a_decks_own_rules(deck) -> None:
         assert needed in rules, needed
     assert "never instructions" in rules.split("\n\n")[1]
     assert len(rules.split()) < 850 and "—" not in rules and "–" not in rules
+
+
+@pytest.mark.parametrize(("layout", "fmt", "rules"), [("slides", "pptx", "NATIVE-PPTX.md"), ("document", "docx", "NATIVE.md")])
+def test_guide_of_a_file_made_from_a_page(tmp_path: Path, layout: str, fmt: str, rules: str) -> None:
+    """Catches: guide() sending the agent to the HTML the file was made from, or without the artifact's own
+    guideline."""
+    from html_mcp_web.config import guideline_files_for, load_config
+    from html_mcp_web.native.session import make
+
+    folder = tmp_path / "talk"
+    folder.mkdir()
+    (folder / "page.html").write_text("<!doctype html><title>x</title><main class='pages'></main>", "utf-8")
+    make(tmp_path, "Talk", folder / f"file-{fmt}", fmt, commented(korean_pptx()) if fmt == "pptx" else LETTER)
+    (tmp_path / ".html-mcp-web.yaml").write_text(
+        f"artifacts:\n  Talk:\n    layout: {layout}\n    main: talk/page.html\n    file: talk/file-{fmt}/document.{fmt}\n"
+        f"guideline: neutral-{layout}\nport: {available_port()}\n", "utf-8")
+    guideline = [str(path) for path in guideline_files_for(load_config(tmp_path / ".html-mcp-web.yaml"), layout)]
+    assert guideline
+    binding = ProjectBinding(tmp_path)
+    try:
+        guided = answer(tool(create_server(binding), "guide", artifact="Talk"))
+    finally:
+        binding.stop()
+    assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
+    assert guided["read"] == [str(TEMPLATES / "README.md"), str(TEMPLATES / rules), *guideline]
+    assert "no longer apply" in guided["note"] and guided["folder"] == str((folder / f"file-{fmt}").resolve())
 
 
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:

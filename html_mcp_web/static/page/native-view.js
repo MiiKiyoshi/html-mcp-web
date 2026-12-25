@@ -15,8 +15,9 @@
 // goes on opening in Read until the reader chooses Edit; Versions goes back to its page.
 // Every message is shown as text: a refusal quotes the file.
 //
-// createNativeView takes project; saveSource(), what is typed in the Source saved; the socket (open(), send(message)); prefix, what the browser
-// keeps the choice under; anchors and commentOn(anchor), for the comments on the editor's words
+// createNativeView takes project; saveSource(), what is typed in the Source saved; the socket (open(),
+// send(message)); prefix, what the browser keeps the choice under; anchors and commentOn(anchor), for
+// the comments on the editor's words
 // (native-comments.js); and for the Changes panel showRange(range), words of the page marked a
 // moment, and showTab(name), a tab of the sidebar shown. It gives render(), the artifact shown
 // followed; opened(comment), a comment opened in the list, shown in the editor while Edit shows;

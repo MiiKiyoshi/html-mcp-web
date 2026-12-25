@@ -22,7 +22,9 @@ s4.n ¶ the slide's notes, their paragraphs parted by \n
 
 `\v` is a line break within a paragraph. `\ * _ { } [ ] ¶` take a backslash. Send text back unescaped, as the document has it. A long read ends with `read on with blocks=a-b`: read that next.
 
-`review=true` adds the `comments` in the file, each with the `block` and the `quote` it is on. They are read only: tell the reviewer what they ask for, and answer review threads with `write_comments`. PowerPoint has no tracked changes, so when you are asked for suggestions, write them in a thread.
+`review=true` adds the `comments` in the file, each with the `block` and the `quote` it is on. They are read only: tell the reviewer what they ask for, and answer review threads with `write_comments`.
+
+PowerPoint has no tracked changes. Put suggestions on a thread: `write_comments(action="suggest", id, rev, text=why, ops, revision)` takes the operations below and changes nothing until the reviewer applies them. Applying is refused where a box they change was changed since: read it and suggest again.
 
 ## edit_document
 

@@ -41,7 +41,7 @@ class Imported:
     look: str
     # The addresses of the paragraphs that are headings (Word's outline levels, Hangul's 개요).
     headings: list[str] = field(default_factory=list)
-    # The rules of a deck's faces, for the content's head.
+    # The rules of a deck's faces, and of a made file's runs (native/faces.py), for the content's head.
     style: str = ""
 
 

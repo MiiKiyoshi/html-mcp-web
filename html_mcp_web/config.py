@@ -803,10 +803,13 @@ def get_template_dir(config: Config, alias: str) -> Path | None:
 
 def get_builder_dir(config: Config, alias: str) -> Path | None:
     """The template whose build.py makes the artifact's main file: its own, or for one edited in a
-    file the plain document's, whose engine sets the page made from any Office file."""
-    if config.artifacts[_resolve_alias_key(config, alias)].file is not None:
-        return _template_dir(NEUTRAL["document"])
-    return get_template_dir(config, alias)
+    file a document's, whose engine sets the page made from any Office file: its own when it is
+    one, for the page to keep its faces, else the plain one."""
+    own = get_template_dir(config, alias)
+    if config.artifacts[_resolve_alias_key(config, alias)].file is None or (
+            own is not None and template_layout(own) == "document"):
+        return own
+    return _template_dir(NEUTRAL["document"])
 
 
 def _template_dir(template: str) -> Path:

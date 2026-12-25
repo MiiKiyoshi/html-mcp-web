@@ -147,6 +147,16 @@ class NativeRoutes:
             raise web.HTTPBadRequest(text="sha256 must be a revision's, in 64 hexadecimal digits")
         return value
 
+    @classmethod
+    def batch(cls, data: dict[str, Any]) -> tuple[int, str | None, list[dict]]:
+        """The revision, its sha256 and the operations of a batch."""
+        ops = data.get("ops")
+        if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
+            raise web.HTTPBadRequest(text="ops must be a list of operations")
+        if len(ops) > MOST_OPS:
+            raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
+        return cls.number(data.get("revision"), "revision"), cls.sha256(data.get("sha256")), ops
+
     @_answered
     async def file(self, request: web.Request) -> web.Response:
         """The file as it is now; with ?editor or ?for=editor, as its editor on the page opens it."""
@@ -207,14 +217,10 @@ class NativeRoutes:
 
         review = self.review(request)
         data = await self.body(request)
-        ops, by = data.get("ops"), data.get("by")
+        by = data.get("by")
         if by not in (None, "owner"):
             raise web.HTTPBadRequest(text='by is "owner" or absent')
-        if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
-            raise web.HTTPBadRequest(text="ops must be a list of operations")
-        if len(ops) > MOST_OPS:
-            raise web.HTTPBadRequest(text=f"a batch holds at most {MOST_OPS} operations, not {len(ops)}")
-        revision, sha256 = self.number(data.get("revision"), "revision"), self.sha256(data.get("sha256"))
+        revision, sha256, ops = self.batch(data)
         account, visiting = request.get("account"), not accounts.is_owner(request)
         # On a shared page somebody else writes comments as themselves, whatever the request says.
         if visiting and any(op.get("op") in COMMENTS for op in ops):

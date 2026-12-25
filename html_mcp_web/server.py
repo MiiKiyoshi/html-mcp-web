@@ -971,6 +971,8 @@ class HtmlReviewServer:
         # The artifacts whose record says native, with a coordinator or not: one whose files cannot
         # be read is still never exported from, or edited through, its content file.
         self.native_records: set[str] = set()
+        # The suggestions being written into a deck now, by artifact and comment.
+        self._applying: set[tuple[str, str]] = set()
         # The coordinators of files whose artifacts went back to their pages, for what a tab with an
         # editor still open had not saved.
         self.natives_left: dict[str, Any] = {}
@@ -1103,9 +1105,14 @@ class HtmlReviewServer:
         from .native.revisions import Revisions
         from .native.session import Coordinator
 
+        lang = None
+        if made:
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                page = resolve_on_disk(self.project_dir, self.config.artifacts[alias].main).read_text("utf-8")
+                lang = (said := re.search(r"<html[^>]*\slang=[\"']?([\w-]+)", page)) and said[1]
         return Coordinator(
             alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
-            announcing(self.broadcast),
+            announcing(self.broadcast), lang=lang,
             editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()),
             kit=slides.Kit(self, alias) if fmt == "pptx" else blocks.Kit(self, alias, folder, fmt, made))
 
@@ -2867,10 +2874,12 @@ class HtmlReviewServer:
 
     @refused_as_json
     async def suggest_comment(self, request: web.Request) -> web.Response:
-        """The agent proposes a change to the editable source on one thread."""
+        """The agent proposes a change to the editable source on one thread, or with ops to the deck."""
         runtime = self.runtime(request)
-        self._refuse_native_source(runtime)
         data = await request.json()
+        if "ops" in data:
+            return await self._suggest_batch(request, runtime, data)
+        self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
         try:
             changes = [(str(change["old"]), str(change["new"])) for change in data["changes"]]
@@ -2889,6 +2898,55 @@ class HtmlReviewServer:
             raise web.HTTPConflict(text=str(error)) from error
         await self.broadcast({"type": "comment_updated", "artifact": runtime.alias, "comment": comment_json(comment)})
         return web.json_response(comment_json(comment))
+
+    async def _suggest_batch(self, request: web.Request, runtime: ArtifactRuntime, data: dict[str, Any]) -> web.Response:
+        """The agent proposes a batch of edit_document's operations for a deck edited as a file."""
+        from .native.routes import NativeRoutes
+        from .native.session import Stale
+        from .native.suggest import suggested
+
+        coordinator = self.natives.get(runtime.alias)
+        if coordinator is None or coordinator.fmt != "pptx":
+            self._refuse_native_source(runtime)
+            raise web.HTTPBadRequest(text=f"ops go with a PowerPoint file, which {runtime.alias} is not; give changes")
+        revision, sha256, ops = NativeRoutes.batch(data)
+        comment_id = request.match_info["comment_id"]
+        try:
+            suggestion = await suggested(coordinator, self._working_file(coordinator), revision, sha256, ops)
+            comment = runtime.store.suggest(comment_id, str(data["updated"]), str(data["text"]), suggestion)
+        except KeyError as error:
+            raise web.HTTPNotFound(text=str(error)) from error
+        except (TypeError, ValueError, Stale) as error:
+            raise web.HTTPConflict(text=str(error)) from error
+        except RuntimeError as error:  # the host or Node failed
+            raise web.HTTPServiceUnavailable(text=str(error)) from error
+        await self.broadcast({"type": "comment_updated", "artifact": runtime.alias, "comment": comment_json(comment)})
+        return web.json_response(comment_json(comment))
+
+    def _working_file(self, coordinator: Any) -> str:
+        return (coordinator.folder / f"document.{coordinator.fmt}").relative_to(self.project_dir).as_posix()
+
+    async def _apply_batch(self, runtime: ArtifactRuntime, comment: Comment, updated: str) -> Comment:
+        """Write the batch *comment* suggests into the deck as edit_document does, on the revision it was
+        written on, and record it. The thread is held to what the reviewer saw before the file is written, and
+        a word added to it while the file was does not lose the record."""
+        coordinator, suggestion = self.natives.get(runtime.alias), comment.suggestion
+        if coordinator is None or nfc(suggestion.file) != nfc(file := self._working_file(coordinator)):
+            raise ValueError(f"the proposal is for {suggestion.file}, which {runtime.alias} is not edited in now")
+        if comment.updated != updated or comment.status != "open":
+            raise ValueError("the comment changed since it was read")
+        if (place := (runtime.alias, comment.id)) in self._applying:
+            raise ValueError("the suggestion is being applied")
+        self._applying.add(place)
+        try:
+            batch = suggestion.batch
+            await coordinator.agent_edit(batch["revision"], batch["ops"], batch["sha256"], late=True)
+            now = runtime.store.get(comment.id)
+            if now.suggestion != suggestion:
+                return now
+            return runtime.store.apply_suggestion(comment.id, now.updated, lambda _: [file])
+        finally:
+            self._applying.discard(place)
 
     @refused_as_json
     async def withdraw_suggestion(self, request: web.Request) -> web.Response:
@@ -2909,6 +2967,18 @@ class HtmlReviewServer:
         """The reviewer writes a thread's proposal into the source, as the Source view saves."""
         runtime = self.runtime(request)
         data = await request.json()
+        comment = None
+        with contextlib.suppress(KeyError):
+            comment = runtime.store.get(request.match_info["comment_id"])
+        if comment is not None and comment.suggestion is not None and comment.suggestion.batch is not None:
+            try:
+                comment = await self._apply_batch(runtime, comment, str(data["updated"]))
+            except (KeyError, ValueError) as error:
+                raise web.HTTPConflict(text=str(error)) from error
+            except RuntimeError as error:  # the host, the worker or Node failed; nothing was written
+                raise web.HTTPServiceUnavailable(text=str(error)) from error
+            await self.broadcast({"type": "comment_updated", "artifact": runtime.alias, "comment": comment_json(comment)})
+            return web.json_response(comment_json(comment))
         self._refuse_native_source(runtime)
         path, relative = self.source_file(runtime)
 
