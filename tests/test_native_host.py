@@ -260,6 +260,45 @@ async def test_read_and_edit_agree_on_refs_after_an_insert(runner, tmp_path, fmt
 
 
 @needs_editors
+@pytest.mark.parametrize("fmt", ["hwpx", "docx"])
+async def test_the_places_of_new_blocks_and_pictures_are_those_of_the_edited_file(runner, tmp_path, fmt):
+    """Catches: places counted in the file as read, or with the blocks still to be put in; several after one
+    block, or at the start, put in backwards; a picture named in a block the batch deleted."""
+    picture, end, blocks = {"hwpx": ("b6", "b8", 9), "docx": ("b12", "b13", 14)}[fmt]
+    ops = [{"op": "insert_blocks", "after": end, "html": "<p>one</p>\n<p>two</p>"},
+           {"op": "insert_picture", "after": end, "path": "a.png", "width": 40.5, "source": "made here"},
+           {"op": "insert_blocks", "after": "start", "html": "<p>x</p>"},
+           {"op": "insert_blocks", "after": "start", "html": "<p>y</p>"},
+           {"op": "insert_paragraph", "after": "b0", "text": "typed"},
+           {"op": "delete_block", "block": "b2"},
+           {"op": "insert_blocks", "after": "b0", "html": "<p>z</p>"},
+           {"op": "replace_picture", "block": picture, "path": "a.png"}]
+    data = SAMPLE[fmt]()
+    answer = await runner.edit(received(tmp_path, data, fmt), fmt, ops, tmp_path)
+    places = {place["op"]: place["at"] for place in answer["places"]["places"]}
+    assert answer["places"]["held"] == blocks  # one in, one out
+    assert places == {0: blocks, 1: blocks, 2: 0, 3: 0, 4 + 2: 2, 7: int(picture[1:])}
+    assert [place["op"] for place in answer["places"]["places"]][:3] == [2, 3, 6]  # in the file's order
+    gone = await runner.edit(received(tmp_path, data, fmt), fmt, [ops[-1], {"op": "delete_block", "block": picture}], tmp_path)
+    assert gone["places"]["places"] == []
+
+
+@needs_editors
+@pytest.mark.parametrize("fmt", ["hwpx", "docx"])
+@pytest.mark.parametrize("op, said", [
+    ({"op": "insert_blocks", "after": "b0", "html": " "}, "'html'"),
+    ({"op": "insert_blocks", "after": "h0.p0", "html": "<p>x</p>"}, "after a block of the body"),
+    ({"op": "insert_blocks", "after": "b99", "html": "<p>x</p>"}, "b99"),
+    ({"op": "insert_picture", "after": "b0", "path": "a.png"}, "needs 'width'"),
+    ({"op": "insert_picture", "after": "b0", "path": "a.png", "width": 0}, "width"),
+    ({"op": "replace_picture", "block": "h0.p0", "path": "a.png"}, "header or footer"),
+])
+async def test_new_blocks_and_pictures_are_refused_where_they_cannot_go(runner, tmp_path, fmt, op, said):
+    with pytest.raises(HostRefused, match=said):
+        await runner.edit(received(tmp_path, SAMPLE[fmt](), fmt), fmt, [op], tmp_path)
+
+
+@needs_editors
 @pytest.mark.parametrize("fmt, last", [("hwpx", 8), ("docx", 13)])
 async def test_a_paragraph_goes_after_the_last_block(runner, tmp_path, fmt, last):
     o = SAMPLE[fmt]()

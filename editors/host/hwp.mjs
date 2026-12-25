@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import init, { HwpDocument } from '@rhwp/core';
 import { blocksOf, paragraphsOf, path } from './blocks-hwp.mjs';
-import { checkbox, escape, field, inline, paragraphLine, tableLine } from './markup.mjs';
+import { checkbox, escape, field, inline, paragraphLine, pictureOf, sourceOf, tableLine } from './markup.mjs';
 import { Blocks, Refusal, Rows, label, nthPlace, parseRef, quote } from './ops.mjs';
 import { entries, memosOf, threadOf } from './review.mjs';
 import { attribute, readParts, unescape } from './zip.mjs';
@@ -44,7 +44,7 @@ function answered(value, what) {
 }
 
 const json = (value) => JSON.parse(value);
-const OBJECTS = { picture: '{picture}', chart: '{chart}', equation: '{equation}' };
+const OBJECTS = { chart: '{chart}', equation: '{equation}' };
 // What getControlCodes lists inside a cell or a header line (Hangul's names for its controls),
 // and how the markup shows each; a 누름틀 there is shown from the field list.
 const CODES = { 그림: '{picture}', '그림(묶음내)': '{picture}', 차트: '{chart}', 수식: '{equation}', 각주: '{footnote}',
@@ -156,6 +156,12 @@ class Hangul {
     return found;
   }
 
+  /** How the markup shows a control in a cell or a header line: a cell's picture with its source. */
+  shownAt({ kind, path: at, section, para, control }) {
+    if (kind !== '그림' || at[0].area !== 'cell') return CODES[kind];
+    return pictureOf(sourceOf(json(this.doc.getCellPicturePropertiesByPath(section, para, JSON.stringify(at), control)).description));
+  }
+
   /** The file's blocks as the agent reads them, and what an edit needs to find each. */
   walk() {
     const doc = this.doc;
@@ -163,7 +169,7 @@ class Hangul {
     const objects = new Map(json(doc.getObjects()).map((object) => [`${object.para}:${object.controlIndex}`, object.kind]));
     const fields = this.fieldsByKey();
     const codes = this.codesByKey();
-    const marksAt = (key) => [...(codes.get(key) ?? []).map((code) => ({ at: code.offset, end: code.offset, shown: CODES[code.kind] })),
+    const marksAt = (key) => [...(codes.get(key) ?? []).map((code) => ({ at: code.offset, end: code.offset, shown: this.shownAt(code) })),
       ...(fields.get(key) ?? [])];
     const blocks = [];
     const lines = [];
@@ -186,7 +192,9 @@ class Hangul {
         if (control.ctrlId === 'tbl' && control !== table.tables[0]) shown = '{table}';
         else if (control.ctrlId === 'fn' || control.ctrlId === 'en') shown = '{footnote}';
         else if (control.ctrlId === 'eqed') shown = '{equation}';
-        else if (control.ctrlId === 'gso') shown = OBJECTS[objects.get(`${global}:${control.controlIndex}`)] ?? '{drawing}';
+        else if (control.ctrlId === 'gso' && objects.get(`${global}:${control.controlIndex}`) === 'picture') {
+          shown = pictureOf(sourceOf(json(doc.getPictureProperties(sec, para, control.controlIndex)).description));
+        } else if (control.ctrlId === 'gso') shown = OBJECTS[objects.get(`${global}:${control.controlIndex}`)] ?? '{drawing}';
         else if (control.ctrlId === 'form') {
           const form = json(doc.getFormValue(sec, para, control.controlIndex));
           const name = form.caption || form.name || '';
@@ -350,7 +358,7 @@ class Hangul {
         throw new Refusal(`${at}: the editor refused it: ${String(error?.message ?? error).slice(0, 200)}`);
       }
     });
-    return { rewrites, blocks: blocks.changedRefs() };
+    return { rewrites, blocks: blocks.changedRefs(), places: blocks.places() };
   }
 
   replace_text(op, { at, blocks }) {
@@ -377,10 +385,23 @@ class Hangul {
     }
     const anchor = blocks.find(op.after, at);
     const entry = { kind: 'p', sec: anchor.sec, settings: false };
-    const place = Hangul.local(blocks, anchor.added ?? anchor) + 1;
+    const place = Hangul.local(blocks, blocks.held[blocks.upTo(anchor.added ?? anchor) - 1]) + 1;
     answered(this.doc.insertParagraph(anchor.sec, place), 'insertParagraph');
     if (op.text) answered(this.doc.insertText(anchor.sec, place, 0, op.text), 'insertText');
     blocks.insertAfter(anchor, entry);
+  }
+
+  insert_blocks(op, { at, blocks, number }) {
+    blocks.reserve(blocks.anchor(op.after, at), number - 1);
+  }
+
+  insert_picture(op, context) {
+    this.insert_blocks(op, context);
+  }
+
+  replace_picture(op, { at, blocks, number }) {
+    if (!['h', 'f'].includes(parseRef(op.block).kind)) this.paragraph(blocks, op.block, at);
+    blocks.picture(op.block, number - 1, at);
   }
 
   delete_block(op, { at, blocks, number }) {

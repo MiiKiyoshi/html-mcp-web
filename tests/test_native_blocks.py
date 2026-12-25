@@ -1,0 +1,258 @@
+"""insert_blocks, insert_picture and replace_picture in a Word or Hangul file edited in place, from the
+agent's batch to the revision and its Undo: the page drawn by Chrome, the place found by the editors'
+host and the file written by the worker, each the real one."""
+from __future__ import annotations
+
+import asyncio
+import io
+import re
+import zipfile
+from pathlib import Path
+
+import pytest
+from lxml import etree
+
+pytest.importorskip("hwpx")
+
+from html_mcp_web.config import _template_dir  # noqa: E402
+from html_mcp_web.native.host import HostRefused, HostRunner  # noqa: E402
+from html_mcp_web.native.rendering import render  # noqa: E402
+from html_mcp_web.native.revisions import Revisions  # noqa: E402
+from html_mcp_web.native.session import Coordinator  # noqa: E402
+from html_mcp_web.received import worker  # noqa: E402
+from html_mcp_web.received.importer import import_file  # noqa: E402
+from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.document.model import Cell, Table  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
+from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
+from tests.received import hangul_sample, sample_png, word_docx, word_sample  # noqa: E402
+from tests.test_received_insert import MAIN, OTHER, figure, table, text, words, written  # noqa: E402
+
+FORMATS = ("docx", "hwpx")
+pytestmark = [needs_editors, needs_browser]
+
+
+def opened(tmp_path: Path, data: bytes, fmt: str, made: bool = True) -> Coordinator:
+    folder = tmp_path / import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, f"Letter.{fmt}")["folder"]
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "figures/a.png").write_bytes(OTHER)
+
+    async def broadcast(message: dict) -> None:
+        pass
+
+    async def child(job: dict) -> dict:
+        return await asyncio.get_running_loop().run_in_executor(None, worker.run, job)
+
+    async def drawn(ops: list[dict], then: bytes) -> bytes | None:
+        return await asyncio.get_running_loop().run_in_executor(None, lambda: render(
+            ops, then, fmt, template=_template_dir("neutral-document"), content=folder / "content.html", project_dir=tmp_path))
+
+    return Coordinator("Letter", folder, fmt, Revisions(tmp_path, "Letter", fmt), HostRunner(NODE, BUNDLE), child, broadcast,
+                       made=made, render=drawn)
+
+
+def bytes_of(coordinator: Coordinator) -> bytes:
+    return coordinator.revisions.bytes(coordinator.revisions.current().number)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_batch_puts_blocks_in_tells_their_refs_and_is_undone_to_the_byte(fmt, tmp_path):
+    """Catches: places counted before the batch's other edits, refs that name other blocks than the
+    reader's, a source not read back, an Undo that leaves parts of the blocks behind."""
+    data = written(fmt, [text("Alpha"), text("Beta"), text("Gamma"), text("Delta")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    before = bytes_of(coordinator)
+    answer = await coordinator.agent_edit(1, [
+        {"op": "insert_paragraph", "after": "b0", "text": "Alpha and a half"},
+        {"op": "delete_block", "block": "b1"},
+        {"op": "insert_blocks", "after": "b2", "html": "<h2>New part</h2>\n<ul><li>one</li><li>two</li></ul>\n"
+                                                      "<table><tr><th>x</th></tr><tr><td>1</td></tr></table>"},
+        {"op": "insert_picture", "after": "b2", "path": "figures/a.png", "width": 40, "caption": "A caption",
+         "source": "figma 12:34 {x}", "alt": "a dot"},
+        {"op": "insert_blocks", "after": "start", "html": "<p>Top</p>"},
+    ])
+    out = bytes_of(coordinator)
+    expected = ["Top", "Alpha", "Alpha and a half", "Gamma", "New part", "one", "two", "x1" if fmt == "docx" else "", "",
+                "A caption", "Delta"]
+    assert words(out) == expected
+    assert answer["changed"] == ["b0", "b2", "b4", "b5", "b6", "t7", "b8", "b9"]
+    read = (await coordinator.read(None, None))["text"]
+    assert re.search(r"\bb8\b.*\{picture source: figma 12:34 \\?\{x\\?\}\}", read), read
+    undone = await coordinator.undo(answer["batch"])
+    assert undone["revision"] == 3 and bytes_of(coordinator) == before
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_an_undo_after_a_later_save_takes_the_blocks_alone(fmt, tmp_path):
+    data = written(fmt, [text("Alpha"), text("Beta"), text("Gamma")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html":
+        "<p>New <a href='https://example.com/'>link</a></p><ul><li>dot</li></ul><table><tr><td>1</td></tr></table>"
+        "<figure><img src='figures/a.png'></figure>"}])
+    later = await coordinator.agent_edit(2, [{"op": "replace_text", "block": "b6", "find": "Gamma", "with": "Gamma 3"}])
+    assert later["changed"] == ["b6"]
+    await coordinator.undo(answer["batch"])
+    assert words(bytes_of(coordinator)) == ["Alpha", "Beta", "Gamma 3"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_batch_put_onto_a_file_that_moved_meanwhile(fmt, tmp_path):
+    """Catches: numberings, bullets, tabs or pictures of new blocks refused or lost when the owner's
+    typing, saved first, made the batch go onto a later revision."""
+    data = written(fmt, [text("Alpha"), text("Beta"), text("Gamma")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    first, draw = bytes_of(coordinator), coordinator.render
+
+    async def typed_meanwhile(ops, then):
+        drawn = await draw(ops, then)
+        after = _retyped(first, fmt, "Gamma", "Gamma typed")
+        coordinator.flush_seconds, coordinator.editor_open = 5, lambda: True
+
+        async def save():
+            while not coordinator._flushes:
+                await asyncio.sleep(0.01)
+            await coordinator.save(after, 1, await coordinator.baseline(first))
+            for flushed in coordinator._flushes.values():
+                flushed.set()
+        coordinator.typing = asyncio.ensure_future(save())
+        return drawn
+
+    coordinator.render = typed_meanwhile
+    answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html":
+        "<p>New <a href='https://example.com/'>link</a></p><ul><li>dot</li></ul><ol><li>one</li></ol>"
+        "<table><tr><td>1</td></tr></table><figure><img src='figures/a.png'></figure>"}])
+    await coordinator.typing
+    assert answer["revision"] == 3
+    out = bytes_of(coordinator)
+    assert words(out)[:4] == ["Alpha", "New link", "dot", "one"] and words(out)[-1] == "Gamma typed"
+
+
+def _retyped(data: bytes, fmt: str, old: str, new: str) -> bytes:
+    source, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            archive.writestr(info, payload.replace(f">{old}<".encode(), f">{new}<".encode()) if info.filename == MAIN[fmt] else payload)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_picture_replaced_twice_and_undone(fmt, tmp_path):
+    data = written(fmt, [text("Alpha"), *figure(), text("Beta"), table("x")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    before = bytes_of(coordinator)
+    (tmp_path / "figures/b.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30">'
+                                            '<rect width="90" height="30" fill="red"/></svg>')
+    answer = await coordinator.agent_edit(1, [{"op": "replace_picture", "block": "b1", "path": "figures/b.svg",
+                                               "source": "drawings/b"}])
+    assert answer["changed"] == ["b1"]
+    assert "{picture source: drawings/b}" in (await coordinator.read(None, None))["text"]
+    second = await coordinator.agent_edit(2, [{"op": "replace_picture", "block": "b1", "path": "figures/a.png"}])
+    assert "{picture source: drawings/b}" in (await coordinator.read(None, None))["text"]
+    await coordinator.undo(second["batch"])
+    await coordinator.undo(answer["batch"])
+    assert words(bytes_of(coordinator)) == words(before)
+    assert _pictures(bytes_of(coordinator)) == _pictures(before)
+
+
+def _pictures(data: bytes) -> set[bytes]:
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    return {archive.read(name) for name in archive.namelist() if "media/" in name or name.startswith("BinData/")}
+
+
+@pytest.mark.parametrize("fmt, data", [("docx", word_sample()), ("hwpx", hangul_sample())])
+async def test_a_received_file_takes_blocks_between_its_own(fmt, data, tmp_path):
+    coordinator = opened(tmp_path, data, fmt, made=False)
+    had = words(bytes_of(coordinator))
+    answer = await coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b1", "html": "<p>New <b>bold</b></p><p>More</p>"}])
+    out = bytes_of(coordinator)
+    assert words(out) == [*had[:2], "New bold", "More", *had[2:]]
+    assert answer["changed"] == ["b2", "b3"]
+    await coordinator.undo(answer["batch"])
+    assert bytes_of(coordinator) == coordinator.revisions.bytes(1)
+
+
+async def test_what_cannot_be_written_is_refused_and_writes_nothing(tmp_path):
+    data = word_docx("<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>")
+    coordinator = opened(tmp_path, data, "docx", made=False)
+    outside = tmp_path.parent / "outside.png"
+    outside.write_bytes(sample_png())
+    for op, said in (
+            ({"op": "insert_blocks", "after": "b0", "html": "<p>x"}, "unclosed tag: p"),
+            ({"op": "insert_blocks", "after": "b0", "html": "<section><p>x</p></section>"}, "could not be built.*without section"),
+            ({"op": "insert_blocks", "after": "b0", "html": "<footer>x</footer>"}, "no page, header or footer"),
+            ({"op": "insert_blocks", "after": "b0", "html": "<h3>x</h3>"}, "no heading of level 3"),
+            ({"op": "insert_blocks", "after": "b9", "html": "<p>x</p>"}, "b9"),
+            ({"op": "insert_picture", "after": "b0", "path": "../outside.png", "width": 20}, "not a file inside the project"),
+            ({"op": "insert_picture", "after": "b0", "path": "figures/a.webp", "width": 20}, "svg, png, jpg or gif"),
+            ({"op": "insert_picture", "after": "b0", "path": "figures/a.png"}, "width"),
+            ({"op": "replace_picture", "block": "b0", "path": "figures/a.png"}, "holds no picture")):
+        with pytest.raises((ReceivedFileError, HostRefused), match=said):
+            await coordinator.agent_edit(1, [{"op": "replace_text", "block": "b0", "find": "Alpha", "with": "A"}, op])
+    assert coordinator.revisions.current().number == 1
+
+
+async def test_a_word_file_that_tracks_its_changes_takes_no_new_blocks(tmp_path):
+    data = word_docx("<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>")
+    source, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    assert "word/settings.xml" not in source.namelist()
+    main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(out, "w") as archive:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename == "[Content_Types].xml":
+                payload = payload.replace(b"</Types>", b'<Override PartName="/word/settings.xml" ContentType="application/vnd.'
+                                          b'openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>')
+            if info.filename == "word/_rels/document.xml.rels":
+                payload = payload.replace(b"</Relationships>", b'<Relationship Id="rId77" Type="http://schemas.openxmlformats.org/'
+                                          b'officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>')
+            archive.writestr(info, payload)
+        archive.writestr("word/settings.xml", f'<w:settings xmlns:w="{main}"><w:trackRevisions/></w:settings>')
+    coordinator = opened(tmp_path, out.getvalue(), "docx", made=False)
+    for op in ({"op": "insert_blocks", "after": "b0", "html": "<p>x</p>"},
+               {"op": "insert_picture", "after": "b0", "path": "figures/a.png", "width": 20}):
+        with pytest.raises((ReceivedFileError, HostRefused), match="tracks its changes"):
+            await coordinator.agent_edit(1, [op])
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_the_source_stays_when_the_owner_types_beside_the_picture(fmt, tmp_path):
+    """Catches: a source kept where the editor's own export of the paragraph drops it."""
+    data = written(fmt, [text("Alpha"), text("Beta")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    await coordinator.agent_edit(1, [{"op": "insert_picture", "after": "b0", "path": "figures/a.png", "width": 30,
+                                      "source": "figma 1:2", "alt": "a dot"}])
+    n0 = (await coordinator.host.baseline(coordinator.document, fmt, tmp_path / "n0")).read_bytes()
+    archive = zipfile.ZipFile(io.BytesIO(n0))
+    root = etree.fromstring(archive.read(MAIN[fmt]))
+    space = {"docx": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+             "hwpx": "http://www.hancom.co.kr/hwpml/2011/paragraph"}[fmt]
+    run = next(root.iter(f"{{{space}}}{'drawing' if fmt == 'docx' else 'pic'}")).getparent()
+    typed = etree.Element(f"{{{space}}}{'r' if fmt == 'docx' else 'run'}", dict(run.attrib))
+    etree.SubElement(typed, f"{{{space}}}t").text = "typed"
+    run.addnext(typed)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for info in archive.infolist():
+            target.writestr(info, etree.tostring(root) if info.filename == MAIN[fmt] else archive.read(info.filename))
+    await coordinator.save(out.getvalue(), 2, await coordinator.baseline(n0))
+    main = zipfile.ZipFile(io.BytesIO(bytes_of(coordinator))).read(MAIN[fmt]).decode()
+    assert "typed" in main and "a dot" in main
+    assert "{picture source: figma 1:2}typed" in (await coordinator.read(None, None))["text"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_picture_in_a_cell_beside_a_merged_one_is_replaced(fmt, tmp_path):
+    """Catches: a cell found by another count than the ref's, a row deleted before it still counted."""
+    cells = [Cell(0, 0, [text("wide")], colspan=2), Cell(0, 2, [text("end")]),
+             Cell(1, 0, [text("one")], colspan=2), Cell(1, 2, [text("above"), figure()[0]])]
+    data = written(fmt, [text("Alpha"), Table([60, 60, 90], 2, cells), text("Beta")], tmp_path)
+    coordinator = opened(tmp_path, data, fmt)
+    lines = (await coordinator.read(None, None))["text"].splitlines()
+    ref = next(line for line in lines if "{picture}" in line).split(" ")[0]
+    assert ref.startswith("t1.r1.")
+    await coordinator.agent_edit(1, [{"op": "delete_row", "table": "t1", "row": 0},
+                                     {"op": "replace_picture", "block": ref, "path": "figures/a.png", "source": "here"}])
+    lines = (await coordinator.read(None, None))["text"].splitlines()
+    assert f"{ref.replace('.r1.', '.r0.')} ¶ {{picture source: here}}" in lines
+    assert _pictures(bytes_of(coordinator)) == {OTHER}

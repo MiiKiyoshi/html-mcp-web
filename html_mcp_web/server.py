@@ -57,6 +57,7 @@ from .config import (
     find_alias,
     get_content_file,
     NEUTRAL,
+    _template_dir,
     guideline_files_for,
     get_main_file,
     get_project_dir,
@@ -66,6 +67,7 @@ from .config import (
     nfc,
     remove_artifact,
     resolve_on_disk,
+    template_layout,
     with_file,
     write_bytes_atomically,
 )
@@ -1103,7 +1105,21 @@ class HtmlReviewServer:
         return Coordinator(
             alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
             announcing(self.broadcast),
-            editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
+            editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()),
+            made=made, render=functools.partial(self._render_blocks, alias, folder, fmt, made))
+
+    async def _render_blocks(self, alias: str, folder: Path, fmt: str, made: bool, ops: list[dict], data: bytes) -> bytes | None:
+        """native/rendering.py's fragment of the blocks *ops* put into *data*, the file of *folder*."""
+        from .native.rendering import render
+
+        template, page = get_template_dir(self.config, alias), folder / "content.html"
+        if template is None or template_layout(template) != "document":
+            template = _template_dir(NEUTRAL["document"])
+        if made and (content := self.config.artifacts[alias].content) is not None:
+            page = resolve_on_disk(self.project_dir, content)
+        async with self.pdf_lock:
+            return await asyncio.get_running_loop().run_in_executor(None, functools.partial(
+                render, ops, data, fmt, template=template, content=page, project_dir=self.project_dir))
 
     # Files made from an artifact's page (native/routes.py, _make)
 

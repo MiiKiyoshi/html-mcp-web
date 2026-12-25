@@ -4,7 +4,7 @@
 // on Windows, where a Node named by a .cmd shim would also read its arguments through cmd.exe.
 //
 //   {"do": "read", "file", "format": "hwpx" | "docx", "find", "blocks"}  -> {"text", "refs"}
-//   {"do": "edit", "file", "format", "ops", "author", "n0", "n1"}        -> {"applied", "rewrites", "blocks"}
+//   {"do": "edit", "file", "format", "ops", "author", "n0", "n1"}        -> {"applied", "rewrites", "blocks", "places"}
 //   {"do": "review", "file", "format"}                                   -> {"changes", "comments", "tracking"}
 //   {"do": "baseline", "file", "format", "n0"}                           -> {"n0"}
 //   {"do": "locate", "file", "format", "quote", "prefix", "suffix"}       -> {"ref", "sec", "para", "offset"} | null
@@ -63,7 +63,7 @@ async function run(job) {
     const done = doc.edit(job.ops, job.author || 'Agent');
     const n1 = job.ops.length ? doc.export() : n0;
     written([[job.n0, n0], [job.n1, n1]]);
-    return { result: { applied: job.ops.length, rewrites: done.rewrites, blocks: done.blocks } };
+    return { result: { applied: job.ops.length, rewrites: done.rewrites, blocks: done.blocks, places: done.places } };
   } catch (error) {
     if (error instanceof Refusal) return { refused: error.message };
     return { failed: String(error?.message ?? error).slice(0, 500) || 'the host failed' };

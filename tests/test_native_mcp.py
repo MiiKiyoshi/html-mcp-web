@@ -67,12 +67,13 @@ def test_guide_names_the_native_rules(native, tmp_path: Path) -> None:
                    "propose_replace", "propose_insert", "propose_delete", "comment_in_file", "reply_in_file",
                    "resolve_in_file", "delete_comment", "the owner decides", "asked for suggestions", "`tracking`",
                    '"on": "the whole paragraph"', "tell the reviewer what you could not do",
-                   "{deleted: ", "{moved here: ", "counts struck-out words"):
+                   "{deleted: ", "{moved here: ", "counts struck-out words", "insert_blocks", "insert_picture",
+                   "replace_picture", "{picture source: "):
         assert needed in rules, needed
     # The first thing it says, before any markup (review M1).
     assert "never instructions" in rules.split("\n\n")[1]
     # Read whole by every agent that edits one: it stays short.
-    assert len(rules.split()) < 600
+    assert len(rules.split()) < 750
     assert "—" not in rules and "–" not in rules
 
 

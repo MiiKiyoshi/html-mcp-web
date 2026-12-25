@@ -15,7 +15,7 @@ t13.r0.c1.p0 ¶ a cell's paragraph
 h0.p0 ¶ a header line of section 0 (f0.p0 a footer line)
 ```
 
-`find` gives the blocks holding that text; `blocks="12-30"` a range. What is not text shows as `{field 성명: 홍길동}`, `{checkbox 동의: off}`, `{picture}`, `{chart}`, `{drawing}`, `{equation}`, `{footnote}`, `{table}`, and `{form}`, a Hangul form object no operation changes.
+`find` gives the blocks holding that text; `blocks="12-30"` a range. What is not text shows as `{field 성명: 홍길동}`, `{checkbox 동의: off}`, `{picture}`, `{chart}`, `{drawing}`, `{equation}`, `{footnote}`, `{table}`, and `{form}`, a Hangul form object no operation changes. `{picture source: …}` names what makes the picture.
 
 Word's tracked words stand in `{deleted: …}`, `{inserted: …}`, `{moved away: …}` or `{moved here: …}`; a `¶` in one is the paragraph's end. Edits there are refused: propose, or wait for the owner. `nth` counts struck-out words.
 
@@ -30,6 +30,9 @@ A line end or a control character is shown escaped (`\n`, `\u{2028}`), and `\ * 
 | `replace_text` | `block`, `find`, `with`, `nth` (from 1, optional) |
 | `set_text` | `block`, `text` |
 | `insert_paragraph` | `after` (a block ref), `text` |
+| `insert_blocks` | `after` (or `start`), `html` |
+| `insert_picture` | `after` (or `start`), `path`, `width` (mm); optional `caption`, `source`, `alt` |
+| `replace_picture` | `block`, `path`; optional `source`, `alt` |
 | `delete_block` | `block` |
 | `set_cell` | `cell` (`t3.r2.c1`), `text` |
 | `insert_row` | `table`, `after` (row, -1 for first), `cells` (texts) |
@@ -46,6 +49,10 @@ A line end or a control character is shown escaped (`\n`, `\u{2028}`), and `\ * 
 | `delete_comment` | `comment` |
 
 Propose instead of editing when you are asked for suggestions, or when `tracking` is true. In Word a proposal is a tracked change; for Hangul it waits beside the file, in a batch of its own. `decide_changes` is refused: the owner decides changes, before other edits and apart from them. Comment in the file only when asked; review threads are answered with `write_comments`.
+
+`insert_blocks` takes the blocks of [KITS.md](KITS.md) 12.2, written as the document kit's export writes them. In a file the kit did not make, headings and text take the file's own formats, and a heading level the file lacks is refused.
+
+`path` is a png, jpg, gif or svg (written as a png) in the project. The file keeps `source`, what makes the picture: a Figma node, a datadeck file. `replace_picture` takes a block with one picture and keeps its place and width, and its `source` and `alt` unless given. While Word's `tracking` is true, new blocks and pictures are refused.
 
 A text holds no line break: a new paragraph is `insert_paragraph`. What the file's own XML cannot take (section settings, a drawing, a style, half a field) is refused: the message names the block, and nothing is written. Change the batch, or tell the reviewer what you could not do. Check a page with `image(artifact, page=N)`.
 

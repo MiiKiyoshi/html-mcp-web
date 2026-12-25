@@ -12,9 +12,10 @@ projection reads the working file from "file" and writes the content file of "fo
 "file", of "format", and "received" (check below); and a splice reads "o", "n0", "n1" and
 "pristine" (or null), takes its rewrites and the editor's known ids as "rewrites" and "known", and
 for a PowerPoint file the paths of the revisions before o, newest first, as "earlier" (any mode but
-file), or who made each revision after n0 and its path, o the last, as "since" (file mode); each is
-given as is, or as the path of a JSON file holding it, so a long one need not be on the command
-line; or null. It writes the file to "out". Four more read the working file "file" for its review
+file), or who made each revision after n0 and its path, o the last, as "since" (file mode), and for
+the blocks and pictures html-mcp puts in itself (insert.py) "inserts"; each is given as is, or as
+the path of a JSON file holding it, so a long one need not be on the command line; or null. It
+writes the file to "out". Four more read the working file "file" for its review
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
 changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
@@ -69,6 +70,14 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
     if kept:
         data, count = recounted(o, data)
         notes = notes if count is None else [*notes, f"the page numbers say {count} pages now"]
+    blocks = {}
+    if inserts := loaded("inserts"):
+        from html_mcp_web.received.insert import insert, named
+
+        data, put = insert(data, Path(inserts["fragment"]).read_bytes(), inserts["ops"], inserts["held"], inserts["places"],
+                           inserts["made"])
+        blocks = {"blocks": named(inserts["blocks"], put)}
+        notes = notes if spliced.parts else notes[1:]  # the first says what the editor's part of the batch wrote
     write_bytes_atomically(out, data)
     if out.suffix == ".hwpx" and job["mode"] != "file":
         from html_mcp_web.received.review import memos_gone
@@ -79,7 +88,7 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
         except Exception as error:  # noqa: BLE001
             print(f"the memos that went could not be named: {error}", file=sys.stderr)
     return {"parts": spliced.parts, "added": spliced.added, "notes": notes, "maps": spliced.maps,
-            "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
+            **blocks, "placed": [{"part": part, **asdict(placed)} for part, placed_list in spliced.placed.items()
                        for placed in placed_list]}
 
 

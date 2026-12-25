@@ -83,6 +83,7 @@ from typing import Any, Awaitable, Callable
 
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.projection import is_current, marker
+from html_mcp_web.native.rendering import draws
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, write_atomically
 from html_mcp_web.received.package import HWPX_MIMETYPE, ReceivedFileError
 
@@ -222,7 +223,8 @@ class Coordinator:
     def __init__(self, alias: str, folder: Path, fmt: str, revisions: Revisions, host: Any,
                  child: Callable[[dict], Awaitable[dict]], broadcast: Callable[[dict], Awaitable[None]], *,
                  editor_open: Callable[[], bool] = lambda: False, project_seconds: float = PROJECT_SECONDS,
-                 flush_seconds: float = FLUSH_SECONDS):
+                 flush_seconds: float = FLUSH_SECONDS, made: bool = False,
+                 render: Callable[[list[dict], bytes], Awaitable[bytes | None]] | None = None):
         from html_mcp_web.received.importer import file_stem, media_dir_for
         from html_mcp_web.received.record import read_record
 
@@ -231,6 +233,8 @@ class Coordinator:
         self._resolve_host: Callable[[], Any] | None = host if callable(host) else None
         self._host: Any = None if self._resolve_host is not None else host
         self.editor_open = editor_open
+        # Whether the document kit wrote the file, and what draws a batch's new blocks (rendering.render).
+        self.made, self.render = made, render
         self.project_seconds, self.flush_seconds = project_seconds, flush_seconds
         self.lock = asyncio.Lock()
         self.project_dir = revisions.folder.parent.parent.parent
@@ -430,7 +434,8 @@ class Coordinator:
     # The worker
 
     async def _splice(self, work: Path, step: str, o: bytes, n0: bytes, n1: bytes, mode: str, number: int, *,
-                      known: dict | None = None, rewrites: list | None = None) -> tuple[bytes, dict]:
+                      known: dict | None = None, rewrites: list | None = None,
+                      inserts: dict | None = None) -> tuple[bytes, dict]:
         """The worker's splice of *n0* to *n1* into *o*, and its result; *number* is the revision o
         is, in file mode the one n0 is. A conflict raises _Conflicted, a refusal ReceivedFileError,
         any other failure Failed."""
@@ -442,7 +447,7 @@ class Coordinator:
                                "out": str(work / f"{step}-out.{self.fmt}"), "known": None, "rewrites": None,
                                **{name: str(path) for name, path in names.items()}}
         # By file: the job travels on the worker's command line.
-        for key, value in {"known": known, "rewrites": rewrites, **self._history(mode, number)}.items():
+        for key, value in {"known": known, "rewrites": rewrites, "inserts": inserts, **self._history(mode, number)}.items():
             if value:
                 (work / f"{step}-{key}.json").write_text(json.dumps(value), "utf-8")
                 job[key] = str(work / f"{step}-{key}.json")
@@ -800,9 +805,11 @@ class Coordinator:
         self.fresh(revision, sha256)
         if self.host is None:
             raise Failed("the editors are not installed here, so the agent cannot edit the file")
+        # Before the editor is locked: it takes seconds.
+        drawn = await self.render(ops, self.revisions.bytes(revision)) if self.fmt != "pptx" and self.render and draws(ops) else None
 
         async def edited(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
-            return await self.edited(work, then, ops, author, revision)
+            return await self.edited(work, then, ops, author, revision, drawn)
 
         return await self.batch(revision, sha256, edited, by)
 
@@ -830,18 +837,25 @@ class Coordinator:
             if not self._locks:
                 await self.broadcast({"type": "native-unlock", "alias": self.alias})
 
-    async def edited(self, work: Path, then: bytes, ops: list[dict], author: str,
-                     number: int = 0) -> tuple[bytes, list[str], list[str]]:
-        """The file *then*, which is revision *number*, with the host's edit *ops* spliced in, the refs of the
-        blocks it wrote, its notes."""
+    async def edited(self, work: Path, then: bytes, ops: list[dict], author: str, number: int = 0,
+                     drawn: bytes | None = None) -> tuple[bytes, list[str], list[str]]:
+        """The file *then*, which is revision *number*, with the host's edit *ops* spliced in and the blocks
+        and pictures *drawn* of them put in, the refs of the blocks it wrote, its notes."""
         file = work / f"file.{self.fmt}"
         file.write_bytes(await self.shown(then))
         answer = await self.host.edit(file, self.fmt, ops, work, author=author)
         n0, n1 = Path(answer["n0"]).read_bytes(), Path(answer["n1"]).read_bytes()
         mode = "decision" if any(op.get("op") == "decide_changes" for op in ops) else "agent"
+        blocks, inserts = [str(block) for block in answer.get("blocks") or []], None
+        if self.fmt != "pptx" and (answer.get("places") or {}).get("places"):
+            if drawn is None:
+                raise Failed("the new blocks were not drawn")
+            (work / f"drawn.{self.fmt}").write_bytes(drawn)
+            inserts = {**answer["places"], "fragment": str(work / f"drawn.{self.fmt}"), "ops": ops, "blocks": blocks,
+                       "made": self.made}
         data, result = await self._splice(work, "agent", then, n0, n1, mode, number,
-                                          rewrites=answer.get("rewrites"))
-        return data, [str(block) for block in answer.get("blocks") or []], result.get("notes", [])
+                                          rewrites=answer.get("rewrites"), inserts=inserts)
+        return data, result.get("blocks", blocks), result.get("notes", [])
 
     async def _batch(self, base: Revision, make: Callable, by: str) -> dict:
         loop = asyncio.get_running_loop()
@@ -921,6 +935,8 @@ class Coordinator:
                     data, result = await self._splice(Path(folder), "undo", now, after, before, "file", made.number)
                 except _Conflicted as conflict:
                     raise ReceivedFileError(f"{conflict}; the batch was not undone") from None
+            if now == after:
+                data = before  # to the byte: a splice keeps the parts and the list entries the batch added
             if data == now:
                 return {"revision": current.number, "blocks": [], "notes": result.get("notes", [])}
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
