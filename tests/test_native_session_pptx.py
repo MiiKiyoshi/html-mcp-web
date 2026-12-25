@@ -264,10 +264,10 @@ async def test_a_revision_no_longer_kept_leaves_no_certainty(tmp_path: Path) -> 
     assert deck.number == 3
 
 
-@pytest.mark.parametrize("by", ["restore", "disk"])
+@pytest.mark.parametrize("by", ["restore", "disk", "import"])
 async def test_a_file_put_back_leaves_no_certainty_where_it_differs(tmp_path: Path, by: str) -> None:
-    """An old revision restored, or a file PowerPoint saved, may hold another slide under the name
-    and number with no revision in between that lacks it."""
+    """An old revision restored, a file PowerPoint saved, or one made from the page again, may hold another
+    slide under the name and number with no revision in between that lacks it."""
     deck = Deck(tmp_path)
     old = current_bytes(deck.of)
     batch = await deck.agent(on(FIFTH, at(LINE, 111)), on("ppt/slides/slide4.xml", at(3, 111)))
@@ -275,6 +275,8 @@ async def test_a_file_put_back_leaves_no_certainty_where_it_differs(tmp_path: Pa
     if by == "disk":
         deck.of.document.write_bytes(zipped(whole))
         await deck.of.disk_changed()
+    elif by == "import":
+        await deck.of.remake(zipped(whole))
     else:
         deck.load()
         await deck.owner(on(FIFTH, typed("기획", "계획")))

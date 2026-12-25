@@ -166,8 +166,8 @@ class Since:
 
     def same_slide(self, slide: str, page: str | None = None) -> bool:
         """Whether *slide* is one slide all the way, and its notes *page* one page. A file put on the
-        disk or an old revision restored may hold another slide under the name and number: there
-        only one that did not change is known."""
+        disk, one made from the page again or an old revision restored may hold another slide under
+        the name and number: there only one that did not change is known."""
         from html_mcp_web.received.pptx_save import _links, _rels_of, _target
 
         page = page or slide
@@ -178,7 +178,7 @@ class Since:
         if page != slide and any(page not in (_target(slide, entry) for entry in _links(parts, slide).values())
                                  for parts in self.versions):
             return False
-        return all(_alike(name, a, b) for by, a, b in self.steps if by in ("disk", "restore")
+        return all(_alike(name, a, b) for by, a, b in self.steps if by in ("disk", "restore", "import")
                    for name in (slide, _rels_of(slide), page, _rels_of(page)))
 
     def same_shapes(self, page: str, numbers: set[str]) -> bool:

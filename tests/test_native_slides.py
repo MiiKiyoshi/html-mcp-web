@@ -504,6 +504,17 @@ async def test_a_slide_is_replaced_in_the_batch_that_puts_others_in(talk: Talk) 
     whole(talk.data, before)
 
 
+async def test_a_suggestion_does_not_act_on_a_deck_made_from_the_page_again(talk: Talk) -> None:
+    """Catches: the slide that has the old one's place, name and number in the new export moved for it."""
+    first = '<section data-title="First page">'
+    added = CONTENT.replace(first, f'<section data-title="Added"><p>Words.</p></section>{first}')
+    await talk.of.remake(await asyncio.to_thread(exported, added))
+    made = talk.data
+    with pytest.raises(ReceivedFileError, match="nothing was|not written"):
+        await talk.of.agent_edit(1, [{"op": "move_slide", "slide": "s3", "after": "s1"}], late=True)
+    assert talk.data == made
+
+
 async def test_suggested_slides_go_into_a_deck_changed_since(talk: Talk) -> None:
     """Catches: a late batch of new slides that takes back what was written meanwhile, or is refused for it; one
     that replaces a slide whose words were changed since written over them."""
