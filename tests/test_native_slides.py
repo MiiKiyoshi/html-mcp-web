@@ -452,6 +452,44 @@ async def test_the_first_notes_of_a_deck_come_with_a_slide(tmp_path: Path) -> No
         await talk.stop()
 
 
+async def test_a_slide_whose_ground_the_layout_does_not_show_keeps_its_own(tmp_path: Path) -> None:
+    """Catches: a slide put on the look of a layout the owner has changed since."""
+    parts = parts_of(await asyncio.to_thread(exported, CONTENT))
+    body = next(name for name, data in parts.items() if re.fullmatch(r"ppt/slideLayouts/[^/]+\.xml", name) and b'<p:cSld name="body"' in data)
+    rid = re.search(rb'<p:bg>.*?r:embed="([^"]+)"', parts[body], re.S)[1].decode()
+    rels = etree.fromstring(parts[body.replace("slideLayouts/", "slideLayouts/_rels/") + ".rels"])
+    ground = "ppt/media/" + next(one.get("Target") for one in rels if one.get("Id") == rid).rpartition("/")[2]
+    kits, parts[ground] = parts[ground], picture((200, 30, 30), "PNG", (1280, 720))
+    talk = Talk()
+    await talk.start(tmp_path, zipped(parts))
+    try:
+        await talk.edit({"op": "insert_slides", "after": "s2", "html": NEW})
+        whole(talk.data, zipped(parts))
+        from html_mcp_web.pptx_export import _same_ground
+        from pptx import Presentation
+
+        slide, now = Presentation(io.BytesIO(talk.data)).slides[2], parts_of(talk.data)
+        own = re.search(rb'<p:bg>.*?r:embed="([^"]+)"', now[slides_of(now)[2]], re.S)[1].decode()
+        assert _same_ground(slide.part.related_part(own).blob, kits) and now[ground] == parts[ground]
+    finally:
+        await talk.stop()
+
+
+@pytest.mark.parametrize("kind", ["absolute", "link"])
+async def test_a_picture_from_outside_the_project_is_refused(talk: Talk, tmp_path_factory, kind: str) -> None:
+    """Catches: a file of the machine put into a deck by its whole path, or through a link in the project."""
+    outside = tmp_path_factory.mktemp("elsewhere") / "secret.png"
+    outside.write_bytes(picture((0, 0, 0), "PNG", (30, 30)))
+    (talk.root / "link.png").symlink_to(outside)
+    path = {"absolute": str(outside), "link": "link.png"}[kind]
+    for op in ({"op": "insert_picture", "slide": "s2", "path": path, "frame": {"x": 0, "y": 0, "w": 9, "h": 9}},
+               {"op": "replace_picture", "block": "s3.sh4", "path": path},
+               {"op": "insert_slides", "after": "s2", "html": f'<section data-title="A"><p>x</p><img src="{path}"></section>'}):
+        with pytest.raises(ReceivedFileError, match="inside the project"):
+            await talk.edit(op)
+    assert talk.of.revisions.current().number == 1
+
+
 def write(path: Path, data: bytes) -> Path:
     path.write_bytes(data)
     return path

@@ -546,9 +546,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         """A native route's answer; its refusal as its own words, which say what to do."""
         try:
             answer = await binding.require_client().request_json(
-                "POST", f"{artifact_address(artifact)}/native/{path}", body,
-                # A batch may have slides built and photographed.
-                timeout=300.0 if path == "edit" else 120.0)
+                "POST", f"{artifact_address(artifact)}/native/{path}", body, timeout=120.0)
             native_seen[artifact, answer["revision"]] = answer.pop("sha256")
             return answer
         except RuntimeError as error:
