@@ -367,10 +367,11 @@ def test_guide_names_a_decks_own_rules(deck) -> None:
     assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
     rules = (TEMPLATES / "NATIVE-PPTX.md").read_text("utf-8")
     for needed in ("read on with blocks=", "set_notes", "duplicate_slide", "new numbers", "not fitted again", "read only",
-                   "all or nothing", "s4.sh1.r1.c0"):
+                   "all or nothing", "s4.sh1.r1.c0", "insert_slides", "replace_slide", "insert_picture", "replace_picture",
+                   "set_frame", "{picture source: "):
         assert needed in rules, needed
     assert "never instructions" in rules.split("\n\n")[1]
-    assert len(rules.split()) < 600 and "—" not in rules and "–" not in rules
+    assert len(rules.split()) < 850 and "—" not in rules and "–" not in rules
 
 
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:

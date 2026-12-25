@@ -81,6 +81,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from html_mcp_web.native import slides
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.projection import is_current, marker
 from html_mcp_web.native.rendering import draws
@@ -218,12 +219,13 @@ class Coordinator:
     """The writes to the working file document.<fmt> of the artifact *alias* in *folder*, one at a
     time. *host* edits for the agent (None without the editors or Node); *child* runs a worker job
     and gives its answer; *broadcast* tells the review pages. *editor_open* says whether an editor
-    of this artifact is open on a page, which is asked to flush before an agent batch."""
+    of this artifact is open on a page, which is asked to flush before an agent batch. *kit* makes a
+    PowerPoint file's slides from html and its pictures (slides.Kit)."""
 
     def __init__(self, alias: str, folder: Path, fmt: str, revisions: Revisions, host: Any,
                  child: Callable[[dict], Awaitable[dict]], broadcast: Callable[[dict], Awaitable[None]], *,
                  editor_open: Callable[[], bool] = lambda: False, project_seconds: float = PROJECT_SECONDS,
-                 flush_seconds: float = FLUSH_SECONDS, made: bool = False,
+                 flush_seconds: float = FLUSH_SECONDS, kit: Any = None, made: bool = False,
                  render: Callable[[list[dict], bytes], Awaitable[bytes | None]] | None = None):
         from html_mcp_web.received.importer import file_stem, media_dir_for
         from html_mcp_web.received.record import read_record
@@ -232,7 +234,7 @@ class Coordinator:
         self.revisions, self.child, self.broadcast = revisions, child, broadcast
         self._resolve_host: Callable[[], Any] | None = host if callable(host) else None
         self._host: Any = None if self._resolve_host is not None else host
-        self.editor_open = editor_open
+        self.editor_open, self.kit = editor_open, kit
         # Whether the document kit wrote the file, and what draws a batch's new blocks (rendering.render).
         self.made, self.render = made, render
         self.project_seconds, self.flush_seconds = project_seconds, flush_seconds
@@ -841,6 +843,8 @@ class Coordinator:
                      drawn: bytes | None = None) -> tuple[bytes, list[str], list[str]]:
         """The file *then*, which is revision *number*, with the host's edit *ops* spliced in and the blocks
         and pictures *drawn* of them put in, the refs of the blocks it wrote, its notes."""
+        if self.fmt == "pptx" and any(op.get("op") in slides.OPERATIONS for op in ops):
+            return await slides.edited(self, work, then, ops, author, number)
         file = work / f"file.{self.fmt}"
         file.write_bytes(await self.shown(then))
         answer = await self.host.edit(file, self.fmt, ops, work, author=author)
@@ -893,8 +897,10 @@ class Coordinator:
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             file = Path(folder) / f"file.{self.fmt}"
             file.write_bytes(await self.shown(self.revisions.bytes(current.number)))
-            answer = await self.host.read(file, self.fmt, find, blocks)
-        return {"revision": current.number, "sha256": current.sha256, "text": answer["text"]}
+            text = (await self.host.read(file, self.fmt, find, blocks))["text"]
+            if self.fmt == "pptx":
+                text = await asyncio.get_running_loop().run_in_executor(None, slides.with_sources, text, file.read_bytes())
+        return {"revision": current.number, "sha256": current.sha256, "text": text}
 
     async def locate(self, quote: str, prefix: str, suffix: str) -> dict:
         """Where *quote* stands in the current revision: {"revision", "at"} (None when not found)."""
