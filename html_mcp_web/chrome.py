@@ -307,7 +307,8 @@ class Page:
         self.call("Fetch.enable", patterns=[{"urlPattern": "*"}])
         # What reaches the network past that.
         self.call("Page.addScriptToEvaluateOnNewDocument", source=(
-            "for (const name of ['WebSocket', 'WebTransport', 'RTCPeerConnection', 'Worker', 'SharedWorker']) delete window[name];"
+            "for (const name of ['WebSocket', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'Worker', "
+            "'SharedWorker']) delete window[name];"
             "delete Navigator.prototype.serviceWorker;"))
 
     def give_token(self, url: str) -> None:
