@@ -79,7 +79,7 @@ def exported(content: str) -> bytes:
 class Talk:
     """The project of the deck, served, and its coordinator."""
 
-    async def start(self, root: Path, data: bytes, config: str = CONFIG) -> None:
+    async def start(self, root: Path, data: bytes, config: str = CONFIG, watch=lambda app: None) -> None:
         self.root, port = root, available_port()
         (root / "talk").mkdir()
         (root / "talk/content.html").write_text(CONTENT, "utf-8")
@@ -92,6 +92,7 @@ class Talk:
         app = self.server.create_app()
         app.on_startup.clear()
         app.on_cleanup.clear()
+        self.asked = watch(app)
         self.client = TestClient(TestServer(app, port=port))
         await self.client.start_server()
         self.of = self.server.natives["Talk"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import time
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -590,14 +591,17 @@ def _block(data: dict[str, Any], shots: list[bytes], project_dir: Path):
     return PageBreak()
 
 
-def read_document(html_url: str, project_dir: Path) -> DocumentModel:
+def read_document(html_url: str, project_dir: Path, keep_to: Sequence[str] = ()) -> DocumentModel:
     """The built document at *html_url* as the blocks of the model. A block the pour cut
     across pages comes back whole: its parts carry one data-block, a paragraph's runs are
-    joined, without the hyphen the cut added, and a list's items go on."""
+    joined, without the hyphen the cut added, and a list's items go on. With *keep_to* the browser loads
+    nothing but the document and what lies there (chrome.Page.keep_to)."""
     from ..chrome import chrome
     from ..pptx_export import JS_READY
 
     with chrome("--window-size=1400,900", "--force-device-scale-factor=3") as client:
+        if keep_to:
+            client.keep_to(html_url, *keep_to)
         client.navigate(html_url)
         for _ in range(100):
             if client.execute_script(JS_READY):

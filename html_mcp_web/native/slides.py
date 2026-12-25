@@ -392,8 +392,7 @@ class Kit:
     async def export(self, content: str, finish: Callable[[str], str], out: Path) -> None:
         """Build *content* with the kit, have *finish* write in what only the deck knows, and export it to *out*."""
         from html_mcp_web.pptx_export import export_pptx
-        from html_mcp_web.server import artifact_address, artifact_html
-    
+
         server, loop, folder = self.server, asyncio.get_running_loop(), out.parent
         source, page = folder / "slides-content.html", folder / "slides.html"
         source.write_text(content, encoding="utf-8")
@@ -405,17 +404,12 @@ class Kit:
             why = re.sub(r"\ATraceback .*\n(?:\w+Error: )?", "", runtime.build_error, flags=re.S)
             raise refused(f"the slides could not be built: {why}")
         page.write_text(finish(page.read_text(encoding="utf-8")), encoding="utf-8")
-        name = uuid.uuid4().hex
-        server.pieces[name] = artifact_html(page, "slides", server.static_dir)
         try:
-            async with server.pdf_lock:
-                await loop.run_in_executor(
-                    None, export_pptx, f"http://127.0.0.1:{server.config.port}{artifact_address(self.alias)}/artifact?piece={name}",
-                    out, server.project_dir, runtime.template_dir)
+            with own.served(server, self.alias, page, "slides") as (address, folders):
+                async with server.pdf_lock:
+                    await loop.run_in_executor(None, export_pptx, address, out, server.project_dir, runtime.template_dir, folders)
         except (FileNotFoundError, ValueError) as error:
             raise refused(f"the slides could not be exported: {error}") from None
-        finally:
-            del server.pieces[name]
 
     async def painted(self, svg: bytes, width: float, height: float) -> bytes:
         """The drawing *svg* as a PNG, clear where it is not painted."""

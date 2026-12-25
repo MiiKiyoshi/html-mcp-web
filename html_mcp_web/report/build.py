@@ -916,7 +916,10 @@ def set_pages(document: Path) -> str:
     pour in the reader's browser, each browser broke and spread the lines its own way, and
     the pages the reader saw were not the pages the layout check had measured. The pour reads
     image paths from the project folder, as the page does, so a picture takes its own size;
-    the base it is given for that is not written down."""
+    the base it is given for that is not written down. HTML_MCP_KEEP_TO_PROJECT says that the text is not
+    the owner's alone: then the browser loads nothing but it and files of the project."""
+    import os
+
     from ..chrome import chrome, wait_loaded
 
     project = project_folder(document)
@@ -926,6 +929,8 @@ def set_pages(document: Path) -> str:
         document.write_text(re.sub(r"(<head\b[^>]*>)", lambda match: match.group(1) + base, source, count=1,
                                    flags=re.IGNORECASE), encoding="utf-8", newline="")
     with chrome() as page:
+        if os.environ.get("HTML_MCP_KEEP_TO_PROJECT"):
+            page.keep_to(document.resolve().as_uri(), f"{project.as_uri()}/")
         page.navigate(document.resolve().as_uri())
         wait_loaded(page, 'document.documentElement.hasAttribute("data-poured")', tries=150)
         return "<!doctype html>\n" + page.execute_script(

@@ -151,4 +151,5 @@ class Kit:
             page = resolve_on_disk(self.server.project_dir, content)
         async with self.server.pdf_lock:
             return await asyncio.get_running_loop().run_in_executor(None, functools.partial(
-                render, ops, data, self.fmt, template=template, content=page, project_dir=self.server.project_dir))
+                render, ops, data, self.fmt, template=template, content=page, project_dir=self.server.project_dir,
+                served=functools.partial(own.served, self.server, self.alias, layout="document")))

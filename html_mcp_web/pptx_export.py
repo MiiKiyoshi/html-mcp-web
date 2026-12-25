@@ -43,6 +43,7 @@ import urllib.parse
 import struct
 import time
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1551,7 +1552,10 @@ def load_pptx_config(skin_dir: Path | None) -> dict[str, Any]:
     return dict(config.get("pptx", {}))
 
 
-def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path | None) -> dict[str, Any]:
+def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path | None,
+                keep_to: Sequence[str] = ()) -> dict[str, Any]:
+    """The deck at *html_url* as the pptx *out_path*. With *keep_to* the browser loads nothing but it and what
+    lies there (chrome.Page.keep_to)."""
     from pptx import Presentation
 
     from .chrome import chrome
@@ -1568,6 +1572,8 @@ def export_pptx(html_url: str, out_path: Path, project_dir: Path, skin_dir: Path
         font = config.get("font", DEFAULT_FONT)
 
     with chrome("--window-size=1400,900", f"--force-device-scale-factor={DPR}") as client:
+        if keep_to:
+            client.keep_to(html_url, *keep_to)
         client.navigate(html_url)
         client.execute_script(JS_SETUP)
         for _ in range(100):

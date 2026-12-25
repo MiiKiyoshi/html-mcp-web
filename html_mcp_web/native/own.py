@@ -8,10 +8,12 @@ must be; and composed(), which does them.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -66,6 +68,8 @@ def _check(op: dict[str, Any], at: str, fields: Fields) -> None:
 async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, Any]], author: str,
                  number: int) -> tuple[bytes, list[str], list[str]]:
     """Coordinator.edited() for a batch that holds one of these operations."""
+    from html_mcp_web.native.markup import still
+
     does = _does(coordinator.fmt)
     if at := next((at for at, op in enumerate(ops, 1) if not isinstance(op.get("op"), str)), None):
         raise refused(f"op {at}: it names no operation")
@@ -75,6 +79,8 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
         if op["op"] in does.OPERATIONS:
             _check(op, at, does.OPERATIONS[op["op"]])
     does.check(ops, labels)
+    ops = [{**op, "html": still(op["html"], at, coordinator.project_dir, coordinator.fmt)}
+           if op["op"] in does.OPERATIONS and "html" in op else op for op, at in zip(ops, labels)]
     hosts = [at for at, op in enumerate(ops) if op["op"] not in does.OPERATIONS]
     data, blocks, notes = then, [], []
     if hosts:
@@ -86,6 +92,20 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
                                            str(error))) from None
     out, refs, more = await does.composed(coordinator, work, then, data, ops, labels, blocks)
     return out, refs, [*notes, *more]
+
+
+@contextlib.contextmanager
+def served(server: Any, alias: str, page: Path, layout: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """The built *page* on the server for its own browser, whatever the review page of *alias* shows: its address,
+    and those of the folders it reads pictures and styles from."""
+    from html_mcp_web.server import artifact_address, artifact_html
+
+    name, origin = uuid.uuid4().hex, f"http://127.0.0.1:{server.config.port}"
+    server.pieces[name] = artifact_html(page, layout, server.static_dir)
+    try:
+        yield f"{origin}{artifact_address(alias)}/artifact?piece={name}", (f"{origin}/project/", f"{origin}/static/")
+    finally:
+        del server.pieces[name]
 
 
 async def compose(coordinator: Any, work: Path, data: bytes, plan: dict[str, Any], made: Path | None) -> tuple[bytes, dict]:

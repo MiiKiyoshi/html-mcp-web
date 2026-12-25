@@ -7,18 +7,20 @@ import asyncio
 import io
 import re
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
 from lxml import etree
 
 docx = pytest.importorskip("docx")
 hwpx = pytest.importorskip("hwpx")
 
-from html_mcp_web.config import _template_dir  # noqa: E402
+from html_mcp_web.config import load_config  # noqa: E402
+from html_mcp_web.native.blocks import Kit  # noqa: E402
 from html_mcp_web.native.host import HostRefused, HostRunner  # noqa: E402
-from html_mcp_web.native.rendering import render  # noqa: E402
 from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.native.session import Coordinator  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
@@ -26,9 +28,11 @@ from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.docx_import import W  # noqa: E402
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
 from html_mcp_web.document.model import Cell, Table  # noqa: E402
+from html_mcp_web.server import HtmlReviewServer  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import BUNDLE, NODE, needs_editors  # noqa: E402
 from tests.received import hangul_sample, sample_png, tracked_hwpx, word_docx, word_sample  # noqa: E402
+from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_received_insert import MAIN, OTHER, figure, table, text, words, written  # noqa: E402
 
 FORMATS = ("docx", "hwpx")
@@ -47,8 +51,18 @@ def opened(tmp_path: Path, data: bytes, fmt: str, made: bool = True) -> Coordina
         return await asyncio.get_running_loop().run_in_executor(None, worker.run, job)
 
     async def draw(ops: list[dict], then: bytes) -> bytes:
-        return await asyncio.get_running_loop().run_in_executor(None, lambda: render(
-            ops, then, fmt, template=_template_dir("neutral-document"), content=folder / "content.html", project_dir=tmp_path))
+        """The server's own, which serves the page the browser reads."""
+        config = load_config(tmp_path / ".html-mcp-web.yaml")
+        server = HtmlReviewServer(replace(config, port=available_port()))
+        app = server.create_app()
+        app.on_startup.clear()
+        app.on_cleanup.clear()
+        async with TestClient(TestServer(app, port=server.config.port)):
+            try:
+                return await Kit(server, "Letter", folder, fmt, made).draw(ops, then)
+            finally:
+                for native in server.natives.values():
+                    native.close()
 
     return Coordinator("Letter", folder, fmt, Revisions(tmp_path, "Letter", fmt), HostRunner(NODE, BUNDLE), child, broadcast,
                        kit=SimpleNamespace(made=made, draw=draw))

@@ -1,6 +1,6 @@
 """The blocks of an agent's insert_blocks, insert_picture and replace_picture, as the document kit
 draws them: one page is built of the batch's html with the artifact's template, on the page the file
-has at that place, read by Chrome and written by the kit's own exporter, as Export Word and Export
+has at that place, served to Chrome alone, read and written by the kit's own exporter, as Export Word and Export
 Hangul do. The file it gives is the fragment received/insert.py takes the blocks from."""
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ContextManager
 
 from html_mcp_web.native.blocks import OPERATIONS
 from html_mcp_web.received.package import ReceivedFileError
@@ -22,9 +23,11 @@ _PICTURES = (".svg", ".png", ".jpg", ".jpeg", ".gif")
 BUILD_SECONDS = 120.0
 
 
-def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: Path, project_dir: Path) -> bytes:
-    """The fragment of the operations *ops*, as blocks.py takes them, for the file *data*. *template*: the document template's folder; *content*: the
-    page the file has or was made from, whose language and tables hold."""
+def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: Path, project_dir: Path,
+           served: Callable[[Path], ContextManager[tuple[str, tuple[str, ...]]]]) -> bytes:
+    """The fragment of the operations *ops*, as blocks.py takes them, for the file *data*. *template*: the
+    document template's folder; *content*: the page the file has or was made from, whose language and tables
+    hold; *served*: own.py's served(), which gives a built page an address."""
     from html_mcp_web.document.model import PageBreak, Paragraph, read_document
     from html_mcp_web.received.insert import MARK, frame
 
@@ -44,7 +47,8 @@ def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: P
         work = Path(folder)
         page = _built(work, body, *frames, template, content, project_dir)
         try:
-            model = read_document(page.as_uri(), project_dir)
+            with served(page) as (address, folders):
+                model = read_document(address, project_dir, folders)
         except (OSError, ValueError) as error:  # an image that is not the project's
             raise ReceivedFileError(f"{error}; nothing was written") from None
         said = [block.runs[0].text if isinstance(block, Paragraph) and block.runs else "" for block in model.blocks]
@@ -75,12 +79,6 @@ def _html(number: int, op: dict[str, Any], project_dir: Path) -> str:
         if re.search(r"<(header|footer|body|html|title)\b", inner, re.I):
             raise ReceivedFileError(f"op {number + 1} (insert_blocks): the html holds blocks alone, no page, header or footer; "
                                     "nothing was written")
-        parser = ContentParser()
-        try:
-            parser.feed(inner)
-            parser.close()
-        except ValueError as error:
-            raise ReceivedFileError(f"op {number + 1} (insert_blocks): {error}; nothing was written") from None
         return inner
     path, caption = op["path"], op.get("caption")
     width = f"{op['width']:g}mm" if "width" in op else "100%"
@@ -113,12 +111,11 @@ def _built(work: Path, body: str, frame: str, template: Path, content: Path, pro
     try:
         result = subprocess.run([sys.executable, "-X", "utf8", str(skin / "build.py"), str(source), str(page)],
                                 stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=BUILD_SECONDS, env={**os.environ, "HTML_MCP_PROJECT": str(project_dir)})
+                                timeout=BUILD_SECONDS, env={**os.environ, "HTML_MCP_PROJECT": str(project_dir),
+                                                     "HTML_MCP_KEEP_TO_PROJECT": "1"})
     except subprocess.TimeoutExpired:
         raise ReceivedFileError(f"building the html took longer than {BUILD_SECONDS:g} s; nothing was written") from None
     if result.returncode:
         said = re.sub(r"^[\w.]+: ", "", (result.stderr or result.stdout).strip().rpartition("\n")[2])
         raise ReceivedFileError(f"the html could not be built: {said[:2000]}; nothing was written")
-    page.write_text(page.read_text(encoding="utf-8").replace(
-        "<head>", f'<head><base href="{html.escape(project_dir.resolve().as_uri())}/">', 1), "utf-8", newline="")
     return page
