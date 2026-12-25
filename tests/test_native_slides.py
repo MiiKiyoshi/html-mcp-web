@@ -367,6 +367,33 @@ async def test_undo_takes_it_back_and_what_the_owner_typed_stays(talk: Talk, ops
     whole(talk.data, first)
 
 
+@pytest.mark.parametrize("op", [{"op": "insert_slides", "after": "s2", "html": NEW},
+                                {"op": "insert_picture", "slide": "s4", "path": "figure.svg", "frame": {"x": 40, "y": 300, "w": 400, "h": 100}}])
+async def test_the_owner_waits_for_nothing_while_the_new_is_drawn(talk: Talk, op: dict) -> None:
+    """Catches: the editor locked, and the owner's save held, while the batch waits for somebody's export; what is drawn
+    written over what the owner typed meanwhile."""
+    def typed(parts) -> None:
+        slide = slides_of(parts)[1]
+        parts[slide] = parts[slide].replace(b"Alpha one", b"Alpha typed")
+
+    told, shown = [], talk.of.broadcast
+
+    async def broadcast(message: dict) -> None:
+        told.append(message["type"])
+        await shown(message)
+
+    talk.of.broadcast = broadcast
+    async with talk.server.pdf_lock:
+        batch = asyncio.ensure_future(talk.edit(op))
+        done, _ = await asyncio.wait({batch}, timeout=3)
+        assert not done and "native-lock" not in told and "native-flush" not in told
+        saved = await asyncio.wait_for(talk.owner(typed), 10)
+    answer = await batch
+    assert (saved["revision"], answer["revision"]) == (2, 3) and told.count("native-lock") == told.count("native-unlock") == 1
+    assert "Alpha typed" in await talk.lines()
+    whole(talk.data, talk.of.revisions.bytes(1))
+
+
 async def test_a_conflict_with_the_owner_is_refused(talk: Talk) -> None:
     """Catches: the words the owner typed on a slide gone with the slide that replaces it."""
     def typed(parts) -> None:

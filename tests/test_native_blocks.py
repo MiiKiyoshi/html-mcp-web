@@ -128,6 +128,27 @@ async def test_a_batch_put_onto_a_file_that_moved_meanwhile(fmt, tmp_path):
     assert words(out)[:4] == ["Alpha", "New link", "dot", "one"] and words(out)[-1] == "Gamma typed"
 
 
+async def test_the_owners_save_goes_first_while_the_blocks_are_drawn(tmp_path):
+    """Catches: the editor locked, and the owner's save held, while the page of the new blocks is drawn."""
+    data = written("docx", [text("Alpha"), text("Beta"), text("Gamma")], tmp_path)
+    coordinator = opened(tmp_path, data, "docx")
+    drawing, go, draw = asyncio.Event(), asyncio.Event(), coordinator.kit.draw
+
+    async def waits(ops: list[dict], then: bytes) -> bytes:
+        drawing.set()
+        await go.wait()
+        return await draw(ops, then)
+
+    coordinator.kit.draw = waits
+    batch = asyncio.ensure_future(coordinator.agent_edit(1, [{"op": "insert_blocks", "after": "b0", "html": "<p>New</p>"}]))
+    await asyncio.wait_for(drawing.wait(), 30)
+    first = bytes_of(coordinator)
+    await asyncio.wait_for(coordinator.save(_retyped(first, "docx", "Gamma", "Gamma typed"), 1, await coordinator.baseline(first)), 30)
+    go.set()
+    assert (await batch)["revision"] == 3
+    assert words(bytes_of(coordinator)) == ["Alpha", "New", "Beta", "Gamma typed"]
+
+
 def _typing(coordinator: Coordinator, fmt: str, old: str, new: str) -> None:
     """An editor open on *coordinator*'s file, whose typing (*old* now *new*) is saved when a batch asks."""
     first = bytes_of(coordinator)

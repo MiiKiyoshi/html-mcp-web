@@ -20,7 +20,8 @@ under the artifact's lock. Each is spliced in the worker (received/worker.py), n
   lock (at most FLUSH_SECONDS, without the lock, so its save goes first); the host edits that
   revision's bytes, so the agent's refs hold; the result is spliced in editor mode and, when the
   file moved meanwhile, onto the current file in file mode as a late save is. The editor is told
-  to unlock whatever happens.
+  to unlock whatever happens. A batch with something to draw (own.py) is made of that revision
+  before the editor is asked anything, since the browser may be busy with an export.
 - The owner's decisions on tracked changes and comments in the file (review.py) go the way an agent
   batch does, as revisions by the owner whose batch starts with "review-".
 - An undo of a batch is the file-mode splice that takes the batch back; a restore writes an old
@@ -825,7 +826,20 @@ class Coordinator:
         async def edited(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
             return await self.edited(work, then, ops, author, revision)
 
-        return await self.batch(revision, sha256, edited, by, late)
+        if not own.among(ops, self.fmt):
+            return await self.batch(revision, sha256, edited, by, late)
+        # What is new is built and drawn, which waits for whatever else the browser draws, before the
+        # editor is locked; what the owner writes meanwhile is met as a save that came first is.
+        before = self.revisions.bytes(revision)
+        with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+            made = await edited(Path(folder), before)
+
+        async def drawn(work: Path, then: bytes) -> tuple[bytes, list[str], list[str]]:
+            if then != before:
+                raise Replaced
+            return made
+
+        return await self.batch(revision, sha256, drawn, by, late=True)
 
     async def batch(self, revision: int, sha256: str | None,
                     make: Callable[[Path, bytes], Awaitable[tuple[bytes, list[str], list[str]]]], by: str,
