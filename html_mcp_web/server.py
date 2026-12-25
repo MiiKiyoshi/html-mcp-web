@@ -915,6 +915,8 @@ class HtmlReviewServer:
         # check opens when a change it has to check arrives with no request to take one from.
         self.websocket_hosts: dict[web.WebSocketResponse, str] = {}
         self.pdf_lock = asyncio.Lock()
+        # Pages made for a PowerPoint file's new slides, by a name of their own, while they are exported.
+        self.pieces: dict[str, str] = {}
         # One export of an imported document or import of a received file at a time, for their memory.
         self.received_lock = asyncio.Lock()
         self.received_worker = self.RECEIVED_WORKER
@@ -1099,11 +1101,12 @@ class HtmlReviewServer:
         from .native.review import announcing
         from .native.revisions import Revisions
         from .native.session import Coordinator
+        from .native.slides import Kit
 
         return Coordinator(
             alias, folder, fmt, Revisions(self.project_dir, alias, fmt, made), self.native_host, self.native_child,
             announcing(self.broadcast),
-            editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()))
+            editor_open=lambda: any(alias in shown for shown in self.native_editor_sockets.values()), kit=Kit(self, alias))
 
     # Files made from an artifact's page (native/routes.py, _make)
 
@@ -1465,6 +1468,10 @@ class HtmlReviewServer:
     async def artifact(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
         for_print = request.query.get("print") == "1"
+        if (piece := request.query.get("piece")) is not None:
+            if piece not in self.pieces:
+                raise web.HTTPNotFound(text="those slides are no longer kept")
+            return web.Response(text=self.pieces[piece], content_type="text/html", charset="utf-8", headers=NO_CACHE)
         try:
             # The review page asks for shared data. The pptx export reads image data from the
             # document it photographs, so it and the printer get the document as written.

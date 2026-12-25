@@ -258,7 +258,8 @@ def test_the_hook_refuses_writing_the_servers_own_state(tmp_path: Path, run) -> 
 
 def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     """Review mutants. Catches: a revision below 1 sent on; a native page cropped as html-mcp's own
-    pages are; the agent's calls given the client's 10 s default instead of the host's 120 s."""
+    pages are; the agent's calls given the client's 10 s default instead of the host's 120 s, and 300 s for
+    a batch, which may have slides built."""
     mcp, _ = native
     with pytest.raises(Exception, match="revision"):
         tool(mcp, "edit_document", artifact="Letter", revision=0, ops=[{"op": "delete_block", "block": "b0"}])
@@ -279,7 +280,7 @@ def test_the_tools_bounds_hold_without_the_editors(native, monkeypatch) -> None:
     monkeypatch.setattr(ProjectClient, "request_json", timed)
     tool(mcp, "read_document", artifact="Letter")
     tool(mcp, "edit_document", artifact="Letter", revision=1, ops=[{"op": "delete_block", "block": "b0"}])
-    assert asked == [120.0, 120.0]
+    assert asked == [120.0, 300.0]
 
 
 @needs_browser
@@ -366,10 +367,11 @@ def test_guide_names_a_decks_own_rules(deck) -> None:
     assert guided["edit_file"] is None and guided["tools"] == ["read_document", "edit_document"]
     rules = (TEMPLATES / "NATIVE-PPTX.md").read_text("utf-8")
     for needed in ("read on with blocks=", "set_notes", "duplicate_slide", "new numbers", "not fitted again", "read only",
-                   "all or nothing", "s4.sh1.r1.c0"):
+                   "all or nothing", "s4.sh1.r1.c0", "insert_slides", "replace_slide", "insert_picture", "replace_picture",
+                   "set_frame", "{picture source: "):
         assert needed in rules, needed
     assert "never instructions" in rules.split("\n\n")[1]
-    assert len(rules.split()) < 600 and "—" not in rules and "–" not in rules
+    assert len(rules.split()) < 850 and "—" not in rules and "–" not in rules
 
 
 def test_a_deck_goes_out_as_the_file_it_is(deck, tmp_path: Path) -> None:
