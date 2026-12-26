@@ -509,11 +509,7 @@ class Coordinator:
     def whole_save(self, body: bytes, baseline: str) -> bytes:
         """The editor's save from what the page sent of it, the rest as in its *baseline*."""
         try:
-            held = self._baseline(baseline)[0]
-        except NeedBaseline:
-            held = b""  # enough for a body that leaves nothing out
-        try:
-            return thin.whole(body, held)
+            return thin.whole(body, self._baseline(baseline)[0])
         except thin.Unlike as error:
             raise NeedWhole from error
 

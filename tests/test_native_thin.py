@@ -152,15 +152,25 @@ async def test_what_the_server_does_not_hold_is_asked_for_whole(served) -> None:
     wrong = [*parts[:-1], (PICTURE, b"other")]
     for path, sent in ((f"baseline?thin=1&revision=1&sha256={stood}", body(wrong)),
                        (f"baseline?thin=1&revision=1&sha256={'0' * 64}", body(parts)),
-                       (f"baseline?thin=1&revision=7&sha256={stood}", body(parts)),
-                       (f"save?thin=1&base=1&sha256={stood}&baseline={'0' * 64}&id={'a' * 32}", body(parts))):
+                       (f"baseline?thin=1&revision=7&sha256={stood}", body(parts))):
         reply = await client.post(f"{BASE}/{path}", data=sent)
         assert reply.status == 409 and (await reply.json())["need"] == "whole", path
-    reply = await client.post(f"{BASE}/{path}", data=body(parts, ()))
-    assert reply.status == 409 and (await reply.json())["need"] == "baseline"
+    lost = f"save?thin=1&base=1&sha256={stood}&baseline={'0' * 64}&id={'a' * 32}"
+    for sent in (body(parts), body(parts, ())):
+        reply = await client.post(f"{BASE}/{lost}", data=sent)
+        assert reply.status == 409 and (await reply.json())["need"] == "baseline"
     reply = await client.post(f"{BASE}/baseline?thin=1&revision=7&sha256={stood}", data=body(parts, ()))
     assert reply.status == 200
     assert coordinator.revisions.current().number == 1 and coordinator.kept() == []
+
+
+async def test_an_output_of_more_than_an_import_takes_is_kept(served) -> None:
+    """Catches: a file of 70 MB, imported by the command, edited until the server asks for its output
+    again, and never saved from then on."""
+    client, _ = served
+    sent = body([*contents(PICTURED), ("word/media/film.bin", os.urandom(66 * 2**20))], ())
+    reply = await client.post(f"{BASE}/baseline?thin=1&revision=1&sha256={hashlib.sha256(PICTURED).hexdigest()}", data=sent)
+    assert reply.status == 200, await reply.text()
 
 
 async def test_the_browser_keeps_the_large_parts_of_the_file(served) -> None:

@@ -17,7 +17,7 @@ from html_mcp_web.native.routes import NativeRoutes  # noqa: E402
 from html_mcp_web.native.session import Coordinator  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
-from tests.received import word_sample  # noqa: E402
+from tests.received import hangul_sample, word_sample  # noqa: E402
 from tests.received_pptx import korean_pptx, parts_of, zipped  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
 from tests.test_native_browser import HELD, received  # noqa: E402
@@ -27,6 +27,7 @@ from tests.test_native_pptx_host import with_svg  # noqa: E402
 pytestmark = [needs_browser, needs_editors]
 DRAWING = "ppt/media/drawing.svg"
 PICTURE = "word/media/a.png"
+HANGUL_PICTURE = "BinData/image1.png"
 
 
 def large(fmt: str) -> tuple[str, bytes, str]:
@@ -36,7 +37,7 @@ def large(fmt: str) -> tuple[str, bytes, str]:
         parts, part = parts_of(with_svg(korean_pptx(), copy=True)[0]), DRAWING
         parts[part] = parts[part].replace(b"</svg>", b"<desc>" + noise + b"</desc></svg>")
     else:
-        parts, part = parts_of(word_sample()), PICTURE
+        parts, part = (parts_of(word_sample()), PICTURE) if fmt == "docx" else (parts_of(hangul_sample()), HANGUL_PICTURE)
         parts[part] += noise  # after the picture's end, where a reader stops
     return f"Letter.{fmt}", zipped(parts), part
 
@@ -51,7 +52,7 @@ class Typing:
         if self.fmt == "pptx":
             self.deck.write_after("지역혁신")
         else:
-            self.page.click("docx")
+            self.page.click(self.fmt)
         self.page.type(word)
 
     def saved(self, revision: int) -> None:
@@ -73,7 +74,7 @@ def bodies(monkeypatch) -> list[tuple[str, int]]:
     return seen
 
 
-@pytest.mark.parametrize("fmt", ["docx", "pptx"])
+@pytest.mark.parametrize("fmt", ["docx", "hwpx", "pptx"])
 def test_only_what_changed_is_sent(tmp_path: Path, bodies, fmt: str) -> None:
     """Catches: the pictures sent back as the file opens and at each save; a save the server cannot put
     together, its cache gone, not written, or written without the picture."""
@@ -96,10 +97,11 @@ def test_only_what_changed_is_sent(tmp_path: Path, bodies, fmt: str) -> None:
         assert after[part] == parts_of(data)[part] and any("귤" in value.decode("utf-8", "ignore") for value in after.values())
 
 
-@pytest.mark.parametrize("ends", ["answered", "failed"])
+@pytest.mark.parametrize("ends", ["answered", "failed", "started again"])
 def test_the_reader_types_before_the_output_is_kept(tmp_path: Path, monkeypatch, ends: str) -> None:
     """Catches: the page held until the server has the editor's output; a save counted from nothing, or
-    not made at all, while that is on its way or after it failed."""
+    not made at all, while that is on its way or after it failed; the words lost when the frame is loaded
+    again meanwhile."""
     going, asked = threading.Event(), []
     real = Coordinator.whole_output
 
@@ -120,10 +122,13 @@ def test_the_reader_types_before_the_output_is_kept(tmp_path: Path, monkeypatch,
             typing.type("햔")
             time.sleep(3)
             assert page.revision() == 1 and page.status() == "Saving…" and page.run(HELD) == ""
+            if ends == "started again":
+                page.run("document.querySelector('#native-frame').contentWindow.location.reload()")
+                time.sleep(2)
             going.set()
             typing.saved(2)
             assert "햔".encode() in typing.parts()["ppt/slides/slide1.xml"]
-            assert len(asked) == (1 if ends == "answered" else 2)
+            assert ends == "started again" or len(asked) == (1 if ends == "answered" else 2)
     finally:
         going.set()
 

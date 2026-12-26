@@ -420,7 +420,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function postThin(path, query, bytes, held) {
     for (const there of held === null ? [null] : [held, null]) {
       const small = await thin(bytes, there).catch(() => null);
-      if (small === null) break;
+      if (small === null) continue;
       const answer = await post(`${path}?${new URLSearchParams({ ...query, thin: 1 })}`, small);
       if (answer.said.need !== "whole") return answer;
     }
@@ -466,10 +466,12 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   }
 
   // The file as the server has it now. Its large parts, pictures above all, are fetched by their
-  // hash, and only once: the browser keeps them.
-  async function fetched() {
+  // hash, and only once: the browser keeps them. They wait for *started*, as the editor's own scripts
+  // would wait behind them on a slow line, and the editor be given up.
+  async function fetched(started = null) {
     const known = latest;
     const listed = await asked("file?for=editor&parts=1", received);
+    await started;
     let bytes;
     try {
       bytes = await unlisted(listed.bytes, async (sha) => (await asked(`part/${sha}`, received, "default")).bytes);
@@ -553,13 +555,15 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function write(bytes, token, id = newId(), mine = session) {
     for (let asked = false; ; asked = true) {
       unsure = { bytes, id };
-      if (kept.key === null) await baselineKey();
-      const query = { base: kept.revision, sha256: kept.sha256, baseline: kept.key, id,
+      // The frame may be loaded again meanwhile, and nothing be kept: the words go to the server all the same.
+      const of = kept;
+      if (of.key === null) await baselineKey();
+      const query = { base: of.revision, sha256: of.sha256, baseline: of.key, id,
         ...(mine ? { session: mine } : {}), ...(token ? { token } : {}) };
-      const { ok, said } = await postThin("save", query, bytes, kept.bytes);
+      const { ok, said } = await postThin("save", query, bytes, of.bytes);
       if (ok) {
         kept = { bytes, revision: said.revision, sha256: said.sha256, key: said.baseline, id,
-          before: said.rebased ? kept.before ?? kept : null, file: null };
+          before: said.rebased ? of.before ?? of : null, file: null };
         latest = Math.max(latest, said.revision);
         if (said.rebased) behind = true;
         if (mine) copied = false;
@@ -706,9 +710,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     startFrame(source);
     freeze();
     // The file comes while the editor starts; what is wrong with it is told once there is an editor.
-    const file = fetched();
+    const ready = answer("ready", START_MS, "the editor did not start");
+    const file = fetched(ready);
     file.catch(() => {});
-    const { version } = await answer("ready", START_MS, "the editor did not start");
+    const { version } = await ready;
     if (version !== PROTOCOL) throw new Error("the installed editors are of another version; run html-mcp-web editors fetch");
     watch();
     await load(await file);
