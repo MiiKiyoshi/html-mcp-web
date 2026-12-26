@@ -1,0 +1,29 @@
+/* The box being written in on a touch screen, over the page just above the keyboard
+   (typing-box.js, which gives the part of the page in sight). One on a card looks there as the
+   dialogs do, with the page dimmed around it.
+
+   Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies it
+   to the others. A copy is never edited by hand. */
+
+@media (pointer: coarse) {
+  .typing-box:focus-within, dialog.typing-box {
+    position: fixed;
+    inset: auto auto calc(var(--seen-under, 0px) + 8px) var(--seen-middle, 50%);
+    z-index: 80;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: min(34rem, calc(var(--seen-width, 100vw) - 16px));
+    max-height: calc(var(--seen-height, 100vh) - 16px);
+    margin: 0;
+    overflow-y: auto;
+  }
+  .typing-box:not(dialog):focus-within {
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-elev);
+    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.4);
+  }
+  /* Its buttons stay in sight under a long text, which scrolls in its field. */
+  .typing-box:focus-within textarea { max-height: max(3.5rem, calc(var(--seen-height, 100vh) * 0.4)); }
+}

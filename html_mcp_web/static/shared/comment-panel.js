@@ -9,9 +9,9 @@
 // it shows (comment-state.js), its markup (comment-markup.js), the list (comment-list.js), the
 // views and orders (comment-views.js), the row (comment-row.js), the changes of status and Undo
 // (comment-status.js), the cards (comment-card.js) and the new comment dialog
-// (comment-compose.js), with the search (comment-search.js) and the keys (comment-keys.js). A
-// page holds none of what the panel holds: it reads it, and changes it, through the panel
-// createCommentPanel gives.
+// (comment-compose.js), with the search (comment-search.js), the keys (comment-keys.js) and, on a
+// touch screen, the box being written in over the keyboard (typing-box.js). A page holds none of
+// what the panel holds: it reads it, and changes it, through the panel createCommentPanel gives.
 //
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
@@ -29,6 +29,7 @@ import { createCommentRow } from "./comment-row.js";
 import { createCommentStatus } from "./comment-status.js";
 import { createCommentCard } from "./comment-card.js";
 import { createCommentCompose } from "./comment-compose.js";
+import { attachTypingBox } from "./typing-box.js";
 
 // The hooks the page gives createCommentPanel, each with what the panel does without it, so a
 // page gives only what it changes. settings is required. A hook is called each time it is
@@ -182,6 +183,7 @@ export function createCommentPanel(given) {
   const state = createCommentState(Object.keys(host.tabs)[0]);
   drawPanel($("#tab-comments"), paneMarkup(host.labels, host.help !== null, host.files !== null));
   drawPanel($("#compose-dialog"), composeMarkup(host.labels));
+  $("#compose-dialog").classList.add("typing-box");
   const api = createCommentApi(() => host.base());
 
   // The parts, which call each other both ways: each is handed another's functions, each calling
@@ -274,6 +276,7 @@ export function createCommentPanel(given) {
     $("#comment-search").title = `Search the comments of this tab${keys.hint("comment-search")}`;
     $("#search-help-btn")?.addEventListener("click", () => host.help("search"));
     compose.attach();
+    attachTypingBox();
     views.attach();
     attachCommentSearch();
     attachKeys();

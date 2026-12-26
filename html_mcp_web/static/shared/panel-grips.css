@@ -1,6 +1,7 @@
 /* The look of the grips that size a review page's panel (panel-grips.js). The panel holds both;
    the page's CSS shows the bar along its top, #sidebar-grip, where its layout puts the panel
-   under what is reviewed, and hides the left edge, #sidebar-width-grip, there.
+   under what is reviewed, and hides the left edge, #sidebar-width-grip, there. Two fingers on a
+   grip stay the browser's, which zoom the page: one of them landing on the edge sized the panel.
 
    Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies it
    to the others. A copy is never edited by hand. */
@@ -17,7 +18,7 @@
   align-items: center;
   justify-content: center;
   cursor: row-resize;
-  touch-action: none;
+  touch-action: pinch-zoom;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
@@ -31,7 +32,7 @@
 }
 
 /* The row of tabs under the bar is dragged as the bar is, so a finger moving up or down on it is
-   the page's. Two fingers stay the browser's, which zoom the page back out. */
+   the page's. */
 .sidebar-tabs { touch-action: pan-x pinch-zoom; }
 
 /* Where the panel sits beside what is reviewed, its left edge is dragged to widen or narrow
@@ -44,7 +45,7 @@
   width: 7px;
   z-index: 5;
   cursor: col-resize;
-  touch-action: none;
+  touch-action: pinch-zoom;
 }
 .sidebar-width-grip:hover, .sidebar-width-grip:focus-visible, .sidebar-width-grip.dragging {
   background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 5px, transparent 5px);

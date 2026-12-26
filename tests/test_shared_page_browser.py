@@ -24,6 +24,12 @@ FINGER = '''
     touches: lifted ? [] : [touch], targetTouches: lifted ? [] : [touch], changedTouches: [touch]}));
   return document.querySelector('meta[name="viewport"]').content;'''
 VIEWPORT = 'return document.querySelector(\'meta[name="viewport"]\').content'
+# The box with the cursor: how it is placed, how far its middle is from the window's, and its foot.
+WRITTEN_IN = '''const box = document.activeElement.closest(".typing-box"), at = box.getBoundingClientRect();
+  return [getComputedStyle(box).position, Math.round(at.left + at.width / 2 - innerWidth / 2), Math.round(at.bottom)];'''
+# The keyboard, over all but the first pixels of the window, as the browser tells a page of it.
+KEYBOARD = '''Object.defineProperty(visualViewport, "height", {value: arguments[0], configurable: true});
+  visualViewport.dispatchEvent(new Event("resize"));'''
 
 
 @needs_browser
@@ -136,6 +142,19 @@ def test_a_finger_on_a_field_keeps_an_iphone_from_zooming_into_it(tmp_path: Path
         browser.execute_script(FINGER, script_args=["touchstart", "#comment-search"], sandbox=None)
         browser.execute_script(FINGER, script_args=["touchstart", "#settings-btn"], sandbox=None)
         wait_until(lambda: browser.execute_script(VIEWPORT) == free)
+
+
+@not_in_safari("its pointer cannot be made a finger")
+@needs_browser
+def test_on_a_touch_screen_a_new_comment_is_written_just_over_the_keyboard(tmp_path: Path) -> None:
+    """A tablet's keyboard covers the foot of the page, and the dialog of a new comment, in the
+    middle of the window, was half under it. It stands over the keyboard, centred."""
+    with review_page(tmp_path, touch=True) as (browser, base):
+        browser.set_window_rect(width=950, height=700)
+        browser.execute_script('document.querySelector("#artifact-comment-btn").click()')
+        wait_until(lambda: browser.execute_script("return document.activeElement.id") == "compose-text")
+        browser.execute_script(KEYBOARD, script_args=[380])
+        assert browser.execute_script(WRITTEN_IN) == ["fixed", 0, 372]
 
 
 @needs_browser

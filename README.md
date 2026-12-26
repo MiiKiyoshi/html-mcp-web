@@ -326,6 +326,8 @@ ssh -L <port>:localhost:<port> <server>
 
 With the page token on, open the link `html-mcp-web link` prints on the server instead, once.
 
+While you write a comment, its box stands just above the keyboard.
+
 On a phone the artifact tabs give way to one button naming the artifact shown, which lists
 them all, and **Fit column** over a document or a paper zooms to one column of text; pressed
 again, it goes to the next column. **Fit** gives the whole page back.

@@ -70,6 +70,13 @@ export function attachPanelGrips({
     if (saved > 0) layout.style.setProperty(variable, `${saved}px`);
   }
 
+  // The size a drag began with, given back when the browser takes the drag for itself, as it does
+  // when a second finger lands to zoom the page.
+  const sizeNow = (variable) => {
+    const before = layout.style.getPropertyValue(variable);
+    return () => (before ? layout.style.setProperty(variable, before) : layout.style.removeProperty(variable));
+  };
+
   // The size the page's CSS sets, given back by a double click on the grip.
   for (const [grip, name, variable, size] of [[widthGrip, "SidebarWidth", width, "width"],
     [heightGrip, "PanelHeight", height, "height"]]) {
@@ -98,6 +105,7 @@ export function attachPanelGrips({
     widthGrip.classList.add("dragging");
     document.body.classList.add("sidebar-resizing");
     const right = layout.getBoundingClientRect().right;
+    const giveBack = sizeNow(width);
     let pixels = null;
     follow(widthGrip, down, (pointer) => {
       pixels = setWidth(right - pointer.x);
@@ -106,7 +114,8 @@ export function attachPanelGrips({
       if (moved) draggedAt = performance.now();
       widthGrip.classList.remove("dragging");
       document.body.classList.remove("sidebar-resizing");
-      if (pixels !== null) keep("SidebarWidth", pixels);
+      if (ended.type === "pointercancel") giveBack();
+      else if (pixels !== null) keep("SidebarWidth", pixels);
       resized("width");
     });
   });
@@ -125,6 +134,7 @@ export function attachPanelGrips({
     // or of the window, where a phone's page scrolls under a panel standing at the window's foot.
     const bottom = sidebar.getBoundingClientRect().bottom;
     const held = holdSplit();
+    const giveBack = sizeNow(height);
     let pixels = null;
     follow(handle, down, (pointer) => {
       pixels = setHeight(bottom - pointer.y + above);
@@ -133,7 +143,10 @@ export function attachPanelGrips({
     }, (ended, moved) => {
       if (ended.cancelable) ended.preventDefault();
       if (moved) draggedAt = performance.now();
-      if (pixels !== null) keep("PanelHeight", pixels);
+      if (ended.type === "pointercancel") {
+        giveBack();
+        held?.hold();
+      } else if (pixels !== null) keep("PanelHeight", pixels);
       held?.keep();
       resized("height");
     });
@@ -178,7 +191,7 @@ export function attachPanelGrips({
 
 // A drag on a grip, from the press `down`: `frame(pointer)` sets the size from where the
 // pointer is, `{ x, y }`, once a frame at most, and `end(ended, moved)` is told when the
-// pointer lifts, with whether it moved. A finger sends more moves than the screen draws, and
+// pointer lifts, or the browser takes it (a pointercancel), with whether it moved. A finger sends more moves than the screen draws, and
 // each one resized what is reviewed and wrote the size to storage, so the grip answered late
 // and the drag read as stuck: one size per frame is all a drag can show, and the size is kept
 // once, at the end.

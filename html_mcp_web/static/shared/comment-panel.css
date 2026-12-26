@@ -292,6 +292,9 @@
   padding: 0.05rem 0.3rem;
   border-radius: 3px;
 }
+/* A file's path or a link longer than the card goes on to the next line. A card wider than the
+   list for it had the whole list slide sideways under a finger. */
+.anchor-quote, .cmt-preview, .cmt-latest, .thread-text, .edit { overflow-wrap: anywhere; }
 /* The words an opened comment is on. A left rule sets them apart from the thread. */
 .anchor-quote { margin: 0; padding: 5px 8px; border-left: 2px solid var(--source-comment-dot); color: var(--fg-dim); background: var(--bg); font-size: var(--text-body); line-height: 1.4; }
 .cmt-preview {
@@ -363,7 +366,6 @@
 .thread-text code {
   font-family: var(--mono);
   font-size: var(--text-small);
-  overflow-wrap: anywhere;
 }
 .thread-text :not(pre) > code,
 .thread-text pre {
@@ -373,7 +375,7 @@
 }
 .thread-text :not(pre) > code { padding: 0 0.25em; }
 .thread-text pre { margin: 0; padding: 0.25rem 0.45rem; white-space: pre-wrap; }
-.thread-text a { color: var(--accent); overflow-wrap: anywhere; }
+.thread-text a { color: var(--accent); }
 /* Math (markdown.js), in an entry and in a closed card's words, at the size of the words
    around it, which KaTeX would set a fifth larger. A formula set apart fills its line, and scrolls across where the card is too
    narrow for it; it stays in the line, so the line break written after it ends that line and

@@ -216,7 +216,10 @@ export function createCommentCard({
     const node = Array.from($("#comments-list").children).find(
       (child) => child.dataset.commentId === commentId,
     );
-    node?.querySelector(".entry-edit-input")?.focus({ preventScroll: true });
+    const input = node?.querySelector(".entry-edit-input");
+    if (!input) return;
+    scrollToShow(input.closest(".cmt-form"), { block: "nearest", behavior: "smooth" });
+    input.focus({ preventScroll: true });
   }
 
   // Editing rewrites the entry in place: the author and time stay, so a typo fix
@@ -247,7 +250,7 @@ export function createCommentCard({
       cancel();
       $("#comments-list").focus({ preventScroll: true });
     });
-    return h("div", { class: "cmt-form mode-edit" }, textarea,
+    return h("div", { class: "cmt-form mode-edit typing-box" }, textarea,
       h("div", { class: "cmt-form-actions" },
         actionButton("cmt-form-cancel", "Cancel", cancel),
         actionButton("cmt-form-submit", "Save", save)));
@@ -361,7 +364,7 @@ export function createCommentCard({
     });
     const submitButton = h("button", { class: "cmt-form-submit", type: "button", text: "Post reply",
                                        title: `Post reply (${host.settings.sendKeyName()})`, onclick: submit });
-    return h("div", { class: "cmt-form mode-reply" },
+    return h("div", { class: "cmt-form mode-reply typing-box" },
       h("div", { class: "cmt-form-title", text: host.labels.replyBox }),
       textarea,
       h("div", { class: "cmt-form-actions" }, actionButton("cmt-form-cancel", "Cancel", closeReply), submitButton));
