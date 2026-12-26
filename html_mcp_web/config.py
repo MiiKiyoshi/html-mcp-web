@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import yaml
 
-from .shared import accounts, agents
+from .shared import accounts, agents, shared_file
 
 DEFAULT_CONFIG_NAME = ".html-mcp-web.yaml"
 DEFAULT_PORT = 8765
@@ -449,9 +449,11 @@ def write_bytes_atomically(path: Path, data: bytes, mode_from: Path | None = Non
             umask = os.umask(0)
             os.umask(umask)
             os.chmod(temp, 0o666 & ~umask)
-        os.replace(temp, target)
+        shared_file.replace(temp, target)
     except BaseException:
-        Path(temp).unlink(missing_ok=True)
+        # Windows refuses this too while another program has the file open, and the error to tell is the first.
+        with contextlib.suppress(PermissionError):
+            Path(temp).unlink(missing_ok=True)
         raise
     with contextlib.suppress(OSError):
         folder = os.open(target.parent, os.O_RDONLY)

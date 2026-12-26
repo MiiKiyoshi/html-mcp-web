@@ -32,6 +32,7 @@ import logging
 
 from html_mcp_web.config import alias_file_name
 from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.shared import shared_file
 
 KEEP = 100
 MAX_BYTES = 500 * 2**20
@@ -69,9 +70,11 @@ def write_atomically(path: Path, data: bytes) -> None:
             os.umask(umask)
             os.chmod(temp, 0o666 & ~umask)
         _step("rename")
-        os.replace(temp, path)
+        shared_file.replace(temp, path)
     except BaseException:
-        Path(temp).unlink(missing_ok=True)
+        # Windows refuses this too while another program has the file open, and the error to tell is the first.
+        with contextlib.suppress(PermissionError):
+            Path(temp).unlink(missing_ok=True)
         raise
     _step("sync folder")
     _sync_folder(path.parent)

@@ -5035,9 +5035,13 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
             # At the page's own size, two fingers on the artifact zoom the artifact alone.
             # Pinched again when nothing came of it: on GitHub's Windows runners the first pinch
             # in the frame of another site, just loaded, zoomed nothing. Why is not known, and a
-            # failure says whether the artifact was touched at all.
+            # failure says when each pinch was made, which touches the artifact had of them, and
+            # the window's own zoom.
+            pinched, began = [], time.monotonic()
+
             def zoomed_alone() -> bool:
                 driver.switch_to.default_content()
+                pinched.append(round(time.monotonic() - began, 1))
                 pinch(artifact["x"], above + artifact["y"], 40, 120)
                 if above:
                     driver.switch_to.frame(driver.find_element("css selector", "#framed"))
@@ -5047,11 +5051,18 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
             if above:
                 driver.switch_to.frame(driver.find_element("css selector", "#framed"))
             browser.execute_script(
-                'window.touches = 0; document.querySelector("#artifact-frame").contentDocument'
-                '.addEventListener("touchstart", () => { window.touches += 1; }, true);')
-            wait_until(zoomed_alone, seen=lambda: (place, browser.execute_script(
-                'return {touches: window.touches, scale: visualViewport.scale, inner: [innerWidth, innerHeight]};'),
-                artifact))
+                'window.touched = {}; window.touchedDocument = document.querySelector("#artifact-frame").contentDocument;'
+                'for (const kind of ["touchstart", "touchmove", "touchend", "touchcancel"]) window.touchedDocument'
+                '.addEventListener(kind, () => { window.touched[kind] = (window.touched[kind] ?? 0) + 1; }, true);')
+
+            def pinches_seen() -> tuple:
+                inside = browser.execute_script(
+                    'return {touched: window.touched, inner: [innerWidth, innerHeight], sameDocument: window.touchedDocument'
+                    ' === document.querySelector("#artifact-frame").contentDocument};')
+                driver.switch_to.default_content()
+                return place, pinched, inside, artifact, driver.execute_script(page_zoom)
+
+            wait_until(zoomed_alone, seen=pinches_seen)
             driver.switch_to.default_content()
             assert driver.execute_script(page_zoom) == 1, place
 

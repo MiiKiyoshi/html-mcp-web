@@ -3,16 +3,19 @@ that the Read view and the comments read."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("hwpx")
 
-from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions  # noqa: E402
+from html_mcp_web.config import write_bytes_atomically  # noqa: E402
+from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions, write_atomically  # noqa: E402
 from html_mcp_web.received import worker  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.package import ReceivedFileError  # noqa: E402
+from html_mcp_web.shared import shared_file  # noqa: E402
 from tests.received import word_docx  # noqa: E402
 
 
@@ -90,6 +93,41 @@ def test_a_revision_file_left_without_its_line_makes_room(tmp_path: Path) -> Non
     assert revisions.current().number == 1
     assert revisions.append(b"two", "owner", None, []).number == 2 and revisions.bytes(2) == b"two"
     assert (revisions.folder / "2-kept-1.docx").read_bytes() == b"left by a crash" and revisions.current().number == 2
+
+
+@pytest.mark.parametrize("write", [write_atomically, write_bytes_atomically])
+def test_a_file_a_scanner_holds_for_a_moment_is_still_written(tmp_path: Path, monkeypatch, write) -> None:
+    """Windows refuses to move or remove a file another program has open, and a virus scanner opens
+    each one just written. The move is tried again until it lets go; when it never does, the error
+    is the move's own, not that of removing the temporary file after it."""
+    held = [3]
+    move, remove = os.replace, Path.unlink
+
+    def refused(source, target):
+        if held[0] > 0:
+            held[0] -= 1
+            raise PermissionError(13, "The process cannot access the file", str(source), None, str(target))
+        move(source, target)
+
+    def unlink(path, missing_ok=False):
+        if held[0] > 0:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        remove(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(shared_file, "WINDOWS", True)
+    monkeypatch.setattr(shared_file, "PAUSE", 0)
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    picture = tmp_path / "loaf.jpg"
+    write(picture, b"crust")
+    assert picture.read_bytes() == b"crust"
+    assert [path.name for path in tmp_path.iterdir()] == ["loaf.jpg"]
+
+    held[0] = 10 ** 6
+    with pytest.raises(PermissionError) as error:
+        write(picture, b"crumb")
+    assert error.value.filename2 == str(picture)
+    assert picture.read_bytes() == b"crust"
 
 
 def test_the_projection_follows_the_file(tmp_path: Path) -> None:

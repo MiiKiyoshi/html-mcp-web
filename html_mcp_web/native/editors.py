@@ -26,6 +26,8 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
 
+from html_mcp_web.shared import shared_file
+
 MANIFEST = Path(__file__).with_name("editors.json")
 # A download or an unpacking in progress, in the cache folder; one left by a crash is removed by
 # a later fetch once it is an hour old.
@@ -167,7 +169,7 @@ def fetch(progress: Callable[[int, int], None] | None = None) -> Path:
         if installed() != target:
             if target.exists():
                 shutil.rmtree(target)
-            os.replace(staging, target)
+            shared_file.replace(staging, target)
             staging = None
         # else another fetch put the same bundle in place meanwhile, and a server may be serving it.
     finally:
