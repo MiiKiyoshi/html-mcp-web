@@ -706,9 +706,12 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
 # What is worth compressing on its way: a picture, a .woff2 or a PDF is compressed already. The editors'
 # .ttf fonts and WebAssembly go down by half, once for each bundle, as the browser keeps them.
 COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml", "font/ttf", "application/wasm")
+# What a file is answered with also when it goes compressed.
+KEPT_HEADERS = ("Cache-Control", "Content-Security-Policy", "X-Content-Type-Options")
 # Python's own table of endings, as aiohttp's FileResponse has. The system's is not asked: Windows'
 # registry often has .js as text/plain, and a browser runs no module sent as that.
 FILE_TYPES = mimetypes.MimeTypes()
+FILE_TYPES.add_type("font/ttf", ".ttf")
 
 
 @web.middleware
@@ -727,7 +730,8 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
         path: Path = response["file"]
         at = path.stat()
         mark = f"{at.st_mtime_ns:x}-{at.st_size:x}"
-        headers = {"Cache-Control": response.headers["Cache-Control"], "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
+        headers = {**{name: response.headers[name] for name in KEPT_HEADERS if name in response.headers},
+                   "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
         if any(tag.value == mark for tag in request.if_none_match or ()):
             return web.Response(status=304, headers=headers)
         response = web.Response(body=await asyncio.to_thread(path.read_bytes), headers={**headers, "Content-Type": kind})
@@ -1266,7 +1270,7 @@ class HtmlReviewServer:
                    "X-Content-Type-Options": "nosniff"}
         if path.suffix == ".wasm":
             headers["Content-Type"] = "application/wasm"
-        return web.FileResponse(path, headers=headers)
+        return kept_file(path, headers)
 
     def _artifact_roots(self) -> list[Path]:
         # Only the directories that hold artifact files are watched recursively; the
