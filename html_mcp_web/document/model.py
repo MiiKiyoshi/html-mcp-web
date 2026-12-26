@@ -6,6 +6,7 @@ Lengths are in points unless their name says mm. Colours are six hex digits with
 from __future__ import annotations
 
 import base64
+import json
 import time
 import urllib.parse
 from collections.abc import Sequence
@@ -20,9 +21,31 @@ def _no_borders() -> dict[str, Border | None]:
 
 @dataclass
 class Picture:
+    """``source`` says where the picture is made, the link its page keeps on it."""
+
     data: bytes
     width: float
     height: float
+    source: str | None = None
+
+
+#: The attributes a page keeps on an <svg> to say where the figure is made: a Figma frame, a datadeck graph, a script.
+MADE_BY = ("data-figma", "data-datadeck", "data-source")
+
+
+def made_by(svg: bytes) -> str | None:
+    """Where the drawing *svg* is made, of its root's attributes."""
+    from lxml import etree
+
+    parser = etree.XMLPullParser(events=("start",), resolve_entities=False, no_network=True, load_dtd=False)
+    try:
+        for at in range(0, len(svg), 1 << 16):
+            parser.feed(svg[at:at + (1 << 16)])
+            for _, root in parser.read_events():
+                return next((root.get(name) for name in MADE_BY if root.get(name)), None)
+    except etree.XMLSyntaxError:
+        pass
+    return None
 
 
 @dataclass
@@ -164,7 +187,7 @@ const drawn = (el) => {
 # order, each with the data-block number the pour kept on every part of a block it cut. A
 # drawing (an svg, a canvas, math) is marked data-model-shot="N" for JS_SHOT. A paragraph's
 # runs keep the spaces at their ends: a part cut at a space has it at the start of the next.
-JS_READ = DRAWN + r"""
+JS_READ = DRAWN + f"const MADE_BY = {json.dumps(MADE_BY)};" + r"""
 const PT = 0.75;
 const pages = Array.from(document.querySelectorAll('section.page'));
 if (pages.length === 0) return null;
@@ -247,6 +270,8 @@ const runsOf = (nodes, out, base) => {
     if (shotted(n)) {
       // An svg file is shot as drawn, and is still a file the project must hold, drawn or not.
       if (tag === 'img') run.file = n.getAttribute('src') || '';
+      const svg = tag === 'svg' ? n : n.querySelector('svg');
+      run.source = MADE_BY.map((name) => svg?.getAttribute(name)).find(Boolean);
       const box = drawn(n);
       if (box !== null) {
         n.setAttribute('data-model-shot', String(shots));
@@ -541,10 +566,12 @@ def _run(data: dict[str, Any], shots: list[bytes], project_dir: Path) -> Run:
     if "img" in data:
         picture = Picture(_image_bytes(data["img"], project_dir), data["width"], data["height"])
     elif "shot" in data:
-        picture = Picture(shots[data["shot"]], data["width"], data["height"])
+        picture = Picture(shots[data["shot"]], data["width"], data["height"], data.get("source"))
     # An svg file is shot as drawn, and must be in the project whether it drew anything or not.
     if "file" in data and not data["file"].startswith("data:"):
         _project_file(data["file"], project_dir)
+    if "file" in data and picture is not None:
+        picture.source = made_by(_image_bytes(data["file"], project_dir))
     return Run(text=data["text"], field=data["field"], picture=picture, **{name: data[name] for name in _MARKS})
 
 

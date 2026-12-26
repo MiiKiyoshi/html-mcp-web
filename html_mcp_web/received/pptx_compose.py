@@ -21,11 +21,12 @@ import copy
 import io
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Container, Iterator
 from typing import Any
 
 from lxml import etree
 
+from html_mcp_web.document.model import made_by
 from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.page_total import layout_of
 from html_mcp_web.received.pptx_rules import A, P
@@ -427,6 +428,9 @@ class Composed:
             raise ReceivedFileError(f"{at}: it is not a picture; nothing was written")
         x, y, width, _ = self.frame(slide, shape)
         edit = self.edit(slide)
+        if given.get("source") is None:
+            given = {**given, "source": given.get("svg") and made_by(given["svg"]) or _made(
+                shape, _drawings(self.edit(_rels_of(slide)).root, slide, self.parts), self.parts.__getitem__)}
         used = {node.get(key) for node, key in _references(shape)}
         fill = shape.find(f"{{{P}}}blipFill")
         for part in fill.findall(f"{{{A}}}srcRect"):
@@ -573,13 +577,32 @@ def pictures(data: bytes) -> Iterator[tuple[str, list[str | None]]]:
     """The host's ref of each picture whose source the deck keeps, with that source."""
     file = Package.open(data)
     for number, slide in enumerate(file.sections, 1):
-        if _SOURCE.encode() not in file.read(slide):
+        if _SOURCE.encode() not in file.read(slide) and _SVG.encode() not in file.read(slide):
             continue
-        for one in file.xml(slide).iter(f"{{{_SOURCE}}}source"):
-            shape, place = next(one.iterancestors(f"{{{P}}}pic")), []
+        drawings = _drawings(file.xml(_rels_of(slide)), slide, file.names) if _rels_of(slide) in file.names else {}
+        for shape in file.xml(slide).iter(f"{{{P}}}pic"):
+            if (source := _made(shape, drawings, file.read)) is None:
+                continue
+            place = []
             while shape.tag != f"{{{P}}}spTree":
                 parent = shape.getparent()
                 if parent.tag in (f"{{{P}}}spTree", f"{{{P}}}grpSp"):
                     place.insert(0, [kid for kid in parent if kid.tag in _SHAPES].index(shape))
                 shape = parent
-            yield f"s{number}.sh{'.'.join(map(str, place))}", [one.text or ""]
+            yield f"s{number}.sh{'.'.join(map(str, place))}", [source]
+
+
+def _drawings(rels: etree._Element, slide: str, names: Container[str]) -> dict[str, str]:
+    """The picture parts *slide* leads to in *rels*, of the file's *names*, by the ids of their relationships."""
+    return {entry.get("Id"): _target(slide, entry) for entry in rels
+            if entry.get("Type") == _IMAGE and entry.get("TargetMode") != "External" and _target(slide, entry) in names}
+
+
+def _made(picture: etree._Element, drawings: dict[str, str], read: Callable[[str], bytes]) -> str | None:
+    """Where the *picture* is made: what a batch said, else the link its drawing has from its page."""
+    for one in picture.iterfind(f"{{{P}}}nvPicPr/{{{P}}}cNvPr/{{{A}}}extLst/{{{A}}}ext/{{{_SOURCE}}}source"):
+        return one.text or ""
+    for one in picture.iterfind(f"{{{P}}}blipFill/{{{A}}}blip/{{{A}}}extLst/{{{A}}}ext/{{{_SVG}}}svgBlip"):
+        if one.get(_EMBED) in drawings:
+            return made_by(read(drawings[one.get(_EMBED)]))
+    return None

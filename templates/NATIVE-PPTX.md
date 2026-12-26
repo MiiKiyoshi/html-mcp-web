@@ -56,7 +56,9 @@ Every ref of a batch names the file as you read it. A slide added, moved or dele
 
 Prefer `insert_slides` to `add_slide` for a slide with a figure, a table or more than a title.
 
-`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place and width, and the height follows the new picture. Say in `source` where the picture is made (a Figma node, a datadeck path), so that it can be made again; `replace_picture` keeps the `source` and `alt` you leave out.
+`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place and width, and the height follows the new picture. Say in `source` where the picture is made (a Figma frame's link, a datadeck link), so that it can be made again; an svg with that link on its root (`data-figma`, `data-datadeck` or `data-source`) needs no `source`. `replace_picture` keeps the `alt` you leave out, and the `source` unless the new svg has a link of its own.
+
+The figures of a deck made from a page keep the links they had there. When one was changed where it is made, find it by its `{picture source: ...}`, export it again to an svg file in the project and give that file to `replace_picture`; the file can go afterwards. Words and lines inside a picture are changed where it is made, never in the deck.
 
 Frames are in pixels of a slide 1280 wide (720 high at 16:9). `set_frame` moves and sizes any shape. A group is moved whole.
 

@@ -23,6 +23,8 @@ from html_mcp_web.received.docx_import import W  # noqa: E402
 from html_mcp_web.received.hwpx_import import HC, HH, HP  # noqa: E402
 from html_mcp_web.received.insert import MARK, frame, insert, named  # noqa: E402
 from html_mcp_web.received.package import Package, ReceivedFileError  # noqa: E402
+from tests.documents import read_built  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
 from tests.received import entries, hangul_sample, hard_docx, hard_hwpx, sample_png, word_docx, word_sample  # noqa: E402
 
 FORMATS = ("docx", "hwpx")
@@ -278,6 +280,39 @@ def test_a_picture_is_replaced_in_place_and_the_old_one_goes(fmt, tmp_path):
     assert [package.read(name) for name in pictures] == [OTHER]
     main = package.read(MAIN[fmt]).decode()
     assert "source: figma 12:3" in main and "a square" in main
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_linked_picture_says_where_it_is_made(fmt, tmp_path):
+    """Catches: the link of a page's figure lost in the file made of it, or an old link beside a new picture."""
+    from html_mcp_web.received.insert import pictures
+
+    def linked(source, data=PNG):
+        return Paragraph([Run(picture=Picture(data, 50, 50, source))])
+
+    data = written(fmt, [text("a"), linked("figma 1:2"), linked(None)], tmp_path)
+    assert list(pictures(data))[:1] == [("b1", ["figma 1:2"])] and [None] in dict(pictures(data)).values()
+    for theirs, op, said in (("figma 3:4", {}, "figma 3:4"), (None, {}, "figma 1:2"), ("figma 3:4", {"source": "x"}, "x")):
+        op = {"op": "replace_picture", "block": "b1", "path": "x.png", **op}
+        out, _ = put(data, [[linked(theirs, OTHER)]], [1], tmp_path, made=True, ops=[op])
+        assert dict(pictures(out))["b1"] == [said]
+
+
+@needs_browser
+def test_a_pages_figures_keep_their_links_in_word_and_hangul(tmp_path):
+    """Catches: the link lost on the way from the page, or taken for one by a figure that has none."""
+    from html_mcp_web.received.insert import pictures
+
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" {} width="80" height="40" viewBox="0 0 80 40">'
+           '<rect width="80" height="40" fill="#0a7"/></svg>').format
+    (tmp_path / "plot.svg").write_text("<!-- a plot -->" + svg('data-datadeck="~/iv.datadeck#g1"'), "utf-8")
+    link = "https://www.figma.com/design/k?node-id=1-2&amp;t=a"
+    linked = svg(f'data-figma="{link}"')
+    _, model = read_built(tmp_path, f"<figure>{linked}</figure>\n<figure>{svg('')}</figure>\n"
+                                    '<figure><img src="plot.svg" alt=""></figure>')
+    for fmt in FORMATS:
+        assert [source for _, held in pictures(written(fmt, model.blocks, tmp_path)) for source in held] == [
+            "https://www.figma.com/design/k?node-id=1-2&t=a", None, "~/iv.datadeck#g1"]
 
 
 @pytest.mark.parametrize("fmt", FORMATS)

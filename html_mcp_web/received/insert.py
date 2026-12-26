@@ -314,6 +314,16 @@ def without(data: bytes, names: set[str]) -> bytes:
     return keep_zip_info(data, out.getvalue())
 
 
+def tell(picture: etree._Element, alt: str | None, source: str | None) -> None:
+    """Keeps the text and the source of a Hangul *picture* in its comment."""
+    comment = picture.find(_hp("shapeComment"))
+    if comment is None:
+        comment = etree.Element(_hp("shapeComment"))
+        _after(next(picture.find(_hp(name)) for name in ("caption", "outMargin", "pos", "sz")
+                    if picture.find(_hp(name)) is not None), comment)
+    comment.text = described(alt, source, comment.text or "") or None
+
+
 def described(alt: str | None, source: str | None, had: str) -> str:
     """A Hangul picture's comment: *had* with its text and its source line replaced by those given."""
     lines = [line for line in had.split("\n") if not line.startswith(SOURCE)] if alt is None else [alt]
@@ -737,7 +747,7 @@ class _Word(_File):
             before += [node.get(f"{{{R}}}embed") for node in more.iter(etree.Element) if node.get(f"{{{R}}}embed")]
             blip.remove(more)
         blip.set(f"{{{R}}}embed", self.link(next(theirs.iter(f"{{{_A}}}blip")).get(f"{{{R}}}embed")))
-        self.tell([drawing], op)
+        self.tell([drawing], {"source": _source(next(theirs.iter(f"{{{_WP}}}docPr")).get("title")), **op})
         self.edit(DOCX_MAIN).changed(drawing)
         for rid in before:
             self.unlink(rid)
@@ -1213,7 +1223,7 @@ class _Hangul(_File):
         image = picture.find(_hc("img"))
         before = image.get("binaryItemIDRef")
         image.set("binaryItemIDRef", self.item(theirs.find(_hc("img")).get("binaryItemIDRef")))
-        self.tell([picture], op)
+        self.tell([picture], {"source": _source(theirs.findtext(_hp("shapeComment"))), **op})
         self.edit(self.part_of[block]).changed(picture)
         self.unlist(before)
 
@@ -1239,12 +1249,7 @@ class _Hangul(_File):
     def tell(self, blocks: list[etree._Element], op: dict[str, Any]) -> None:
         """Keeps the operation's alt text and source with its picture."""
         for picture in (one for block in blocks for one in block.iter(_hp("pic")) if op.get("alt") or op.get("source")):
-            comment = picture.find(_hp("shapeComment"))
-            if comment is None:
-                comment = etree.Element(_hp("shapeComment"))
-                _after(next(picture.find(_hp(name)) for name in ("caption", "outMargin", "pos", "sz")
-                            if picture.find(_hp(name)) is not None), comment)
-            comment.text = described(op.get("alt"), op.get("source"), comment.text or "") or None
+            tell(picture, op.get("alt"), op.get("source"))
 
     def check(self, out: bytes, data: bytes) -> None:
         """Refuses what python-hwpx's validation finds in *out* and did not in *data*."""

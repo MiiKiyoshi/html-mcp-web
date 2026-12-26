@@ -148,7 +148,11 @@ def _add_run(paragraph, container, model: Run, counts: dict[str, Any], room: tup
     if model.picture is not None:
         # In hundredths of a point, as the hwpx export measures it.
         width, height = _picture_size(model.picture, room)
-        run.add_picture(io.BytesIO(model.picture.data), width=Pt(width / 100), height=Pt(height / 100))
+        shape = run.add_picture(io.BytesIO(model.picture.data), width=Pt(width / 100), height=Pt(height / 100))
+        if model.picture.source:
+            from .received.insert import SOURCE
+
+            shape._inline.docPr.set("title", SOURCE + clean(model.picture.source))
         counts["pictures"] += 1
 
 

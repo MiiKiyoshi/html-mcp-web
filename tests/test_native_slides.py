@@ -512,6 +512,32 @@ async def test_a_picture_goes_in_and_says_where_it_is_made(talk: Talk) -> None:
     whole(talk.data, before)
 
 
+async def test_a_figures_own_link_says_where_it_is_made(tmp_path: Path) -> None:
+    """Catches: a deck made of a page whose figures are linked that says {picture}, a new export's link not told, or
+    the link gone with a picture that has none."""
+    one, first, second = Talk(), "https://www.figma.com/design/k?node-id=1-2&t=a", "https://www.figma.com/design/k?node-id=3-4"
+    linked = DRAWING.replace("<svg ", '<svg data-figma="{}" ')
+    content = CONTENT.replace('<img src="figure.svg" style="width:400px">',
+                              linked.format(first.replace("&", "&amp;")).replace("<svg ", '<svg style="width:400px" '))
+    await one.start(tmp_path, await asyncio.to_thread(exported, content))
+    try:
+        ref = re.search(r"(s3\.sh\d+) \{picture source: (.*)\}", await one.lines())
+        assert ref[2] == first.replace("_", "\\_")
+        for name, svg in (("new", linked.format(second)), ("plot", linked.replace("figma", "datadeck").format("~/iv.datadeck#g1"))):
+            (tmp_path / f"{name}.svg").write_text(svg, "utf-8")
+        frame = {"x": 40, "y": 300, "w": 200, "h": 50}
+        for op, said in (({"path": "photo.png"}, first), ({"path": "new.svg"}, second), ({"path": "figure.svg"}, second),
+                         ({"path": "plot.svg"}, "~/iv.datadeck#g1"), ({"path": "new.svg", "source": "by hand"}, "by hand")):
+            await one.edit({"op": "replace_picture", "block": ref[1], **op})
+            assert f"{ref[1]} {{picture source: {said}}}" in await one.lines()
+        await one.edit({"op": "insert_picture", "slide": "s4", "path": "new.svg", "frame": frame},
+                       {"op": "duplicate_slide", "slide": "s3"})
+        assert [f"{{picture source: {said}}}" in await one.lines() for said in (second, "by hand")] == [True, True]
+        assert (await one.lines()).count("{picture source: by hand}") == 2
+    finally:
+        await one.stop()
+
+
 async def test_a_frame_is_set_in_the_pages_own_pixels(talk: Talk) -> None:
     from pptx import Presentation
 

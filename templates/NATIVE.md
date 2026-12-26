@@ -52,7 +52,7 @@ Propose instead of editing when you are asked for suggestions, or when `tracking
 
 `insert_blocks` takes the blocks of [KITS.md](KITS.md) 12.2, written as the document kit's export writes them. In a file the kit did not make, headings and text take the file's own formats, and a heading level the file lacks is refused.
 
-`path` is a png, jpg, gif or svg (written as a png) in the project. The file keeps `source`, what makes the picture: a Figma node, a datadeck file. `replace_picture` takes a block with one picture and keeps its place and width, and its `source` and `alt` unless given. While Word's `tracking` is true, new blocks and pictures are refused.
+`path` is a png, jpg, gif or svg (written as a png) in the project. The file keeps `source`, what makes the picture: a Figma frame's link, a datadeck link; an svg with that link on its root (`data-figma`, `data-datadeck` or `data-source`) needs no `source`, and the figures of a file made from a page keep the links they had there. `replace_picture` takes a block with one picture and keeps its place and width, and its `source` and `alt` unless given or, for `source`, the new svg has a link. When a figure was changed where it is made, export it again to a file in the project and give that to `replace_picture`. While Word's `tracking` is true, new blocks and pictures are refused.
 
 A text holds no line break: a new paragraph is `insert_paragraph`. What the file's own XML cannot take (section settings, a drawing, a style, half a field) is refused: the message names the block, and nothing is written. Change the batch, or tell the reviewer what you could not do. Check a page with `image(artifact, page=N)`.
 
