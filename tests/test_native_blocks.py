@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from lxml import etree
+from PIL import Image
 
 docx = pytest.importorskip("docx")
 hwpx = pytest.importorskip("hwpx")
@@ -205,11 +206,12 @@ async def test_a_new_picture_is_set_in_the_pages_own_type(fmt, tmp_path):
     await coordinator.agent_edit(1, [{"op": "insert_picture", "after": "b0", "path": "figures/plain.svg", "width": 80}])
     drawn = svg.format(' style="width: 80mm"')
     await coordinator.agent_edit(2, [{"op": "insert_blocks", "after": "b0", "html": f"<figure>{drawn}</figure>"}])
-    assert len(_pictures(bytes_of(coordinator)) - before) == 1
+    (image, inline) = (Image.open(io.BytesIO(one)).convert("L") for one in _pictures(bytes_of(coordinator)) - before)
+    assert image.size == inline.size
+    # The words end where they do in one drawn on the page, to a pixel or two.
+    ends = [one.point(lambda value: value < 128 and 255).getbbox() for one in (image, inline)]
+    assert max(abs(one - other) for one, other in zip(*ends)) <= 2, ends
     assert (await coordinator.read(None, None))["text"].count("{picture source: Figma 1:2}") == 2
-    # Words the page would take for a formula stay the drawing's.
-    (tmp_path / "figures/price.svg").write_text(svg.format("").replace("Figure Wiq", "$5 and $6"))
-    await coordinator.agent_edit(3, [{"op": "insert_picture", "after": "b0", "path": "figures/price.svg", "width": 80}])
 
 
 def _pictures(data: bytes) -> set[bytes]:

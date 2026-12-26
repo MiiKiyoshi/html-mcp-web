@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import re
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -247,3 +248,43 @@ async def test_the_browser_asks_for_nothing_but_the_page(tmp_path: Path, elsewhe
     else:
         assert {"img", "fetch", "beacon", "socket", "frame"} <= set(asked), asked
         assert "GET /state?fetch" in own and any(one.startswith("POST") for one in own)
+
+
+@needs_browser
+@needs_editors
+@pytest.mark.parametrize("fmt", ["docx", "pptx"])
+async def test_an_svg_of_the_project_runs_and_loads_nothing(tmp_path: Path, elsewhere, monkeypatch, fmt: str) -> None:
+    """Catches: an svg file, which is taken as it is, drawn otherwise than as an image, for the faces of the page: its
+    scripts run and what it names fetched by the server's browser, or that browser sent to another page."""
+    there, asked = elsewhere
+    monkeypatch.setattr(Page, "keep_to", lambda *others: None)  # the image itself keeps to what is in it
+    (tmp_path / "secret.png").write_bytes(picture((255, 0, 255), "PNG", (400, 300)))
+    (root := tmp_path / "project").mkdir()
+    ops = []
+    for number, form in enumerate((LOADS, RUNS)):
+        drawn = re.search(r"<svg.*</svg>", form.format(there=there, here=there, alias="a", secret=(tmp_path / "secret.png").as_uri()))[0]
+        (root / f"{number}.svg").write_text(
+            drawn.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).replace("<iframe ", '<iframe xmlns="http://www.w3.org/1999/xhtml" ')
+            .replace("</svg>", f'<style>@import "{there}/import";</style><script>fetch("{there}/script")</script><foreignObject width="9" height="9">'
+                     f'<meta xmlns="http://www.w3.org/1999/xhtml" http-equiv="refresh" content="0;url={there}/refresh"/></foreignObject>'
+                     '<text x="2" y="20">Words</text></svg>'), "utf-8")
+        ops.append({"op": "insert_picture", "path": f"{number}.svg"})
+    if fmt == "pptx":
+        talk = Talk()
+        await talk.start(root, await asyncio.to_thread(exported, CONTENT))
+        try:
+            await talk.edit(*({**op, "slide": "s2", "frame": {"x": 9, "y": 9, "w": 400, "h": 300}} for op in ops))
+            out = talk.data
+        finally:
+            await talk.stop()
+    else:
+        folder = root / import_file(root, root / ".html-mcp-web.yaml", word_sample(), "Letter.docx")["folder"]
+        server = HtmlReviewServer(replace(load_config(root / ".html-mcp-web.yaml"), port=available_port()))
+        app = server.create_app()
+        app.on_startup.clear()
+        app.on_cleanup.clear()
+        async with TestClient(TestServer(app, port=server.config.port)):
+            out = await Kit(server, "Letter", folder, "docx", False).draw([{**op, "after": "start"} for op in ops], word_sample())
+        for native in server.natives.values():
+            native.close()
+    assert asked == [] and (255, 0, 255) not in shown(out)

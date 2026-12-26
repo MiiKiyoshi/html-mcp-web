@@ -18,9 +18,9 @@ s4.sh2.0.p0 ¶ a paragraph of the group's first shape
 s4.n ¶ the slide's notes, their paragraphs parted by \n
 ```
 
-`find` gives the blocks holding that text; `blocks="3-5"` a range of slides. `{hidden}` marks a slide the show leaves out. What is not text shows as `{field slidenum: 4}`, `{equation}`, `{picture}`, `{chart}`, `{smartart}`, `{video}`, `{drawing}`. Their contents stay as they are; `{picture source: ...}` is made where it says, and can be replaced.
+`find` gives the blocks holding that text; `blocks="3-5"` a range of slides. `{hidden}` marks a slide the show leaves out. What is not text shows as `{field slidenum: 4}`, `{equation}`, `{picture}`, `{chart}`, `{smartart}`, `{video}`, `{drawing}`. Their contents stay, but a `{picture source: ...}` can be replaced.
 
-`\v` is a line break within a paragraph. `\ * _ { } [ ] ¶` take a backslash. Send text back unescaped. A long read ends with `read on with blocks=a-b`: read that next.
+`\v` is a line break within a paragraph. `\ * _ { } [ ] ¶` take a backslash. Send text back unescaped, as the document has it. A long read ends with `read on with blocks=a-b`: read that next.
 
 `review=true` adds the `comments` in the file, each with the `block` and the `quote` it is on. They are read only: tell the reviewer what they ask for.
 
@@ -52,11 +52,11 @@ Every ref of a batch names the file as you read it. A slide added, moved or dele
 
 ### Slides, pictures and frames
 
-`html` is one or more `<section>`s (one for `replace_slide`), written as KITS.md says, and an `ol.references` for new sources. It works in a deck made from a kit's page: that page's template builds the slides, its references can be cited, and page and reference numbers continue the deck's. A replaced slide keeps its notes when the html has no script; everything else on it goes, so change words with `set_text`.
+`html` is one or more `<section>`s (one for `replace_slide`), written as KITS.md says, and an `ol.references` for new sources. It works in a deck made from a kit's page: that page's template builds the slides, its references can be cited, and page and reference numbers continue the deck's. The error of a failed build refuses the batch. A replaced slide keeps its notes when the html has no script; everything else on it goes, so change words with `set_text`.
 
 Prefer `insert_slides` to `add_slide` for a slide with a figure, a table or more than a title.
 
-`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place and width, and the `source` and `alt` you leave out. `source` says where the picture is made (a Figma or datadeck link); an svg with that link on its root needs none. When a figure was changed there, export it to an svg in the project and `replace_picture` the one with its link.
+`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place, the width, and a `source` and `alt` you leave out. `source` is the link to where it is made (Figma, datadeck), if the svg's root has none. A figure changed there: export it to an svg in the project and `replace_picture` the one of that link.
 
 Frames are in pixels of a slide 1280 wide (720 high at 16:9). `set_frame` moves and sizes any shape. A group is moved whole.
 
