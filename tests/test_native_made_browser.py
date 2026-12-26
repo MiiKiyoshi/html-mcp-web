@@ -326,15 +326,16 @@ def lines_of(page: Made) -> str:
     return json.loads(asked(f"{page.base}/artifacts/Talk/native/read", {})[1])["text"]
 
 
-@pytest.mark.parametrize("choice", ["Edit", "Word", "Hangul"])
-def test_a_pictures_source_stays_when_the_editor_saves(tmp_path: Path, choice: str) -> None:
+@pytest.mark.parametrize(("choice", "linked"), [("Edit", False), ("Edit", True), ("Word", True), ("Hangul", True)])
+def test_a_pictures_source_stays_when_the_editor_saves(tmp_path: Path, choice: str, linked: bool) -> None:
     """Catches: where a picture is made, or its text for those who cannot see it, gone with the first save of an
     editor that writes the file its own way."""
     with project(tmp_path, "slides" if choice == "Edit" else "document") as page:
-        (tmp_path / "bars.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">'
+        link = ' data-figma="Figma 12:34"' if linked else ""
+        (tmp_path / "bars.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg"{link} viewBox="0 0 80 40">'
                                            '<rect width="80" height="40" fill="#0a7"/></svg>', "utf-8")
         page.first_edit(choice)
-        picture = {"op": "insert_picture", "path": "bars.svg", "source": "Figma 12:34", "alt": "Two bars"}
+        picture = {"op": "insert_picture", "path": "bars.svg", "alt": "Two bars", **({} if linked else {"source": "Figma 12:34"})}
         if choice == "Edit":
             edit(page, [{**picture, "slide": "s3", "frame": {"x": 900, "y": 400, "w": 200, "h": 100}}])
             deck = Deck(page)

@@ -18,7 +18,7 @@ s4.sh2.0.p0 ¶ a paragraph of the group's first shape
 s4.n ¶ the slide's notes, their paragraphs parted by \n
 ```
 
-`find` gives the blocks holding that text; `blocks="3-5"` a range of slides. `{hidden}` marks a slide the show leaves out. What is not text shows as `{field slidenum: 4}`, `{equation}`, `{picture}`, `{chart}`, `{smartart}`, `{video}`, `{drawing}`. Their contents stay as they are, but a picture can be replaced: `{picture source: ...}` says where it is made.
+`find` gives the blocks holding that text; `blocks="3-5"` a range of slides. `{hidden}` marks a slide the show leaves out. What is not text shows as `{field slidenum: 4}`, `{equation}`, `{picture}`, `{chart}`, `{smartart}`, `{video}`, `{drawing}`. Their contents stay, but a `{picture source: ...}` can be replaced.
 
 `\v` is a line break within a paragraph. `\ * _ { } [ ] ¶` take a backslash. Send text back unescaped, as the document has it. A long read ends with `read on with blocks=a-b`: read that next.
 
@@ -56,7 +56,7 @@ Every ref of a batch names the file as you read it. A slide added, moved or dele
 
 Prefer `insert_slides` to `add_slide` for a slide with a figure, a table or more than a title.
 
-`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place and width, and the height follows the new picture. Say in `source` where the picture is made (a Figma node, a datadeck path), so that it can be made again; `replace_picture` keeps the `source` and `alt` you leave out.
+`path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place, the width, and a `source` and `alt` you leave out. `source` is the link to where it is made (Figma, datadeck), if the svg's root has none. A figure changed there: export it to an svg in the project and `replace_picture` the one of that link.
 
 Frames are in pixels of a slide 1280 wide (720 high at 16:9). `set_frame` moves and sizes any shape. A group is moved whole.
 

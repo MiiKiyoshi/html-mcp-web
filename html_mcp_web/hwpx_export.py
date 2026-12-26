@@ -673,6 +673,10 @@ class _Writer:
             picture = paragraph.add_picture(self.image(run.picture.data), width=picture_width, height=picture_height,
                                             treat_as_char=True, char_pr_id_ref=self.run_shape(run))
             self.pictures += 1
+            if run.picture.source:
+                from .received.insert import tell
+
+                tell(picture.element, None, clean(run.picture.source))
             return picture.element.getparent()
         # python-hwpx writes "\n" and "\t" as hp:lineBreak and hp:tab.
         return paragraph.add_run(clean(run.text), char_pr_id_ref=self.run_shape(run)).element

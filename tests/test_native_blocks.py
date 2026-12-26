@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from lxml import etree
+from PIL import Image
 
 docx = pytest.importorskip("docx")
 hwpx = pytest.importorskip("hwpx")
@@ -191,6 +192,26 @@ async def test_a_picture_replaced_twice_and_undone(fmt, tmp_path):
     await coordinator.undo(answer["batch"])
     assert words(bytes_of(coordinator)) == words(before)
     assert _pictures(bytes_of(coordinator)) == _pictures(before)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_new_picture_is_set_in_the_pages_own_type(fmt, tmp_path):
+    """Catches: the words of a drawing that names no font, as an export of a figure for the page does, set in the
+    browser's own serif in place of the page's."""
+    coordinator = opened(tmp_path, written(fmt, [text("Alpha"), table("x")], tmp_path), fmt)
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" data-figma="Figma 1:2" viewBox="0 0 400 100"{}>'
+           '<text x="9" y="70" font-size="60">Figure Wiq</text></svg>')
+    (tmp_path / "figures/plain.svg").write_text('<?xml version="1.0"?>\n' + svg.format(' width="400" height="100"'))
+    before = _pictures(bytes_of(coordinator))
+    await coordinator.agent_edit(1, [{"op": "insert_picture", "after": "b0", "path": "figures/plain.svg", "width": 80}])
+    drawn = svg.format(' style="width: 80mm"')
+    await coordinator.agent_edit(2, [{"op": "insert_blocks", "after": "b0", "html": f"<figure>{drawn}</figure>"}])
+    (image, inline) = (Image.open(io.BytesIO(one)).convert("L") for one in _pictures(bytes_of(coordinator)) - before)
+    assert image.size == inline.size
+    # The words end where they do in one drawn on the page, to a pixel or two.
+    ends = [one.point(lambda value: value < 128 and 255).getbbox() for one in (image, inline)]
+    assert max(abs(one - other) for one, other in zip(*ends)) <= 2, ends
+    assert (await coordinator.read(None, None))["text"].count("{picture source: Figma 1:2}") == 2
 
 
 def _pictures(data: bytes) -> set[bytes]:

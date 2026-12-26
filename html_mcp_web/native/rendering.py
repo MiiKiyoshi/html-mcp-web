@@ -4,6 +4,7 @@ has at that place, served to Chrome alone, read and written by the kit's own exp
 Hangul do. The file it gives is the fragment received/insert.py takes the blocks from."""
 from __future__ import annotations
 
+import base64
 import html
 import os
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any, ContextManager
 
 from html_mcp_web.native.blocks import OPERATIONS
-from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.package import ReceivedFileError, parse_xml
 from html_mcp_web.template_content import ContentParser
 
 _PICTURES = (".svg", ".png", ".jpg", ".jpeg", ".gif")
@@ -31,10 +32,11 @@ def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: P
     from html_mcp_web.document.model import PageBreak, Paragraph, read_document
     from html_mcp_web.received.insert import MARK, frame
 
-    groups, places = {}, set()
+    said = re.search(r'<body[^>]*\bdata-lang="([\w-]+)"', content.read_text(encoding="utf-8"))
+    groups, places, lang = {}, set(), said[1] if said else "en"
     for number, op in enumerate(ops):
         if op["op"] in OPERATIONS:
-            groups[number] = _html(number, op, project_dir)
+            groups[number] = _html(number, op, project_dir, template, lang)
             if op["op"] != "replace_picture":  # which keeps its size, whatever the page
                 places.add(op["after"])
     frames = {frame(data, place) for place in places or {"start"}}
@@ -72,7 +74,7 @@ def render(ops: list[dict], data: bytes, fmt: str, *, template: Path, content: P
         return out.read_bytes()
 
 
-def _html(number: int, op: dict[str, Any], project_dir: Path) -> str:
+def _html(number: int, op: dict[str, Any], project_dir: Path, template: Path, lang: str) -> str:
     """What the operation draws, as content of the document kit."""
     if op["op"] == "insert_blocks":
         inner = op["html"]
@@ -88,8 +90,23 @@ def _html(number: int, op: dict[str, Any], project_dir: Path) -> str:
     file = (project_dir / path).resolve()
     if not file.is_relative_to(project_dir.resolve()) or not file.is_file():
         raise ReceivedFileError(f"{where}: {path!r} is not a file inside the project; nothing was written")
+    source = html.escape(path)
+    if file.suffix.lower() == ".svg":
+        try:
+            parse_xml(data := file.read_bytes(), file.name)
+            source = f"data:image/svg+xml;base64,{base64.b64encode(_in_type(data, template, lang)).decode('ascii')}"
+        except ReceivedFileError:
+            pass  # what reads the page says what is wrong with it
     under = f"<figcaption>{html.escape(caption)}</figcaption>" if caption else ""
-    return f'<figure><img src="{html.escape(path)}" alt="" style="width: {width}">{under}</figure>'
+    return f'<figure><img src="{source}" alt="" style="width: {width}">{under}</figure>'
+
+
+def _in_type(svg: bytes, template: Path, lang: str) -> bytes:
+    """*svg* set as it would be written in a figure of the page."""
+    from html_mcp_web.kits import svg_in_type
+
+    named = re.search(r"--serif-face:\s*([^;}]+)", (template / "skin.css").read_text(encoding="utf-8"))
+    return svg_in_type(svg, template, f"{named[1].strip() + ', ' if named else ''}'Kit Serif CJK', serif", lang)
 
 
 def _built(work: Path, body: str, frame: str, template: Path, content: Path, project_dir: Path) -> Path:

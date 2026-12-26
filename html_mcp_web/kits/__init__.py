@@ -468,6 +468,26 @@ def cjk_faces(html_text: str, lang: str) -> str:
     return "\n  <style>\n" + "".join(faces) + "  </style>"
 
 
+def svg_in_type(svg: bytes, skin_dir: Path, family: str, lang: str) -> bytes:
+    """The drawing *svg* with the faces of the page it is made for, in *lang* and of the skin in *skin_dir*, written in
+    it: shown as an image it has none of its page's. *family* is what its words are set in where it names nothing."""
+    from lxml import etree
+
+    root = etree.fromstring(svg, etree.XMLParser(resolve_entities=False, no_network=True))
+    if etree.QName(root).namespace != "http://www.w3.org/2000/svg":
+        return svg  # no browser draws it
+    faces = "".join(re.findall(r"@font-face\s*\{[^}]*\}", (skin_dir / "skin.css").read_text(encoding="utf-8")))
+    style = etree.Element("{http://www.w3.org/2000/svg}style")
+    style.text = (inline_woff2(faces, skin_dir / "fonts") + re.sub(r"</?style>", "", cjk_faces("".join(root.itertext()), lang))
+                  + "text { text-rendering: geometricPrecision; }")
+    root.insert(0, style)
+    if root.get("font-family") is None:
+        root.set("font-family", family)
+    # A face holds more than one shape of a letter, by language.
+    root.set("{http://www.w3.org/XML/1998/namespace}lang", lang)
+    return etree.tostring(root)
+
+
 def math_bundle() -> tuple[str, str]:
     """KaTeX for the head and the foot, everything inlined so the file opens offline.
 

@@ -32,7 +32,7 @@ _SHAPE = re.compile(r"s([1-9]\d{0,5})\.sh(\d{1,6}(?:\.\d{1,6})*)")
 #: The most a place or a size may be, in the kit's pixels.
 _FAR = 10000
 #: The box a drawing's fallback picture is made to fit, in pixels; the export's pixel ratio triples it.
-_FALLBACK = (640, 360)
+_FALLBACK = (1280, 720)
 
 
 def _size(value: Any, least: float = 0) -> bool:
@@ -419,8 +419,22 @@ class Kit:
         except (FileNotFoundError, ValueError) as error:
             raise refused(f"the slides could not be exported: {error}") from None
 
+    def _in_type(self, svg: bytes, template: Path) -> bytes:
+        """*svg*, a drawing as the export writes one, set as it stands on the page of its kit."""
+        from html_mcp_web.kits import svg_in_type
+
+        source, css = self.content(), (template / "skin.css").read_text(encoding="utf-8")
+        said = re.search(r'<body[^>]*\bdata-lang="([\w-]+)"', source.read_text(encoding="utf-8")) if source else None
+        named = re.search(r"--font:\s*([^;}]+)", css)
+        # What names no font has the name the file knows the page's by, which this computer may lack.
+        svg = re.sub(rb'(<svg\b[^>]*?) font-family="%s"' % re.escape(self.font().encode()), rb"\1", svg, count=1)
+        return svg_in_type(svg, template, f"{named[1].strip() if named else 'Inter'}, 'Kit Sans CJK', system-ui, sans-serif",
+                           said[1] if said else "en")
+
     async def painted(self, svg: bytes, width: float, height: float) -> bytes:
         """The drawing *svg* as a PNG, clear where it is not painted."""
+        if (template := self._template()) is not None:
+            svg = await asyncio.get_running_loop().run_in_executor(None, self._in_type, svg, template)
         async with self.server.pdf_lock:
             return await asyncio.get_running_loop().run_in_executor(None, _painted, svg, width, height)
 
