@@ -20,17 +20,24 @@ from . import shared_file
 from .tool import Tool
 
 
-def _parent_and_name(pid: int) -> tuple[int, str] | None:
-    """*pid*'s parent, 0 when it has none, and its name. Windows keeps the pid of a process's
-    creator after the creator exits, and a younger process can take that pid, even one below:
-    a parent is taken only when it started before its child."""
+def _parent_and_names(pid: int) -> tuple[int, set[str]] | None:
+    """*pid*'s parent, 0 when it has none, and its names: the system's, and the one it was started
+    as. macOS names a process by the file a link leads to, so a claude started from its link is
+    2.1.358 there, and no session was found above anything on a Mac. Windows keeps the pid of a
+    process's creator after the creator exits, and a younger process can take that pid, even one
+    below: a parent is taken only when it started before its child."""
     try:
         process = psutil.Process(pid)
         parent = process.parent()
-        # A program's name without the .exe Windows gives it.
-        return parent.pid if parent else 0, process.name().casefold().removesuffix(".exe")
+        names = [process.name()]
     except psutil.Error:
         return None
+    try:
+        names += process.cmdline()[:1]
+    except psutil.Error:
+        pass    # another account's process, as login is on a Mac
+    # A program's name without its folder and the .exe Windows gives it.
+    return parent.pid if parent else 0, {os.path.basename(name).casefold().removesuffix(".exe") for name in names}
 
 
 def claude_pid() -> int | None:
@@ -47,13 +54,13 @@ def session_of(pid: int) -> int | None:
     seen = set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        found = _parent_and_name(pid)
+        found = _parent_and_names(pid)
         if found is None:
             return None
-        parent, name = found
-        if os.path.basename(name) == "codex":
+        parent, names = found
+        if "codex" in names:
             return None
-        if os.path.basename(name) == "claude":
+        if "claude" in names:
             return pid
         pid = parent
     return None
