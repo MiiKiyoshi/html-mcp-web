@@ -33,7 +33,7 @@ class ProjectClient:
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
-        timeout: float = 10.0,
+        timeout: float = 60.0,  # a server just started builds its pages before it answers
     ) -> Any:
         response = await self._request(method, path, body, timeout=timeout)
         return response.json() if response.content else None
