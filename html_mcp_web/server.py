@@ -175,12 +175,14 @@ IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "co
                  "document.docx", "document.hwpx", "received.pptx", "document.pptx")
 #: What /_editors/ answers each page of the editors with: nothing outside this server, scripts only
 #: from it (the editors' WebAssembly compiled), pictures, fonts and fetches of its own or the
-#: page's data: and blob: URLs, no plug-ins, and the pages framed only by the review page. Each
-#: directive is named, so none falls back to another's sources. Both app pages carry their own
-#: <style>, and the editors set styles from script.
+#: page's data: and blob: URLs, and no plug-ins. Each directive is named, so none falls back to
+#: another's sources, but frame-ancestors: it asks of every page around, and the review page may be
+#: held by one of another address, such as a dashboard's; an editor hears only a page of its own
+#: address right around it (editors/apps/protocol.js). Both app pages carry their own <style>, and
+#: the editors set styles from script.
 EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
                "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
-               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
+               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path], kind: str) -> None:

@@ -6,6 +6,7 @@ import base64
 import os
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -153,3 +154,30 @@ def test_the_browser_keeps_the_pictures(tmp_path: Path, monkeypatch) -> None:
         page.browser.navigate(page.base)
         page.opened()
         assert len(fetched) == 1 and "햔" in page.run(SHOWN)
+
+
+def test_the_editor_opens_in_a_page_of_another_address(tmp_path: Path) -> None:
+    """Catches: the review page held by a dashboard of another address, and the browser keeping the editor
+    out: "Opening the file…" for three minutes, and then the file shown read only."""
+    class Around(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(f'<!doctype html><iframe src="{around.held}" style="width:1300px;height:800px"></iframe>'.encode())
+
+        def log_message(self, *args):
+            pass
+
+    around = HTTPServer(("127.0.0.1", 0), Around)
+    threading.Thread(target=around.serve_forever, daemon=True).start()
+    try:
+        with received(tmp_path, ("Deck.pptx", korean_pptx()), opened=False) as page:
+            around.held = page.base
+            page.browser.navigate(f"http://localhost:{around.server_port}/")
+            page.browser.driver.switch_to.frame(0)
+            wait_until(lambda: "지역혁신" in (page.run("""return document.querySelector('#native-frame')?.contentDocument
+              ?.querySelector('.pptx-surface__slide')?.textContent ?? ''""")), 30)
+    finally:
+        around.shutdown()
+        around.server_close()

@@ -389,8 +389,7 @@ def test_the_editors_policy_names_every_directive() -> None:
     assert policy == {
         "default-src": "'self'", "script-src": "'self' 'wasm-unsafe-eval'", "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob:", "font-src": "'self' data: blob:", "connect-src": "'self' data: blob:",
-        "object-src": "'none'", "frame-src": "'self'", "base-uri": "'none'", "form-action": "'self'",
-        "frame-ancestors": "'self'"}
+        "object-src": "'none'", "frame-src": "'self'", "base-uri": "'none'", "form-action": "'self'"}
 
 
 async def test_an_export_cannot_name_the_files_html_mcp_keeps(served, tmp_path: Path) -> None:
