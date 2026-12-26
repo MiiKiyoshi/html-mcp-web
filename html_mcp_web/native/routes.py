@@ -2,7 +2,8 @@
 
 The editor on the page and the agent's tools reach the artifact's Coordinator (session.py) here; the
 server's page token guards them as it guards every route. Answers are JSON but the file itself:
-409 {"need": "baseline"} for a save whose editor output is not known, 409 {"conflict": name, "at",
+409 {"need": "baseline"} for a save whose editor output is not known, 409 {"need": "whole"} for a body
+with ?thin=1 (thin.py) that leaves out what is not held here, 409 {"conflict": name, "at",
 "message", "replaced"} for a late save kept as a conflict copy, or one made on another file that had
 the name (replaced), 409 {"stale": revision} for an agent batch made
 on an older revision, 400 {"refused": message} for an edit the splicer or the host will not write
@@ -29,7 +30,7 @@ from aiohttp import web
 from html_mcp_web.config import FILE_FORMATS
 from html_mcp_web.native.review import COMMENTS, Review, Together
 from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions, free_name
-from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, Stale, make, mend
+from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, NeedWhole, Stale, make, mend
 from html_mcp_web.received.package import ReceivedFileError
 
 if TYPE_CHECKING:
@@ -51,6 +52,9 @@ def _answered(handler: Callable[[Any, web.Request], Awaitable[web.StreamResponse
         except NeedBaseline:
             return web.json_response({"need": "baseline", "error": "the editor's previous output is not known; "
                                                                    "send it and save again"}, status=409)
+        except NeedWhole:
+            return web.json_response({"need": "whole", "error": "what was left out of the file is not known; send all of it"},
+                                     status=409)
         except Stale as stale:
             return web.json_response({"stale": stale.current, "error": str(stale)}, status=409)
         except Conflict as conflict:
@@ -83,6 +87,7 @@ class NativeRoutes:
     def add_routes(self, app: web.Application) -> None:
         base = "/artifacts/{alias}/native"
         app.router.add_get(f"{base}/file", self.file)
+        app.router.add_get(f"{base}/part/{{sha}}", self.part)
         app.router.add_get(f"{base}/state", self.state)
         app.router.add_post(f"{base}/baseline", self.baseline)
         app.router.add_post(f"{base}/save", self.save)
@@ -161,11 +166,14 @@ class NativeRoutes:
 
     @_answered
     async def file(self, request: web.Request) -> web.Response:
-        """The file as it is now; with ?editor or ?for=editor, as its editor on the page opens it."""
+        """The file as it is now; with ?editor or ?for=editor, as its editor on the page opens it, and
+        with ?parts=1 by its parts, the large ones named by a hash (thin.py) and to be had at native/part."""
         coordinator = self.coordinator(request)
         if "editor" in request.query or request.query.get("for") == "editor":
             current, data = await asyncio.get_running_loop().run_in_executor(None, coordinator.for_editor)
             data = await coordinator.shown(data)
+            if "parts" in request.query:
+                data = await asyncio.get_running_loop().run_in_executor(None, coordinator.listed, data, current.number)
         else:
             current = coordinator.revisions.current()
             data = coordinator.revisions.bytes(current.number)
@@ -174,13 +182,26 @@ class NativeRoutes:
                                      "Cache-Control": "no-store"})
 
     @_answered
+    async def part(self, request: web.Request) -> web.Response:
+        coordinator = self.coordinator(request)
+        data = await asyncio.get_running_loop().run_in_executor(None, coordinator.part, request.match_info["sha"])
+        if data is None:
+            raise web.HTTPNotFound(text="no such part of the file")
+        return web.Response(body=data, content_type="application/octet-stream",
+                            headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+    @_answered
     async def state(self, request: web.Request) -> web.Response:
         coordinator = self.coordinator(request)
         return web.json_response({**coordinator.state(), **self.server.native_editors()})
 
     @_answered
     async def baseline(self, request: web.Request) -> web.Response:
-        return web.json_response({"baseline": await self.coordinator(request, left=True).baseline(await request.read())})
+        coordinator, data = self.coordinator(request, left=True), await request.read()
+        if "thin" in request.query:
+            number, sha256 = self.number(request.query.get("revision"), "revision"), self.sha256(request.query.get("sha256"))
+            data = await asyncio.get_running_loop().run_in_executor(None, coordinator.whole_output, data, number, sha256)
+        return web.json_response({"baseline": await coordinator.baseline(data)})
 
     @_answered
     async def save(self, request: web.Request) -> web.Response:
@@ -195,8 +216,10 @@ class NativeRoutes:
         session = request.query.get("session")
         if session is not None and not re.fullmatch(r"[0-9a-f]{32}", session):
             raise web.HTTPBadRequest(text="session must name the page's opening of the file, in 32 hexadecimal digits")
-        data = await request.read()
-        return web.json_response(await coordinator.save(data, base, request.query.get("baseline", ""), token,
+        data, baseline = await request.read(), request.query.get("baseline", "")
+        if "thin" in request.query:
+            data = await asyncio.get_running_loop().run_in_executor(None, coordinator.whole_save, data, baseline)
+        return web.json_response(await coordinator.save(data, base, baseline, token,
                                                         save_id=save_id, sha256=sha256, session=session))
 
     @_answered

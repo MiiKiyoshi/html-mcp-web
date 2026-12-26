@@ -703,8 +703,9 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
     return kept_file(target, NO_CACHE)
 
 
-# What is worth compressing on its way: a picture, a font or a PDF is compressed already.
-COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+# What is worth compressing on its way: a picture, a .woff2 or a PDF is compressed already. The editors'
+# .ttf fonts and WebAssembly go down by half, once for each bundle, as the browser keeps them.
+COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml", "font/ttf", "application/wasm")
 # Python's own table of endings, as aiohttp's FileResponse has. The system's is not asked: Windows'
 # registry often has .js as text/plain, and a browser runs no module sent as that.
 FILE_TYPES = mimetypes.MimeTypes()
