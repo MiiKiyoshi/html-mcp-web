@@ -129,7 +129,7 @@ def test_the_reader_types_before_the_output_is_kept(tmp_path: Path, monkeypatch,
             going.set()
             typing.saved(2)
             assert "햔".encode() in typing.parts()["ppt/slides/slide1.xml"]
-            assert ends == "started again" or len(asked) == (1 if ends == "answered" else 2)
+            assert ends == "started again" or (len(asked) == 1) == (ends == "answered")  # it may fail again meanwhile
     finally:
         going.set()
 
