@@ -175,12 +175,14 @@ IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "co
                  "document.docx", "document.hwpx", "received.pptx", "document.pptx")
 #: What /_editors/ answers each page of the editors with: nothing outside this server, scripts only
 #: from it (the editors' WebAssembly compiled), pictures, fonts and fetches of its own or the
-#: page's data: and blob: URLs, no plug-ins, and the pages framed only by the review page. Each
-#: directive is named, so none falls back to another's sources. Both app pages carry their own
-#: <style>, and the editors set styles from script.
+#: page's data: and blob: URLs, and no plug-ins. Each directive is named, so none falls back to
+#: another's sources, but frame-ancestors: it asks of every page around, and the review page may be
+#: held by one of another address, such as a dashboard's; an editor hears only a page of its own
+#: address right around it (editors/apps/protocol.js). Both app pages carry their own <style>, and
+#: the editors set styles from script.
 EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
                "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
-               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
+               "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path], kind: str) -> None:
@@ -703,11 +705,15 @@ def project_file(project_dir: Path, path: str) -> web.FileResponse:
     return kept_file(target, NO_CACHE)
 
 
-# What is worth compressing on its way: a picture, a font or a PDF is compressed already.
-COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml")
+# What is worth compressing on its way: a picture, a .woff2 or a PDF is compressed already. The editors'
+# .ttf fonts and WebAssembly go down by half, once for each bundle, as the browser keeps them.
+COMPRESSED_TYPES = ("text/", "application/json", "application/javascript", "image/svg+xml", "font/ttf", "application/wasm")
+# What a file is answered with also when it goes compressed.
+KEPT_HEADERS = ("Cache-Control", "Content-Security-Policy", "X-Content-Type-Options")
 # Python's own table of endings, as aiohttp's FileResponse has. The system's is not asked: Windows'
 # registry often has .js as text/plain, and a browser runs no module sent as that.
 FILE_TYPES = mimetypes.MimeTypes()
+FILE_TYPES.add_type("font/ttf", ".ttf")
 
 
 @web.middleware
@@ -726,7 +732,8 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
         path: Path = response["file"]
         at = path.stat()
         mark = f"{at.st_mtime_ns:x}-{at.st_size:x}"
-        headers = {"Cache-Control": response.headers["Cache-Control"], "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
+        headers = {**{name: response.headers[name] for name in KEPT_HEADERS if name in response.headers},
+                   "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
         if any(tag.value == mark for tag in request.if_none_match or ()):
             return web.Response(status=304, headers=headers)
         response = web.Response(body=await asyncio.to_thread(path.read_bytes), headers={**headers, "Content-Type": kind})
@@ -1265,7 +1272,7 @@ class HtmlReviewServer:
                    "X-Content-Type-Options": "nosniff"}
         if path.suffix == ".wasm":
             headers["Content-Type"] = "application/wasm"
-        return web.FileResponse(path, headers=headers)
+        return kept_file(path, headers)
 
     def _artifact_roots(self) -> list[Path]:
         # Only the directories that hold artifact files are watched recursively; the

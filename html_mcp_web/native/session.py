@@ -82,7 +82,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, NamedTuple
 
-from html_mcp_web.native import own
+from html_mcp_web.native import own, thin
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.projection import is_current, marker
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, set_aside, write_atomically
@@ -112,6 +112,10 @@ def _utc(seconds: float) -> str:
 def _kept_at(path: Path) -> str:
     """When the conflict copy *path* was last kept."""
     return _utc(path.stat().st_mtime)
+
+
+class NeedWhole(Exception):
+    """What the page left out of a file is not held here: it sends the file again, whole."""
 
 
 class NeedBaseline(Exception):
@@ -359,6 +363,8 @@ class Coordinator:
         self._refused: str | None = None
         self._disk_task: asyncio.Task | None = None
         self._disk_wanted = False
+        # The revision listed last, and where in it each part named by a hash stands (thin.py).
+        self._parts: tuple[int, dict[str, tuple[int, int]]] = (0, {})
         # How many agent batches hold the editor locked.
         self._locks = 0
         #: Whether the artifact is edited in this file: not after its owner went back to the page (server.follow),
@@ -468,6 +474,44 @@ class Coordinator:
         current = self.revisions.current()
         data = self.revisions.bytes(current.number)
         return current, stamped(data) if self.fmt == "docx" else data
+
+    def listed(self, data: bytes, number: int) -> bytes:
+        """*data*, revision *number* as the editor is given it, by its parts, the large ones named (thin.py)."""
+        listing, parts = thin.listing(data, self.revisions.bytes(number))
+        self._parts = (number, parts)
+        return listing
+
+    def part(self, sha: str) -> bytes | None:
+        """The packed bytes of a part the last file listed names, or None when they are not there."""
+        number, parts = self._parts
+        try:
+            start, end = parts[sha]
+            with self.revisions.path(number).open("rb") as file:
+                file.seek(start)
+                data = file.read(end - start)
+        except (KeyError, FileNotFoundError):
+            return None
+        return data if _sha(data) == sha else None
+
+    def whole_output(self, body: bytes, number: int, sha256: str | None) -> bytes:
+        """The editor's output right after it loaded revision *number*, of the sha256 given, from what
+        the page sent of it (thin.py)."""
+        try:
+            self._same_file(number, sha256)
+            held = self.revisions.bytes(number)
+        except (Replaced, ReceivedFileError):
+            held = b""  # enough for a body that leaves nothing out
+        try:
+            return thin.whole(body, held)
+        except thin.Unlike as error:
+            raise NeedWhole from error
+
+    def whole_save(self, body: bytes, baseline: str) -> bytes:
+        """The editor's save from what the page sent of it, the rest as in its *baseline*."""
+        try:
+            return thin.whole(body, self._baseline(baseline)[0])
+        except thin.Unlike as error:
+            raise NeedWhole from error
 
     def _unmarked(self, n0: bytes, n1: bytes) -> tuple[bytes, bytes]:
         """The editor's output before a save and the save, without the mark they share; a save that

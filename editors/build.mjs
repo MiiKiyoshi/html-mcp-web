@@ -174,8 +174,15 @@ async function page(root, out, plugins, input) {
   });
   for (const id of seen) shipEditorsModule(id);
 }
+// The editors' fflate is apps/packing.js, which has the package itself.
+const PACKING = path.join(appsRoot, 'packing.js');
+const packing = {
+  name: 'html-mcp-web-packing',
+  enforce: 'pre',
+  resolveId: (source, importer) => (source === 'fflate' && importer !== PACKING ? PACKING : null),
+};
 await page(path.join(appsRoot, 'hwp'), path.join(OUT, 'apps', 'hwp'), []);
-await page(appsRoot, path.join(OUT, 'apps'), [react()], ['docx', 'pptx'].map((app) => path.join(appsRoot, app, 'index.html')));
+await page(appsRoot, path.join(OUT, 'apps'), [packing, react()], ['docx', 'pptx'].map((app) => path.join(appsRoot, app, 'index.html')));
 
 // ---------------------------------------------------------------- rhwp-studio
 // As rhwp's own build-desktop.mjs builds it: relative URLs, a public folder of our own (which

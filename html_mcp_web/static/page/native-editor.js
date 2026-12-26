@@ -3,12 +3,13 @@
 // written, kept as a conflict copy, or said to be unsaved, and never dropped in silence.
 //
 // The editor is asked for its bytes (`flush`) 1.5 s after the last change (5 s in a file of more than
-// 10 MB, as each save sends all of it), 12 s after the first one
+// 10 MB, which takes the editor a while to pack), 12 s after the first one
 // not saved where the typing goes on without a pause (once no syllable is being composed), when the
 // page is hidden or the frame loses the focus, on Ctrl+S or Cmd+S, and when the server asks before an agent's
 // batch, whose token the save then carries. The bytes go to native/save with the revision, its
 // sha256 and the key of the editor's previous output (`kept`), from which the server finds what
-// changed. Loads and saves run one after another (`inTurn`), so none reads a document half loaded.
+// changed; only what differs from that output is sent, unless the server asks for all of it (thin.js).
+// Loads and saves run one after another (`inTurn`), so none reads a document half loaded.
 //
 // - A change made while a save is on its way sets `dirty` again, and the next save takes it.
 // - A save whose answer did not come (the network, a server that stopped) may have been written:
@@ -43,6 +44,8 @@
 // again how it stands; rests(), whether the keys pressed in the page are meant for the editor, which
 // cannot have them now; and point(block, offset), a paragraph shown and marked a
 // moment.
+
+import { same, thin, unlisted } from "./thin.js";
 
 // Where a tab keeps that this artifact's editor is being loaded. An iPad short of memory ends the
 // page there and opens it again, which then finds the mark (native-view.js).
@@ -79,8 +82,6 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte
 // The field of the page that *element* is or stands in, or null.
 const fieldAt = (element) => element?.closest?.("input, textarea, [contenteditable]") ?? null;
 
-const same = (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]);
-
 export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   const base = `/artifacts/${encodeURIComponent(alias)}/native`;
   let view = "read";
@@ -91,8 +92,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let hung = false;
   let awaited = null;
   // The editor's output the server knows, while a document is open: its bytes, the revision and the
-  // key it goes by there, and the id of the save it was. After a rebased save, `before` is the last
-  // one that stood for a revision.
+  // key it goes by there, null until the server has it, and the id of the save it was. The first one
+  // after a load has the `file` that was loaded too, until then. After a rebased save, `before` is the
+  // last one that stood for a revision.
   let kept = null;
   // The last bytes written or kept as a conflict copy, and those sent whose fate is not known.
   let settled = null;
@@ -140,8 +142,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let limit = null;
   let overdue = false;
   let composing = false;
-  // The fetch of the file under way.
-  let fetching = null;
+  // What stops each fetch of the file under way, and what to call as something comes.
+  const fetching = new Map();
   let again = AGAIN_MS;
   let marks = [];
   // Where in the document the reader was when the editor said so last, before each save at the latest.
@@ -413,44 +415,72 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     return { ok: response.ok, said };
   }
 
+  // The file *bytes* sent as what *held*, which the server has, or null, lacks of it; with every part
+  // when the server asks for it; and as it is when it cannot be taken apart here.
+  async function postThin(path, query, bytes, held) {
+    for (const there of held === null ? [null] : [held, null]) {
+      const small = await thin(bytes, there).catch(() => null);
+      if (small === null) continue;
+      const answer = await post(`${path}?${new URLSearchParams({ ...query, thin: 1 })}`, small);
+      if (answer.said.need !== "whole") return answer;
+    }
+    return post(`${path}?${new URLSearchParams(query)}`, bytes);
+  }
+
   // What *read* makes of the server's answer at *path*, given up once the server has been silent for
   // too long, or the file is left. *read* is given what to call as each part comes.
-  async function asked(path, read) {
+  async function asked(path, read, cache = "no-store") {
     const control = new AbortController();
-    fetching = control;
     let clock = null;
-    const heard = () => {
+    const waits = () => {
       clearTimeout(clock);
       clock = setTimeout(() => control.abort(), SILENT_MS);
     };
-    heard();
+    fetching.set(control, waits);
+    // The browser fetches a few at a time: what comes of one is a sign for those that wait their turn.
+    const heard = () => { for (const wait of fetching.values()) wait(); };
+    waits();
     try {
-      const response = await reach(path, { cache: "no-store", signal: control.signal });
+      const response = await reach(path, { cache, signal: control.signal });
       if (!response.ok) throw new Error(await response.text().catch(unreached));
       return await read(response, heard);
     } finally {
       clearTimeout(clock);
-      if (fetching === control) fetching = null;
+      fetching.delete(control);
       if (closed) throw new Error("the editor was closed");
     }
   }
 
   const stateNow = () => asked("state", (response) => response.json().catch(unreached));
 
-  // The file as the server has it now.
-  async function fetched() {
+  async function received(response, heard) {
+    const parts = [];
+    for (const reader = response.body.getReader(); ;) {
+      const { done, value } = await reader.read().catch(unreached);
+      if (done) break;
+      parts.push(value);
+      heard();
+    }
+    return { revision: Number(response.headers.get("X-Revision")), sha256: response.headers.get("X-Sha256"),
+      bytes: new Uint8Array(await new Blob(parts).arrayBuffer()) };
+  }
+
+  // The file as the server has it now. Its large parts, pictures above all, are fetched by their
+  // hash, and only once: the browser keeps them. They wait for *started*, as the editor's own scripts
+  // would wait behind them on a slow line, and the editor be given up.
+  async function fetched(started = null) {
     const known = latest;
-    return asked("file?for=editor", async (response, heard) => {
-      const parts = [];
-      for (const reader = response.body.getReader(); ;) {
-        const { done, value } = await reader.read().catch(unreached);
-        if (done) break;
-        parts.push(value);
-        heard();
-      }
-      return { known, revision: Number(response.headers.get("X-Revision")), sha256: response.headers.get("X-Sha256"),
-        bytes: new Uint8Array(await new Blob(parts).arrayBuffer()) };
-    });
+    const listed = await asked("file?for=editor&parts=1", received);
+    await started;
+    let bytes;
+    try {
+      bytes = await unlisted(listed.bytes, async (sha) => (await asked(`part/${sha}`, received, "default")).bytes);
+    } catch (error) {
+      if (closed || error.again) throw error;
+      // The file moved on meanwhile, and a part is not to be had any more.
+      return { known, ...await asked("file?for=editor", received) };
+    }
+    return { ...listed, known, bytes };
   }
 
   async function load({ known, revision, sha256, bytes }) {
@@ -469,7 +499,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
     const { baseline } = await loaded;
     marked(false);
-    kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null };
+    kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null, file: bytes };
     settled = baseline;
     unsure = null;
     session = newId();
@@ -491,21 +521,28 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     }
     if (marks.length > 0) send({ type: "highlight", blocks: marks });
     marks = [];
-    // The first save asks for it again when this one fails.
-    await baselineKey().catch(() => {});
+    // Not waited for: the reader can type. The first save waits for it, or asks again when it failed.
+    baselineKey().catch(() => {});
   }
 
-  async function baselineKey() {
-    const { ok, said } = await post("baseline", kept.bytes);
-    if (!ok) throw new Error(said.error);
-    kept.key = said.baseline;
+  // The server given the output that is kept, once, however many wait for it; its key goes to that
+  // output, whatever is kept by then.
+  function baselineKey() {
+    const of = kept;
+    of.asking ??= (async () => {
+      const { ok, said } = await postThin("baseline", { revision: of.revision, sha256: of.sha256 }, of.bytes, of.file);
+      if (!ok) throw new Error(said.error);
+      of.key = said.baseline;
+      of.file = null;
+    })().finally(() => { of.asking = null; });
+    return of.asking;
   }
 
   // The server lost what a rebased save stood on. That save sent again, by its id and from the output
   // before it, has the server make it anew: a change counted from before it would be written twice.
   async function rebuild() {
     const lost = kept;
-    kept = { ...lost.before, key: null };
+    kept = { ...lost.before, key: null, asking: null };
     try {
       await write(lost.bytes, null, lost.id, null);
     } catch (error) {
@@ -518,14 +555,15 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function write(bytes, token, id = newId(), mine = session) {
     for (let asked = false; ; asked = true) {
       unsure = { bytes, id };
-      if (kept.key === null) await baselineKey();
-      const query = new URLSearchParams({
-        base: kept.revision, sha256: kept.sha256, baseline: kept.key, id,
-        ...(mine ? { session: mine } : {}), ...(token ? { token } : {}) });
-      const { ok, said } = await post(`save?${query}`, bytes);
+      // The frame may be loaded again meanwhile, and nothing be kept: the words go to the server all the same.
+      const of = kept;
+      if (of.key === null) await baselineKey();
+      const query = { base: of.revision, sha256: of.sha256, baseline: of.key, id,
+        ...(mine ? { session: mine } : {}), ...(token ? { token } : {}) };
+      const { ok, said } = await postThin("save", query, bytes, of.bytes);
       if (ok) {
         kept = { bytes, revision: said.revision, sha256: said.sha256, key: said.baseline, id,
-          before: said.rebased ? kept.before ?? kept : null };
+          before: said.rebased ? of.before ?? of : null, file: null };
         latest = Math.max(latest, said.revision);
         if (said.rebased) behind = true;
         if (mine) copied = false;
@@ -671,10 +709,14 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     marked(true);
     startFrame(source);
     freeze();
-    const { version } = await answer("ready", START_MS, "the editor did not start");
+    // The file comes while the editor starts; what is wrong with it is told once there is an editor.
+    const ready = answer("ready", START_MS, "the editor did not start");
+    const file = fetched(ready);
+    file.catch(() => {});
+    const { version } = await ready;
     if (version !== PROTOCOL) throw new Error("the installed editors are of another version; run html-mcp-web editors fetch");
     watch();
-    await load(await fetched());
+    await load(await file);
   }
 
   // The editor cannot be had: the page shows the file read only and says why.
@@ -775,7 +817,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // editor has the file nothing can be unsaved.
   function leave() {
     if (kept === null) return Promise.resolve(null);
-    fetching?.abort();
+    for (const control of fetching.keys()) control.abort();
     return emptied();
   }
 
@@ -821,7 +863,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       closed = true;
       clearTimeout(timer);
       clearTimeout(limit);
-      fetching?.abort();
+      for (const control of fetching.keys()) control.abort();
       stopWaiting(new Error("the editor was closed"));
       window.removeEventListener("message", receive);
       document.removeEventListener("visibilitychange", hidden);

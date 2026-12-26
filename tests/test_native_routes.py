@@ -19,7 +19,7 @@ from html_mcp_web.native.revisions import Revisions  # noqa: E402
 from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.received.record import read_record  # noqa: E402
-from html_mcp_web.server import EDITORS_CSP, HtmlReviewServer  # noqa: E402
+from html_mcp_web.server import EDITORS_CSP, FILE_TYPES, HtmlReviewServer  # noqa: E402
 from tests import chrome  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
 from tests.native import BUNDLE, needs_editors  # noqa: E402
@@ -389,8 +389,7 @@ def test_the_editors_policy_names_every_directive() -> None:
     assert policy == {
         "default-src": "'self'", "script-src": "'self' 'wasm-unsafe-eval'", "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob:", "font-src": "'self' data: blob:", "connect-src": "'self' data: blob:",
-        "object-src": "'none'", "frame-src": "'self'", "base-uri": "'none'", "form-action": "'self'",
-        "frame-ancestors": "'self'"}
+        "object-src": "'none'", "frame-src": "'self'", "base-uri": "'none'", "form-action": "'self'"}
 
 
 async def test_an_export_cannot_name_the_files_html_mcp_keeps(served, tmp_path: Path) -> None:
@@ -419,6 +418,14 @@ async def test_editors_are_served_offline_with_their_types(served) -> None:
     assert reply.status == 200 and reply.headers["Content-Type"] == "application/wasm"
     assert await reply.read() == wasm.read_bytes()
     assert reply.headers["Cache-Control"] == "max-age=31536000, immutable"
+    policies = {"Content-Security-Policy": EDITORS_CSP, "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "max-age=31536000, immutable"}
+    font, script = (next((BUNDLE / "apps").rglob(f"*.{kind}")) for kind in ("ttf", "js"))
+    for file, kind in ((wasm, "application/wasm"), (font, "font/ttf"), (script, FILE_TYPES.guess_type("a.js")[0])):
+        packed = await client.get(f"/_editors/{prefix}/{file.relative_to(BUNDLE).as_posix()}", headers={"Accept-Encoding": "gzip"})
+        assert (packed.headers["Content-Encoding"], packed.content_type) == ("gzip", kind)
+        assert {name: packed.headers[name] for name in policies} == policies
+        assert await packed.read() == file.read_bytes()
     policy = reply.headers["Content-Security-Policy"]
     assert policy == EDITORS_CSP
     page = await client.get(f"/_editors/{prefix}/apps/hwp/")
