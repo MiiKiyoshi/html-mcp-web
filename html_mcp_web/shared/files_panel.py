@@ -39,6 +39,8 @@ from pathlib import Path, PurePosixPath
 
 from aiohttp import web
 
+from . import shared_file
+
 TRASH_DAYS = 7
 MAX_UPLOAD = 200 * 1024 * 1024
 # What the page shows itself rather than downloads. A page, a script or a style sheet is not
@@ -260,7 +262,7 @@ class FilesPanel:
                                 if total > MAX_UPLOAD:
                                     raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=total)
                                 out.write(chunk)
-                        temp.replace(target)
+                        await asyncio.to_thread(shared_file.replace, temp, target)
                     finally:
                         temp.unlink(missing_ok=True)
                     saved.append(self._relative(target))
