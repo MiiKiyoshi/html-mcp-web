@@ -14,6 +14,7 @@ import asyncio
 import dataclasses
 import html
 import re
+import tempfile
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -32,7 +33,7 @@ _SHAPE = re.compile(r"s([1-9]\d{0,5})\.sh(\d{1,6}(?:\.\d{1,6})*)")
 #: The most a place or a size may be, in the kit's pixels.
 _FAR = 10000
 #: The box a drawing's fallback picture is made to fit, in pixels; the export's pixel ratio triples it.
-_FALLBACK = (640, 360)
+_FALLBACK = (1280, 720)
 
 
 def _size(value: Any, least: float = 0) -> bool:
@@ -421,21 +422,50 @@ class Kit:
 
     async def painted(self, svg: bytes, width: float, height: float) -> bytes:
         """The drawing *svg* as a PNG, clear where it is not painted."""
+        if (template := self._template()) is not None:
+            source = self.content()
+            said = re.search(r'<body[^>]*\bdata-lang="([\w-]+)"', source.read_text(encoding="utf-8")) if source else None
+            svg = _in_type(svg, template, self.font(), said[1] if said else "en")
         async with self.server.pdf_lock:
             return await asyncio.get_running_loop().run_in_executor(None, _painted, svg, width, height)
 
 
-def _painted(svg: bytes, width: float, height: float) -> bytes:
-    import base64
+def _in_type(svg: bytes, template: Path, font: str, lang: str) -> bytes:
+    """The drawing *svg* with the faces its kit's page in *lang* has. One that names no font has the name the file
+    knows the page's by, *font*, which this computer may lack."""
+    from lxml import etree
 
+    from html_mcp_web.kits import cjk_faces, inline_woff2
+
+    root, css = etree.fromstring(svg), (template / "skin.css").read_text(encoding="utf-8")
+    if root.get("font-family") == font:
+        named = re.search(r"--font:\s*([^;}]+)", css)
+        root.set("font-family", f"{named[1].strip() if named else 'Inter'}, 'Kit Sans CJK', system-ui, sans-serif")
+    # A face holds more than one shape of a letter, by language.
+    root.set("{http://www.w3.org/XML/1998/namespace}lang", lang)
+    style = etree.Element(f"{{{etree.QName(root).namespace}}}style")
+    style.text = inline_woff2("".join(re.findall(r"@font-face\s*\{[^}]*\}", css)), template / "fonts") \
+        + re.sub(r"</?style>", "", cjk_faces("".join(root.itertext()), lang)) \
+        + "text { text-rendering: geometricPrecision; }"
+    root.insert(0, style)
+    return etree.tostring(root)
+
+
+def _painted(svg: bytes, width: float, height: float) -> bytes:
     from html_mcp_web.chrome import chrome, wait_loaded
     from html_mcp_web.pptx_export import DPR
 
-    with chrome("--window-size=1400,900", f"--force-device-scale-factor={DPR}") as page:
+    # Inside a page, not as an image, which does not say when its faces are read. The policy keeps it to itself:
+    # no script, nothing from outside.
+    page_of = (b'<html xmlns="http://www.w3.org/1999/xhtml"><head><meta http-equiv="Content-Security-Policy" content="'
+               b"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"
+               b'"/><style>body { margin: 0; } body > * { display: block; }</style></head><body>%s</body></html>')
+    with tempfile.TemporaryDirectory(prefix="html_mcp_picture_") as folder, \
+            chrome("--window-size=1400,900", f"--force-device-scale-factor={DPR}") as page:
+        file = Path(folder) / "picture.xhtml"
+        file.write_bytes(page_of % svg)
         page.call("Emulation.setDefaultBackgroundColorOverride", color={"r": 0, "g": 0, "b": 0, "a": 0})
-        page.execute_script(
-            "document.body.style.margin = 0; const image = new Image(arguments[1], arguments[2]); image.style.display = 'block';"
-            "image.src = 'data:image/svg+xml;base64,' + arguments[0]; document.body.append(image);",
-            [base64.b64encode(svg).decode("ascii"), width, height])
+        page.navigate(file.as_uri())
+        page.execute_script("return document.body.offsetWidth;")  # what is laid out asks for its faces
         wait_loaded(page)
         return page.screenshot([0, 0, width, height])

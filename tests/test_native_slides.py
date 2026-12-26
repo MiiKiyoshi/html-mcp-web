@@ -499,7 +499,7 @@ async def test_a_picture_goes_in_and_says_where_it_is_made(talk: Talk) -> None:
     assert px == [[40, 400, 400, 100], [500, 400, 300, 100]]
     assert drawing._element.nvPicPr.cNvPr.get("descr") == "Bars" and b"svgBlip" in etree.tostring(drawing._element)
     fallback = Image.open(io.BytesIO(drawing.image.blob)).convert("RGBA")
-    assert fallback.size == (1920, 480) and fallback.getpixel((1900, 10)) == (0, 170, 119, 255)
+    assert fallback.size == (3840, 960) and fallback.getpixel((3800, 10)) == (0, 170, 119, 255)
 
     # The drawing is on s3 as well, from the export; the one of s4 is another file of the same picture.
     media = {name for name in parts_of(talk.data) if "media/" in name}
@@ -536,6 +536,53 @@ async def test_a_figures_own_link_says_where_it_is_made(tmp_path: Path) -> None:
         assert (await one.lines()).count("{picture source: by hand}") == 2
     finally:
         await one.stop()
+
+
+@pytest.mark.parametrize("lang, words", [("en", "Figure Wiq"), ("ko", "그림의 글꼴 시험")])
+async def test_a_new_picture_is_set_in_the_pages_own_type(lang: str, words: str, tmp_path: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches: the words of a drawing that names no font, as an export of a figure for the page does, set in the
+    browser's own serif, or Korean ones in what this computer has for them."""
+    import shutil
+
+    from html_mcp_web.kits import CJK_FACES
+    from html_mcp_web.native.slides import Kit
+
+    template, face = tmp_path / "template", CJK_FACES["ko"] / "NotoSansCJKkr-Regular.woff2"
+    shutil.copytree(TEMPLATE, template)
+    if lang == "en":
+        # A large face, which takes a while to be read.
+        (template / "fonts").mkdir()
+        face = Path(shutil.copy(CJK_FACES["ko"] / "NotoSerifCJKkr-Bold.woff2", template / "fonts/face.woff2"))
+        with (template / "skin.css").open("a", encoding="utf-8") as css:
+            css.write('@font-face { font-family: "Kit Face"; src: url(fonts/face.woff2) format("woff2"); }\n'
+                      ':root { --font: "Kit Face", monospace; }\n')
+    content = tmp_path / "said.html"
+    content.write_text(f'<body data-lang="{lang}"></body>', "utf-8")
+    (tmp_path / "plain.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 100">'
+                                        f'<text x="9" y="70" font-size="60">{words}</text></svg>', "utf-8")
+    one = Talk()
+    await one.start(tmp_path, await asyncio.to_thread(exported, CONTENT))
+    monkeypatch.setattr(Kit, "_template", lambda self: template)
+    monkeypatch.setattr(Kit, "content", lambda self: content)
+    try:
+        await one.edit({"op": "insert_picture", "slide": "s4", "path": "plain.svg", "frame": {"x": 40, "y": 300, "w": 500, "h": 100}})
+        from pptx import Presentation
+
+        shape = list(Presentation(io.BytesIO(one.data)).slides[3].shapes)[-1]
+        ink = Image.open(io.BytesIO(shape.image.blob)).convert("RGBA").getbbox()
+        # The ink ends a little inside what the letters take.
+        assert 0 < 60 * width_in(face, words) - (ink[2] - ink[0]) / (3840 / 500) < 12
+    finally:
+        await one.stop()
+
+
+def width_in(face: Path, words: str) -> float:
+    """How wide *words* stand in *face*, in ems."""
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(face)
+    return sum(font["hmtx"][font.getBestCmap()[ord(one)]][0] for one in words) / font["head"].unitsPerEm
 
 
 async def test_a_frame_is_set_in_the_pages_own_pixels(talk: Talk) -> None:
