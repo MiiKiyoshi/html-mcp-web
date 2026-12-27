@@ -62,7 +62,7 @@ _BODY = {"numCol": "1", "spcCol": "0", "rtlCol": "0", "vertOverflow": "overflow"
          "forceAA": "0", "fromWordArt": "0", "compatLnSpc": "0", "upright": "0", "rot": "0"}
 #: The parts the editor writes for itself at each save, and those told by others here.
 _ITS_OWN = re.compile(r"(docProps/.*|\[Content_Types\]\.xml|(.*/)?_rels/.*|ppt/(presProps|viewProps|tableStyles)\.xml"
-                      r"|ppt/(media|embeddings|slides|notesSlides|printerSettings|fonts)/.*|ppt/presentation\.xml|customXml/.*)")
+                      r"|ppt/(media|embeddings|slides|notesSlides|comments|printerSettings|fonts)/.*|ppt/commentAuthors\.xml|ppt/presentation\.xml|customXml/.*)")
 
 
 @dataclass(eq=False)
@@ -140,6 +140,15 @@ class _Told(Writer):
     def notes(side: Side, slide: str) -> str | None:
         return next((target for kind, outside, target in side.links(slide).values()
                      if kind == f"{OFFICE}notesSlide" and target in side.parts), None)
+
+    @staticmethod
+    def comments(side: Side, slide: str) -> list[tuple]:
+        """What the comments on *slide* say, by whom and when: the editor counts them and their parts anew."""
+        root = side.root("ppt/commentAuthors.xml")
+        names = {author.get("id"): author.get("name") for author in kids(root)}
+        return [(names.get(one.get("authorId")), one.get("dt"), "".join(one.itertext()))
+                for kind, _, part in side.links(slide).values() if kind == f"{OFFICE}comments"
+                for one in kids(side.root(part))]
 
     @staticmethod
     def layout(side: Side, slide: str) -> str | None:
@@ -856,14 +865,16 @@ class _Told(Writer):
 
     def rest(self) -> None:
         """Refuse what the owner changed outside the slides, which a save does not write."""
-        if any("omment" in name and name not in self.n0.parts for name in self.n1.parts):
-            raise refuse("a comment put in with the editor cannot be written into the file; undo it, and use the page's comments")
+        known = {comment for slide in self.n0.slides for comment in self.comments(self.n0, slide)}
+        # One that is gone stays in the file: the editor drops those of a slide it moves.
+        if not known.issuperset(comment for slide in self.n1.slides for comment in self.comments(self.n1, slide)):
+            raise refuse("a comment put in or changed with the editor cannot be written into the file; undo it, and use the page's comments")
         for name in (*(name for name in self.n0.parts if not _ITS_OWN.fullmatch(name)), PPTX_MAIN):
             if not name.endswith(".xml") or name not in self.n1.parts or self.n0.parts[name] == self.n1.parts[name]:
                 continue
             if self.said(self.n0, name) != self.said(self.n1, name):
                 what = {"charts": "a chart", "slideMasters": "the slide master", "slideLayouts": "a slide layout",
-                        "comments": "a comment kept in the file", "diagrams": "a SmartArt drawing", "theme": "the colours or fonts of the theme"}.get(
+                        "diagrams": "a SmartArt drawing", "theme": "the colours or fonts of the theme"}.get(
                             name.split("/")[1], "the presentation's settings")
                 raise refuse(f"the editor changed {what}, which cannot be written into the file yet; undo it to save the rest")
 

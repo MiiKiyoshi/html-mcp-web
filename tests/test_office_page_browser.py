@@ -3,6 +3,8 @@ does with an editor is told by the tests of the present ones (test_native_browse
 Word file as they are; then what is ONLYOFFICE's alone: a deck, and the files it is not for."""
 from __future__ import annotations
 
+import re
+import shutil
 import time
 from pathlib import Path
 
@@ -12,6 +14,7 @@ pytest.importorskip("hwpx")
 
 import tests.test_native_browser as present  # noqa: E402
 from html_mcp_web.native import office  # noqa: E402
+from tests.furnished import furnished_docx, furnished_pptx  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_office  # noqa: E402
 from tests.received import entries, word_docx, word_sample  # noqa: E402
@@ -122,7 +125,6 @@ def test_a_file_onlyoffice_takes_apart_opens_in_the_simpler_editor(tmp_path: Pat
 def test_a_file_onlyoffice_cannot_open_opens_in_the_simpler_editor(tmp_path: Path, monkeypatch) -> None:
     real = (office.PAGES / "page.js").read_text("utf-8")
     pages = tmp_path / "pages"
-    import shutil
     shutil.copytree(office.PAGES, pages)
     (pages / "page.js").write_text(real.replace("ask('document:open-buffer', { buffer,", "ask('document:open-buffer', { buffer: new ArrayBuffer(9),"), "utf-8")
     monkeypatch.setattr(office, "PAGES", pages)
@@ -152,3 +154,25 @@ def test_a_file_shown_with_something_missing_goes_to_the_simpler_editor_with_wha
         page.coordinator().go = True
         simpler(page, "ONLYOFFICE does not show a stamp")
         assert "햔" in page.text()
+
+
+@pytest.mark.parametrize("furnish, words, part", [(furnished_docx, "Alpha words", "word/document.xml"),
+                                                  (furnished_pptx, "예산 검토", "ppt/slides/slide2.xml")], ids=["docx", "pptx"])
+def test_what_onlyoffice_leaves_out_stays_in_the_file(tmp_path: Path, furnish, words: str, part: str) -> None:
+    """Embedded fonts, printer settings, the thumbnail, comments of the present kind, page numbers and the
+    names of the slides, none of which its own save keeps (furnished.py)."""
+    data = furnish()
+    kind = part.split("/")[0].replace("word", "docx").replace("ppt", "pptx")
+    with received(tmp_path, (f"Letter.{kind}", data)) as page:
+        assert page.run(BAND) == ""
+        if kind == "pptx":
+            page.run(INNER + "api.WordControl.GoToPage(4)")
+        page.click(kind, words)
+        page.type("Q")
+        wait_until(lambda: page.revision() == 2 and page.status() == "Saved", 30)
+        before, after = ({name: part for name, (_, part) in entries(one).items()} for one in (data, page.file()))
+        assert list(after) == list(before) and [name for name in before if after[name] != before[name]] == [part]
+        said = lambda xml: re.sub(r"<[^>]+>", "", xml.decode("utf-8"))  # noqa: E731
+        assert said(after[part]).replace("Q", "") == said(before[part])
+        # And the element typed in alone is another.
+        assert len(re.findall(r"(?<=<[aw]:t>)[^<]*Q|Q(?=[^<]*</[aw]:t>)", after[part].decode("utf-8"))) == 1

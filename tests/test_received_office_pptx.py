@@ -1,14 +1,18 @@
 """What ONLYOFFICE saves of a deck, put on the file as received (received/office_pptx.py)."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from lxml import etree
 
 from html_mcp_web.received import office
 from html_mcp_web.received.package import ReceivedFileError
 from html_mcp_web.received.pptx_save import splice_pptx
+from tests.furnished import furnished_pptx
 from tests.office_writer import A, P, as_office_deck
-from tests.received_pptx import added_slide, copied_slide, deleted_slide, korean_pptx, moved_slide, parts_of, slides_of
+from tests.received_pptx import (
+    added_slide, copied_slide, deleted_slide, korean_pptx, moved_slide, parts_of, rels_of, slides_of, zipped)
 
 DECK = korean_pptx()
 PARTS = parts_of(DECK)
@@ -118,7 +122,6 @@ def test_a_shape_brought_to_the_front_is_the_last() -> None:
     ("ppt/slideMasters/slideMaster1.xml", b'type="title"', b'type="body"', "the slide master"),
     ("ppt/theme/theme1.xml", b"<a:clrScheme name=", b"<a:clrScheme x=", "the colours or fonts of the theme"),
     ("ppt/slides/_rels/slide2.xml.rels", b"slideLayout2.xml", b"slideLayout1.xml", "another layout"),
-    ("ppt/comments/comment1.xml", b"", b"<x/>", "a comment put in with the editor"),
 ])
 def test_what_a_save_does_not_write_is_refused_by_its_name(name: str, old: bytes, new: bytes, said: str) -> None:
     assert old in PARTS.get(name, b"")
@@ -144,3 +147,50 @@ def test_shapes_and_words_the_editor_does_not_show_are_named() -> None:
 
     lost = office.missing(DECK, as_office_deck(PARTS, poorer))
     assert "Picture 4" in lost and len(lost) == 2
+
+
+def test_what_the_editor_leaves_out_and_renames_stays_in_the_file() -> None:
+    """Slides named by their order, no embedded font, printer settings, thumbnail or comments of the present
+    kind, and the slide's number written in its field."""
+    data = furnished_pptx()
+    parts = parts_of(data)
+    order = slides_of(parts)
+    names = {name: f"ppt/slides/slide{index + 1}.xml" for index, name in enumerate(order)}
+    names |= {rels_of(old): rels_of(new) for old, new in names.items()}
+    left_out = re.compile(r".*(fntdata|printerSettings\d|thumbnail|authors|modernComment).*")
+
+    def output(edit):
+        made = parts_of(as_office_deck(parts, edit))
+        links = made["ppt/_rels/presentation.xml.rels"].decode()
+        made["ppt/_rels/presentation.xml.rels"] = re.sub(r"slides/slide\d+\.xml", lambda found: names[f"ppt/{found[0]}"][4:], links).encode()
+        return zipped({names.get(name, name): part for name, part in made.items() if not left_out.fullmatch(name)})
+
+    def numbered(pages):
+        for index, name in enumerate(order):
+            for field in pages[name].iter(f"{{{A}}}fld"):
+                field.find(f"{{{A}}}t").text = str(index + 1)
+
+    def typed(pages):
+        numbered(pages)
+        first_text(pages["ppt/slides/slide2.xml"], "예산 검토").text = "예산 검토함"
+
+    after = splice_pptx(data, data, office.as_the_file(data, output(numbered), output(typed)), mode="editor", pristine=data).data
+    now = parts_of(after)
+    assert list(now) == list(parts) and [name for name in parts if now[name] != parts[name]] == ["ppt/slides/slide2.xml"]
+    assert "예산 검토함" in now["ppt/slides/slide2.xml"].decode()
+
+
+def test_comments_go_with_their_slide_and_no_new_one_is_dropped() -> None:
+    def commented(parts, slide: str, *said: str):
+        name = "ppt/comments/comment1.xml"
+        rels = parts[rels_of(slide)].replace(b"</Relationships>", (
+            '<Relationship Id="rId98" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" '
+            'Target="../comments/comment1.xml"/></Relationships>').encode())
+        listed = "".join(f'<p:cm authorId="1" dt="2026-12-01T00:00:00Z" idx="{at}"><p:text>{one}</p:text></p:cm>' for at, one in enumerate(said))
+        return {**parts, rels_of(slide): rels, name: f'<p:cmLst xmlns:p="{P}">{listed}</p:cmLst>'.encode()}
+
+    slide = "ppt/slides/slide5.xml"
+    before = as_office_deck(commented(PARTS, slide, "one"))
+    assert slides_of(parts_of(saved(parts=deleted_slide(PARTS, slide), before=before))) == [one for one in slides_of(PARTS) if one != slide]
+    with pytest.raises(ReceivedFileError, match="a comment put in"):
+        saved(parts=commented(PARTS, slide, "one", "two"), before=before)
