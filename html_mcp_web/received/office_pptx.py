@@ -725,10 +725,10 @@ class _Told(Writer):
             return self.returned(self.seen.page_of(first), first, slide, root)
         said = self.noted(self.n1, slide)
         twin = next((self.slide_of.get(other) for other in self.n1.slides if other in self.slide_of and other != slide
-                     and self.noted(self.n1, other) == said and self.drawn(self.n1.root(other)) == self.drawn(root)), None)
+                     and self.noted(self.n1, other) == said and self.same_drawn(self.n1.root(other), root)), None)
         if twin is None and _tops(root):
             twin = next((self.pages[other] for other in self.n0.slides if self.noted(self.n0, other) == said
-                         and self.drawn(self.n0.root(other)) == self.drawn(root)), None)
+                         and self.same_drawn(self.n0.root(other), root)), None)
         notes = self.notes(self.n1, slide)
         if twin is not None:
             return self.copied(twin)
@@ -843,12 +843,18 @@ class _Told(Writer):
     def drawn(self, root: Element) -> bytes:
         """What a slide shows: a copy of a chart has lost its name and lock."""
         bare = copy.deepcopy(root)
-        for one in list(bare.iter(f"{_P}cNvPr", f"{_P}cNvGraphicFramePr")):
-            one.attrib.pop("name", None)
-            one.attrib.pop("descr", None)
-            if one.tag == f"{_P}cNvGraphicFramePr":
-                one[:] = []
+        for frame in list(bare.iter(f"{_P}nvGraphicFramePr")):
+            for one in frame:
+                one.attrib.pop("name", None)
+                one.attrib.pop("descr", None)
+                if one.tag == f"{_P}cNvGraphicFramePr":
+                    one[:] = []
         return self.clean(bare)
+
+    def same_drawn(self, root: Element, copied: Element) -> bool:
+        """Whether the slide *copied* shows what *root* does, and no alternative text given to a chart since."""
+        texts = ([frame.find(f"{_P}cNvPr").get("descr") for frame in side.iter(f"{_P}nvGraphicFramePr")] for side in (root, copied))
+        return self.drawn(root) == self.drawn(copied) and all(now in (None, "", was) for was, now in zip(*texts))
 
     def copied(self, part: str) -> str:
         """A copy of the file's slide *part* with its own notes, charts and drawings; its part."""

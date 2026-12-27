@@ -439,3 +439,18 @@ def test_words_typed_on_a_new_slide_with_the_templates_number_box_are_saved() ->
     told = office.as_the_file(deck, as_office_deck(parts, lacking), as_office_deck(parts, lambda pages: lacking(pages, "New title")))
     after = parts_of(told)[slide].decode()
     assert "New title" in after and 'type="sldNum"' in after
+
+
+def test_an_alternative_text_given_to_a_shape_of_a_copied_slide_is_kept() -> None:
+    slide = "ppt/slides/slide2.xml"
+    now, twin = copied_slide(PARTS, slide)
+
+    def described(pages):
+        for one in pages[twin].iter(f"{{{P}}}cNvPr"):
+            if int(one.get("id")) > 1000:
+                one.set("id", str(int(one.get("id")) + 5_000_000))
+        next(one for one in pages[twin].iter(f"{{{P}}}cNvPr") if one.get("name")).set("descr", "What it shows")
+
+    after = parts_of(saved(described, now))
+    made = slides_of(after)[slides_of(after).index(slide) + 1]
+    assert b'descr="What it shows"' in after[made] and b'descr="What it shows"' not in after[slide]
