@@ -126,18 +126,39 @@ class _Told(Writer):
                 left.discard(found)
             else:
                 new.append(slide)
-        if any(tops.values()) and not self.stays:
+        for slide in new:  # one that was emptied, and is as before
+            first = self.first(self.n1.root(slide))
+            was = None if first is None else next((one for one in left if self.pages.get(one) == self.seen.page_of(first)), None)
+            if was is not None:
+                self.stays[slide] = was
+                left.discard(was)
+        new = [slide for slide in new if slide not in self.stays]
+        if any(tops.values()) and not self.stays and not (len(self.n0.slides) == len(self.n1.slides) == 1 and self.emptied(*left, *new)):
             raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         empty = [slide for slide in self.n0.slides if slide in left and not tops[slide]]
         bare = [slide for slide in new if not _tops(self.n1.root(slide))]
         for i, j in alike(empty, bare, lambda one: one, lambda one: 0):
             self.stays[bare[j]] = empty[i]
+        order = [("was", slide) for slide in self.n0.slides], [("was", self.stays[slide]) if slide in self.stays else ("new", slide)
+                                                               for slide in self.n1.slides]
+        for i, j in alike(*order, lambda one: one, lambda one: 0):
+            if order[0][i] != order[1][j] and self.emptied(order[0][i][1], order[1][j][1]) and order[0][i][1] not in self.stays.values() \
+                    and order[1][j][0] == "new":
+                self.stays[order[1][j][1]] = order[0][i][1]
         for slide, was in list(self.stays.items()):
             notes, before = self.notes(self.n1, slide), self.notes(self.n0, was)
             if notes is not None and before is not None:
                 self.stays[notes] = before
         self.meant(self.n0, {})
         self.meant(self.n1, self.stays)
+
+    def emptied(self, was: str, slide: str) -> bool:
+        """Whether n1's *slide* is n0's *was* with all on it deleted: the editor puts its empty boxes there anew."""
+        shapes = _shapes(_tree(self.n1.root(slide)))
+        return bool(shapes) and all(shape.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph") is not None for shape in shapes) \
+            and self.same_layout.get(self.layout(self.n0, was)) == self.same_layout.get(self.layout(self.n1, slide)) \
+            and self.comments(self.n0, was) == self.comments(self.n1, slide) \
+            and not any(self.drawn(self.n0.root(other)) == self.drawn(self.n1.root(slide)) for other in self.n0.slides)
 
     @staticmethod
     def notes(side: Side, slide: str) -> str | None:
@@ -931,7 +952,8 @@ class _Told(Writer):
 
     def rest(self) -> None:
         """Refuse what the owner changed outside the slides, which a save does not write."""
-        known = {comment for slide in self.n0.slides for comment in self.comments(self.n0, slide)}
+        sides = [self.n0] if self.seen is None else [self.n0, self.seen.n0]  # one that is back from before
+        known = {comment for side in sides for slide in side.slides for comment in self.comments(side, slide)}
         # One that is gone stays in the file: the editor drops those of a slide it moves.
         if not known.issuperset(comment for slide in self.n1.slides for comment in self.comments(self.n1, slide)):
             raise refuse("a comment put in or changed with the editor cannot be written into the file; undo it, and use the page's comments")

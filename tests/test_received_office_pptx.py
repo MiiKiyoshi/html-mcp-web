@@ -300,3 +300,34 @@ def test_a_setting_of_a_box_is_kept_where_the_layout_says_another() -> None:
 
     after = etree.fromstring(parts_of(saved(on_top))[slide])
     assert dict(shape(after, "Title 1").find(f".//{{{A}}}bodyPr").attrib) == {"anchor": "t"}
+
+
+def test_a_slide_emptied_and_filled_again_is_the_same_slide() -> None:
+    slide = "ppt/slides/slide2.xml"
+    first = as_office_deck(PARTS)
+
+    def emptied(pages):  # its boxes are new ones
+        tree = pages[slide].find(f"{{{P}}}cSld/{{{P}}}spTree")
+        for number, one in enumerate(list(tree)[2:]):
+            if one.find(f".//{{{P}}}ph") is None:
+                tree.remove(one)
+                continue
+            one.find(f".//{{{P}}}cNvPr").set("id", str(77_000_000 + number))
+            for text in one.iter(f"{{{A}}}t"):
+                text.text = ""
+
+    without = saved(emptied)
+    assert slides_of(parts_of(without)) == slides_of(PARTS)
+    assert parts_of(without)[rels_of(slide)] == PARTS[rels_of(slide)]
+    back = saved(data=without, before=as_office_deck(PARTS, emptied), seen=(DECK, first))
+    assert slides_of(parts_of(back)) == slides_of(PARTS) and parts_of(back)[slide] == PARTS[slide]
+
+
+def test_comments_the_editor_dropped_and_shows_again_are_not_new() -> None:
+    slide, name = "ppt/slides/slide5.xml", "ppt/comments/comment1.xml"
+    rels = PARTS[rels_of(slide)].replace(b"</Relationships>", (
+        '<Relationship Id="rId98" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" '
+        'Target="../comments/comment1.xml"/></Relationships>').encode())
+    whole = {**PARTS, rels_of(slide): rels, name: (f'<p:cmLst xmlns:p="{P}"><p:cm authorId="1" dt="2026-12-01T00:00:00Z" idx="1">'
+                                                   "<p:text>one</p:text></p:cm></p:cmLst>").encode()}
+    saved(parts=whole, seen=(DECK, as_office_deck(whole)))
