@@ -61,6 +61,8 @@ _AIMS = {f"{_A}stCxn": "id", f"{_A}endCxn": "id", **{f"{_P}{name}": "spid" for n
 _BODY = {"numCol": "1", "spcCol": "0", "rtlCol": "0", "vertOverflow": "overflow", "horzOverflow": "overflow", "vert": "horz",
          "wrap": "square", "lIns": "91440", "rIns": "91440", "tIns": "45720", "bIns": "45720", "anchor": "t", "anchorCtr": "0",
          "forceAA": "0", "fromWordArt": "0", "compatLnSpc": "0", "upright": "0", "rot": "0"}
+#: What a page takes its settings from.
+_ABOVE = frozenset(f"{OFFICE}{name}" for name in ("slideLayout", "slideMaster", "notesMaster"))
 #: The parts the editor writes for itself at each save, and those told by others here.
 _ITS_OWN = re.compile(r"(docProps/.*|\[Content_Types\]\.xml|(.*/)?_rels/.*|ppt/(presProps|viewProps|tableStyles)\.xml"
                       r"|ppt/(media|embeddings|slides|notesSlides|comments|printerSettings|fonts)/.*|ppt/commentAuthors\.xml|ppt/presentation\.xml|customXml/.*)")
@@ -202,6 +204,11 @@ class _Told(Writer):
                 numbers |= self.given_numbers[was]
             elif side is self.n0:
                 self.given_numbers[page] = numbers
+            for one in root.iter(f"{_A}bodyPr"):
+                if "compatLnSpc" in one.attrib and "fromWordArt" in one.attrib:
+                    # Written with every setting there is once the editor fitted the text.
+                    for name in [name for name, value in _BODY.items() if one.get(name) == value and name not in self.apart(side, page)]:
+                        del one.attrib[name]
             for one in root.iter(etree.Element):
                 if one.tag in _AIMS:
                     value = one.get(_AIMS[one.tag])
@@ -213,6 +220,13 @@ class _Told(Writer):
                         if kind in _OWN and what in side.parts:  # a copy of a chart is the same chart
                             what = f"{what}#{hashlib.sha256(self.said(side, what)).hexdigest()}"
                         one.set(name, f"\ufdd0{kind} {what}")
+
+    def apart(self, side: Side, page: str) -> set[str]:
+        """The settings of a text's box that the layout or master of *page* gives some box other than they are without."""
+        found = {name for one in (() if side.root(page) is None else side.root(page).iter(f"{_A}bodyPr"))
+                 for name, value in one.attrib.items() if value != _BODY.get(name)} if "Layout" in page or "Master" in page else set()
+        return found.union(*(self.apart(side, part) for kind, _, part in side.links(page).values()
+                             if kind in _ABOVE and not ("Master" in page)))
 
     @property
     def given_numbers(self) -> dict[str, dict[str, str]]:
@@ -1091,11 +1105,6 @@ def _tidied(element: Element) -> Element:
                 del one.attrib[key]
         if name == "hlinkClick" and one.get("tooltip") == "":
             del one.attrib["tooltip"]
-        if name == "bodyPr" and "compatLnSpc" in one.attrib and "fromWordArt" in one.attrib:
-            # Written with every setting there is once the editor fitted the text, over what the layout says.
-            for key, value in _BODY.items():
-                if one.get(key) == value:
-                    del one.attrib[key]
         if one is not out and name in ("pPr", "rPr", "endParaRPr", "defRPr") and _empty(one):
             one.getparent().remove(one)
     return out

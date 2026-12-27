@@ -288,3 +288,15 @@ def test_words_put_beside_others_whose_look_changes_too_take_the_new_one() -> No
     after = etree.fromstring(parts_of(saved(edited))[slide])
     run = next(one for one in after.iter(f"{{{A}}}r") if "추진 계획을" in "".join(one.itertext()))
     assert "".join(run.itertext()).startswith("새 ") and run.find(f"{{{A}}}rPr").get("sz") == "4100"
+
+
+def test_a_setting_of_a_box_is_kept_where_the_layout_says_another() -> None:
+    slide = "ppt/slides/slide1.xml"
+    fitted = {"vertOverflow": "overflow", "horzOverflow": "overflow", "vert": "horz", "wrap": "square", "lIns": "91440", "numCol": "1",
+              "fromWordArt": "0", "anchor": "t", "compatLnSpc": "0"}  # the title's own is in the middle
+
+    def on_top(pages):
+        shape(pages[slide], "Title 1").find(f".//{{{A}}}bodyPr").attrib.update(fitted)
+
+    after = etree.fromstring(parts_of(saved(on_top))[slide])
+    assert dict(shape(after, "Title 1").find(f".//{{{A}}}bodyPr").attrib) == {"anchor": "t"}
