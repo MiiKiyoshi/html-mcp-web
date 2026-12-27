@@ -103,7 +103,7 @@ async def test_a_file_it_cannot_open_whole_is_left_to_the_present_editor(cache, 
 
 
 @pytest.mark.parametrize("kind, sample, part, said", [
-    ("attachedTemplate", word_sample, "word/_rels/settings.xml.rels", True), ("image", word_sample, "word/_rels/header1.xml.rels", True),
+    ("attachedTemplate", word_sample, "word/_rels/settings.xml.rels", False), ("subDocument", word_sample, "word/_rels/header1.xml.rels", True), ("image", word_sample, "word/_rels/header1.xml.rels", True),
     ("hyperlink", word_sample, "word/_rels/header1.xml.rels", False),
     ("image", korean_pptx, "ppt/slides/_rels/slide99.xml.rels", True), ("video", korean_pptx, "ppt/slides/_rels/slide99.xml.rels", False)])
 def test_a_file_using_one_kept_elsewhere_is_not_for_onlyoffice(tmp_path, kind: str, sample, part: str, said: bool) -> None:

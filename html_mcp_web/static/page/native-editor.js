@@ -34,7 +34,7 @@
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null),
 // covered(on), whether the file's page shows in the editor's place, problem(message) or problem(null),
-// editor(why), why the file is not in ONLYOFFICE, or null; disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
+// editor(why, office), why the file is not in ONLYOFFICE, or null, and whether it is; disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
 // version kept as a copy just now, copies(), one of a refused save that the editor holds no more, batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
@@ -802,8 +802,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (early) untold = state.disk;
     else if (state.disk !== null) bar.notice(state.disk, null);
     office = Boolean(state.office) && turned === null;
-    bar.editor(office ? null : turned ?? state.office_reason ?? null);
-    source = office ? `/_editors/${state.office}/apps/${format}/` : `/_editors/${state.editors}/apps/${APPS[format]}/`;
+    bar.editor(office ? null : turned ?? state.office_reason ?? null, office);
+    source = office ? `/_editors/${state.office}/apps/${format}/?${new URLSearchParams({ user: state.signed })}` : `/_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
     if (!early) marked(true);

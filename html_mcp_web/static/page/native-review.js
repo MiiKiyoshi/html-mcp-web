@@ -18,7 +18,8 @@
 // saved; and view: open(), the panel brought into sight, and away(), another tab shown in its place;
 // point(block), a block shown; tell(words or null), what has to be known before typing in the file;
 // wrote(), after a revision made here; and notes(notes), those of a batch's notes its reader is told.
-// It gives render(), the artifact shown followed, and heard(message), a native-* message of the server's.
+// It gives render(), the artifact shown followed, editor(office), whether the file opens in ONLYOFFICE, and
+// heard(message), a native-* message of the server's.
 
 import { $, h } from "../shared/dom.js";
 import { viewer } from "../shared/share.js";
@@ -256,6 +257,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     box.focus();
   }
 
+  let office = false; // whether the file is in ONLYOFFICE
+
   function draw() {
     if (open === null) return;
     const { list, failed, format } = open;
@@ -264,7 +267,8 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     const total = listed.length + marks.length;
     const asked = (list?.comments ?? []).filter(({ resolved }) => !resolved).length;
     const struck = listed.some(({ held, kind }) => !held && (format === "hwpx" || STRIKING.includes(kind)));
-    const words = [...(list?.tracking ? [NOT_TRACKED] : []), ...(struck ? [NOT_SHOWN] : [])].join(" ") || null;
+    // ONLYOFFICE tracks what is typed, and shows the words struck out.
+    const words = office ? null : [...(list?.tracking ? [NOT_TRACKED] : []), ...(struck ? [NOT_SHOWN] : [])].join(" ") || null;
 
     const count = total || asked;
     bar.hidden = count === 0 && failed === null;
@@ -473,6 +477,11 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
       }
       draw();
       read(open);
+    },
+    editor(on) {
+      if (office === on) return;
+      office = on;
+      draw();
     },
     heard(message) {
       if (open === null || message.alias !== open.alias) return;

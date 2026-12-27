@@ -82,8 +82,8 @@ def _unshown(sha256: str, path: Path) -> str | None:
             if name.endswith(".rels"):
                 for link in _OUTSIDE.findall(archive.read(name)):
                     kind = _KIND.search(link)
-                    # A Word file with any is refused; a deck with a picture from outside never finishes opening.
-                    if kind and (kind[1] == b"image" or name.startswith("word/") and kind[1] != b"hyperlink"):
+                    # A Word file with any but its template, which nothing is read from, is refused; a deck with a picture from outside never finishes opening.
+                    if kind and (kind[1] == b"image" or name.startswith("word/") and kind[1] not in (b"hyperlink", b"attachedTemplate")):
                         return f"it uses a file kept elsewhere ({kind[1].decode()}), which ONLYOFFICE does not open"
     return None
 

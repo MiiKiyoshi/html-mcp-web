@@ -175,7 +175,8 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     disk(message) {
       if (message !== (said.disk?.words ?? null)) say("disk", message);
     },
-    editor(why) {
+    editor(why, office) {
+      review.editor(office);
       say("editor", why === null ? null : `This file opens in the simpler editor: ${why}`, [dismiss("editor")]);
     },
     copies() {

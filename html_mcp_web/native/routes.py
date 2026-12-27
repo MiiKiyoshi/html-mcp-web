@@ -201,7 +201,10 @@ class NativeRoutes:
     @_answered
     async def state(self, request: web.Request) -> web.Response:
         """How the file stands, and the editors for it: "office" is ONLYOFFICE's prefix, or null with
-        "office_reason" where it is installed and the file is not one for it."""
+        "office_reason" where it is installed and the file is not one for it; with it "signed", the name
+        that comments and tracked changes made there get."""
+        from html_mcp_web.shared import accounts
+
         coordinator, editors = self.coordinator(request), {**self.server.native_editors()}
         if editors.get("office") is not None:
             reason = None
@@ -209,6 +212,8 @@ class NativeRoutes:
                 reason = await asyncio.get_running_loop().run_in_executor(None, coordinator.unshown)
             if coordinator.fmt not in FORMATS or reason is not None:
                 editors |= {"office": None, "office_reason": reason}
+            else:
+                editors["signed"] = request.get("account") or accounts.name_of(accounts.owner())
         return web.json_response({**editors, **coordinator.state()})
 
     @_answered

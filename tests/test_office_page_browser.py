@@ -16,12 +16,14 @@ pytest.importorskip("hwpx")
 import tests.test_native_browser as present  # noqa: E402
 from html_mcp_web import page_token  # noqa: E402
 from html_mcp_web.native import office  # noqa: E402
+from html_mcp_web.shared import accounts  # noqa: E402
 from tests.furnished import furnished_docx, furnished_pptx  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_office  # noqa: E402
-from tests.received import entries, word_docx, word_sample  # noqa: E402
-from tests.received_pptx import korean_pptx  # noqa: E402
+from tests.received import RELATIONSHIPS, entries, word_docx, word_sample  # noqa: E402
+from tests.received_pptx import korean_pptx, parts_of, zipped  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
+from tests.test_native_review_browser import with_settings  # noqa: E402
 from tests.test_native_browser import (  # noqa: E402,F401
     BAND, HELD, STATUS, agent, batch, received,
     test_a_page_put_out_of_sight_saves, test_a_refused_save_outlives_its_page, test_a_refused_save_says_why_and_keeps_the_file,
@@ -228,3 +230,25 @@ def test_no_window_of_onlyoffice_is_told_the_page_token(tmp_path: Path, monkeypa
             .map((win) => [win.location.href, win.document.referrer, win.document.cookie, win.name]);""")
         assert len(seen) >= 3 and "/_editors/" in seen[0][0]
         assert token not in json.dumps(seen) and "?token" not in json.dumps(seen)
+
+
+def test_a_file_with_a_template_is_edited_and_what_is_tracked_is_signed(tmp_path: Path) -> None:
+    """Catches: the template kept elsewhere taken for a part of the file that cannot be shown, or lost by the
+    save; a change signed by nobody known."""
+    parts = parts_of(with_settings(word_docx("<w:p><w:r><w:t>Alpha words</w:t></w:r></w:p>"),
+                                   '<w:attachedTemplate r:id="rId1"/><w:trackRevisions/>'))
+    link = (f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
+            f'Type="{RELATIONSHIPS}/attachedTemplate" Target="file:///C:/none/a.dotm" TargetMode="External"/></Relationships>').encode()
+    parts["word/_rels/settings.xml.rels"] = link
+    settings = parts["word/settings.xml"]
+    if b"xmlns:r=" not in settings:
+        parts["word/settings.xml"] = settings.replace(b"<w:settings ", f'<w:settings xmlns:r="{RELATIONSHIPS}" '.encode(), 1)
+    with received(tmp_path, ("Letter.docx", zipped(parts))) as page:
+        assert page.run(EDITOR) == office.installed() and page.run(BAND) == ""
+        page.click("docx", "Alpha words")
+        page.type("Q")
+        wait_until(lambda: page.revision() == 2 and page.status() == "Saved", 30)
+        after = parts_of(page.file())
+        assert after["word/_rels/settings.xml.rels"] == link and after["word/settings.xml"] == parts["word/settings.xml"]
+        made = re.search(rb'<w:ins [^>]*w:author="([^"]*)"', after["word/document.xml"])
+        assert made and made[1].decode() == accounts.name_of(accounts.owner())

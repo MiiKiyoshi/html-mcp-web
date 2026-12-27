@@ -10,7 +10,8 @@ import { pptxWords } from './pptx.js';
 const FORMAT = location.pathname.includes('/apps/pptx/') ? 'pptx' : 'docx';
 const KOREAN = navigator.language.startsWith('ko');
 const SHELL = new URL(`../../editor.html?${new URLSearchParams({
-  embed: 1, embedSave: 1, locale: KOREAN ? 'ko' : 'en', embedOrigin: location.origin })}`, location).href;
+  embed: 1, embedSave: 1, locale: KOREAN ? 'ko' : 'en', embedOrigin: location.origin,
+  user: new URLSearchParams(location.search).get('user') ?? '' })}`, location).href;
 // How often the editor is looked at for a change of the document, of the selection, and of the place shown.
 const LOOK_MS = 200;
 const START_MS = 60000;
