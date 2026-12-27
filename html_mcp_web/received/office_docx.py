@@ -13,29 +13,22 @@ as *o*'s ids, or as new ones, when an element is written.
 from __future__ import annotations
 
 import copy
-import hashlib
-import posixpath
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from urllib.parse import quote, unquote
 
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.docx_patch import RPR_ORDER
-from html_mcp_web.received.office import Merge, alike, kids, local, packed, pairs, refuse, xml
-from html_mcp_web.received.package import CONTENT_TYPES, Package, parse_xml
+from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse
 
 Element = etree._Element
 _W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
-_RELS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
-_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 _ML = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 
 
@@ -94,50 +87,16 @@ _OWN = re.compile(r"(docProps/.*|word/(fontTable|webSettings|people|commentsIds|
                   r"|customXml/.*|.*/_rels/.*|_rels/.*|\[Content_Types\]\.xml|word/media/.*)")
 
 
-class _Side:
-    """One version of the file: its parts, and what its ids name."""
-
+class _Side(Side):
     def __init__(self, data: bytes, label: str):
-        from html_mcp_web.received.save import _parts
-
-        package = Package.open(data)
-        self.main, self.parts = package.main, _parts(package, label, "docx")
-        self.roots: dict[str, Element] = {}
+        super().__init__(data, label, "docx")
         self.styles = {style.get(_w("styleId")): (style.get(_w("type")), _named(style)) for style in self.all("word/styles.xml", "style")}
         self.numbers = {num.get(_w("numId")): num for num in self.all("word/numbering.xml", "num")}
         self.lists = {one.get(_w("abstractNumId")): one for one in self.all("word/numbering.xml", "abstractNum")}
 
-    def root(self, name: str) -> Element | None:
-        if name not in self.roots and name in self.parts:
-            self.roots[name] = parse_xml(self.parts[name], name)
-        return self.roots.get(name)
-
     def all(self, name: str, tag: str) -> list[Element]:
         root = self.root(name)
         return [] if root is None else root.findall(_w(tag))
-
-    def links(self, part: str) -> dict[str, tuple[str, bool, str]]:
-        """The relationships of *part*: the type, whether it leads outside, and the address or the part."""
-        folder, base = posixpath.split(part)
-        root = self.root(f"{folder}/_rels/{base}.rels")
-        out = {}
-        for entry in kids(root):
-            outside, target = entry.get("TargetMode") == "External", entry.get("Target", "")
-            if not outside:
-                path = unquote(target)
-                target = posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(folder, path))
-            out[entry.get("Id")] = entry.get("Type", ""), outside, target
-        return out
-
-    def meaning(self, part: str, rid: str) -> tuple[str, str]:
-        """What the relationship *rid* of *part* leads to: its type, and the address, or what the part holds."""
-        kind, outside, target = self.links(part).get(rid, ("", True, rid))
-        kind = kind.rpartition("/")[2]
-        if outside or target not in self.parts:
-            return kind, target
-        if kind in ("header", "footer"):
-            return kind, target
-        return kind, hashlib.sha256(self.parts[target]).hexdigest()
 
     def sections(self) -> dict[tuple[int, str, str], str]:
         """The part of each header and footer, by its section's number, its kind and its pages."""
@@ -220,19 +179,16 @@ def lost(o: bytes, n0: bytes) -> list[str]:
     return work.lost()
 
 
-class _Told:
+class _Told(Writer):
     def __init__(self, o: bytes, n0: bytes, n1: bytes, seen: tuple[bytes, bytes] | None):
-        self.data = o
-        self.o, self.n0 = _Side(o, "the file"), _Side(n0, "the editor's output before the edit")
-        self.n1 = self.n0 if n1 is n0 else _Side(n1, "the editor's output after the edit")
+        super().__init__(o, *(_Side(data, label) for data, label in (
+            (o, "the file"), (n0, "the editor's output before the edit"))),
+            None if n1 is n0 else _Side(n1, "the editor's output after the edit"))
         #: The file and the editor's output as the editor opened it, for what is undone since.
         self.seen = None if seen is None or seen == (o, n0) else _Told(*seen, seen[1], None)
         self.merge = Merge(self.clean, _key, _rank, self.new)
         self.of: dict[Element, Element] = {}  # the file's element for n0's, in every story
         self.before: dict[str, Element] = {}  # n0's paragraph of each id
-        self.written: dict[str, bytes] = {}
-        self.changed: set[str] = set()
-        self.part = self.o.main
         self.sides = [self.n0] if self.n1 is self.n0 else [self.n0, self.n1]
         self.taken: dict[str, set[int]] = {}
         self.styled: dict[str, str] = {}  # the ids given to styles the file lacked
@@ -506,46 +462,10 @@ class _Told:
             return self.comment(value)
         return self.note(_NOTES[element.tag], value)
 
-    def link(self, kind: str, what: str) -> str:
-        """The relationship of the part being written that leads to *what*, made when there is none."""
-        for rid in self.o.links(self.part):
-            if self.o.meaning(self.part, rid) == (kind, what):
-                return rid
-        folder, base = posixpath.split(self.part)
-        rels = f"{folder}/_rels/{base}.rels"
-        root = self.o.root(rels)
-        if root is None:
-            root = self.o.roots[rels] = etree.Element(f"{_RELS}Relationships", nsmap={None: _RELS[1:-1]})
-        ids = {entry.get("Id") for entry in kids(root)}
-        rid = next(f"rId{number}" for number in range(1, len(ids) + 2) if f"rId{number}" not in ids)
-        entry = etree.SubElement(root, f"{_RELS}Relationship", Id=rid, Type=f"{_OFFICE}{kind}")
-        if kind == "image":
-            entry.set("Target", posixpath.relpath(self.picture(what), folder))
-        elif kind == "hyperlink":
-            entry.set("Target", what)
-            entry.set("TargetMode", "External")
-        elif kind in ("header", "footer"):
-            entry.set("Target", posixpath.relpath(self.furniture(kind, what), folder))
-        else:
-            raise refuse(f"an object of a kind ({kind or 'unknown'}) that cannot be written into this file was put in")
-        self.changed.add(rels)
-        return rid
-
-    def picture(self, sha: str) -> str:
-        """The part of the picture with the sha256 *sha*, n1's put in the file when it has none."""
-        for parts in (self.o.parts, self.n1.parts):
-            for name, data in parts.items():
-                if name.startswith("word/media/") and hashlib.sha256(data).hexdigest() == sha:
-                    if parts is self.o.parts:
-                        return name
-                    ending = name.rpartition(".")[2].lower()
-                    number = next(number for number in range(1, 10**6) if not any(
-                        f"word/media/image{number}." in held.lower() for held in self.o.parts))
-                    made = f"word/media/image{number}.{ending}"
-                    self.o.parts[made] = self.written[made] = data
-                    self.typed(ending=ending)
-                    return made
-        raise refuse("the editor gave no bytes for a new picture")
+    def linked(self, kind: str, what: str) -> str:
+        if kind in ("header", "footer"):
+            return self.furniture(kind, what)
+        return super().linked(kind, what)
 
     def furniture(self, kind: str, theirs: str) -> str:
         """A header or footer the owner made, put in the file."""
@@ -563,37 +483,12 @@ class _Told:
         self.homes[theirs] = name
         return name
 
-    def add(self, name: str, root: Element, content: str) -> None:
-        self.o.roots[name] = root
-        self.o.parts[name] = b""
-        self.changed.add(name)
-        self.typed(part=name, content=content)
-
-    def typed(self, part: str | None = None, content: str | None = None, ending: str | None = None) -> None:
-        """The content type of a new part, by its name or by its *ending*."""
-        root = self.o.root(CONTENT_TYPES)
-        if ending is not None:
-            if any(entry.get("Extension", "").lower() == ending for entry in kids(root)):
-                return
-            kind = {"jpg": "jpeg", "tif": "tiff"}.get(ending, ending)
-            entry = etree.Element(f"{_TYPES}Default", Extension=ending, ContentType=f"image/{kind}")
-            root.insert(0, entry)
-        else:
-            etree.SubElement(root, f"{_TYPES}Override", PartName=f"/{quote(part)}", ContentType=content)
-        self.changed.add(CONTENT_TYPES)
-
     def related(self, name: str, kind: str, content: str, tag: str) -> Element:
         """The root of the part *name* the main document leads to, made when the file has none."""
         if self.o.root(name) is None:
             root = etree.Element(tag, nsmap=self.o.root(self.o.main).nsmap)
             self.add(name, root, content)
-            folder, base = posixpath.split(self.o.main)
-            rels = f"{folder}/_rels/{base}.rels"
-            links = self.o.root(rels)
-            ids = {entry.get("Id") for entry in kids(links)}
-            rid = next(f"rId{number}" for number in range(1, len(ids) + 2) if f"rId{number}" not in ids)
-            etree.SubElement(links, f"{_RELS}Relationship", Id=rid, Type=kind, Target=posixpath.relpath(name, folder))
-            self.changed.add(rels)
+            self.led(self.o.main, kind, name)
         self.changed.add(name)
         return self.o.root(name)
 
@@ -604,7 +499,7 @@ class _Told:
         found = next((one for one in self.n1.all("word/styles.xml", "style") if one.get(_w("styleId")) == theirs), None)
         if found is None:
             raise refuse("the editor gave text a style it does not describe")
-        root = self.related("word/styles.xml", f"{_OFFICE}styles", f"{_ML}styles+xml", _w("styles"))
+        root = self.related("word/styles.xml", f"{OFFICE}styles", f"{_ML}styles+xml", _w("styles"))
         name = found.find(_w("name")).get(_VAL)
         base = re.sub(r"[^\w]", "", name.title() if name.islower() else name) or "Style"
         ids = {one.get(_w("styleId"), "").casefold() for one in root}
@@ -629,7 +524,7 @@ class _Told:
         held = None if num is None else self.n1.lists.get(num.find(_w("abstractNumId")).get(_VAL))
         if held is None:
             raise refuse("the editor put text in a list it does not describe")
-        root = self.related("word/numbering.xml", f"{_OFFICE}numbering", f"{_ML}numbering+xml", _w("numbering"))
+        root = self.related("word/numbering.xml", f"{OFFICE}numbering", f"{_ML}numbering+xml", _w("numbering"))
         numbers = {int(one.get(_w("numId"))) for one in root.findall(_w("num"))}
         abstract = {int(one.get(_w("abstractNumId"))) for one in root.findall(_w("abstractNum"))}
         made, base = str(max(numbers, default=0) + 1), str(max(abstract, default=-1) + 1)
@@ -677,9 +572,7 @@ class _Told:
         self.part, self.taken = self.o.main, {}
         self.comments()
         self.rest()
-        for name in self.changed:
-            self.written[name] = xml(self.o.root(name))
-        return packed(self.data, self.written)
+        return self.package()
 
     def story(self, old: Element, new: Element) -> None:
         name = local(old)
@@ -1139,7 +1032,7 @@ class _Told:
                     continue
                 # An answer, or one whose place the text does not name.
                 self.comment(theirs)
-            root = self.related(name, f"{_OFFICE}comments", f"{_ML}comments+xml", _w("comments"))
+            root = self.related(name, f"{OFFICE}comments", f"{_ML}comments+xml", _w("comments"))
             made = etree.SubElement(root, _w("comment"))
             made.set(_ID, self.wrote[theirs])
             for key in ("author", "date", "initials"):
@@ -1185,13 +1078,7 @@ class _Told:
             if root is None:
                 root = etree.Element(f"{{{_W15}}}commentsEx", nsmap={"w15": _W15})
                 self.add(name, root, f"{_ML}commentsExtended+xml")
-                rels = f"{posixpath.dirname(self.o.main)}/_rels/{posixpath.basename(self.o.main)}.rels"
-                links = self.o.root(rels)
-                ids = {one.get("Id") for one in kids(links)}
-                rid = next(f"rId{number}" for number in range(1, len(ids) + 2) if f"rId{number}" not in ids)
-                etree.SubElement(links, f"{_RELS}Relationship", Id=rid, Target="commentsExtended.xml",
-                                 Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended")
-                self.changed.add(rels)
+                self.led(self.o.main, "http://schemas.microsoft.com/office/2011/relationships/commentsExtended", name)
             entry = etree.SubElement(root, f"{{{_W15}}}commentEx")
             entry.set(f"{{{_W15}}}paraId", paragraph)
         if parent is not None:

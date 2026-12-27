@@ -97,3 +97,40 @@ def text(data: bytes, part: str = "word/document.xml") -> list[str]:
 
 def source(data: bytes, part: str = "word/document.xml") -> str:
     return re.sub(r' xmlns:\w+="[^"]*"', "", zipfile.ZipFile(io.BytesIO(data)).read(part).decode())
+
+
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+
+
+def as_office_deck(parts: dict[str, bytes], edit: Callable[[dict[str, etree._Element]], None] = lambda pages: None) -> bytes:
+    """What the editor saves of a deck of *parts* after *edit*, which is given its slides' roots by name: the
+    shapes on a slide under other numbers, settings that say nothing, and no a:rPr attribute it does not know."""
+    pages = {name: etree.fromstring(part) for name, part in parts.items()
+             if re.fullmatch(r"ppt/(slides|notesSlides)/[^/]+\.xml", name)}
+    for page, root in pages.items():
+        numbers, place = {}, sum(map(ord, page))
+        for index, shape in enumerate(root.find(f"{{{P}}}cSld/{{{P}}}spTree")):
+            for name in list(shape.iter(f"{{{P}}}cNvPr"))[:1]:
+                if index > 1:
+                    numbers[name.get("id")] = str(1_000_000 + place * 100 + int(name.get("id")))
+                    name.set("id", numbers[name.get("id")])
+        for one in root.iter():
+            for key in ("spid", "id") if one.tag in (f"{{{P}}}spTgt", f"{{{P}}}bldP", f"{{{A}}}stCxn", f"{{{A}}}endCxn") else ():
+                if one.get(key) in numbers:
+                    one.set(key, numbers[one.get(key)])
+    edit(pages)
+    for root in pages.values():
+        for paragraph in root.iter(f"{{{A}}}p"):
+            if paragraph.find(f"{{{A}}}pPr") is None:
+                paragraph.insert(0, etree.fromstring(f'<a:pPr xmlns:a="{A}"><a:defRPr/></a:pPr>'))
+            for look in paragraph.iter(f"{{{A}}}rPr", f"{{{A}}}endParaRPr"):
+                look.attrib.pop("dirty", None)
+                look.attrib.pop("altLang", None)
+        for settings in root.iter(f"{{{P}}}spPr"):
+            settings.set("bwMode", "auto")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, part in parts.items():
+            archive.writestr(name, etree.tostring(pages[name]) if name in pages else part)
+    return out.getvalue()
