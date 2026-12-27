@@ -59,14 +59,21 @@ def as_the_file(o: bytes, n0: bytes, n1: bytes, seen: tuple[bytes, bytes] | None
 
 
 def _wordings(data: bytes) -> set[str]:
-    """What each part says, with a mark for a picture, without the spaces and what a field works out."""
+    """What each part says, with a mark for a picture, without the spaces and what a field works out. A note whose
+    place in the text is gone says nothing: the file keeps it, as Word does until it saves."""
     package = Package.open(data)
-    out = set()
+    out, placed = set(), set()
+    if not package.main.startswith("ppt/"):
+        placed = {(f"{{{_W}}}{local(one)[:-9]}", one.get(f"{{{_W}}}id")) for one in parse_xml(package.read(package.main), package.main).iter(
+            f"{{{_W}}}footnoteReference", f"{{{_W}}}endnoteReference")}
     for name in package.names:
         if not _SAYING.fullmatch(name):
             continue
         said, fields = [], 0
-        for element in parse_xml(package.read(name), name).iter(*_SAID):
+        root = parse_xml(package.read(name), name)
+        if local(root) in ("footnotes", "endnotes"):
+            root[:] = [note for note in kids(root) if (note.tag, note.get(f"{{{_W}}}id")) in placed]
+        for element in root.iter(*_SAID):
             kind = local(element)
             if kind == "fldChar":
                 fields += {"begin": 1, "end": -1}.get(element.get(f"{{{_W}}}fldCharType"), 0)

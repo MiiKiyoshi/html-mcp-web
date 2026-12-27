@@ -192,6 +192,38 @@ def test_the_only_paragraph_cut_and_put_back_is_no_other_document() -> None:
     assert text(saved(data, put_back)) == ["One more"]
 
 
+def noted_docx() -> bytes:
+    """A file of two paragraphs, the first with a footnote."""
+    data = word_docx('<w:p><w:r><w:t>One</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>')
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    parts["word/footnotes.xml"] = (f'<w:footnotes xmlns:w="{W}"><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>A note</w:t>'
+                                   "</w:r></w:p></w:footnote></w:footnotes>").encode()
+    kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+    for name, end, entry in (
+            ("[Content_Types].xml", b"</Types>", f'<Override PartName="/word/footnotes.xml" ContentType="{kind}"/>'),
+            ("word/_rels/document.xml.rels", b"</Relationships>", '<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/'
+             'officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>')):
+        parts[name] = parts[name].replace(end, entry.encode() + end)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, part in parts.items():
+            archive.writestr(name, part)
+    return out.getvalue()
+
+
+def test_a_paragraph_with_a_note_can_be_deleted() -> None:
+    data = noted_docx()
+
+    def gone(parts):
+        whole = next(one for one in parts["word/document.xml"].iter(P) if one.find(f".//{{{W}}}footnoteReference") is not None)
+        whole.getparent().remove(whole)
+        for note in [one for one in parts["word/footnotes.xml"] if one.find(f".//{T}") is not None]:
+            note.getparent().remove(note)
+
+    assert "footnoteReference" not in source(saved(data, gone))
+
+
 def test_text_and_pictures_the_editor_does_not_show_are_named() -> None:
     data = word_sample()
 
