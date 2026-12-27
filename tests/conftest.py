@@ -55,3 +55,13 @@ def pinned_fonts(monkeypatch):
         return folder
 
     monkeypatch.setattr(chrome, "profile", pinned)
+
+
+@pytest.fixture(autouse=True)
+def without_onlyoffice(request, monkeypatch):
+    """The tests are of the editors bundle's own editors, whatever is installed beside it; those of
+    ONLYOFFICE's have a name of their own (test_office*.py)."""
+    if not request.path.name.startswith("test_office"):
+        from html_mcp_web.native import office
+
+        monkeypatch.setattr(office, "installed", lambda: None)

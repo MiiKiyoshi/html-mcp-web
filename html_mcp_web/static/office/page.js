@@ -15,6 +15,8 @@ const SHELL = new URL(`../../editor.html?${new URLSearchParams({
 const LOOK_MS = 200;
 const START_MS = 60000;
 const OPEN_MS = 110000;
+// How many of the last files made of the document are kept.
+const MADE = 3;
 
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -74,10 +76,38 @@ function shell() {
   return own;
 }
 
+/** ONLYOFFICE takes the focus at many moments, a while after it opened a file among them: let it only while
+ * this frame has it in the page around, or the reader has just pressed in it. */
+const GRASP_MS = 500;
+let pressed = -Infinity;
+window.addEventListener('pointerdown', () => { pressed = performance.now(); }, true);
+function restrain(win) {
+  const proto = win.HTMLElement?.prototype;
+  if (!proto || proto.focus.restrained) return;
+  const mayFocus = () => window.parent.document.activeElement === window.frameElement || performance.now() - pressed < GRASP_MS;
+  const focus = proto.focus;
+  proto.focus = function restrained(...options) { if (mayFocus()) focus.apply(this, options); };
+  proto.focus.restrained = true;
+  const whole = win.focus;
+  win.focus = () => { if (mayFocus()) whole.call(win); };
+  win.addEventListener('pointerdown', () => { pressed = performance.now(); }, true);
+}
+
+/** Every window in the shell's frame. */
+function* windowsOf(win) {
+  yield win;
+  for (const one of win.document?.querySelectorAll('iframe') ?? []) if (one.contentWindow) yield* windowsOf(one.contentWindow);
+}
+
 /** The keys that would open, print or save a document of the editor's own, and files let go on it. */
-function guard(win) {
+function guard(win, api) {
   win.addEventListener('keydown', (event) => {
     if (!(event.ctrlKey || event.metaKey)) return;
+    // The page's Undo last change is a key it makes itself, which the editor does not take.
+    if (event.code === 'KeyZ' && !event.isTrusted) {
+      event.stopImmediatePropagation();
+      api.Undo();
+    }
     // Ctrl+S is the review page's, which hears it here.
     if (['KeyO', 'KeyP'].includes(event.code) || (event.code === 'KeyS' && event.shiftKey)) event.stopImmediatePropagation();
     if (['KeyO', 'KeyP', 'KeyS'].includes(event.code)) event.preventDefault();
@@ -94,7 +124,7 @@ function unneeded(win) {
 
 let host = null; // the shell now in the page
 let used = false; // whether it was given a document
-let open = null; // {host, win, api, logic, version(), words, revision, bytes, at, loaded}, once a document is open
+let open = null; // {host, win, api, logic, version(), words, revision, made: [{at, bytes}], loaded}, once a document is open
 let loads = 0;
 let waiting = []; // what the page asked to be shown while the document was opening
 let locked = false;
@@ -136,6 +166,7 @@ async function load({ bytes, revision, name }) {
   const win = await until(() => {
     if (loads !== mine) return true;
     if (mineHost.failure()) throw new Error(`ONLYOFFICE could not open the file (${mineHost.failure().message})`);
+    for (const one of windowsOf(mineHost.frame.contentWindow)) restrain(one);
     const inner = mineHost.inner();
     const api = inner && (inner.editor || inner.Asc?.editor);
     return api?.isDocumentLoadComplete && api.WordControl?.m_oLogicDocument ? inner : null;
@@ -144,35 +175,36 @@ async function load({ bytes, revision, name }) {
   const api = win.editor || win.Asc.editor;
   const logic = api.WordControl.m_oLogicDocument;
   const version = versionOf(win);
-  for (const one of [mineHost.frame.contentWindow, win]) guard(one);
+  for (const one of [mineHost.frame.contentWindow, win]) guard(one, api);
   limit(api, FORMAT, KOREAN);
   unneeded(win);
   const words = (FORMAT === 'pptx' ? pptxWords : docxWords)({ win, api, logic, version });
-  const now = { host: mineHost, win, api, logic, version, words, revision };
-  now.bytes = await exported(now);
+  const now = { host: mineHost, win, api, logic, version, words, revision, made: [] };
+  const baseline = await exported(now);
   if (loads !== mine) return;
-  now.loaded = now.at;
+  now.loaded = now.made[0].at;
   open = now;
-  post('loaded', { revision, baseline: now.bytes, tracking: words.tracking() });
+  post('loaded', { revision, baseline, tracking: words.tracking() });
   for (const work of waiting.splice(0)) work();
 }
 
-/** The document as a file. One that was not changed since the last is that one: the editor writes the
- * time into each. */
+/** The document as a file. One that is as it was at one of the last, after an undo too, is that one: the
+ * editor writes the time into each. */
 async function exported(from) {
   const same = () => {
     const win = from.host.inner();
     return win === from.win && (win.editor || win.Asc.editor) === from.api && from.api.WordControl.m_oLogicDocument === from.logic;
   };
   if (!same()) throw new Error(ANOTHER);
-  if (from.bytes && from.at === from.version()) return from.bytes;
+  const known = from.made.find(({ at }) => at === from.version());
+  if (known) return known.bytes;
   from.words.number();
   const at = from.version();
   const { file } = await from.host.ask('document:save');
   if (!same()) throw new Error(ANOTHER);
-  from.bytes = new Uint8Array(await file.arrayBuffer());
-  from.at = at;
-  return from.bytes;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  from.made = [{ at, bytes }, ...from.made].slice(0, MADE);
+  return bytes;
 }
 
 async function flush() {

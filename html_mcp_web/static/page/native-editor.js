@@ -23,6 +23,9 @@
 //   and the frame is given the focus it had. Where it is not, the keys go nowhere (`rests`).
 // - Until the editor has the file for the first time, the page made from it shows, to be read and
 //   scrolled (`bar.covered`). On a computer the editor starts while that page is read (`warm`).
+// - A Word or PowerPoint file opens in ONLYOFFICE where the server has it (native/office.py). One it is
+//   not for, by the server's word, by failing to open or by lacking something once open, opens in the
+//   editor of the editors bundle, and the bar says why (`turned`).
 // - The file is asked for until it comes, with a limit on a server that goes silent.
 // - Another file imported under the name starts again at revision 1. It is told by the sha256, and
 //   loaded in the same way; the server keeps a save of the file before it as a conflict copy.
@@ -31,7 +34,7 @@
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
 // state), hold(words) over the frame or hold(null),
 // covered(on), whether the file's page shows in the editor's place, problem(message) or problem(null),
-// disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
+// editor(why), why the file is not in ONLYOFFICE, or null; disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
 // version kept as a copy just now, copies(), one of a refused save that the editor holds no more, batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
@@ -78,6 +81,7 @@ const PROTOCOL = 1;
 const APPS = { docx: "docx", hwpx: "hwp", pptx: "pptx" };
 // What takes the keys in an editor made anew with each file; the studio's stays.
 const KEYS = { docx: '.docx-pages[contenteditable="true"]', pptx: ".pptx-surface__input" };
+const OFFICE_KEYS = "area_id";
 // The bar beside the Hangul editor's pages. A Mac hides its own at rest, and it is faint on their grey.
 const STUDIO_BAR = `#scroll-container::-webkit-scrollbar { width: 14px; height: 14px; background: #e6e6e6; }
 #scroll-container::-webkit-scrollbar-thumb { min-height: 40px; border: 3px solid #e6e6e6; border-radius: 7px; background: #7a7a7a; }
@@ -100,6 +104,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let source = null;
   let hung = false;
   let awaited = null;
+  // Whether that page is ONLYOFFICE's, and why this file is not opened in it any more, or null.
+  let office = false;
+  let turned = null;
   // The editor starting behind the page being read, and what was to be told of the working file then.
   let warming = null;
   let untold = null;
@@ -360,18 +367,32 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     bar.hold(words);
   }
 
-  const typingField = () => (KEYS[format] === undefined ? null : frame.contentDocument.querySelector(KEYS[format]));
+  function typingField() {
+    if (office) return windows().map((win) => win.document.getElementById(OFFICE_KEYS)).find(Boolean) ?? null;
+    return KEYS[format] === undefined ? null : frame.contentDocument.querySelector(KEYS[format]);
+  }
+
+  // A field of a frame that was taken away is still in the frame's document.
+  const there = (field) => Boolean(field?.isConnected && field.ownerDocument.defaultView);
+
+  // A field that its own document has not let go of takes the keys again only with its window.
+  function give(field) {
+    frame.contentWindow.focus();
+    field.ownerDocument.defaultView.focus();
+    field.focus();
+  }
 
   // The focus given back to the field typed in, which an editor just unlocked takes a moment to
   // let have it, unless it has gone elsewhere in the page.
   function refocus(tries = 100) {
     if (closed || frame.inert || ![document.body, frame].includes(document.activeElement)) return;
-    if (!caret?.isConnected) caret = typingField();
+    if (!there(caret)) caret = typingField();
     if (caret === null) return;
     away = false;
-    frame.contentWindow.focus();
-    caret.focus();
-    if (tries > 0 && caret.ownerDocument.activeElement !== caret) setTimeout(() => refocus(tries - 1), 10);
+    give(caret);
+    // A frame in the editor's, held a moment longer than this one, keeps its field while the keys go nowhere.
+    const has = caret.ownerDocument.activeElement === caret && caret.ownerDocument.hasFocus();
+    if (tries > 0 && !has) setTimeout(() => refocus(tries - 1), 10);
   }
 
   function elsewhere(event) {
@@ -514,10 +535,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     send({ type: "load", bytes, revision, name: `${alias}.${format}` });
     const { baseline } = await loaded;
     marked(false);
-    kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null, file: bytes };
+    session = newId();
+    kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null, file: bytes, session };
     settled = baseline;
     unsure = null;
-    session = newId();
     if (copied) bar.copies();
     copied = false;
     composing = false;
@@ -545,12 +566,39 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   function baselineKey() {
     const of = kept;
     of.asking ??= (async () => {
-      const { ok, said } = await postThin("baseline", { revision: of.revision, sha256: of.sha256 }, of.bytes, of.file);
-      if (!ok) throw new Error(said.error);
+      const { ok, said } = await postThin("baseline", { revision: of.revision, sha256: of.sha256, ...(office ? { office: 1 } : {}) },
+        of.bytes, of.file);
+      if (!ok) {
+        const refused = new Error(said.refused ?? said.error);
+        if (office) inTurn(() => turnedFrom(of, refused.message));
+        throw refused;
+      }
       of.key = said.baseline;
       of.file = null;
+      if (said.missing?.length > 0) inTurn(() => turnedFrom(of, `ONLYOFFICE does not show ${some(said.missing)}`));
     })().finally(() => { of.asking = null; });
     return of.asking;
+  }
+
+  const some = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+
+  // The file open in ONLYOFFICE, whose output *of* was, opened in the other editor once what was typed is
+  // saved. Where that cannot be, it stays, and the bar says what is not saved.
+  async function turnedFrom(of, why) {
+    if (!office || kept === null || of.session !== session) return;
+    hold("Opening the file in the other editor…");
+    if (dirty) await saveAll();
+    if (problem === null) {
+      turned = why;
+      try {
+        await begin();
+      } catch (error) {
+        if (kept === null) shut(error);
+        else trouble(error);
+      }
+    }
+    hold(null);
+    draw();
   }
 
   // The server lost what a rebased save stood on. That save sent again, by its id and from the output
@@ -654,7 +702,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
         const file = await fetched();
         const before = settled;
         await put();
-        if (!dirty && settled === before) await load(file);
+        if (!dirty && settled === before) await take(file);
       }
     } catch (error) {
       if (kept === null) shut(error);
@@ -714,14 +762,31 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (socket.open()) socket.send({ type: "native-editor", artifact: alias, open });
   }
 
+  // *work* done with ONLYOFFICE, or where that fails the file opened in the other editor.
+  async function orOther(work, early = false) {
+    try {
+      await work();
+    } catch (error) {
+      if (!office || closed || error.again) throw error;
+      turned = error.message;
+      await begin(early);
+    }
+  }
+
+  const start = (early = false) => orOther(() => begin(early), early);
+  const take = (file) => orOther(() => load(file));
+
   // The editor's page started. *early*, nobody has asked for it yet, and the file is not fetched.
-  async function start(early = false) {
+  async function begin(early = false) {
+    office = false;
     const state = await stateNow();
     if (state.editors === null) throw new Error(state.reason);
     if (closed) return;
     if (early) untold = state.disk;
     else if (state.disk !== null) bar.notice(state.disk, null);
-    source = `/_editors/${state.editors}/apps/${APPS[format]}/`;
+    office = Boolean(state.office) && turned === null;
+    bar.editor(office ? null : turned ?? state.office_reason ?? null);
+    source = office ? `/_editors/${state.office}/apps/${format}/` : `/_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
     if (!early) marked(true);
@@ -793,7 +858,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     for (let pause = AGAIN_MS; ; pause = Math.min(2 * pause, AGAIN_MOST_MS)) {
       try {
         if (source === null || hung) await start();
-        else await load(await fetched());
+        else await take(await fetched());
         return;
       } catch (error) {
         if (closed || kept !== null || !error.again) throw error;
@@ -988,13 +1053,13 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     // The editor's own undo, by its key, then a save. The bar's button gives the focus back, so that
     // the next Ctrl+Z reaches the editor.
     undoLast() {
-      const target = caret?.isConnected ? caret : typingField();
+      const target = there(caret) ? caret : typingField();
       const win = target?.ownerDocument.defaultView;
       target?.dispatchEvent(new win.KeyboardEvent("keydown", {
         key: "z", code: "KeyZ", keyCode: 90, which: 90, ctrlKey: !MAC, metaKey: MAC, bubbles: true, cancelable: true,
       }));
-      frame.contentWindow.focus();
-      target?.focus();
+      if (target) give(target);
+      else frame.contentWindow.focus();
       return settle();
     },
     undo: (batch) => settle().then(() => fetchJson(`${base}/undo`, {

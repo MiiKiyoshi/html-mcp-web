@@ -1,0 +1,154 @@
+"""A received Word or PowerPoint file open in ONLYOFFICE on the review page, in a browser. What the page
+does with an editor is told by the tests of the present ones (test_native_browser.py), which run here for a
+Word file as they are; then what is ONLYOFFICE's alone: a deck, and the files it is not for."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+
+import tests.test_native_browser as present  # noqa: E402
+from html_mcp_web.native import office  # noqa: E402
+from tests.html_chrome import needs_browser  # noqa: E402
+from tests.native import needs_office  # noqa: E402
+from tests.received import entries, word_docx, word_sample  # noqa: E402
+from tests.received_pptx import korean_pptx  # noqa: E402
+from tests.test_comment_panel_browser import wait_until  # noqa: E402
+from tests.test_native_browser import (  # noqa: E402,F401
+    BAND, HELD, STATUS, agent, batch, received,
+    test_a_page_put_out_of_sight_saves, test_a_refused_save_outlives_its_page, test_a_refused_save_says_why_and_keeps_the_file,
+    test_a_save_without_an_answer_is_not_called_saved, test_a_server_that_forgot_the_editor_is_told_what_it_showed,
+    test_a_syllable_being_composed_is_not_cut_by_the_save, test_another_artifact_is_shown_once_the_typing_is_saved,
+    test_a_rebased_save_sent_again_writes_its_paragraph_once, test_ctrl_s_and_leaving_the_frame_save_at_once,
+    test_keys_meant_for_the_editor_never_work_the_comments, test_the_agents_edit_leaves_the_focus_where_it_is,
+    test_the_editors_own_open_and_new_keys_do_nothing,
+    test_the_first_opening_leaves_the_focus_where_it_is, test_the_frame_loaded_again_gets_the_file,
+    test_the_keys_rest_while_the_agent_edits, test_the_view_switch_and_export, test_typing_after_a_lost_cache_writes_a_rebased_paragraph_once,
+    test_typing_during_a_save_goes_into_the_next, test_typing_during_a_save_that_met_the_agents_edit,
+    test_typing_goes_on_after_the_agents_edit, test_typing_without_a_pause_is_saved_meanwhile, test_versions_restore_an_old_revision)
+
+pytestmark = [needs_browser, needs_office]
+INNER = """
+  const inner = (() => { const seek = (win) => win.document.getElementById('editor_sdk') ? win
+      : Array.from({length: win.frames.length}, (_, at) => seek(win.frames[at])).find(Boolean);
+    return seek(document.querySelector('#native-frame').contentWindow); })();
+  const api = inner && (inner.editor || inner.Asc.editor), logic = api?.WordControl.m_oLogicDocument;"""
+PLACE = INNER + """
+  const [words] = arguments;
+  const own = logic.Slides ? logic.Slides.flatMap((slide) => slide.cSld.spTree).flatMap((shape) => shape.getDocContent?.()?.Content ?? [])
+    .find((one) => one.GetText({}).includes(words)) : logic.GetAllParagraphs({All: true}).find((one) => one.GetText({}).includes(words));
+  if (!own?.Lines?.length) return null;
+  const spot = own.Get_XYByContentPos(own.Get_StartPos());
+  const shape = own.Parent.Parent?.parent ?? null;
+  const [x, y] = logic.Slides ? [shape.transformText.TransformPointX(spot.X, spot.Y), shape.transformText.TransformPointY(spot.X, spot.Y)] : [spot.X, spot.Y];
+  const at = logic.DrawingDocument.ConvertCoordsToCursorWR(x, y + spot.Height / 2, logic.Slides ? logic.CurPage : spot.PageNum);
+  const box = inner.document.getElementById('editor_sdk').getBoundingClientRect();
+  const place = {x: box.left + at.X + 60, y: box.top + at.Y};
+  for (let win = inner; win !== window; win = win.parent) {
+    const frame = win.frameElement.getBoundingClientRect();
+    place.x += frame.left; place.y += frame.top;
+  }
+  return place;"""
+EDITOR = "return document.querySelector('#native-frame').contentWindow.location.pathname.split('/')[2]"
+
+
+@pytest.fixture
+def fmt() -> str:
+    return "docx"
+
+
+@pytest.fixture(autouse=True)
+def in_onlyoffice(monkeypatch) -> None:
+    monkeypatch.setattr(present, "INNER", INNER)
+    monkeypatch.setattr(present, "PLACE", PLACE)
+
+
+def test_a_file_opens_and_is_typed_in(tmp_path: Path) -> None:
+    with received(tmp_path, ("Letter.docx", word_sample())) as page:
+        assert page.run(EDITOR) == office.installed() and page.run(BAND) == ""
+        page.click("docx")
+        page.type("햔글")
+        page.saved("햔글")
+        assert present.changed_blocks(word_sample(), page.file(), "word/document.xml", "docx") == [1]
+        revision = page.revision()
+        time.sleep(3)
+        assert page.revision() == revision
+        page.browser.assert_quiet_console()
+
+
+def test_a_deck_is_edited_by_both(tmp_path: Path) -> None:
+    """Catches: a slide the owner did not touch written anew; the agent's edit between two saves not shown,
+    or the reader left at another slide."""
+    data = korean_pptx()
+    with received(tmp_path, ("Letter.pptx", data)) as page:
+        assert page.run(EDITOR) == office.installed() and page.run(BAND) == ""
+        written = lambda: {name for name, (_, part) in entries(page.file()).items() if part != entries(data)[name][1]}  # noqa: E731
+        slide = lambda number: entries(page.file())[f"ppt/slides/slide{number}.xml"][1].decode()  # noqa: E731
+        page.run(INNER + "api.WordControl.GoToPage(1)")
+        page.click("pptx", "예산 검토")
+        page.type("햔")
+        wait_until(lambda: "햔" in slide(2) and page.status() == "Saved", 30)
+        assert written() == {"ppt/slides/slide2.xml"}
+        with page.reloading():
+            batch(page, [{"op": "replace_text", "block": "s4.sh0.p0", "find": "예산", "with": "새낱말"}])
+        assert page.run(INNER + "return logic.CurPage") == 1 and "햔" in slide(2)
+        page.type("귤")
+        wait_until(lambda: "귤" in slide(2) and page.status() == "Saved", 30)
+        assert written() == {"ppt/slides/slide2.xml", "ppt/slides/slide4.xml"} and "새낱말" in slide(4)
+        page.browser.assert_quiet_console()
+
+
+SIMPLER = "This file opens in the simpler editor: "
+
+
+def simpler(page, why: str) -> None:
+    """The file is open in the editors bundle's own editor, the band saying *why*, and is saved from it."""
+    wait_until(lambda: page.run(BAND) == SIMPLER + why, 60)
+    wait_until(lambda: page.run(EDITOR) != office.installed() and (page.status(), page.run(HELD)) == ("Saved", ""), 60)
+    page.browser.find_element("css selector", "#native-band button").click()
+
+
+def test_a_file_onlyoffice_takes_apart_opens_in_the_simpler_editor(tmp_path: Path) -> None:
+    ruby = word_docx("<w:p><w:r><w:t>Before </w:t></w:r><w:r><w:ruby><w:rt><w:r><w:t>r</w:t></w:r></w:rt>"
+                     "<w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>")
+    with received(tmp_path, ("Letter.docx", ruby)) as page:
+        simpler(page, "it holds ruby text, which ONLYOFFICE takes apart")
+        assert page.file() == ruby and page.revision() == 1
+
+
+def test_a_file_onlyoffice_cannot_open_opens_in_the_simpler_editor(tmp_path: Path, monkeypatch) -> None:
+    real = (office.PAGES / "page.js").read_text("utf-8")
+    pages = tmp_path / "pages"
+    import shutil
+    shutil.copytree(office.PAGES, pages)
+    (pages / "page.js").write_text(real.replace("ask('document:open-buffer', { buffer,", "ask('document:open-buffer', { buffer: new ArrayBuffer(9),"), "utf-8")
+    monkeypatch.setattr(office, "PAGES", pages)
+    (tmp_path / "project").mkdir()
+    with received(tmp_path / "project", ("Letter.docx", word_sample()), opened=False) as page:
+        wait_until(lambda: page.run(BAND).startswith(SIMPLER + "ONLYOFFICE could not open the file"), 60)
+        page.opened()
+        page.run(present.WRAP)
+        assert page.run(EDITOR) != office.installed()
+
+
+def test_a_file_shown_with_something_missing_goes_to_the_simpler_editor_with_what_was_typed(tmp_path: Path, monkeypatch) -> None:
+    from html_mcp_web.native.session import Coordinator
+
+    real = Coordinator.office_baseline
+
+    async def poorer(self, n0: bytes, revision: int):
+        sha, _ = await real(self, n0, revision)
+        while not getattr(self, "go", False):
+            await __import__("asyncio").sleep(0.05)
+        return sha, ["a stamp"]
+
+    monkeypatch.setattr(Coordinator, "office_baseline", poorer)
+    with received(tmp_path, ("Letter.docx", word_sample())) as page:
+        page.click("docx")
+        page.type("햔")
+        page.coordinator().go = True
+        simpler(page, "ONLYOFFICE does not show a stamp")
+        assert "햔" in page.text()
