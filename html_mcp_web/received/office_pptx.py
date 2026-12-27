@@ -116,11 +116,11 @@ class _Told(Writer):
         if self.n1 is self.n0:
             self.meant(self.n0, {page: {} for page in self.n0.slides})
             return
-        tops = {slide: _tops(self.n0.root(slide)) for slide in self.n0.slides}
+        tops = {slide: _ids(self.n0.root(slide)) for slide in self.n0.slides}
         left = set(self.n0.slides)
         new = []
         for slide in self.n1.slides:
-            ids = _tops(self.n1.root(slide))
+            ids = _ids(self.n1.root(slide))
             found = max(left, key=lambda one: len(tops[one] & ids), default=None)
             if found is not None and tops[found] & ids:
                 self.stays[slide] = found
@@ -137,14 +137,13 @@ class _Told(Writer):
         if any(tops.values()) and not self.stays and not (len(self.n0.slides) == len(self.n1.slides) == 1 and self.emptied(*left, *new)):
             raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         empty = [slide for slide in self.n0.slides if slide in left and not tops[slide]]
-        bare = [slide for slide in new if not _tops(self.n1.root(slide))]
+        bare = [slide for slide in new if not _ids(self.n1.root(slide))]
         for i, j in alike(empty, bare, lambda one: one, lambda one: 0):
             self.stays[bare[j]] = empty[i]
         order = [("was", slide) for slide in self.n0.slides], [("was", self.stays[slide]) if slide in self.stays else ("new", slide)
                                                                for slide in self.n1.slides]
         for i, j in alike(*order, lambda one: one, lambda one: 0):
-            if order[0][i] != order[1][j] and self.emptied(order[0][i][1], order[1][j][1]) and order[0][i][1] not in self.stays.values() \
-                    and order[1][j][0] == "new":
+            if order[1][j][0] == "new" and order[0][i][1] not in self.stays.values() and self.emptied(order[0][i][1], order[1][j][1]):
                 self.stays[order[1][j][1]] = order[0][i][1]
         for slide, was in list(self.stays.items()):
             notes, before = self.notes(self.n1, slide), self.notes(self.n0, was)
@@ -371,9 +370,9 @@ class _Told(Writer):
 
     def first(self, page: Element) -> Element | None:
         """The slide as the editor opened it that *page* of n1 is, or None."""
-        if self.seen is None or not (ids := _tops(page)):
+        if self.seen is None or not (ids := _ids(page)):
             return None
-        return next((root for name, root in self.seen.n0.roots.items() if name in self.seen.pages and _tops(root) & ids), None)
+        return next((root for name, root in self.seen.n0.roots.items() if name in self.seen.pages and _ids(root) & ids), None)
 
     def named_of(self, root: Element) -> str:
         return next(name for name, one in self.n0.roots.items() if one is root)
@@ -727,7 +726,7 @@ class _Told(Writer):
         said = self.noted(self.n1, slide)
         twin = next((self.slide_of.get(other) for other in self.n1.slides if other in self.slide_of and other != slide
                      and self.noted(self.n1, other) == said and self.same_drawn(self.n1.root(other), root)), None)
-        if twin is None and _tops(root):
+        if twin is None and _ids(root):
             twin = next((self.pages[other] for other in self.n0.slides if self.noted(self.n0, other) == said
                          and self.same_drawn(self.n0.root(other), root)), None)
         notes = self.notes(self.n1, slide)
@@ -1086,8 +1085,8 @@ def _numbers(holder: Element) -> list[str]:
     return [one.get("id") for one in holder.iter(f"{_P}cNvPr")]
 
 
-def _tops(root: Element) -> set[str]:
-    return {_number(shape) for shape in _shapes(_tree(root))}
+def _ids(root: Element) -> set[str]:
+    return {_number(shape) for shape in _every(root)}
 
 
 def _titled(root: Element) -> str:

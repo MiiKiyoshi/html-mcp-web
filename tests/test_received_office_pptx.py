@@ -541,6 +541,28 @@ def test_shapes_put_into_a_group_are_the_files_and_not_doubled(said: str) -> Non
     assert [one.get("id") for one in tree.find(f"{{{P}}}grpSp").iter(f"{{{P}}}cNvPr")][1:] == ["91", "92"]
 
 
+def test_a_slide_with_all_on_it_grouped_is_the_same_slide() -> None:
+    slide = "ppt/slides/slide10.xml"
+
+    def grouped(pages):
+        tree = pages[slide].find(f".//{{{P}}}spTree")
+        made = etree.fromstring(f'<p:grpSp xmlns:p="{P}"><p:nvGrpSpPr><p:cNvPr id="77565096" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:grpSp>')
+        made.extend(tree.findall(f"{{{P}}}sp") + tree.findall(f"{{{P}}}pic") + tree.findall(f"{{{P}}}graphicFrame"))
+        tree.append(made)
+
+    assert changed(saved(grouped)) == [slide]
+
+
+def test_a_slide_moved_while_another_is_deleted_is_found_by_what_it_shows() -> None:
+    """The editor names the slides' parts by their order, so that the last name is gone."""
+    slides = slides_of(PARTS)
+    told = parts_of(as_office_deck(moved_slide(deleted_slide(PARTS, slides[1]), slides[-1], 1)))
+    last, free = (name.rpartition("/")[2] for name in (slides[-1], slides[1]))
+    told = {name.replace(last, free): data.replace(f"/{last}".encode(), f"/{free}".encode()) for name, data in told.items()}
+    after = parts_of(office.as_the_file(DECK, as_office_deck(PARTS), zipped(told)))
+    assert slides_of(after) == [slides[0], slides[-1], *slides[2:-1]]
+
+
 def test_an_alternative_text_given_to_a_shape_of_a_copied_slide_is_kept() -> None:
     slide = "ppt/slides/slide2.xml"
     now, twin = copied_slide(PARTS, slide)
