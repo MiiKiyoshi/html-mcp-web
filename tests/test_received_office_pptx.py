@@ -395,11 +395,13 @@ def in_sections(data: bytes) -> bytes:
     return zipped(parts)
 
 
-def test_a_slide_deleted_and_back_is_in_its_section_and_its_custom_show() -> None:
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+def test_a_slide_deleted_or_moved_and_back_is_in_its_section_and_its_custom_show(change: str) -> None:
     deck = in_sections(DECK)
     whole = parts_of(deck)
-    deleted = deleted_slide(whole, slides_of(whole)[3])
-    first, without = as_office_deck(whole), as_office_deck(deleted)
+    slide = slides_of(whole)[3]
+    changed = deleted_slide(whole, slide) if change == "deleted" else moved_slide(whole, slide, 1)
+    first, without = as_office_deck(whole), as_office_deck(changed)
     gone = splice_pptx(deck, deck, office.as_the_file(deck, first, without), mode="editor", pristine=deck).data
     told = office.as_the_file(gone, without, first, (deck, first))
     back = parts_of(splice_pptx(gone, gone, told, mode="editor", pristine=deck).data)

@@ -917,7 +917,7 @@ class _Told(Writer):
         for entry in list(root.iter(f"{_P}sld")):
             if entry.get(f"{_R}id") in dropped:
                 entry.getparent().remove(entry)
-        homes = self.shown_again(root, dict(zip(order, listed))) if self.back else {}
+        homes = self.shown_again(root, dict(zip(order, listed))) if self.seen is not None else {}
         self.sections(root, [entry.get("id") for entry in listed], homes)
         rels = self.o.root(rels_of(PPTX_MAIN))
         for entry in kids(rels):
@@ -926,18 +926,20 @@ class _Told(Writer):
                 self.changed.add(rels_of(PPTX_MAIN))
 
     def shown_again(self, root: Element, now: dict[str, Element]) -> dict[str, str]:
-        """Put the slides that are back into the custom shows they were in; the section each was in, by its number *now*."""
+        """Put the slides that are back into the custom shows they were in; the section each was in, by its number *now*.
+        With the slides as they were at first, that is all of them."""
         was = self.seen.o.root(PPTX_MAIN)
         slides = {rid: target for rid, (_, _, target) in self.seen.o.links(PPTX_MAIN).items()}
+        numbers = {entry.get("id"): slides[entry.get(f"{_R}id")] for entry in was.iter(f"{_P}sldId")}
+        back = set(now) if list(now) == list(numbers.values()) else self.back
         shows = {show.get("id"): show.find(f"{_P}sldLst") for show in root.iter(f"{_P}custShow")}
         for show in was.iter(f"{_P}custShow"):
             named = [slides.get(one.get(f"{_R}id")) for one in show.iter(f"{_P}sld")]
-            if shows.get(show.get("id")) is not None and not self.back.isdisjoint(named):
+            if shows.get(show.get("id")) is not None and not back.isdisjoint(named):
                 shows[show.get("id")][:] = [etree.Element(f"{_P}sld", {f"{_R}id": now[slide].get(f"{_R}id")})
                                             for slide in named if slide in now]
-        numbers = {entry.get("id"): slides[entry.get(f"{_R}id")] for entry in was.iter(f"{_P}sldId")}
         return {now[slide].get("id"): section.get("id") for section in was.iter(etree.Element) if local(section) == "section"
-                for one in section.iter(etree.Element) if (slide := numbers.get(one.get("id"))) in self.back and slide in now}
+                for one in section.iter(etree.Element) if (slide := numbers.get(one.get("id"))) in back and slide in now}
 
     @staticmethod
     def sections(root: Element, order: list[str], back: dict[str, str]) -> None:
