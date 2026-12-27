@@ -1,6 +1,7 @@
 """What ONLYOFFICE saves of a deck, put on the file as received (received/office_pptx.py)."""
 from __future__ import annotations
 
+import copy
 import re
 
 import pytest
@@ -485,6 +486,34 @@ def test_words_typed_on_a_new_slide_with_the_templates_number_box_are_saved() ->
     told = office.as_the_file(deck, as_office_deck(parts, lacking), as_office_deck(parts, lambda pages: lacking(pages, "New title")))
     after = parts_of(told)[slide].decode()
     assert "New title" in after and 'type="sldNum"' in after
+
+
+def test_a_line_feed_in_the_text_is_not_doubled_by_a_new_look() -> None:
+    slide = "ppt/slides/slide1.xml"
+    deck = zipped({**PARTS, slide: PARTS[slide].replace(b"<a:r><a:t>", b"<a:r><a:t>One\ntwo</a:t></a:r><a:r><a:t>", 1)})
+    parts = parts_of(deck)
+
+    def as_shown(pages):  # the editor makes a break of it
+        run = first_text(pages[slide], "One").getparent()
+        rest, line = copy.deepcopy(run), etree.Element(f"{{{A}}}br")
+        first_text(run, "One").text, first_text(rest, "two").text = "One", "two"
+        run.addnext(line)
+        line.addnext(rest)
+
+    def slanted(pages):
+        as_shown(pages)
+        body = first_text(pages[slide], "One").getparent().getparent()
+        for one in body.iter(f"{{{A}}}r", f"{{{A}}}br"):
+            look = one.find(f"{{{A}}}rPr")
+            if look is None:
+                look = etree.Element(f"{{{A}}}rPr")
+                one.insert(0, look)
+            look.set("i", "1")
+
+    after = parts_of(saved(slanted, parts, data=deck, before=as_office_deck(parts, as_shown)))[slide].decode()
+    root = etree.fromstring(after.encode())
+    paragraph = first_text(root, "One").getparent().getparent()
+    assert len(paragraph.findall(f"{{{A}}}br")) == 1 and "\n" not in "".join(paragraph.itertext(f"{{{A}}}t"))
 
 
 def test_an_alternative_text_given_to_a_shape_of_a_copied_slide_is_kept() -> None:

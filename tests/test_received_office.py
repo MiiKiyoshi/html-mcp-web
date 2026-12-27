@@ -470,6 +470,26 @@ def test_what_the_editor_shows_in_part_is_not_changed(inside: str, shown: str) -
             saved(data, edit, as_shown)
 
 
+def test_a_form_field_whose_words_get_a_new_look_stays_the_files() -> None:
+    settings = '<w:sdtPr><w:id w:val="7"/><w:text/></w:sdtPr>'
+    data = word_docx(f"<w:p><w:r><w:t>Name</w:t></w:r><w:sdt>{settings}<w:sdtContent><w:r><w:t>inner</w:t></w:r></w:sdtContent></w:sdt></w:p>")
+
+    def as_shown(parts):  # the editor writes settings of its own
+        held = parts["word/document.xml"].find(f".//{{{W}}}sdtPr")
+        held.remove(held.find(f"{{{W}}}text"))
+        held.insert(0, etree.fromstring('<w15:appearance xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="boundingBox"/>'))
+        etree.SubElement(held, f"{{{W}}}rPr")
+
+    def slanted(parts):
+        as_shown(parts)
+        root = parts["word/document.xml"]
+        etree.SubElement(root.find(f".//{{{W}}}sdtPr/{{{W}}}rPr"), f"{{{W}}}i")
+        root.find(f".//{{{W}}}sdtContent/{R}").insert(0, etree.fromstring(f'<w:rPr xmlns:w="{W}"><w:i/></w:rPr>'))
+
+    after = source(saved(data, slanted, as_shown))
+    assert settings in after and after.count("<w:i/>") == 1
+
+
 def test_a_list_the_editor_left_without_a_definition_is_no_obstacle() -> None:
     data = review_docx()
 

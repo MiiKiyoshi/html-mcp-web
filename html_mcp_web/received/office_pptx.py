@@ -1115,7 +1115,12 @@ def _tokens(body: Element):
             if one.tag == f"{_A}r":
                 text = one.find(f"{_A}t")
                 for char in (text.text or "") if text is not None else "":
-                    yield Token(("c", char), one, one.find(f"{_A}rPr"), one)
+                    if char == "\n":  # a break to the editor
+                        line = etree.Element(f"{_A}br")
+                        line.extend([copy.deepcopy(look) for look in one.findall(f"{_A}rPr")])
+                        yield Token(("o", "br", None), line, None, line)
+                    else:
+                        yield Token(("c", char), one, one.find(f"{_A}rPr"), one)
             elif one.tag in (f"{_A}br", f"{_A}fld"):
                 yield Token(("o", local(one), one.get("type")), one, None, one)
             elif one.tag not in (f"{_A}pPr", f"{_A}endParaRPr"):

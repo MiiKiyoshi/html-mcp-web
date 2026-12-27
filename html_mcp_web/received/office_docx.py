@@ -843,7 +843,9 @@ class _Told(Writer):
                 b"" if token.key[0] == "c" or token.element.tag in _MARKS else self.clean(token.element), token.deleted)
 
     def wrap_key(self, wrap: Element) -> tuple:
-        settings = wrap.find(_w("sdtPr"))
+        settings = copy.deepcopy(wrap.find(_w("sdtPr")))
+        for look in () if settings is None else settings.findall(_RPR):
+            settings.remove(look)  # follows that of the words in it
         return (wrap.tag, tuple(sorted((name, value) for name, value in wrap.attrib.items() if name != _ID)),
                 b"" if settings is None else self.clean(settings))
 
