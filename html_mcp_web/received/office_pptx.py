@@ -219,10 +219,10 @@ class _Told(Writer):
                 mine = self.of.get(before)
                 if mine is not None:
                     numbers.setdefault(_number(shape), _number(mine))
-            if was is not None and side is not self.n0:
+            if side is not self.n0:
                 first = self.first(root)
                 numbers = {} if first is None else dict(self.seen.given_numbers[self.seen.named_of(first)])
-                numbers |= self.given_numbers[was]
+                numbers |= self.given_numbers.get(was, {})
             elif side is self.n0:
                 self.given_numbers[page] = numbers
             for one in root.iter(f"{_A}bodyPr"):
@@ -720,7 +720,7 @@ class _Told(Writer):
         self.vector(root)
         first = self.first(root)
         if first is not None and self.seen.page_of(first) not in self.o.parts:  # deleted, and back
-            return self.returned(self.seen.page_of(first), first, root)
+            return self.returned(self.seen.page_of(first), first, slide, root)
         twin = next((self.slide_of.get(other) for other in self.n1.slides if other in self.slide_of and other != slide
                      and self.drawn(self.n1.root(other)) == self.drawn(root)), None)
         if twin is None and _tops(root):
@@ -792,7 +792,7 @@ class _Told(Writer):
         self.told(part, mine, old, new)
         return part
 
-    def returned(self, part: str, first: Element, root: Element) -> str:
+    def returned(self, part: str, first: Element, slide: str, root: Element) -> str:
         """The slide *part* the file had when the editor opened it, with what only it had, put back."""
         source, pending, back = self.seen.o, [part], []
         types = {entry.get("PartName"): entry.get("ContentType") for entry in kids(source.root("[Content_Types].xml"))}
@@ -808,8 +808,21 @@ class _Told(Writer):
             self.o.roots.pop(name, None)
             if f"/{name}" in types:
                 self.typed(part=name, content=types[f"/{name}"])
-        if self.seen.clean(first) != self.clean(root) or _numbers(first) != _numbers(root):
-            raise refuse("a deleted slide came back with other changes; undo them or do them again")
+        # What was changed on it before it was deleted, or is since it is back, is done on it as on one that stayed.
+        name = self.seen.named_of(first)
+        if self.seen.same_layout.get(self.layout(self.seen.n0, name)) != self.same_layout.get(self.layout(self.n1, slide)):
+            raise refuse("a deleted slide came back with another layout; undo that or do it again")
+        notes, before = self.notes(self.n1, slide), self.notes(self.seen.n0, name)
+        for page, old, new in ((part, first, root), (self.seen.pages.get(before), before and self.seen.n0.root(before),
+                                                     notes and self.n1.root(notes))):
+            if page is None or new is None:
+                if new is not None and _words(new):
+                    raise refuse("speaker notes for a slide that has no notes page cannot be written into the file yet; "
+                                 "undo them, or write them in PowerPoint")
+            elif self.seen.clean(old) != self.clean(new) or _numbers(old) != _numbers(new):
+                self.changed.add(page)
+                self.trees(_tree(self.o.root(page)), _tree(old))
+                self.told(page, self.o.root(page), old, new)
         return part
 
     def drawn(self, root: Element) -> bytes:

@@ -331,3 +331,18 @@ def test_comments_the_editor_dropped_and_shows_again_are_not_new() -> None:
     whole = {**PARTS, rels_of(slide): rels, name: (f'<p:cmLst xmlns:p="{P}"><p:cm authorId="1" dt="2026-12-01T00:00:00Z" idx="1">'
                                                    "<p:text>one</p:text></p:cm></p:cmLst>").encode()}
     saved(parts=whole, seen=(DECK, as_office_deck(whole)))
+
+
+def test_a_slide_changed_deleted_and_back_is_the_files_with_that_change() -> None:
+    slide, first = "ppt/slides/slide9.xml", as_office_deck(PARTS)
+
+    def typed(pages):
+        first_text(pages[slide], "").text += " more"
+
+    changed_first = saved(typed)
+    without = as_office_deck(deleted_slide(PARTS, slide))
+    gone = office.as_the_file(changed_first, as_office_deck(PARTS, typed), without, (DECK, first))
+    back = parts_of(office.as_the_file(gone, without, as_office_deck(PARTS, typed), (DECK, first)))
+    assert slides_of(back) == slides_of(PARTS)
+    now, meant, was = (etree.tostring(etree.fromstring(side[slide]), method="c14n") for side in (back, parts_of(changed_first), PARTS))
+    assert now == meant != was
