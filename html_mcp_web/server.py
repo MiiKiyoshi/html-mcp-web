@@ -1298,7 +1298,7 @@ class HtmlReviewServer:
             raise web.HTTPNotFound(text="no such editors file")
         headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": policy,
                    "X-Content-Type-Options": "nosniff"}
-        if path.suffix == ".wasm" or path.name.endswith(".wasm.br"):
+        if path.suffix == ".wasm":
             headers["Content-Type"] = "application/wasm"
         elif path.suffix == "":
             headers["Content-Type"] = "application/octet-stream"

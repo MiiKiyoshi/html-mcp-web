@@ -248,13 +248,11 @@ def install_office(args: argparse.Namespace) -> int:
     """Keep a bundle of ONLYOFFICE's editors, and the fonts for it, where the server looks for them."""
     from .native import editors, office
 
-    node = editors.node()
-    if args.bundle is None or node is None:
-        print("editors office takes the bundle's folder and then the fonts'" if node else
-              "Node 20.16 or later was not found on PATH", file=sys.stderr)
+    if args.bundle is None:
+        print("editors office takes the bundle's folder and then the fonts'", file=sys.stderr)
         return 1
     try:
-        print(office.install(args.bundle, args.fonts, node))
+        print(office.install(args.bundle, args.fonts))
     except (editors.EditorsError, OSError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -8,23 +8,20 @@ bundle. The page that speaks to them in the page's protocol is html-mcp-web's ow
 from __future__ import annotations
 
 import functools
-import gzip
 import hashlib
 import json
 import shutil
-import subprocess
 import zipfile
 from pathlib import Path
 
-from html_mcp_web.native.editors import PRESSED_BYTES, TEMP_PREFIX, EditorsError, cache_root
+from html_mcp_web.native.editors import TEMP_PREFIX, EditorsError, cache_root
 
 # The build this package's page was made for: it reaches into the editors, whose names change.
 ONLYOFFICE = "9.3.0.133"
 FORMATS = ("docx", "pptx")
 PAGES = Path(__file__).resolve().parents[1] / "static" / "office"
 # What the browser may have of the bundle.
-SERVED = {"editor.html", "assets", "sdkjs", "web-apps", "libs", "fonts", "plugins.json", "themes.json", "LICENSE", "NOTICE"}
-PRESSED = {".js", ".css", ".json", ".wasm", ".html", ".svg", ".bin"}
+SERVED = {"editor.html", "assets", "sdkjs", "web-apps", "fonts", "licenses", "source", "plugins.json", "themes.json", "LICENSE", "NOTICE"}
 
 
 def bundle() -> Path:
@@ -88,9 +85,9 @@ def unshown(path: Path, sha256: str) -> str | None:
         return None  # the editor will say
 
 
-def install(source: Path, own_fonts: Path | None, node: str) -> Path:
+def install(source: Path, own_fonts: Path | None) -> Path:
     """Keep the bundle at *source*, and the fonts at *own_fonts*, in the cache folder, in the place of
-    those there, with what is large and not packed kept packed beside itself."""
+    those there. Both come with their large files kept compressed beside them, as <name>.gz."""
     found = _build(source)
     if found != ONLYOFFICE:
         raise EditorsError(f"{source} is not a bundle of ONLYOFFICE {ONLYOFFICE} ({found or 'no bundle.json'})")
@@ -101,26 +98,7 @@ def install(source: Path, own_fonts: Path | None, node: str) -> Path:
         made = target.with_name(f"{TEMP_PREFIX}{target.name}")
         shutil.rmtree(made, ignore_errors=True)
         shutil.copytree(folder, made)
-        if target == bundle():
-            _press(made, node)
         shutil.rmtree(target, ignore_errors=True)
         made.rename(target)
     return bundle()
-
-
-def _press(folder: Path, node: str) -> None:
-    for path in sorted(folder.rglob("*")):
-        packed = path.with_name(path.name + ".gz")
-        if not path.is_file() or packed.exists():
-            continue
-        if path.suffix == ".br":
-            # Not every browser takes brotli, and over http none does.
-            data = path.read_bytes()
-            if data[:2] != b"\x1f\x8b":
-                data = subprocess.run([node, "-e", "process.stdout.write(require('zlib').brotliDecompressSync(require('fs').readFileSync(0)))"],
-                                      input=data, capture_output=True, check=True).stdout
-                data = gzip.compress(data, 9, mtime=0)
-            packed.write_bytes(data)  # some builds have gzip under this name
-        elif path.suffix in PRESSED and path.stat().st_size > PRESSED_BYTES:
-            packed.write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))
 
