@@ -84,6 +84,8 @@ class ProjectBinding:
         self._lock = threading.Lock()
         self._shared: SharedProjectServer | None = None
         self._client: ProjectClient | None = None
+        # The project whose first start here failed, for keep() to start again.
+        self._failed: SharedProjectServer | None = None
 
     def bound_config_path(self) -> Path | None:
         """The config a successful connection bound to, or None, without connecting."""
@@ -99,13 +101,16 @@ class ProjectBinding:
                 config_path = find_config(self.start_dir)
                 if config_path is None:
                     return None
+                shared = None
                 try:
                     config = load_config(config_path)
                     shared = SharedProjectServer(config)
                     shared.ensure()
                 except (OSError, RuntimeError, TypeError, ValueError, yaml.YAMLError) as error:
+                    self._failed = shared
                     raise ProjectSetupError(config_path, error) from error
                 self._shared = shared
+                self._failed = None
                 self._client = client = ProjectClient(shared)
                 afresh = True
         if afresh and self.on_serve is not None:
@@ -120,12 +125,14 @@ class ProjectBinding:
     def keep(self) -> None:
         """Look every KEEP_EVERY seconds, once this process is bound to a project, whether
         the project's server still runs, and serve it here when the process that served it has
-        gone: its session ended, or an update replaced it (shared/relay.py). Runs in a thread
+        gone: its session ended, or an update replaced it (shared/relay.py). So too when the
+        project's first start here failed: a busy machine gives a server up that is slow to
+        start, and after an update every server starts at the same moment. Runs in a thread
         of its own and never returns; a failure is said once on stderr until it changes."""
         said = None
         while True:
             time.sleep(self.KEEP_EVERY)
-            shared = self._shared
+            shared = self._shared or self._failed
             if shared is None or not shared.vacant():
                 continue
             try:
