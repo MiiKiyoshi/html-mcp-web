@@ -39,6 +39,10 @@ PAGINATE_SCRIPT = r"""<script>
     probe.remove();
     return width;
   };
+  // The one range everything here measures and cuts with, set anew at each use: a range
+  // follows every change of the page as long as it lives, and with one made for each letter
+  // the lines of a form of 7800 cells took 13 s to set, for 0.5 s.
+  const RANGE = document.createRange();
   // Where a line's letters and formulas begin and end: KaTeX's MathML copy is not drawn and
   // its box is another size in each browser, and a hyphen drawn after the line adds its
   // width.
@@ -48,7 +52,7 @@ PAGINATE_SCRIPT = r"""<script>
     while (walker.nextNode()) {
       const text = walker.currentNode;
       if (text.parentElement.closest(".katex") !== null || text.data.trim() === "") continue;
-      const range = document.createRange();
+      const range = RANGE;
       range.selectNodeContents(text);
       boxes.push(...Array.from(range.getClientRects()).filter((box) => box.width > 0));
     }
@@ -58,7 +62,7 @@ PAGINATE_SCRIPT = r"""<script>
     return { left: Math.min(...boxes.map((box) => box.left)), right: Math.max(...boxes.map((box) => box.right)) + after };
   };
   // The number of word spaces of a line, a run of spaces counting once, outside math and
-  // code and not at its ends.
+  // code and not at its ends. Where spaces stand as typed, each takes its share.
   const spacesOf = (line) => {
     let count = 0;
     let previous = "";
@@ -68,8 +72,9 @@ PAGINATE_SCRIPT = r"""<script>
     while (walker.nextNode()) {
       const text = walker.currentNode;
       if (text.parentElement.closest(".katex, code") !== null) { if (text.parentElement.closest(".katex-html")) { started = true; previous = "x"; } continue; }
+      const typed = getComputedStyle(text.parentElement).whiteSpace === "pre";
       for (const character of text.data) {
-        if (character === " ") { if (started && previous !== " ") pending.push(1); }
+        if (character === " ") { if (started && (typed || previous !== " ")) pending.push(1); }
         else { count += pending.length; pending.length = 0; started = true; }
         previous = character;
       }
@@ -175,7 +180,7 @@ PAGINATE_SCRIPT = r"""<script>
   // A table shares out the width of the place it lands in, a column or the page.
   const fitTables = (block) => {
     const tables = block.tagName === "TABLE" ? [block] : Array.from(block.querySelectorAll?.("table") ?? []);
-    tables.forEach((table) => window.htmlMcpFitColumns(table));
+    tables.forEach((table) => { if (!table.hasAttribute("data-cols")) window.htmlMcpFitColumns(table); });
   };
   const bottomOf = (column) => column.getBoundingClientRect().bottom;
   const fits = (node, column) => node.getBoundingClientRect().bottom <= bottomOf(column) + 0.5;
@@ -200,7 +205,7 @@ PAGINATE_SCRIPT = r"""<script>
     const scale = node.offsetHeight > 0 ? box.height / node.offsetHeight : 1;
     const pitch = (parseFloat(style.lineHeight) || 16) * scale;
     const letter = (parseFloat(style.fontSize) || 12) * scale;
-    const range = document.createRange();
+    const range = RANGE;
     range.selectNodeContents(node);
     const lines = [];
     for (const rect of range.getClientRects()) {
@@ -229,6 +234,7 @@ PAGINATE_SCRIPT = r"""<script>
   // top: a Hangul letter's box can rise above its line box. Letters are
   // measured one by one with a range, which works wherever the page is: a point lookup
   // finds nothing below the window, and most of a document is below it.
+  const HYPHENS = /(?![\uac00-\ud7a3])[\p{L}\p{N}]/u;
   function firstLetterBelow(node, top) {
     const letters = [];
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
@@ -240,7 +246,7 @@ PAGINATE_SCRIPT = r"""<script>
       for (let offset = 0; offset < text.length; offset += 1) letters.push([text, offset]);
     }
     const topOf = ([text, offset]) => {
-      const range = document.createRange();
+      const range = RANGE;
       range.setStart(text, offset);
       range.setEnd(text, offset + 1);
       // The letter after a hyphenated break has two boxes in Chrome, the hyphen drawn at the
@@ -259,8 +265,8 @@ PAGINATE_SCRIPT = r"""<script>
     let back = low - 1;
     while (back >= 0 && letters[back][0].data[letters[back][1]] === "\u00ad") back -= 1;
     const before = back >= 0 ? letters[back] : null;
-    const midWord = before !== null && /[\p{L}\p{N}]/u.test(before[0].data[before[1]])
-      && /[\p{L}\p{N}]/u.test(letters[low][0].data[letters[low][1]]);
+    // A Hangul word breaks between any two letters and takes no hyphen.
+    const midWord = before !== null && HYPHENS.test(before[0].data[before[1]]) && HYPHENS.test(letters[low][0].data[letters[low][1]]);
     return [...letters[low], midWord];
   }
 
@@ -281,7 +287,7 @@ PAGINATE_SCRIPT = r"""<script>
     for (; keep >= 2; keep -= 1) {
       const letter = firstLetterBelow(node, lines[keep].top);
       if (letter === null) return null;
-      const cut = document.createRange();
+      const cut = RANGE;
       cut.setStart(letter[0], letter[1]);
       // Math is cut before, never inside.
       const math = letter[0].parentElement?.closest(".katex");
@@ -316,6 +322,100 @@ PAGINATE_SCRIPT = r"""<script>
     if (node.tagName === "OL") rest.setAttribute("start", String((node.start || 1) + first));
     rest.append(...items.slice(first));
     return rest;
+  }
+
+  // Cuts a received table (data-cols) at the foot, as Hangul does: before its first row that
+  // runs past it, or inside that row when it is a frame of one cell or taller than a page. A
+  // cell over the cut goes on in the rest, empty. Returns the rest, or null when nothing of the
+  // table fits, or all of it does once a frame gives up the height it is stated to have.
+  function splitTable(node, column) {
+    const rows = Array.from(node.rows);
+    const first = rows.findIndex((row) => !fits(row, column));
+    if (first < 0) return null;
+    const row = rows[first];
+    const shell = () => {
+      const rest = node.cloneNode(false);
+      const columns = node.querySelector(":scope > colgroup");
+      if (columns !== null) rest.append(columns.cloneNode(true));
+      const body = document.createElement("tbody");
+      rest.append(body);
+      return [rest, body];
+    };
+    const lone = Array.from(row.cells).every((cell) => cell.rowSpan === 1);
+    if (lone && (row.cells.length === 1 || row.getBoundingClientRect().height > column.getBoundingClientRect().height)) {
+      for (const cell of row.cells) cell.style.height = "auto";
+      if (fits(node, column)) return null;
+      const left = row.cloneNode(false);
+      let kept = false;
+      let cut = false;
+      for (const cell of row.cells) {
+        const over = splitCell(cell, column);
+        kept ||= cell.childNodes.length > 0;
+        cut ||= over.childNodes.length > 0;
+        left.append(over);
+      }
+      if (cut && kept) {
+        const [rest, body] = shell();
+        body.append(left, ...rows.slice(first + 1));
+        return rest;
+      }
+      // Nothing of the row fits: it goes on whole.
+      Array.from(row.cells).forEach((cell, index) => cell.append(...left.cells[index].childNodes));
+    }
+    // A cell over the cut keeps its words on this page: where they need more height than its rows
+    // have here, the cut goes above the cell.
+    let end = first;
+    const crowded = () => rows.slice(0, end).findIndex((each, r) => Array.from(each.cells).some((cell) =>
+      r + cell.rowSpan > end && cell.children.length > 0
+      && cell.lastElementChild.getBoundingClientRect().bottom - cell.firstElementChild.getBoundingClientRect().top
+        > rows[end].getBoundingClientRect().top - each.getBoundingClientRect().top + 1));
+    for (let above = crowded(); above >= 0; above = crowded()) end = above;
+    if (end === 0) return null;
+    const [rest, body] = shell();
+    const next = rows[end];
+    // The column each cell begins at, for the place of what goes on.
+    const covered = [];
+    const starts = new Map();
+    rows.slice(0, end + 1).forEach((each, r) => {
+      let at = 0;
+      for (const cell of each.cells) {
+        while (covered[r]?.[at]) at += 1;
+        starts.set(cell, at);
+        for (let down = 0; down < cell.rowSpan; down += 1) {
+          for (let across = 0; across < cell.colSpan; across += 1) (covered[r + down] ??= [])[at + across] = true;
+        }
+        at += cell.colSpan;
+      }
+    });
+    rows.slice(0, end).forEach((each, r) => {
+      for (const cell of Array.from(each.cells)) {
+        const over = r + cell.rowSpan - end;
+        if (over <= 0) continue;
+        const more = cell.cloneNode(false);
+        more.rowSpan = over;
+        cell.rowSpan -= over;
+        starts.set(more, starts.get(cell));
+        next.insertBefore(more, Array.from(next.cells).find((other) => starts.get(other) > starts.get(cell)) ?? null);
+      }
+    });
+    body.append(...rows.slice(end));
+    return rest;
+  }
+
+  // What of a cell runs past the foot, as a cell of its own.
+  function splitCell(cell, column) {
+    const over = cell.cloneNode(false);
+    const blocks = Array.from(cell.children);
+    // What stands under the cell's words is its margin and its frame's, which go on the page too.
+    const first = blocks.findIndex((block) => !fits(block, column));
+    if (first < 0) return over;
+    const block = blocks[first];
+    const rest = block.tagName === "P" ? splitParagraph(block, column)
+      : block.matches("table[data-cols]") ? splitTable(block, column) : null;
+    if (rest !== null) over.append(rest, ...blocks.slice(first + 1));
+    else if (block.tagName === "TABLE" && fits(block, column)) over.append(...blocks.slice(first + 1));
+    else over.append(...blocks.slice(first));
+    return over;
   }
 
   function pour() {
@@ -425,6 +525,10 @@ PAGINATE_SCRIPT = r"""<script>
       let rest = null;
       if (block.tagName === "P" || block.tagName === "LI") rest = splitParagraph(block, column);
       else if (block.tagName === "UL" || block.tagName === "OL") rest = splitList(block, column);
+      else if (block.matches("table[data-cols]")) {
+        rest = splitTable(block, column);
+        if (rest === null && fits(block, column)) continue;
+      }
       if (rest !== null) {
         nextColumn();
         blocks.unshift(rest);
@@ -573,9 +677,11 @@ PAGINATE_SCRIPT = r"""<script>
   // line keeps the block's alignment, justified ones stretched to the column, and a word
   // hyphenated at a line's end gets its hyphen drawn after the line, outside the text a
   // comment quotes. A table keeps the column widths the pour gave it.
+  // Gives what sets the lines, or null: every block is measured before any is set, since a page
+  // measured after each change is laid out again each time.
   function freezeLines(block) {
     const lines = lineBoxes(block);
-    if (lines.length === 0) return;
+    if (lines.length === 0) return null;
     const atoms = [];
     const visit = (node) => {
       for (const child of node.childNodes) {
@@ -597,7 +703,7 @@ PAGINATE_SCRIPT = r"""<script>
       let rect;
       if (atom.offset === null) rect = atom.node.getBoundingClientRect();
       else {
-        const range = document.createRange();
+        const range = RANGE;
         range.setStart(atom.node, atom.offset);
         range.setEnd(atom.node, atom.offset + 1);
         // Its own box is the last: see firstLetterBelow.
@@ -627,14 +733,19 @@ PAGINATE_SCRIPT = r"""<script>
       const next = starts[index + 1];
       const previous = atoms[atoms.indexOf(next) - 1];
       if (previous.offset === null || next.offset === null) return false;
-      const between = document.createRange();
+      const between = RANGE;
       between.setStart(previous.node, previous.offset + 1);
       between.setEnd(next.node, next.offset);
-      return between.toString().replace(/\u00ad/g, "") === "" && /\p{L}/u.test(previous.node.data[previous.offset]) && /\p{L}/u.test(next.node.data[next.offset]);
+      return between.toString().replace(/\u00ad/g, "") === "" && /\p{L}/u.test(previous.node.data[previous.offset]) && /\p{L}/u.test(next.node.data[next.offset])
+        && HYPHENS.test(previous.node.data[previous.offset]) && HYPHENS.test(next.node.data[next.offset]);
     });
+    return () => setLines(block, starts, before, hyphenated, justified, lastJustified);
+  }
+
+  function setLines(block, starts, before, hyphenated, justified, lastJustified) {
     let after = null;
     for (let index = starts.length - 1; index >= 0; index -= 1) {
-      const range = document.createRange();
+      const range = RANGE;
       if (index === 0) range.setStart(block, 0); else before(starts[index], range, "start");
       if (after === null) range.setEnd(block, block.childNodes.length); else range.setEndBefore(after);
       const line = document.createElement("span");
@@ -705,7 +816,7 @@ PAGINATE_SCRIPT = r"""<script>
     const word = spaces > 0 ? (slack - letter * letters.length) / spaces : 0;
     // Each letter's span, from the last so the offsets before it hold.
     for (const { node, offset } of letters.reverse()) {
-      const range = document.createRange();
+      const range = RANGE;
       range.setStart(node, offset);
       range.setEnd(node, offset + 1);
       const span = document.createElement("span");
@@ -740,7 +851,7 @@ PAGINATE_SCRIPT = r"""<script>
   }
 
   window.htmlMcpFreeze = () => {
-    holder.querySelectorAll("table").forEach(freezeTable);
+    holder.querySelectorAll("table:not([data-cols])").forEach(freezeTable);
     const blocks = Array.from(holder.querySelectorAll("*")).filter((element) => {
       if (element.closest("svg, pre, .katex, .katex-display, .svg-html-layer, .ln") !== null) return false;
       // A displayed equation keeps its own layout, which a line would break up.
@@ -752,7 +863,7 @@ PAGINATE_SCRIPT = r"""<script>
         !child.matches(".eqno") && /^(block|list-item|table|flex|grid)$/.test(getComputedStyle(child).display));
       return direct && !blockChild;
     });
-    blocks.forEach(freezeLines);
+    blocks.map(freezeLines).forEach((set) => set?.());
     // A set line breaks nowhere, and a hyphen at its end is drawn after it.
     const set = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
     while (set.nextNode()) {

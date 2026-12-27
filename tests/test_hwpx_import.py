@@ -1136,8 +1136,9 @@ def test_fields_and_checkboxes_are_refused_before_their_html_is_built(monkeypatc
             import_hwpx(Package.open(hangul_hwpx(body)), "t")
 
 
+@pytest.mark.parametrize("looks", [False, True])
 @pytest.mark.parametrize("seed", range(10))
-def test_the_size_count_is_the_html_written(seed):
+def test_the_size_count_is_the_html_written(seed, looks):
     """Catches: a span's, item's or paragraph's HTML written without being counted, so the limit
     is passed by what goes uncounted. Only the line feeds between blocks are not counted."""
     from html_mcp_web.received.hwpx_import import _Importer
@@ -1145,7 +1146,7 @@ def test_the_size_count_is_the_html_written(seed):
     rng = random.Random(seed)
     counter = [0]
     body = "".join(random_paragraph(rng, counter, 2) for _ in range(rng.randint(1, 10)))
-    importer = _Importer(Package.open(hangul_hwpx(body, media={"image1.png": png()})), "media")
+    importer = _Importer(Package.open(hangul_hwpx(body, media={"image1.png": png()})), "media", looks)
     result = importer.run()
     assert len(result.html.encode()) - importer.written == result.html.count("\n")
 
@@ -1338,3 +1339,47 @@ def test_a_paragraphs_own_spacing_is_written_where_it_differs():
     assert re.findall(r"<p [^>]*>", result.html) == [
         '<p data-src="/0">', '<p data-src="/1" style="padding-bottom: 8pt; line-height: 1.3">',
         '<p data-src="/2" style="padding-bottom: 8pt; line-height: 15pt">']
+
+
+def sized(col: int, row: int, text: str, width: int, height: int = 1000, colspan: int = 1, rowspan: int = 1) -> str:
+    return cell(col, row, p(r(t(text))), colspan, rowspan).replace('width="1000" height="1000"', f'width="{width}" height="{height}"')
+
+
+def test_column_widths_come_from_the_cells():
+    """Catches: a merged cell's width shared evenly though its columns are told by others, a merged
+    cell left wrong by an edit believed over the cells of one column, a width of nothing or less."""
+    from html_mcp_web.received.hwpx_tables import column_widths
+
+    assert column_widths([(0, 1, 10), (1, 1, 20), (2, 1, 30)]) == [10, 20, 30]
+    assert column_widths([(0, 2, 30), (2, 1, 30), (0, 1, 10), (1, 2, 50)]) == [10, 20, 30]
+    assert column_widths([(0, 2, 30), (2, 1, 5)]) == [15, 15, 5]
+    assert column_widths([(0, 1, 10), (1, 1, 10), (2, 1, 10), (0, 2, 10), (2, 1, 10)]) == [10, 10, 10]
+    assert column_widths([(0, 2, 10), (0, 1, 20)]) is None
+    assert column_widths([(0, 1, None)]) is None and column_widths([]) is None
+    assert column_widths([(0, 10**6, 10)]) is None
+
+
+def test_the_read_view_carries_how_tables_and_letters_look():
+    """Catches: looks written for an import edited as HTML, a look the page's reader refuses or takes
+    as a change, column widths, a cell's height, border, ground or margin left out, a cell over
+    several rows held to its first row's height, letters set closer than they can be read."""
+    header = (HEADER
+              .replace('<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/>', '<hh:leftBorder type="SOLID" width="0.4 mm" color="#112233"/>', 1)
+              .replace('faceColor="none"', 'faceColor="#D9D9D9"'))
+    header = header.replace(_char_pr(1, "#000000", True), _char_pr(1, "#000000", True).replace(
+        '<hh:spacing hangul="0"', '<hh:spacing hangul="-5"')).replace(_char_pr(2, "#FF0000", False), _char_pr(
+            2, "#FF0000", False).replace('<hh:spacing hangul="0"', '<hh:spacing hangul="-40"'))
+    shaded = sized(1, 0, "나", 14400).replace('borderFillIDRef="1"', 'borderFillIDRef="2"')
+    grid = tbl([sized(0, 0, "가", 7200, 2835, rowspan=2) + shaded, sized(1, 1, "다", 14400, 2835)], 2)
+    data = hangul_hwpx(p(r(t("좁게"), "1") + r(t("아주 좁게"), "2")) + p(r(grid)), header=header)
+    package, plain = imported(data)
+    looks = import_hwpx(package, "t", looks=True)
+    assert not re.search("data-(cols|cell|char)", plain.html) and plain.style == ""
+    assert 'data-cols="25.4 50.8"' in looks.html
+    assert re.findall(r'data-char="([^"]*)"', looks.html) == ["-0.05", "-0.08"]
+    rules = dict(re.findall(r'td\[data-cell="(\d+)"\] \{ (.*); \}', looks.style))
+    first, second, third = (rules[number] for number in re.findall(r'data-cell="(\d+)"', looks.html))
+    assert "border-left: 0.4mm solid #112233; background" not in first and "border-left: 0.4mm solid #112233" in first
+    assert "height" not in first and "height: 10mm" in third and "background: #D9D9D9" in second
+    assert first.startswith("padding: 0.5mm 1.8mm 0.5mm 1.8mm; vertical-align: top")
+    assert compare(page_html(plain), page_html(looks)).changes == []

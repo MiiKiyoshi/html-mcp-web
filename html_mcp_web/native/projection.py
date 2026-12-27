@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from html_mcp_web.received.importing import Imported
     from html_mcp_web.received.package import Package
 
+#: How this version draws a Hangul file's Read view. Another name has every one made again.
+HANGUL_LOOKS = "tables-1"
 #: How long the painter may take over a deck (one of 60 slides and 29 MB takes 2 s).
 PAINT_SECONDS = 60.0
 
@@ -37,7 +39,7 @@ def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "me
     relative to the project (the import's media_dir). Each file is written atomically, the
     pictures before the content that names them. *made*: the file was made from an artifact's
     page, whose faces the page keeps (faces.py), and whose language is *lang* where it is known. Returns the editors that drew a deck, as
-    read_deck does."""
+    read_deck does, or HANGUL_LOOKS."""
     from html_mcp_web.config import find_config
     from html_mcp_web.received.docx_import import import_docx
     from html_mcp_web.received.hwpx_import import import_hwpx
@@ -52,7 +54,10 @@ def write_projection(folder: Path, data: bytes, title: str, media_dir: str = "me
     if package.format == "pptx":
         imported, drawn_by = read_deck(package, title, media_dir, find_config(folder), folder / "media", made)
     else:
-        imported = (import_docx if package.format == "docx" else import_hwpx)(package, title, media_dir=media_dir)
+        if package.format == "docx":
+            imported = import_docx(package, title, media_dir=media_dir)
+        else:
+            imported, drawn_by = import_hwpx(package, title, media_dir=media_dir, looks=not made), HANGUL_LOOKS
         if made:
             imported = with_page_look(package, imported)
     try:
@@ -138,19 +143,22 @@ def _painted(package: Package, config_path: Path | None, faces: list[dict]) -> I
 
 def marker(sha256: str, drawn_by: str | None) -> str:
     """What the revisions' folder keeps of a projection: the file it was made from and, for a deck,
-    the editors asked to draw it."""
+    the editors asked to draw it, for a Hangul file HANGUL_LOOKS."""
     return f"{sha256} {drawn_by}" if drawn_by else sha256
 
 
 def is_current(marked: str | None, sha256: str, fmt: str) -> bool:
     """Whether the projection *marked* is the one to show of the file *sha256*. A deck's is made
     again when the editors installed now are not those that drew it, and never because there are
-    none now: a drawing is not given up for the slide's texts."""
+    none now: a drawing is not given up for the slide's texts. A Hangul file's is made again when
+    this version draws it another way."""
     from html_mcp_web.native import editors
 
     made_from, _, drawn_by = (marked or "").partition(" ")
     if made_from != sha256:
         return False
+    if fmt == "hwpx":
+        return drawn_by == HANGUL_LOOKS
     bundle = editors.installed() if fmt == "pptx" else None
     return bundle is None or bundle.name == drawn_by
 

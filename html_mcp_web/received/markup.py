@@ -24,7 +24,8 @@ this is the one place the vocabulary is defined:
   text; left out of the canonical form (the diff refuses a received label changed or removed, and
   a label on a new paragraph whose clone source has none).
 - <table>, <tr>, <td> holding blocks, <header> and <footer> holding paragraphs, each with
-  data-src; <body data-page="W H T R B L HD FT"> in mm and data-look="FAMILY SIZE PITCH BEFORE AFTER
+  data-src (in the Read view of a Hangul file edited in place also data-cols, data-cell and
+  data-char, how its tables and letters look: hwpx_tables.py); <body data-page="W H T R B L HD FT"> in mm and data-look="FAMILY SIZE PITCH BEFORE AFTER
   ALIGN", the document's defaults: a run with no font-size has its SIZE, a paragraph with no
   text-align or margin-top its ALIGN and BEFORE.
 
@@ -181,10 +182,10 @@ def text_html(text: str) -> str:
     return "<br>".join(lines)
 
 
-def run_html(src: str, marks: Marks, inner: str, size: float = 10.0) -> str:
-    """A run; *size* is the document's own, which its data-look names."""
+def run_html(src: str, marks: Marks, inner: str, size: float = 10.0, more: str = "") -> str:
+    """A run; *size* is the document's own, which its data-look names; *more*: attributes besides, as written."""
     css = marks.css(size)
-    return f'<span{_attribute("data-run", src)}{_attribute("style", css) if css else ""}>{inner}</span>'
+    return f'<span{_attribute("data-run", src)}{more}{_attribute("style", css) if css else ""}>{inner}</span>'
 
 
 def paragraph_html(src: str, style: dict[str, str], inner: str) -> str:
@@ -608,7 +609,7 @@ class _ParagraphReader:
                 raise self.fail("a tab span holds nothing; write the text after it")
             self.entries.append(("tab", marks, run))
         elif "data-run" in attributes:
-            _check_attributes(child, {"data-run", "style"}, self.place)
+            _check_attributes(child, {"data-run", "style", "data-char"}, self.place)
             if run is not None:
                 raise self.fail(f"run {attributes['data-run']} stands inside run {run}; a run holds no run")
             if self.src is None:
@@ -768,7 +769,7 @@ def _span(value: str, where: str) -> int:
 
 def _table(element: Element, where: str) -> TableBlock:
     src = element.attributes["data-src"]
-    _check_attributes(element, {"data-src"}, f"{where}: table {src}")
+    _check_attributes(element, {"data-src", "data-cols"}, f"{where}: table {src}")
     table_where = f"table {src}"
     rows = []
     for tr in _rows(element, table_where):
@@ -780,7 +781,7 @@ def _table(element: Element, where: str) -> TableBlock:
             if td.tag != "td" or (cell_src is None and row_src is not None):
                 raise ReceivedFileError(f"{table_where}: {_NEW_BLOCK.format(tag=td.tag)}")
             cell_where = f"cell {cell_src}" if cell_src else f"a new cell of {table_where}"
-            _check_attributes(td, {"data-src", "colspan", "rowspan"}, cell_where)
+            _check_attributes(td, {"data-src", "colspan", "rowspan", "data-cell"}, cell_where)
             span = (_span(td.attributes.get("colspan", "1"), cell_where),
                     _span(td.attributes.get("rowspan", "1"), cell_where))
             blocks = _blocks(td, cell_where)

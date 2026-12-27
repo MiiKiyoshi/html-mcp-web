@@ -181,13 +181,16 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
         kind = "hwpx"
     package = Package.open(data)
     media_dir = media_dir_for(folder)
+    from html_mcp_web.native.projection import HANGUL_LOOKS, marker, read_deck
+
     drawn_by = None
     if kind == "pptx":
-        from html_mcp_web.native.projection import read_deck
-
         imported, drawn_by = read_deck(package, stem, media_dir, config_path)
+    elif kind == "hwpx":
+        imported = import_hwpx(package, stem, media_dir=media_dir, looks=native)
+        drawn_by = HANGUL_LOOKS
     else:
-        imported = (import_docx if kind == "docx" else import_hwpx)(package, stem, media_dir=media_dir)
+        imported = import_docx(package, stem, media_dir=media_dir)
     try:
         read_page(imported.page)
         read_look(imported.look)
@@ -212,7 +215,6 @@ def import_file(project_dir: Path, config_path: Path, data: bytes, file_name: st
     made = _first_made(target)
     revisions = None
     if native:
-        from html_mcp_web.native.projection import marker
         from html_mcp_web.native.revisions import Revisions
 
         revisions = Revisions(project, alias, kind)

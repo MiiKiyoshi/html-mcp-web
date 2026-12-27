@@ -441,3 +441,17 @@ def test_an_svg_in_a_received_file_is_never_written_where_the_project_serves_it(
         assert not (folder / "media").exists()
         assert "<img" not in (folder / "content.html").read_text(encoding="utf-8")
         assert svg not in b"".join(path.read_bytes() for path in folder.rglob("*") if path.suffix in (".html", ".json", ".svg"))
+
+
+def test_a_hangul_projection_is_made_again_when_it_is_drawn_another_way(tmp_path: Path) -> None:
+    """Catches: Read views made before a version that draws them better kept until the next edit."""
+    from html_mcp_web.native import projection
+    from tests.received import hangul_hwpx
+    from tests.test_hwpx_import import p, r, t
+
+    data = hangul_hwpx(p(r(t("가"))))
+    import_file(tmp_path, tmp_path / ".html-mcp-web.yaml", data, "Form.hwpx")
+    revisions = Revisions(tmp_path, "Form", "hwpx")
+    marked, sha = (revisions.folder / "projected").read_text("utf-8"), revisions.current().sha256
+    assert projection.is_current(marked, sha, "hwpx") and not projection.is_current(sha, sha, "hwpx")
+    assert not projection.is_current(marked, "0" * 64, "hwpx") and projection.is_current(sha, sha, "docx")

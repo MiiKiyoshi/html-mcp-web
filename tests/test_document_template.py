@@ -892,3 +892,80 @@ def test_a_hangul_check_buttons_caption_is_drawn_beside_its_box(tmp_path: Path,
     content.write_text(text.replace('data-caption="예"', 'data-caption="네"'), encoding="utf-8")
     with pytest.raises(ValueError, match="changed its name, caption, placeholder or choices"):
         engine.build(content, folder / "document.html", SKIN)
+
+
+def hangul_table(rows: list[tuple[int, str]]) -> str:
+    """A Hangul table of one column after another, each row (height, cells as (col, text, rowspan))."""
+    from tests.test_hwpx_import import p, sized, tbl, r
+
+    return p(r(tbl(["".join(sized(col, number, text, 14400, height // rowspan, rowspan=rowspan) for col, text, rowspan in cells)
+                    for number, (height, cells) in enumerate(rows)], 2)))
+
+
+def hangul_read_view(folder: Path, data: bytes) -> Path:
+    from html_mcp_web.received.importer import import_file
+
+    return build_import(folder / import_file(folder, folder / ".html-mcp-web.yaml", data, "form.hwpx")["folder"])
+
+
+@needs_browser
+def test_a_received_table_goes_on_over_the_page(tmp_path: Path) -> None:
+    """The Read view of a Hangul file cuts a table between two rows, keeps its columns on both
+    pages and goes on with the cell that spans the cut. Mutations caught: the table left whole,
+    running over the page's foot; the rest without its columns; a row or a word lost or doubled;
+    a cell over the cut left out, which moves the rest of its row one column left; a Hangul word
+    given a hyphen where it breaks."""
+    pytest.importorskip("hwpx")
+    from tests.received import hangul_hwpx
+
+    rows = [(7200, [(0, "긴낱말을좁은칸에넣으면두줄로나뉘고붙임표는없다" if number == 0 else f"왼{number}", 1), (1, f"오{number}", 1)]) for number in range(8)]
+    rows += [(7200, [(0, "걸침", 4), (1, "오8", 1)])] + [(7200, [(1, f"오{number}", 1)]) for number in range(9, 14)][:3]
+    rows += [(7200, [(0, f"왼{number}", 1), (1, f"오{number}", 1)]) for number in range(12, 16)]
+    result = open_built(hangul_read_view(tmp_path, hangul_hwpx(hangul_table(rows))), """
+return Array.from(document.querySelectorAll('main.pages > section.page')).map((page) => {
+  const foot = page.querySelector('.page-body').getBoundingClientRect().bottom + 1;
+  return Array.from(page.querySelectorAll('table')).map((table) => ({
+    inside: table.getBoundingClientRect().bottom <= foot,
+    columns: table.querySelectorAll('col').length,
+    hyphens: table.querySelectorAll('.ln.h').length,
+    rows: Array.from(table.rows, (row) => Array.from(row.cells, (cell) => [cell.textContent.trim(), cell.rowSpan,
+      Math.round((cell.getBoundingClientRect().left - table.getBoundingClientRect().left) / table.getBoundingClientRect().width * 2)])),
+  }));
+}).filter((tables) => tables.length > 0);""")
+    assert len(result) == 2 and all(len(tables) == 1 for tables in result)
+    tables = [tables[0] for tables in result]
+    assert all(table["inside"] and table["columns"] == 2 and table["hyphens"] == 0 for table in tables)
+    cells = [cell for table in tables for row in table["rows"] for cell in row]
+    assert [text for text, _, at in cells if at == 1] == [f"오{number}" for number in range(16)]
+    assert [text for text, _, at in cells if at == 0 and text] == [
+        "긴낱말을좁은칸에넣으면두줄로나뉘고붙임표는없다", *(f"왼{number}" for number in range(1, 8)), "걸침", *(f"왼{number}" for number in range(12, 16))]
+    before, after = tables[0]["rows"][-1], tables[1]["rows"][0]
+    spans = [cell[1] for table in tables for row in table["rows"] for cell in row if cell[0] == "걸침" or cell[0] == ""]
+    assert sum(spans) == 4 and before and after[0][2] == 0
+
+
+@needs_browser
+def test_a_cut_leaves_a_merged_cell_room_for_its_words(tmp_path: Path) -> None:
+    """Tables with a head of merged cells, met by the page's foot at different heights. Mutations
+    caught: a cut inside the head, whose words then run past the foot; an empty paragraph with no
+    line of its own."""
+    pytest.importorskip("hwpx")
+    from tests.received import hangul_hwpx
+    from tests.test_hwpx_import import p, r, sized, t, tbl
+
+    words = "연구 개발비 외의 지원금 " * 5
+    head = [sized(0, 0, words, 5000, 400, rowspan=4) + sized(1, 0, "가", 20000, 400)]
+    head += [sized(1, row, "나", 20000, 400) for row in (1, 2, 3)]
+    rows = head + [sized(0, row, "다", 5000, 1500) + sized(1, row, "라", 20000, 1500) for row in (4, 5)]
+    part = p(r(tbl(rows, 2))) + p(r()) * 3 + p(r(t("사이 글")))
+    result = open_built(hangul_read_view(tmp_path, hangul_hwpx(part * 14)), """
+const pages = Array.from(document.querySelectorAll('main.pages > section.page'));
+return {
+  past: pages.map((page) => Math.max(...Array.from(page.querySelectorAll('td, td > p'), (part) => part.getBoundingClientRect().bottom))
+    - page.querySelector('.page-body').getBoundingClientRect().bottom).filter((over) => over > 1),
+  empty: Math.min(...Array.from(document.querySelectorAll('.column > p[data-src]'), (line) => line.getBoundingClientRect().height)),
+  pages: pages.length,
+  heads: Array.from(document.querySelectorAll('td')).filter((cell) => cell.textContent.includes('지원금')).length,
+};""")
+    assert result["pages"] > 3 and result["heads"] == 14
+    assert result["past"] == [] and result["empty"] > 10

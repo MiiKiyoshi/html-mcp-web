@@ -38,6 +38,7 @@ def build(content_path: Path, output_path: Path, skin_dir: Path) -> None:
     if imported:
         _mark_received(content, diff)
         _draw_captions(content)
+        _lay_tables(content)
     # The pour keeps every part of a block it cuts under the block's own number.
     for index, block in enumerate(content.blocks):
         block.attributes["data-block"] = str(index)
@@ -161,6 +162,22 @@ def _draw_captions(content: DocumentContent) -> None:
             node.children = children
 
 
+def _lay_tables(content: DocumentContent) -> None:
+    """Give a table that names its columns' widths (data-cols, in mm) those columns, no wider together
+    than the place it stands in."""
+    from ..template_content import Element
+
+    for part in [*content.blocks, content.header, content.footer]:
+        for node in [part, *descendants(part)] if part is not None else []:
+            if node.tag != "table" or "data-cols" not in node.attributes:
+                continue
+            widths = [float(width) for width in node.attributes["data-cols"].split()]
+            total = sum(widths)
+            node.attributes["style"] = f"width: {total:g}mm; max-width: 100%"
+            node.children.insert(0, Element("colgroup", {}, [
+                Element("col", {"style": f"width: {width / total:.4%}"}, []) for width in widths]))
+
+
 def _look_style(look: Look | None) -> str:
     """The received document's defaults in place of the skeleton's, for the whole document (a
     paragraph the agent edited keeps its neighbours' look): its family and size, its line pitch
@@ -192,8 +209,9 @@ th, td, .page-header, .page-footer {{ line-height: {pitch}; }}
 
 
 def _made_look(content_path: Path) -> str:
-    """The rules a file made from a page keeps the page's look with, which the projection writes as the
-    content's <style> (native/faces.py); nothing for any other import."""
+    """The rules of a file edited in place, which the projection writes as the content's <style>: the page's
+    look of one made from a page (native/faces.py), a Hangul file's tables (received/hwpx_tables.py);
+    nothing for any other import."""
     from ..received.record import read_record
 
     if read_record(content_path.parent).mode != "native":
