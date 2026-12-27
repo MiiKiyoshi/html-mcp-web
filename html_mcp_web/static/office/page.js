@@ -1,7 +1,7 @@
 // The page around ONLYOFFICE's editors, for a Word or a PowerPoint file: spoken to in the page's
 // protocol (protocol.js, the same as the present editors'), and speaking to the editor through the
 // objects in its own frame, which is on the same address. None of the editor's code is here.
-import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from './protocol.js';
+import { ANOTHER, VERSION, describe, keepKeys, listen, message, post, saveFrom } from './protocol.js';
 import { selectionTeller, tellPlace } from './selection.js';
 import { docxWords } from './docx.js';
 import { limit } from './limits.js';
@@ -124,7 +124,7 @@ function unneeded(win) {
 
 let host = null; // the shell now in the page
 let used = false; // whether it was given a document
-let open = null; // {host, win, api, logic, version(), words, revision, made: [{at, bytes}], loaded}, once a document is open
+let open = null; // {host, win, api, logic, version(), words, revision, made: [{at, bytes}], loaded, baseline}, once a document is open
 let loads = 0;
 let waiting = []; // what the page asked to be shown while the document was opening
 let locked = false;
@@ -180,17 +180,26 @@ async function load({ bytes, revision, name }) {
   unneeded(win);
   const words = (FORMAT === 'pptx' ? pptxWords : docxWords)({ win, api, logic, version });
   const now = { host: mineHost, win, api, logic, version, words, revision, made: [] };
-  const baseline = await exported(now);
+  // Making the file out of what the editor gives takes seconds for a large deck, and it is not waited
+  // for: from here on an edit is none of the baseline's.
+  now.loaded = await new Promise((resolve, reject) => {
+    now.baseline = exported(now, resolve);
+    now.baseline.then(() => resolve(now.made[0].at), reject);
+  });
   if (loads !== mine) return;
-  now.loaded = now.made[0].at;
   open = now;
-  post('loaded', { revision, baseline, tracking: words.tracking() });
+  post('loaded', { revision, baseline: null, tracking: words.tracking() });
   for (const work of waiting.splice(0)) work();
+  const baseline = await now.baseline;
+  if (loads === mine) window.parent.postMessage(message('baseline', { revision, baseline }, BASELINE), location.origin);
 }
 
+/** Beside the protocol's messages: the `baseline` of `loaded`, which is null there. It comes before any `save`. */
+const BASELINE = { baseline: ['revision', 'baseline'] };
+
 /** The document as a file. One that is as it was at one of the last, after an undo too, is that one: the
- * editor writes the time into each. */
-async function exported(from) {
+ * editor writes the time into each. *begun* is given its version once the editor has let its content go. */
+async function exported(from, begun = () => {}) {
   const same = () => {
     const win = from.host.inner();
     return win === from.win && (win.editor || win.Asc.editor) === from.api && from.api.WordControl.m_oLogicDocument === from.logic;
@@ -199,8 +208,16 @@ async function exported(from) {
   const known = from.made.find(({ at }) => at === from.version());
   if (known) return known.bytes;
   from.words.number();
-  const at = from.version();
-  const { file } = await from.host.ask('document:save');
+  let at = from.version();
+  const { x2t } = from.win.AscCommon;
+  const { convertFromBin } = x2t;
+  x2t.convertFromBin = (...given) => {
+    x2t.convertFromBin = convertFromBin;
+    at = from.version();
+    begun(at);
+    return convertFromBin.apply(x2t, given);
+  };
+  const { file } = await from.host.ask('document:save').finally(() => { x2t.convertFromBin = convertFromBin; });
   if (!same()) throw new Error(ANOTHER);
   const bytes = new Uint8Array(await file.arrayBuffer());
   from.made = [{ at, bytes }, ...from.made].slice(0, MADE);
@@ -211,6 +228,7 @@ async function flush() {
   const from = open;
   if (from === null) throw new Error('no document is loaded to save');
   if (from.host.failure()) throw new Error(ANOTHER);
+  await from.baseline;
   await saveFrom(async () => {
     const bytes = await exported(from);
     tellPlace(() => from.words.viewing());

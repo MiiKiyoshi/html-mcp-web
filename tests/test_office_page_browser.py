@@ -124,18 +124,43 @@ def test_a_file_onlyoffice_takes_apart_opens_in_the_simpler_editor(tmp_path: Pat
         assert page.file() == ruby and page.revision() == 1
 
 
-def test_a_file_onlyoffice_cannot_open_opens_in_the_simpler_editor(tmp_path: Path, monkeypatch) -> None:
-    real = (office.PAGES / "page.js").read_text("utf-8")
-    pages = tmp_path / "pages"
-    shutil.copytree(office.PAGES, pages)
-    (pages / "page.js").write_text(real.replace("ask('document:open-buffer', { buffer,", "ask('document:open-buffer', { buffer: new ArrayBuffer(9),"), "utf-8")
-    monkeypatch.setattr(office, "PAGES", pages)
-    (tmp_path / "project").mkdir()
+@pytest.fixture
+def page_js(tmp_path: Path, monkeypatch):
+    """Put *new* in the place of *old* in the page around ONLYOFFICE."""
+    def changed(old: str, new: str) -> None:
+        pages = tmp_path / "pages"
+        shutil.copytree(office.PAGES, pages)
+        real = (pages / "page.js").read_text("utf-8")
+        assert real.count(old) == 1
+        (pages / "page.js").write_text(real.replace(old, new), "utf-8")
+        monkeypatch.setattr(office, "PAGES", pages)
+        (tmp_path / "project").mkdir()
+    return changed
+
+
+@pytest.mark.parametrize("old, new, why", [
+    ("ask('document:open-buffer', { buffer,", "ask('document:open-buffer', { buffer: new ArrayBuffer(9),", "ONLYOFFICE could not open the file"),
+    ("from.host.ask('document:save')", "Promise.reject(new Error('no file came of it'))", "no file came of it")],
+    ids=["opening", "first output"])
+def test_a_file_onlyoffice_cannot_open_opens_in_the_simpler_editor(tmp_path: Path, page_js, old: str, new: str, why: str) -> None:
+    page_js(old, new)
     with received(tmp_path / "project", ("Letter.docx", word_sample()), opened=False) as page:
-        wait_until(lambda: page.run(BAND).startswith(SIMPLER + "ONLYOFFICE could not open the file"), 60)
+        wait_until(lambda: page.run(BAND).startswith(SIMPLER + why), 60)
         page.opened()
         page.run(present.WRAP)
         assert page.run(EDITOR) != office.installed()
+
+
+def test_the_file_opens_before_its_first_output_is_made_and_what_is_typed_meanwhile_is_saved(tmp_path: Path, page_js) -> None:
+    """A large deck's takes seconds. Catches: words typed meanwhile taken for the file's own, and never written."""
+    page_js("    return convertFromBin.apply(x2t, given);",
+            "    return convertFromBin.apply(x2t, given).then((made) => new Promise((go) => setTimeout(go, 6000, made)));")
+    with received(tmp_path / "project", ("Letter.docx", word_sample())) as page:
+        page.click("docx")
+        page.type("햔글")
+        assert page.revision() == 1 and page.status() != "Not saved"
+        wait_until(lambda: page.revision() == 2 and page.status() == "Saved", 40)
+        assert "햔글" in page.text()
 
 
 def test_a_file_shown_with_something_missing_goes_to_the_simpler_editor_with_what_was_typed(tmp_path: Path, monkeypatch) -> None:

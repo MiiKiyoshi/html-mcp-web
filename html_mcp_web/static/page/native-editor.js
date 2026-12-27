@@ -110,7 +110,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The editor starting behind the page being read, and what was to be told of the working file then.
   let warming = null;
   let untold = null;
-  // The editor's output the server knows, while a document is open: its bytes, the revision and the
+  // The editor's output the server knows, while a document is open: its bytes (null until ONLYOFFICE's
+  // first is there), the revision and the
   // key it goes by there, null until the server has it, and the id of the save it was. The first one
   // after a load has the `file` that was loaded too, until then. After a rebased save, `before` is the
   // last one that stood for a revision.
@@ -211,11 +212,17 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       resolve(message);
     } else if (message?.type === "failed") {
       const error = new Error(String(message.message));
+      if (kept?.bytes === null) {
+        const of = kept;
+        inTurn(() => turnedFrom(of, error.message));
+      }
       if (awaited !== null) stopWaiting(error);
       else if (kept !== null) {
         problem = error;
         draw();
       }
+    } else if (message?.type === "baseline") {
+      if (kept?.bytes === null && message.revision === kept.revision) based(message.baseline);
     } else if (message?.type === "selection") {
       choose(message.quote ? message : null);
     } else if (message?.type === "viewing") {
@@ -278,7 +285,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (overdue) setTimeout(() => { if (overdue && !composing) settle(); });
   }
 
-  const pause = () => (kept?.bytes.length > BIG_BYTES ? BIG_PAUSE_MS : PAUSE_MS);
+  const pause = () => (kept?.bytes?.length > BIG_BYTES ? BIG_PAUSE_MS : PAUSE_MS);
 
   function later(wait) {
     clearTimeout(timer);
@@ -537,7 +544,6 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     marked(false);
     session = newId();
     kept = { bytes: baseline, revision, sha256, key: null, id: null, before: null, file: bytes, session };
-    settled = baseline;
     unsure = null;
     if (copied) bar.copies();
     copied = false;
@@ -557,6 +563,14 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     }
     if (marks.length > 0) send({ type: "highlight", blocks: marks });
     marks = [];
+    if (baseline !== null) based(baseline);
+  }
+
+  // The output everything typed is counted from. ONLYOFFICE's page sends it a while after the file is
+  // open, and before any save.
+  function based(baseline) {
+    kept.bytes = baseline;
+    settled = baseline;
     // Not waited for: the reader can type. The first save waits for it, or asks again when it failed.
     baselineKey().catch(() => {});
   }
@@ -587,8 +601,11 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function turnedFrom(of, why) {
     if (!office || kept === null || of.session !== session) return;
     hold("Opening the file in the other editor…");
-    // It may have taken words it had not told of.
-    await saveAll();
+    if (of.bytes === null) {
+      // No output of it came, not even the first.
+      if (dirty) bar.notice("What was typed since the file was opened is not in it", null);
+      problem = null;
+    } else await saveAll(); // it may have taken words it had not told of
     if (problem === null) {
       turned = why;
       try {

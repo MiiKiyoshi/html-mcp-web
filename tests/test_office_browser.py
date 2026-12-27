@@ -52,7 +52,8 @@ class HeldOffice(Held):
                                    file or f"{url}/artifacts/sample/native/file", f"sample.{kind}")
         self.wait("ready", seconds=60)
         self.driver.execute_script("load(1)")
-        self.baseline = self.wait("loaded", seconds=60)["baseline"]
+        self.wait("loaded", seconds=60)
+        self.baseline = self.wait("baseline", seconds=60)["baseline"]
 
     def inner(self, code: str, *arguments):
         return self.script(INNER + code, *arguments)
@@ -193,11 +194,11 @@ def test_the_reader_is_put_back_where_they_were(held) -> None:
     assert was["caret"]["block"] == "b13" and was["block"] and was["text"], was
 
     held.script("said.length = 0; load(2)")
-    held.wait("loaded")
+    held.wait("baseline")
     held.tell("view", **fields(was))
     assert held.wait("viewed")["caret"] is True
     time.sleep(1.5)
-    assert held.flush() == held.wait("loaded")["baseline"]
+    assert held.flush() == held.wait("baseline")["baseline"]
     # Each save is preceded by the place the reader is at.
     assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
     now = held.said("viewing")[-1]
@@ -287,7 +288,7 @@ def test_a_document_the_page_did_not_send_is_never_saved(held) -> None:
     assert not held.said("save")
     held.script("said.length = 0; load(2)")
     assert held.wait("loaded", seconds=60)["revision"] == 2
-    assert held.flush() == held.wait("loaded")["baseline"]
+    assert held.flush() == held.wait("baseline")["baseline"]
 
 
 def test_a_file_that_cannot_be_opened_is_said_to_have_failed(held) -> None:
