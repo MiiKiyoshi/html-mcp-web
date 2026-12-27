@@ -1272,6 +1272,14 @@ def test_watcher_reports_deletions_and_both_ends_of_a_rename(tmp_path):
     assert seen == ["slides.html", "old.html", "new.html"]
 
 
+def test_the_pdf_reader_leaves_out_the_page_analysis():
+    """Catches: numpy and onnxruntime, with threads for every core, in each server that drew one page."""
+    code = ("import sys; from html_mcp_web.server import pdf_reader; pdf = pdf_reader().open(); pdf.new_page().get_pixmap(); "
+            "print([name for name in ('numpy', 'onnxruntime', 'pymupdf.layout', 'pymupdf4llm') if name in sys.modules])")
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert ran.stdout.strip() == "[]", ran.stdout + ran.stderr
+
+
 def test_watcher_follows_an_artifact_root_created_after_it_started(tmp_path):
     """The project root is watched flat, so an artifact directory made later (by a build,
     say) gets its watch only when it appears."""
