@@ -14,7 +14,8 @@ projection reads the working file from "file" and writes the content file of "fo
 for a PowerPoint file the paths of the revisions before o, newest first, as "earlier" (any mode but
 file), or who made each revision after n0 and its path, o the last, as "since" (file mode); each is
 given as is, or as the path of a JSON file holding it, so a long one need not be on the command
-line; or null. It writes the file to "out". Four more read the working file "file" for its review
+line; or null. When n0 and n1 are ONLYOFFICE's (office.py), "office" is what it opened first and its output
+of that, or an empty list; "missing" lists what "o" shows and its output "n0" does not. It writes the file to "out". Four more read the working file "file" for its review
 (html_mcp_web/native/review.py): "tracking" lists its tracked changes, "display" writes a Hangul file
 as its editor is given it to "out", and "decide" and "propose" write to "out" the Hangul file with the
 changes of "ids" decided, or with "edits" as tracked changes by "author" (both JSON files). "clean"
@@ -58,6 +59,11 @@ def splice(job: dict[str, Any]) -> dict[str, Any]:
 
     out = Path(job["out"])
     o, n0, n1 = read("o"), read("n0"), read("n1")
+    if job.get("office") is not None:
+        from html_mcp_web.received import office
+
+        # The file itself stands for the editor's output before the edit.
+        n0, n1 = o, office.as_the_file(o, n0, n1, tuple(Path(name).read_bytes() for name in job["office"]) or None)
     # A deck's page total is kept here (page_total.py), so it tells no two versions apart.
     kept = out.suffix == ".pptx" and not (job["mode"] == "file" and o == n0)
     if kept and job["mode"] == "file":
@@ -192,6 +198,10 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 return {"result": splice(job)}
             except SpliceConflict as conflict:
                 return {"conflict": str(conflict), "ref": conflict.ref, "text": conflict.text}
+        if job["do"] == "missing":
+            from html_mcp_web.received.office import missing
+
+            return {"result": missing(Path(job["o"]).read_bytes(), Path(job["n0"]).read_bytes())}
         if job["do"] == "compose":
             return {"result": compose(job)}
         if job["do"] == "tracking":

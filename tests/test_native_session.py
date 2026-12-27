@@ -1220,3 +1220,51 @@ def test_revisions_writes_pass_their_steps(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(revisions_module, "_step", seen.append)
     Revisions(tmp_path, "a", "docx").append(b"x", "import", None, [])
     assert seen == [*WRITE_STEPS, *LOG_STEPS]
+
+
+async def test_what_onlyoffice_saves_is_put_on_the_file_as_it_was(tmp_path: Path) -> None:
+    """Catches: ONLYOFFICE's package, all of it written anew, spliced as the owner's edit; a save after one
+    onto an agent's batch that loses either; a paragraph deleted and back that is the editor's, not the file's."""
+    from tests.office_writer import as_office, paragraph
+
+    def words(old: str, new: str):
+        def change(parts):
+            next(paragraph(parts, old).iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")).text = new
+        return change
+
+    def gone(parts):
+        words("Beta", "Beta 2")(parts)
+        whole = paragraph(parts, "Gamma")
+        whole.getparent().remove(whole)
+
+    coordinator, _, _ = made(tmp_path)
+    coordinator.host = StubHost()
+    o = current_bytes(coordinator)
+    baseline, missing = await coordinator.office_baseline(as_office(o), 1)
+    assert missing == []
+    answer = await coordinator.save(as_office(o, words("Beta", "Beta 2")), 1, baseline)
+    assert main_part(current_bytes(coordinator)) == main_part(o).replace("Beta two", "Beta 2")
+    answer = await coordinator.save(as_office(o, gone), 2, answer["baseline"])
+    assert "Gamma" not in main_part(current_bytes(coordinator))
+    answer = await coordinator.save(as_office(o, words("Beta", "Beta 2")), 3, answer["baseline"])
+    assert main_part(current_bytes(coordinator)) == main_part(o).replace("Beta two", "Beta 2")
+
+    await coordinator.agent_edit(4, [{"find": "Alpha one", "with": "Alpha 1", "block": "b0"}])
+
+    def both(parts):
+        words("Beta", "Beta 2")(parts)
+        words("Gamma", "Gamma 3")(parts)
+
+    answer = await coordinator.save(as_office(o, both), 4, answer["baseline"])
+    assert answer["rebased"] and all(text in main_part(current_bytes(coordinator)) for text in ("Alpha 1", "Beta 2", "Gamma 3"))
+
+
+async def test_what_onlyoffice_does_not_show_is_told_with_its_baseline(tmp_path: Path) -> None:
+    from tests.office_writer import as_office, paragraph
+
+    def poorer(parts):
+        whole = paragraph(parts, "Gamma")
+        whole.getparent().remove(whole)
+
+    coordinator, _, _ = made(tmp_path)
+    assert (await coordinator.office_baseline(as_office(current_bytes(coordinator), poorer), 1))[1] == ["“Gamma three”"]

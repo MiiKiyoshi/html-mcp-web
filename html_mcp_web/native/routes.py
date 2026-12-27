@@ -208,7 +208,10 @@ class NativeRoutes:
         if "thin" in request.query:
             number, sha256 = self.number(request.query.get("revision"), "revision"), self.sha256(request.query.get("sha256"))
             data = await asyncio.get_running_loop().run_in_executor(None, coordinator.whole_output, data, number, sha256)
-        return web.json_response({"baseline": await coordinator.baseline(data)})
+        if "office" not in request.query:
+            return web.json_response({"baseline": await coordinator.baseline(data)})
+        baseline, missing = await coordinator.office_baseline(data, self.number(request.query.get("revision"), "revision"))
+        return web.json_response({"baseline": baseline, "missing": missing})
 
     @_answered
     async def save(self, request: web.Request) -> web.Response:

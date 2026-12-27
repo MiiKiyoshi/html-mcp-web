@@ -593,6 +593,32 @@ class Coordinator:
         maps (a reload starts the editor's ids afresh), and return its sha256."""
         return await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n0, None)
 
+    async def office_baseline(self, n0: bytes, office: int) -> tuple[str, list[str]]:
+        """baseline() for ONLYOFFICE, which loaded revision *office*: the maps name what it opened, for
+        each save after it (received/office.py). And what the file shows and the editor does not."""
+        with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
+            output = Path(folder) / f"n0.{self.fmt}"
+            output.write_bytes(n0)
+            answer = await self.child({"do": "missing", "o": str(self.revisions.path(office)), "n0": str(output)})
+        if "refused" in answer:
+            raise ReceivedFileError(str(answer["refused"]))
+        if "result" not in answer:
+            raise Failed(f"the editor's output could not be read: {answer.get('failed', 'no answer')}")
+        maps = {"office": {"first": _sha(n0), "revision": str(office)}}
+        return await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n0, maps), answer["result"]
+
+    def _opened(self, known: dict | None) -> list[str] | None:
+        """The file and the output ONLYOFFICE began with, for a baseline of its own; None for another editor's."""
+        if not known or "office" not in known:
+            return None
+        first = self._baseline_paths(known["office"]["first"])[0]
+        try:
+            os.utime(first)  # it is needed for as long as the editor has the file open
+            revision = self.revisions.path(int(known["office"]["revision"]))
+        except (FileNotFoundError, ReceivedFileError):
+            return []
+        return [str(revision), str(first)] if revision.is_file() else []
+
     # The worker
 
     async def _splice(self, work: Path, step: str, o: bytes, n0: bytes, n1: bytes, mode: str, number: int, *,
@@ -607,6 +633,9 @@ class Coordinator:
         job: dict[str, Any] = {"do": "splice", "mode": mode, "pristine": str(self.received),
                                "out": str(work / f"{step}-out.{self.fmt}"), "known": None, "rewrites": None,
                                **{name: str(path) for name, path in names.items()}}
+        opened = self._opened(known)
+        if opened is not None:
+            job["office"], known = opened, None
         # By file: the job travels on the worker's command line.
         for key, value in {"known": known, "rewrites": rewrites, **self._history(mode, number)}.items():
             if value:
@@ -860,6 +889,8 @@ class Coordinator:
         if data != now:
             blocks = await loop.run_in_executor(None, self._blocks, data, result.get("placed") or [])
             current = await self._written(data, "owner", save_id, blocks, current)
+        if known and "office" in known:
+            maps = known
         key = await self._next_baseline(output, maps, onto if rebased else b"", first)
         return {"revision": current.number, "sha256": current.sha256, "blocks": blocks,
                 "notes": result.get("notes", []), "baseline": key, "rebased": rebased, "behind": self.behind}
