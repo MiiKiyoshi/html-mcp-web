@@ -151,6 +151,8 @@ def _object(element: Element) -> tuple:
     if element.tag in _DRAWN:
         return ("o", "drawing")
     name = local(element)
+    if name == "oMathPara":  # which the editor makes of an equation alone in its paragraph
+        return ("o", "oMath", None, None)
     if element.tag in _COMMENTS or element.tag in _NOTES:
         return ("o", name, element.get(_ID))
     if name == "bookmarkStart":
@@ -1023,6 +1025,8 @@ class _Told(Writer):
         name, threads = "word/comments.xml", "word/commentsExtended.xml"
         old, new = ({one.get(_ID): one for one in side.all(name, "comment")} for side in (self.n0, self.n1))
         was, now = (_threads(side.root(threads)) for side in (self.n0, self.n1))
+        said = [(one, entry) for one, entry in now.items() if was.get(one, ("0", None)) != entry]
+        named = {one for one, _ in said} | {entry[1] for _, entry in said}
         paragraph: dict[str, str] = {}  # the file's paragraph id of n1's
         mine = {one.get(_ID): one for one in self.o.all(name, "comment")}
         for theirs, one in new.items():
@@ -1032,6 +1036,14 @@ class _Told(Writer):
             if there is not None:
                 if last and _last_id(there):
                     paragraph[last] = _last_id(there)
+                elif last in named and (blocks := there.findall(_P)):
+                    paragraph[last] = self.para_id()  # the file's has none for its state or an answer to name
+                    blocks[-1].set(_PARA_ID, paragraph[last])
+                    self.changed.add(name)
+                    if old.keys() == new.keys() and all(_text(old[one]) == _text(new[one]) for one in old):
+                        # The splice takes a part with new paragraph ids alone for the received one.
+                        raise refuse("this file's comments are of an older kind, and one cannot be resolved or opened again by "
+                                     "itself; write an answer to it as well, or do it in Word")
                 if _text(before) != _text(one):
                     self.changed.add(name)
                     for block in kids(there):
@@ -1056,8 +1068,8 @@ class _Told(Writer):
                 there.getparent().remove(there)
                 self.changed.add(name)
                 self.unthread(_last_id(there))
-        for theirs, entry in now.items():
-            if theirs in was and was[theirs] == entry or theirs not in paragraph or theirs not in was and entry == ("0", None):
+        for theirs, entry in said:
+            if theirs not in paragraph:
                 continue
             self.thread(paragraph[theirs], entry[0], paragraph.get(entry[1]))
 

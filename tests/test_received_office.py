@@ -12,16 +12,17 @@ from html_mcp_web.received import office
 from html_mcp_web.received.package import ReceivedFileError
 from html_mcp_web.received.save import splice_package
 from tests.office_writer import W, W14, as_office, paragraph, source, text
-from tests.received import field_change_docx, hard_docx, review_docx, word_docx, word_sample
+from tests.received import field_change_docx, hard_docx, old_comments_docx, review_docx, word_docx, word_sample
 
 THEME = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="one"/>'
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 P, R, T = (f"{{{W}}}{name}" for name in ("p", "r", "t"))
 
 
 def saved(data: bytes, edit, before=lambda parts: None, seen=None) -> bytes:
     """The file after the owner's *edit*, by the way a save takes."""
     told = office.as_the_file(data, as_office(data, before), as_office(data, edit), seen)
-    return splice_package(data, data, told, mode="editor").data
+    return splice_package(data, data, told, mode="editor", pristine=data).data
 
 
 def words(run_text: str) -> etree._Element:
@@ -304,3 +305,59 @@ def test_everything_deleted_and_back_is_the_same_document() -> None:
     first = as_office(data)
     now = office.as_the_file(data, first, as_office(data, lambda parts: paragraph(parts, "Two").getparent().remove(paragraph(parts, "Two"))))
     assert office.as_the_file(now, as_office(now, others), first, (data, first)) is not None
+
+
+def test_an_equation_deleted_with_the_words_around_it_is_not_kept_in_silence() -> None:
+    math = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath></w:p>")
+
+    def alone(parts):
+        for one in list(parts["word/document.xml"].iter(f"{{{math}}}oMath")):
+            whole = etree.Element(f"{{{math}}}oMathPara")
+            one.getparent().replace(one, whole)
+            whole.append(one)
+
+    def typed_over(parts):
+        alone(parts)
+        whole = parts["word/document.xml"].find(f".//{{{math}}}oMathPara").getparent()
+        whole.getparent().remove(whole)
+        paragraph(parts, "One").find(R).find(T).text = "O typed"
+
+    with pytest.raises(ReceivedFileError, match="an equation"):
+        saved(data, typed_over, alone)
+
+
+def test_a_comment_without_a_paragraph_id_is_not_resolved_in_silence() -> None:
+    entries = "".join(f'<w15:commentEx w15:paraId="{number:08X}" w15:done="{{}}"/>' for number in (1, 2, 3))
+
+    def threads(*done):
+        return lambda parts: parts.__setitem__("word/commentsExtended.xml", etree.fromstring(
+            f'<w15:commentsEx xmlns:w15="{W15}">{entries.format(*done)}</w15:commentsEx>'))
+
+    with pytest.raises(ReceivedFileError, match="write an answer to it as well"):
+        saved(old_comments_docx(), threads(1, 0, 0), threads(0, 0, 0))
+
+
+@pytest.mark.parametrize("done", ["0", "1"])
+def test_an_answer_to_a_comment_without_a_paragraph_id_knows_its_comment(done: str) -> None:
+    data = old_comments_docx()
+
+    def answered(parts):
+        root = parts["word/comments.xml"]
+        answer = copy.deepcopy(root[0])
+        answer.set(f"{{{W}}}id", "77")
+        for one in answer.iter(P):
+            one.set(f"{{{W14}}}paraId", "00000077")
+        next(answer.iter(T)).text = "An answer"
+        root.append(answer)
+        parts["word/commentsExtended.xml"] = etree.fromstring(
+            f'<w15:commentsEx xmlns:w15="{W15}"><w15:commentEx w15:paraId="00000001" w15:done="{done}"/>'
+            f'<w15:commentEx w15:paraId="00000004" w15:paraIdParent="00000001" w15:done="0"/></w15:commentsEx>')
+
+    with zipfile.ZipFile(io.BytesIO(saved(data, answered))) as archive:
+        comments = etree.fromstring(archive.read("word/comments.xml"))
+        state = etree.fromstring(archive.read("word/commentsExtended.xml"))
+    parent = next(one.get(f"{{{W15}}}paraIdParent") for one in state if one.get(f"{{{W15}}}paraIdParent"))
+    assert parent == comments[0].findall(P)[-1].get(f"{{{W14}}}paraId")
+    states = {one.get(f"{{{W15}}}paraId"): one.get(f"{{{W15}}}done") for one in state}
+    assert states.get(parent, "0") == done
