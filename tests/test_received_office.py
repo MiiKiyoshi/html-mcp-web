@@ -190,3 +190,34 @@ def test_text_and_pictures_the_editor_does_not_show_are_named() -> None:
         paragraph(parts, "A centred").find(R).find(T).text = "A centred"
 
     assert office.missing(data, as_office(data, poorer)) == ["“paragraph about the budget.”", "a picture or drawing"]
+
+
+def test_a_paragraph_without_settings_gets_its_first_before_its_text() -> None:
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p>")
+
+    def centred(parts):
+        settings = etree.Element(f"{{{W}}}pPr")
+        etree.SubElement(settings, f"{{{W}}}jc").set(f"{{{W}}}val", "center")
+        paragraph(parts, "One").insert(0, settings)
+
+    assert '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>' in source(saved(data, centred))
+
+
+@pytest.mark.parametrize("wrap", ['w:del w:id="7" w:author="Kim" w:date="2026-12-01T00:00:00Z"', 'w:hyperlink w:anchor="here"'])
+def test_what_is_put_inside_a_link_or_tracked_change_leaves_all_its_words(wrap: str) -> None:
+    name = wrap.split()[0]
+    kind = "delText" if name == "w:del" else "t"
+    data = word_docx(f'<w:p><w:r><w:t>Before</w:t></w:r><{wrap}><w:r><w:{kind}>one two</w:{kind}></w:r></{name}></w:p>')
+
+    def typed(parts):
+        whole = next(parts["word/document.xml"].iter(f"{{{W}}}{name[2:]}"))
+        rest = copy.deepcopy(whole)
+        next(whole.iter(f"{{{W}}}{kind}")).text, next(rest.iter(f"{{{W}}}{kind}")).text = "one", " two"
+        whole.addnext(words("here"))
+        whole.getnext().addnext(rest)
+
+    after = etree.fromstring(zipfile.ZipFile(io.BytesIO(saved(data, typed))).read("word/document.xml"))
+    held = [(one.tag.split("}")[1], "".join(one.itertext())) for one in next(after.iter(P))]
+    assert held == [("r", "Before"), (name[2:], "one"), ("r", "here"), (name[2:], " two")]
+    ids = [one.get(f"{{{W}}}id") for one in after.iter(f"{{{W}}}del")]
+    assert len(set(ids)) == len(ids)

@@ -69,7 +69,7 @@ _ORDER = {name: {_w(kid): rank for rank, kid in enumerate(order.split())} for na
             "cellIns cellDel cellMerge tcPrChange",
     "trPr": "cnfStyle divId gridBefore gridAfter wBefore wAfter cantSplit trHeight tblHeader tblCellSpacing jc hidden "
             "ins del trPrChange",
-    "tbl": "tblPr tblGrid", "tr": "tblPrEx trPr", "tc": "tcPr", "sdt": "sdtPr sdtEndPr sdtContent",
+    "p": "pPr", "tbl": "tblPr tblGrid", "tr": "tblPrEx trPr", "tc": "tcPr", "sdt": "sdtPr sdtEndPr sdtContent",
     "sectPr": "headerReference footerReference footnotePr endnotePr type pgSz pgMar paperSrc pgBorders lnNumType "
               "pgNumType cols formProt vAlign noEndnote titlePg textDirection bidi rtlGutter docGrid printerSettings sectPrChange",
     "lvl": "start numFmt lvlRestart pStyle isLgl suff lvlText lvlPicBulletId legacy lvlJc pPr rPr",
@@ -195,6 +195,7 @@ class _Told(Writer):
         self.listed: dict[str, str] = {}  # and to its lists
         self.cleaned: dict[Element, bytes] = {}
         self.wrote: dict[str, str] = {}  # the ids given to new comments
+        self.shelled: set[Element] = set()  # the file's links, tracked changes and controls written so far
         self.para_ids: set[str] = set()  # and to their paragraphs
         self.stories = self.name()
 
@@ -947,7 +948,7 @@ class _Told(Writer):
             if depth < len(opened) or depth < len(keys):
                 del opened[depth:]
                 for wrap, key in zip(token.wraps[depth:], keys[depth:]):
-                    shell = self.shell(wrappers[id(wrap)], wrap)
+                    shell = self.shell(copy.deepcopy(wrappers[id(wrap)]), wrap)
                     (opened[-1][1] if opened else paragraph).append(shell)
                     opened.append((key, _core(shell)))
                 run = None
@@ -992,9 +993,14 @@ class _Told(Writer):
         core = _core(made)
         core[:] = [kid for kid in core if kid.tag in (_w("smartTagPr"), _w("customXmlPr"))]
         made.tail = None
-        if wrap.getroottree().getroot() in self.o.roots.values():
-            return made
-        return self.new_shell(made)
+        if wrap.getroottree().getroot() not in self.o.roots.values():
+            return self.new_shell(made)
+        if wrap in self.shelled:  # cut in two: each has an id of its own
+            self.numbers_given(made)
+            for number in made.findall(f"{_w('sdtPr')}/{_ID}"):
+                number.getparent().remove(number)
+        self.shelled.add(wrap)
+        return made
 
     def new_shell(self, made: Element) -> Element:
         for one in list(made.iter(etree.Element)):
@@ -1267,7 +1273,7 @@ def _rank(parent: Element, kid: Element) -> int:
 def _ordered(element: Element) -> None:
     """The children of a list of properties put in the schema's order, which the editor does not keep."""
     order = _ORDER.get(local(element)) if element.tag.startswith(f"{{{W}}}") else None
-    if order is None or local(element) in ("tbl", "tr", "tc", "sdt"):
+    if order is None or local(element) in ("p", "tbl", "tr", "tc", "sdt"):
         return
     listed = sorted(kids(element), key=lambda kid: order.get(kid.tag, len(order)))
     if listed != kids(element):
