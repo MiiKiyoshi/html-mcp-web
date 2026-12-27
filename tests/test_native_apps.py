@@ -678,6 +678,27 @@ def test_the_word_editor_keeps_a_part_it_does_not_know(held):
 @needs_editors
 @needs_browser
 @pytest.mark.parametrize("held", ["docx"], indirect=True)
+def test_the_word_editor_decodes_its_fonts_beside_the_page(held):
+    """Catches: a font decoded from bytes on the page's own thread; one that is not there once it was waited for."""
+    held.driver.set_script_timeout(30)
+    states = held.driver.execute_async_script("""const done = arguments[0], inner = document.getElementById('editor-frame').contentWindow;
+        (async () => {
+          const file = inner.performance.getEntriesByType('resource').map((one) => one.name).find((name) => /\\.(ttf|otf)$/.test(name));
+          const bytes = await (await fetch(file)).arrayBuffer();
+          const good = new inner.FontFace('good', bytes, { weight: '700' }), bad = new inner.FontFace('bad', new ArrayBuffer(64), {});
+          const before = good.status;
+          await good.load();
+          return [before, good.status, good.weight, await bad.load().then(() => 'loaded', () => 'refused')];
+        })().then(done, (error) => done(String(error)));""")
+    assert states == ["unloaded", "loaded", "700", "refused"]
+    # The document's own were all decoded before it was laid out.
+    faces = held.script("return [...document.getElementById('editor-frame').contentDocument.fonts].map((face) => face.status)")
+    assert faces and set(faces) == {"loaded"}
+
+
+@needs_editors
+@needs_browser
+@pytest.mark.parametrize("held", ["docx"], indirect=True)
 def test_the_word_editor_shows_the_files_name(held):
     held.enter()
     assert held.driver.find_elements(By.XPATH, "//*[normalize-space(text())='sample.docx']")

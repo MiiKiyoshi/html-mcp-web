@@ -36,6 +36,19 @@ window.addEventListener('change', (event) => {
 // A file let go beside the text would otherwise be opened by the browser in the editor's place.
 for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) => event.preventDefault());
 
+// The editor hands each font to the browser as bytes, which are decoded on the spot and hold the page
+// up. From an address the browser decodes them beside the page. The editor waits for load() either way.
+const Face = window.FontFace;
+window.FontFace = class extends Face {
+  constructor(family, source, descriptors) {
+    const address = typeof source === 'string' ? null : URL.createObjectURL(new Blob([source]));
+    super(family, address === null ? source : `url("${address}")`, descriptors);
+    if (address === null) return;
+    const done = () => URL.revokeObjectURL(address);
+    this.loaded.then(done, done);
+  }
+};
+
 keepKeys();
 
 const PICTURES = ['image/png', 'image/jpeg', 'image/gif'];
