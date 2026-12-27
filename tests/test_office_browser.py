@@ -1,0 +1,279 @@
+"""The page around ONLYOFFICE's editors (static/office) in a frame, as the review page holds it: the same
+contract as the present editors' (test_native_apps.py), whose tests run here too where they fit both."""
+from __future__ import annotations
+
+import io
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hwpx")
+
+from selenium.webdriver import ActionChains  # noqa: E402
+from selenium.webdriver.common.actions.action_builder import ActionBuilder  # noqa: E402
+from selenium.webdriver.common.by import By  # noqa: E402
+from selenium.webdriver.common.keys import Keys  # noqa: E402
+
+import tests.test_native_apps as present  # noqa: E402
+from html_mcp_web.config import load_config  # noqa: E402
+from html_mcp_web.received.importer import import_file  # noqa: E402
+from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
+from tests.html_chrome import launch, needs_browser  # noqa: E402
+from tests.native import OFFICE, needs_office  # noqa: E402
+from tests.received import hard_docx, word_sample  # noqa: E402
+from tests.test_browser import available_port  # noqa: E402
+from tests.test_native_apps import (  # noqa: E402,F401
+    NOTHING, Held, test_an_edit_is_told_and_a_plain_save_is_not_one,
+    test_finding_viewing_and_marking_leave_the_document_as_it_was)
+
+REPO = Path(__file__).resolve().parents[1]
+pytestmark = [needs_office, needs_browser]
+#: The editor's window (win), its interface (api) and its document (logic).
+INNER = """const seek = (w) => w.document.getElementById('editor_sdk') ? w
+      : [...w.document.querySelectorAll('iframe')].map((one) => seek(one.contentWindow)).find(Boolean);
+    const win = seek(document.getElementById('editor-frame').contentWindow);
+    const api = win.editor || win.Asc.editor, logic = api.WordControl.m_oLogicDocument;"""
+
+
+class HeldOffice(Held):
+    """ONLYOFFICE in a frame of the page's own, with a file open in it."""
+
+    def __init__(self, browser, url: str, kind: str, file: str | None = None):
+        self.browser, self.driver, self.kind = browser, browser.driver, kind
+        self.driver.get(f"{url}/_editors/{OFFICE}/holder")
+        self.driver.execute_script(present.HOLD, f"{url}/_editors/{OFFICE}/apps/{kind}/",
+                                   file or f"{url}/artifacts/sample/native/file", f"sample.{kind}")
+        self.wait("ready", seconds=60)
+        self.driver.execute_script("load(1)")
+        self.baseline = self.wait("loaded", seconds=60)["baseline"]
+
+    def inner(self, code: str, *arguments):
+        return self.script(INNER + code, *arguments)
+
+    def chosen(self) -> str:
+        return (self.inner("return logic.GetSelectedText(false)") or "").strip()
+
+    def undoable(self) -> bool:
+        return self.inner("return win.AscCommon.History.Can_Undo()")
+
+    def enter(self) -> None:
+        self.driver.switch_to.default_content()
+        frame = "editor-frame"
+        while True:
+            self.driver.switch_to.frame(frame)
+            inside = [one for one in self.driver.find_elements(By.TAG_NAME, "iframe") if one.is_displayed()]
+            if self.driver.find_elements(By.ID, "editor_sdk") or not inside:
+                return
+            frame = inside[0]
+
+    def place_of_text(self) -> list[int]:
+        """A point of the window in the words of block b2: the caret's, once they are found."""
+        words = self.chosen()
+        if not words:
+            self.tell("find", quote="budget", prefix="", suffix="", block="b2")
+            self.until(self.chosen)
+        return self.inner("""const { End } = logic.GetSelectionBounds();
+            const at = logic.DrawingDocument.ConvertCoordsToCursorWR(End.X, End.Y + End.H / 2, End.Page);
+            const box = win.document.getElementById('editor_sdk').getBoundingClientRect();
+            return [Math.round(box.left + at.X - 8), Math.round(box.top + at.Y)];""")
+
+    def inner_focus(self) -> None:
+        """The keyboard to the document, the driver being in the editor's frame."""
+        self.driver.execute_script("document.getElementById('area_id').focus()")
+
+    def saved(self) -> dict[str, bytes]:
+        with zipfile.ZipFile(io.BytesIO(self.flush().encode("latin-1"))) as archive:
+            return {name: archive.read(name) for name in archive.namelist()}
+
+
+@pytest.fixture
+def opened(tmp_path):
+    """Opens a file in ONLYOFFICE: opened(data, kind) -> HeldOffice."""
+    ends = []
+
+    def start(data: bytes, kind: str) -> HeldOffice:
+        port, config_path = available_port(), tmp_path / ".html-mcp-web.yaml"
+        import_file(tmp_path, config_path, data, f"sample.{kind}", port=port, native=True)
+        shared = SharedProjectServer(load_config(config_path))
+        ends.append(shared.stop)
+        shared.ensure()
+        browser = launch()
+        ends.append(browser.quit)
+        browser.driver.set_window_size(1300, 1000)
+        return HeldOffice(browser, f"http://127.0.0.1:{port}", kind)
+
+    yield start
+    for end in reversed(ends):
+        end()
+
+
+@pytest.fixture
+def held(opened, monkeypatch) -> HeldOffice:
+    monkeypatch.setitem(present.MARKS, "docx", INNER + "return win.document.querySelectorAll('.html-mcp-marks > div').length")
+    monkeypatch.setitem(present.SCROLLED, "docx", INNER + "return api.WordControl.m_dScrollY")
+    return opened(word_sample(), "docx")
+
+
+def test_the_pages_copies_are_the_editors_own() -> None:
+    for name, own in (("protocol.js", "apps/protocol.js"), ("selection.js", "apps/selection.js"), ("words.js", "host/words.mjs")):
+        assert (REPO / "html_mcp_web/static/office" / name).read_bytes() == (REPO / "editors" / own).read_bytes(), name
+
+
+def test_the_words_the_owner_selects_are_told_with_their_block(held) -> None:
+    x, y = held.place_of_text()
+    held.tell("find", quote="Quarterly", prefix="", suffix="", block=None)
+    held.until(lambda: held.chosen() == "Quarterly")
+    time.sleep(1)
+    assert not held.said("selection")  # the page asked for it
+    held.enter()
+    click = ActionBuilder(held.driver)
+    click.pointer_action.move_to_location(x, y).double_click()
+    click.perform()
+    held.driver.switch_to.default_content()
+    told = {"quote": "budget", "prefix": "A centred paragraph about the ", "suffix": ".", "block": "b2"}
+    held.until(lambda: held.said("selection")[-1:] == [{**NOTHING, **told}])
+    seen = len(held.said("selection"))
+    held.tell("find", quote="nowhere to be found", prefix="", suffix="", block="b1")
+    time.sleep(1)
+    assert len(held.said("selection")) == seen
+    held.enter()
+    ActionChains(held.driver).send_keys(Keys.ARROW_RIGHT).perform()
+    held.driver.switch_to.default_content()
+    held.until(lambda: held.said("selection")[-1] == NOTHING)
+    assert held.said("selection").count(NOTHING) == 1 and not held.said("dirty")
+
+
+def fields(message: dict) -> dict:
+    return {key: value for key, value in message.items() if key != "type"}
+
+
+def test_the_reader_is_put_back_where_they_were(held) -> None:
+    held.driver.set_window_size(1300, 460)
+    held.tell("find", quote="Closing", prefix="", suffix="", block=None)
+    held.until(lambda: held.chosen() == "Closing")
+    time.sleep(1.5)
+    held.flush()
+    was = held.said("viewing")[-1]
+    assert was["caret"]["block"] == "b13" and was["block"] and was["text"], was
+
+    held.script("said.length = 0; load(2)")
+    held.wait("loaded")
+    held.tell("view", **fields(was))
+    assert held.wait("viewed")["caret"] is True
+    time.sleep(1.5)
+    assert held.flush() == held.wait("loaded")["baseline"]
+    # Each save is preceded by the place the reader is at.
+    assert [message["type"] for message in held.said()][-2:] == ["viewing", "save"]
+    now = held.said("viewing")[-1]
+    assert now["caret"] == was["caret"] and now["block"] == was["block"], (now, was)
+    assert abs(now["top"] - was["top"]) <= 2
+    assert not held.said("dirty") and not held.said("selection") and not held.undoable()
+
+
+def test_a_place_is_known_by_its_words_when_the_blocks_moved(held) -> None:
+    """An agent's edit above it gives a block another ref: the caret follows its paragraph's text, and is
+    not put anywhere when that text is gone. In a cell too, and what is typed next stands there."""
+
+    def caret(words: str, block: str) -> dict:
+        held.tell("find", quote=words, prefix="", suffix="", block=block)
+        held.until(lambda: words in held.chosen())  # it gives a list's number too
+        held.flush()
+        return held.said("viewing")[-1]["caret"]
+
+    def back(**place) -> bool:
+        seen = len(held.said("viewed"))
+        held.tell("view", block="b1", text=place["text"], top=40, caret=place)
+        return held.wait("viewed", seen + 1)["caret"]
+
+    was = caret("Second numbered item", "b4")
+    assert (was["block"], was["text"]) == ("b4", "Second numbered item")
+    caret("budget", "b2")
+    moved = {**was, "block": "b1", "offset": 3, "before": {"count": was["before"]["count"] + 2, "hash": 1}}
+    assert back(**moved) is True
+    held.flush()
+    assert held.said("viewing")[-1]["caret"] == {**was, "offset": 3}
+    assert back(**{**moved, "text": "gone", "offset": 1}) is False
+    was = caret("F", "t11.r2.c1.p0")
+    caret("budget", "b2")
+    held.script("said.splice(0)")
+    assert back(**{**was, "offset": 1}) is True
+    held.enter()
+    held.inner_focus()
+    ActionChains(held.driver).send_keys("X").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty")
+    held.flush()
+    assert held.said("viewing")[-1]["caret"] == {**was, "text": "FX", "offset": 2}
+
+
+def test_no_key_opens_saves_or_prints_a_document(held) -> None:
+    held.script(present.ASKED)
+    held.type_in_text()
+    for keys in ((Keys.CONTROL, "o"), (Keys.CONTROL, "s"), (Keys.CONTROL, Keys.SHIFT, "s"), (Keys.CONTROL, "p"), (Keys.META, "p")):
+        chain = ActionChains(held.driver)
+        for key in keys[:-1]:
+            chain.key_down(key)
+        chain.send_keys(keys[-1])
+        for key in keys[:-1]:
+            chain.key_up(key)
+        chain.perform()
+        time.sleep(0.3)
+    held.driver.switch_to.default_content()
+    assert held.script("return asked") == []
+    assert held.flush() == held.baseline and not held.said("dirty")
+
+
+def test_a_document_dropped_is_not_opened_and_a_picture_is_put_in(held, tmp_path) -> None:
+    held.script(present.ASKED)
+    other = tmp_path / "other.docx"
+    other.write_bytes(hard_docx())
+    picture = tmp_path / "dot.png"
+    picture.write_bytes(present.PICTURE)
+    text = held.place_of_text()
+    held.drop(other, *text)
+    held.drop(other, 60, 12)  # and beside the text, on the menus
+    time.sleep(2)
+    assert held.flush() == held.baseline
+    assert not held.said("dirty") and not held.said("failed")
+    held.drop(picture, *text)
+    held.wait("dirty")
+    assert len([name for name in held.saved() if name.startswith("word/media/")]) == 2
+
+
+def test_a_document_the_page_did_not_send_is_never_saved(held) -> None:
+    """Whatever opened it, the editor answers `flush` with an error, until the page's own load."""
+    held.script("""const page = document.getElementById('editor-frame').contentWindow;
+        new page.Function('message', 'document.querySelector("iframe").contentWindow.postMessage(message, location.origin)')(
+          { id: 'x', type: 'document:open-buffer', payload: { fileName: 'other.docx', buffer: new Uint8Array(arguments[0]).buffer } });""", list(hard_docx()))
+    time.sleep(6)
+    held.tell("flush")
+    held.until(lambda: [said for said in held.said("failed") if "another document" in said["message"]])
+    assert not held.said("save")
+    held.script("said.length = 0; load(2)")
+    assert held.wait("loaded", seconds=60)["revision"] == 2
+    assert held.flush() == held.wait("loaded")["baseline"]
+
+
+def test_a_file_that_cannot_be_opened_is_said_to_have_failed(held) -> None:
+    held.script("said.length = 0; tell({ type: 'load', revision: 2, name: 'sample.docx', bytes: new Uint8Array(3000).fill(65) })")
+    assert "ONLYOFFICE" in held.wait("failed", seconds=60)["message"]
+    assert not held.said("loaded")
+    held.script("said.length = 0; load(3)")
+    assert held.wait("loaded", seconds=60)["revision"] == 3
+
+
+def test_a_locked_editor_takes_no_keys(held) -> None:
+    held.type_in_text()
+    held.driver.switch_to.default_content()
+    held.tell("lock")
+    time.sleep(0.5)
+    ActionChains(held.driver).send_keys("X").perform()
+    time.sleep(1)
+    assert not held.said("dirty")
+    held.tell("unlock")
+    held.type_in_text()
+    ActionChains(held.driver).send_keys("X").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty")

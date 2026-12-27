@@ -46,6 +46,7 @@ function shell() {
     frame,
     ready: until(() => frame.contentDocument?.body?.classList.contains('embed-mode'), START_MS, 'the editor did not start'),
     failure: () => failure,
+    fail(error) { failure ??= error; },
     ask: (type, payload = {}) => new Promise((resolve, reject) => {
       const id = `${type}-${performance.now()}-${asked.size}`;
       asked.set(id, { resolve, reject });
@@ -122,7 +123,7 @@ async function load({ bytes, revision, name }) {
   await mineHost.ready;
   if (loads !== mine) return;
   const buffer = new Uint8Array(bytes).buffer;
-  mineHost.ask('document:open-buffer', { buffer, fileName: name, readonly: false }).catch(() => {}); // failure() has it
+  mineHost.ask('document:open-buffer', { buffer, fileName: name, readonly: false }).catch(mineHost.fail);
   const win = await until(() => {
     if (loads !== mine) return true;
     if (mineHost.failure()) throw new Error(`ONLYOFFICE could not open the file (${mineHost.failure().message})`);
@@ -148,11 +149,16 @@ async function load({ bytes, revision, name }) {
 /** The document as a file. One that was not changed since the last is that one: the editor writes the
  * time into each. */
 async function exported(from) {
+  const same = () => {
+    const win = from.host.inner();
+    return win === from.win && (win.editor || win.Asc.editor) === from.api && from.api.WordControl.m_oLogicDocument === from.logic;
+  };
+  if (!same()) throw new Error(ANOTHER);
   const at = from.version();
   if (from.bytes && from.at === at) return from.bytes;
   from.words.number();
   const { file } = await from.host.ask('document:save');
-  if ((from.win.editor || from.win.Asc.editor) !== from.api || from.api.WordControl.m_oLogicDocument !== from.logic) throw new Error(ANOTHER);
+  if (!same()) throw new Error(ANOTHER);
   from.bytes = new Uint8Array(await file.arrayBuffer());
   from.at = at;
   return from.bytes;
@@ -162,7 +168,6 @@ async function flush() {
   const from = open;
   if (from === null) throw new Error('no document is loaded to save');
   if (from.host.failure()) throw new Error(ANOTHER);
-  from.words.settle();
   await saveFrom(async () => {
     const bytes = await exported(from);
     tellPlace(() => from.words.viewing());
@@ -171,9 +176,11 @@ async function flush() {
 }
 
 function lock(on) {
-  if (on) open?.words.settle();
   locked = on;
-  if (host) host.frame.inert = on;
+  if (host === null) return;
+  host.frame.inert = on;
+  // inert leaves the keys with a field that has them already.
+  if (on) host.frame.blur();
 }
 
 const once = (work) => (data) => {
