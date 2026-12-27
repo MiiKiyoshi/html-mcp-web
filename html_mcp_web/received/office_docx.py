@@ -769,7 +769,7 @@ class _Told(Writer):
                 out[base] = written[-1][1]
             else:
                 written.append((new, self.fresh(token, wraps)))
-                self.look(written[-1][1], at, after, source, partner, out)
+                self.look(written[-1][1], at, after, source, partner)
         self.unseen(mine, olds, news, set(partner.values()), written, out)
         last = place
         for new in news:
@@ -874,33 +874,34 @@ class _Told(Writer):
             out.element = made
         return out
 
-    def look(self, out: Token, at: int, after: list, source: dict, partner: dict, done: dict) -> None:
+    def look(self, out: Token, at: int, after: list, source: dict, partner: dict) -> None:
         """Give the new token *out*, n1's *at*, the file's look of the nearest token kept beside it."""
         token = after[at][1]
         if token.run is None:
             return
         said = b"" if token.look is None else self.clean(token.look)
-        near = None
+        near, same = None, False
         for step in (-1, 1):
             place = at + step
             while 0 <= place < len(after) and abs(place - at) < 200:
                 other = after[place][1]
                 base = partner.get(source.get(other))
                 if base is not None and base.run is not None and base.key[0] == "c":
-                    if (b"" if other.look is None else self.clean(other.look)) == said:
-                        found = done.get(base, base)
-                        out.given, out.joined = found.given, found.joined if found.joined is not None else base.run
-                        out.run, out.look = base.run, base.look
-                        return
-                    near = near or (base, other)
+                    same = (b"" if other.look is None else self.clean(other.look)) == said
+                    near = (base, source[other]) if same else near or (base, source[other])
                     break
                 place += step
+            if same:
+                break
         if near is not None:
-            base, other = near
+            base, was = near  # as it was before the edit, which may have changed that one too
+            if (b"" if was.look is None else self.clean(was.look)) == said:
+                out.given, out.joined, out.run, out.look = None, base.run, base.run, base.look
+                return
             holder = etree.Element(_RUN)
             if base.look is not None:
                 holder.append(copy.deepcopy(base.look))
-            self.merge.child(holder, holder.find(_RPR), other.look, token.look)
+            self.merge.child(holder, holder.find(_RPR), was.look, token.look)
             out.given = holder.find(_RPR) if holder.find(_RPR) is not None else etree.Element(_RPR)
             out.joined = (canonical(out.given, "docx"),)
 

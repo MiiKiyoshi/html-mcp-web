@@ -264,3 +264,19 @@ def test_what_is_put_inside_a_link_or_tracked_change_leaves_all_its_words(wrap: 
     assert held == [("r", "Before"), (name[2:], "one"), ("r", "here"), (name[2:], " two")]
     ids = [one.get(f"{{{W}}}id") for one in after.iter(f"{{{W}}}del")]
     assert len(set(ids)) == len(ids)
+
+
+def test_words_put_beside_others_whose_look_changes_too_take_the_new_one() -> None:
+    data = word_docx("<w:p><w:r><w:t>abc</w:t></w:r></w:p>")
+
+    def edited(parts):
+        run = paragraph(parts, "abc").find(R)
+        run.insert(0, etree.fromstring(f'<w:rPr xmlns:w="{W}"><w:b/></w:rPr>'))
+        run.find(T).text = "Xabc"
+        more = copy.deepcopy(run)
+        etree.SubElement(more.find(f"{{{W}}}rPr"), f"{{{W}}}i")
+        more.find(T).text = "Y"
+        run.addnext(more)
+
+    assert ("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Xabc</w:t></w:r><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Y</w:t></w:r></w:p>"
+            in source(saved(data, edited)))

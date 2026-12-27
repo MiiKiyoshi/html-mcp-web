@@ -630,12 +630,10 @@ class _Told(Writer):
                 if settings is not None and (made := self.new(settings)) is not None:
                     out.element.append(made)
         else:
-            base, other = near
-            out.look = self.looked(base.look, other.look, token.look)
-            if self.merge.same(other.look, token.look):
-                out.look = base.look
+            base, was = near[0], source[near[1]]  # as it was before the edit, which may have changed that one too
+            out.look = base.look if self.merge.same(was.look, token.look) else self.looked(base.look, was.look, token.look)
             if kind:
-                out.element = self.ended(base, other, token)
+                out.element = self.ended(base, was, token)
         out.joined = (b"" if out.look is None else canonical(out.look, "opc"),)
         if near is not None and out.look is near[0].look:
             out.joined = near[0].joined

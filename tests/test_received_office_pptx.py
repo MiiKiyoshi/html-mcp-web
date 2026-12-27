@@ -271,3 +271,20 @@ def test_a_new_slide_is_no_copy_of_one_with_the_same_empty_boxes() -> None:
     layout = lambda some, name: re.search(r"slideLayout\d+\.xml", some[rels_of(name)].decode())[0]  # noqa: E731
     assert layout(after, made) == layout(more, new) and b"notesSlide" not in after[rels_of(made)]
     assert [name for name in parts if name.startswith("ppt/slides/") and after[name] != parts[name]] == []
+
+
+def test_words_put_beside_others_whose_look_changes_too_take_the_new_one() -> None:
+    slide = "ppt/slides/slide2.xml"
+
+    def edited(pages):
+        text = first_text(pages[slide], "추진 계획을")
+        look = text.getparent().find(f"{{{A}}}rPr")
+        if look is None:
+            look = etree.Element(f"{{{A}}}rPr")
+            text.getparent().insert(0, look)
+        look.set("sz", "4100")
+        text.text = f"새 {text.text}"
+
+    after = etree.fromstring(parts_of(saved(edited))[slide])
+    run = next(one for one in after.iter(f"{{{A}}}r") if "추진 계획을" in "".join(one.itertext()))
+    assert "".join(run.itertext()).startswith("새 ") and run.find(f"{{{A}}}rPr").get("sz") == "4100"
