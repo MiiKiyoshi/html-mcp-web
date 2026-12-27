@@ -559,7 +559,9 @@ class _Told(Writer):
         if self.n0.parts == self.n1.parts:
             return self.data
         ids = [{one.get(_PARA_ID) for one in side.root(side.main).iter(_P)} for side in (self.n0, self.n1)]
-        if ids[0] and not ids[0] & ids[1]:
+        said = "\n".join(_text(one) for one in self.n1.root(self.n1.main).iter(_P))
+        only = [_text(one) for one in self.n0.root(self.n0.main).iter(_P)]
+        if ids[0] and not ids[0] & ids[1] and not (len(only) == 1 and only[0].strip() and only[0] in said):
             raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         for part, before, after in self.stories:
             if part == "word/comments.xml":

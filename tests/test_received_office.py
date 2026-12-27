@@ -181,6 +181,17 @@ def test_another_document_in_the_files_place_is_refused() -> None:
         saved(data, other)
 
 
+def test_the_only_paragraph_cut_and_put_back_is_no_other_document() -> None:
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p>")
+
+    def put_back(parts):
+        only = paragraph(parts, "One")
+        only.set(f"{{{W14}}}paraId", "20000009")
+        only.append(words(" more"))
+
+    assert text(saved(data, put_back)) == ["One more"]
+
+
 def test_text_and_pictures_the_editor_does_not_show_are_named() -> None:
     data = word_sample()
 
