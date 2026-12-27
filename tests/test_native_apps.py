@@ -433,12 +433,12 @@ def test_an_edit_the_studio_calls_only_a_change_is_told(held):
     held.wait("dirty")
 
 
-# A point of the window from one of the first page, and the document as it is saved.
+# A point of the window from one of the first page, and where the cells of a table stand.
 SPOTS = STUDIO + """const pages = input.virtualScroll, content = studio.document.getElementById('scroll-content');
     const box = content.getBoundingClientRect(), zoom = input.viewportManager.getZoom();
     const spot = (x, y) => [box.left + pages.getPageLeftResolved(0, content.clientWidth) + x * zoom, box.top + pages.getPageOffset(0) + y * zoom];
     """
-CELLS = SPOTS + """const cells = deps.wasm.getTableCellBboxes(...arguments[0], 0);
+BOXES = SPOTS + """const cells = deps.wasm.getTableCellBboxes(...arguments[0], 0);
     return cells.map(({ x, y, w, h }) => ({ at: spot(x, y), w, h }));"""
 
 
@@ -464,7 +464,7 @@ def test_a_click_beside_a_line_or_on_a_picture_changes_nothing(roomy):
     table = next(one for one in controls if one["type"] == "table")
     picture = next(one for one in controls if one["type"] == "image")
     of = [table["secIdx"], table["paraIdx"], table["controlIdx"]]
-    cells = lambda: held.script(CELLS, of)  # noqa: E731
+    cells = lambda: held.script(BOXES, of)  # noqa: E731
     before, pixels = cells(), held.script(SPOTS + "return zoom")
 
     def press(x: float, y: float, dx: int = 0, dy: int = 0) -> None:
