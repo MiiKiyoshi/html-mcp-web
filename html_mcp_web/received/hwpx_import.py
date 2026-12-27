@@ -31,6 +31,7 @@ from html_mcp_web.received.labels import hwpx_labels
 from html_mcp_web.received.markup import (
     Marks, checkbox_html, field_html, label_html, locked_parts_html, paragraph_html, picture_html, run_html,
     text_html)
+from html_mcp_web.received.hwpx_tables import TableLooks
 from html_mcp_web.received.package import HWPX_CONTENT, Package, ReceivedFileError, shown
 from html_mcp_web.template_content import Look
 
@@ -67,13 +68,13 @@ _MAX_SPAN = 9999
 _NAMED_UNKNOWN = 8
 
 
-def import_hwpx(package: Package, title: str, media_dir: str = "media") -> Imported:
+def import_hwpx(package: Package, title: str, media_dir: str = "media", looks: bool = False) -> Imported:
     """The received Hangul file *package* as imported HTML. *title* is the document's, written
     around the body by the caller; a picture's src is *media_dir*/<file name>, the path the page
-    reads it from."""
+    reads it from. *looks*: with how its tables look (hwpx_tables.py), for a page that is only read."""
     if package.format != "hwpx":
         raise ReceivedFileError("the received file is not a .hwpx file")
-    return _Importer(package, media_dir).run()
+    return _Importer(package, media_dir, looks).run()
 
 
 def _local(element) -> str:
@@ -190,7 +191,7 @@ def _span(value: str | None) -> int:
 
 
 class _Importer(HtmlBudget):
-    def __init__(self, package: Package, media_dir: str) -> None:
+    def __init__(self, package: Package, media_dir: str, looks: bool = False) -> None:
         from hwpx.opc.relationships import is_header_part_name, normalize_part_name
 
         self.package = package
@@ -255,6 +256,7 @@ class _Importer(HtmlBudget):
         # many manifest ids naming one entry read, sniff and hash it once.
         self.pictures: dict[str, tuple[str | None, str]] = {}
         self.labels = hwpx_labels(package)
+        self.tables = TableLooks(self.definitions(head, "borderFills", "borderFill")) if looks else None
 
     def number_notes(self) -> dict:
         """Each footnote's and endnote's number, counted in document order: from its newNum in
@@ -325,7 +327,7 @@ class _Importer(HtmlBudget):
                 self.not_shown[name] += total
         parts = [stories["header"], "\n".join(body), stories["footer"]]
         return Imported("\n".join(part for part in parts if part), self.media, self.page(first), self.report(),
-                        str(self.look), self.headings)
+                        str(self.look), self.headings, self.tables.style() if self.tables is not None else "")
 
     def story(self, root, name: str):
         """The first section's header or footer of BOTH pages, else of odd pages, as (element,
@@ -546,13 +548,16 @@ class _Importer(HtmlBudget):
                     attributes += f' colspan="{colspan}"'
                 if rowspan > 1:
                     attributes += f' rowspan="{rowspan}"'
+                if self.tables is not None:
+                    attributes += self.tables.cell(table, cell)
                 inner = [block for index, sub in enumerate(element_children(cell)) if sub.tag == SUBLIST
                          for block in self.blocks(sub, (*at, index), part)]
                 tds.append(self.wrote(f"<td{attributes}>", src) + "\n".join(inner) + "</td>")
             src = self.address(part, (*path, row_index))
             rows.append(self.wrote(f'<tr data-src="{html.escape(src, quote=True)}">', src) + "".join(tds) + "</tr>")
         src = self.address(part, path)
-        return self.wrote(f'<table data-src="{html.escape(src, quote=True)}">', src) + "\n".join(rows) + "</table>"
+        columns = self.tables.columns(table) if self.tables is not None else ""
+        return self.wrote(f'<table data-src="{html.escape(src, quote=True)}"{columns}>', src) + "\n".join(rows) + "</table>"
 
     # Paragraphs.
 
@@ -654,7 +659,7 @@ class _Importer(HtmlBudget):
                     src = self.address(part, (*path, index), last if last > index else None)
                     self.fits([text], src)
                     items.append(self.wrote(run_html(src, self.marks(child.get("charPrIDRef")), text_html(text),
-                                                     self.look.size), src))
+                                                     self.look.size, self.letters(child)), src))
                     substance = substance or bool(text)
                     index = last + 1
                     continue
@@ -667,6 +672,14 @@ class _Importer(HtmlBudget):
                 substance = True
             index += 1
         return items, substance
+
+    def letters(self, run) -> str:
+        """How close the run's letters stand (hwpx_tables.py), "" in an import edited as HTML."""
+        if self.tables is None:
+            return ""
+        ref = run.get("charPrIDRef")
+        place = _place(ref)
+        return self.tables.char(ref, self.char_shapes[place] if place is not None and place < len(self.char_shapes) else None)
 
     def run_span(self, run, path: tuple[int, ...], part: str, slots: list, own: list[int], fields: dict[int, int],
                  consumed: set[int], tables: list) -> tuple[str, bool]:
@@ -749,8 +762,9 @@ class _Importer(HtmlBudget):
                 add(self.locked(here_src, kind, self.shown(element)), here_src)
         flush()
         marks = self.marks(run.get("charPrIDRef"))
-        self.wrote(run_html(src, marks, "", self.look.size), src)
-        return run_html(src, marks, "".join(inner), self.look.size), shows
+        more = self.letters(run)
+        self.wrote(run_html(src, marks, "", self.look.size, more), src)
+        return run_html(src, marks, "".join(inner), self.look.size, more), shows
 
     # Items.
 
@@ -762,6 +776,8 @@ class _Importer(HtmlBudget):
         if name == "fieldBegin" and first.get("type") == "MEMO" or name == "fieldEnd" and self.begin_types.get(
                 (part, first.get("beginIDRef"))) == "MEMO":
             return "comment"
+        if self.tables is not None and name == "autoNum" and first.get("numType") == "PAGE":
+            return "page number"
         return _CTRL_KINDS.get(name, "mark")
 
     def ctrl_parts(self, ctrl) -> list:
