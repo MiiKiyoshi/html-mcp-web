@@ -585,8 +585,19 @@ def pdf_reader():
     """PyMuPDF, with its messages sent to stderr. It writes them to stdout by default, and
     this server runs inside the MCP server's process, whose stdout carries JSON-RPC: a notice
     printed there, a newer release's warning about the old `fitz` name, broke the client's
-    reading of the stream."""
-    import pymupdf
+    reading of the stream.
+
+    Since version 2, importing it also loads its page analysis and its Markdown writer, and with
+    them numpy and onnxruntime, which start threads for every core. Nothing here uses either. It
+    goes on without a part whose import fails, so the two fail while it is imported, and only then."""
+    left_out = [name for name in ("pymupdf.layout", "pymupdf4llm") if name not in sys.modules]
+    for name in left_out:
+        sys.modules[name] = None  # type: ignore[assignment]
+    try:
+        import pymupdf
+    finally:
+        for name in left_out:
+            sys.modules.pop(name, None)
     pymupdf.set_messages(stream=sys.stderr)
     return pymupdf
 
