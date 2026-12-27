@@ -39,7 +39,7 @@ def as_office(data: bytes, edit: Callable[[dict[str, etree._Element]], None] = l
         if "commentsExtended" not in name:
             _written(root, styles)
     _counted(roots)
-    kept = {name: etree.tostring(roots[name]) if name in roots else part for name, part in parts.items()
+    kept = {name: etree.tostring(roots[name]) if name in roots else part for name, part in {**parts, **roots}.items()
             if not name.startswith("customXml/")}
     kept["docProps/core.xml"] = f"<core at='{number}'/>".encode()
     out = io.BytesIO()

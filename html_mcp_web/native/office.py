@@ -74,10 +74,7 @@ def served(parts: list[str]) -> tuple[Path, Path] | None:
 @functools.lru_cache(maxsize=64)
 def _unshown(sha256: str, path: Path) -> str | None:
     with zipfile.ZipFile(path) as archive:
-        names = archive.namelist()
-        if any(name.startswith("ppt/diagrams/") for name in names):
-            return "it holds SmartArt, which ONLYOFFICE cannot open"
-        for name in names:
+        for name in archive.namelist():
             if name.startswith("word/") and name.endswith(".xml") and b"<w:ruby>" in archive.read(name):
                 return "it holds ruby text, which ONLYOFFICE takes apart"
     return None

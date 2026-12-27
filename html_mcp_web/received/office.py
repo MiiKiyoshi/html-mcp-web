@@ -19,6 +19,7 @@ import difflib
 import hashlib
 import io
 import posixpath
+import re
 import zipfile
 from collections.abc import Callable, Hashable, Iterable
 
@@ -35,6 +36,12 @@ OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 _RELS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+#: The parts that hold the owner's words, and what holds them there.
+_SAYING = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml|ppt/(slides|notesSlides)/[^/]*\.xml")
+_SAID = (f"{{{_W}}}t", f"{{{_W}}}delText", f"{{{_W}}}fldChar", f"{{{_A}}}t", f"{{{_A}}}blip")
+
 Element = etree._Element
 
 
@@ -44,7 +51,29 @@ def as_the_file(o: bytes, n0: bytes, n1: bytes, seen: tuple[bytes, bytes] | None
         from html_mcp_web.received.office_pptx import told
     else:
         from html_mcp_web.received.office_docx import told
-    return told(o, n0, n1, seen)
+    made = told(o, n0, n1, seen)
+    file, before, after, now = (_wordings(data) for data in (o, n0, n1, made))
+    if before != after and (now == file or (file == before and now != after)):
+        raise refuse("the editor changed words in a place html-mcp does not know")
+    return made
+
+
+def _wordings(data: bytes) -> set[str]:
+    """What each part says, with a mark for a picture, without the spaces and what a field works out."""
+    package = Package.open(data)
+    out = set()
+    for name in package.names:
+        if not _SAYING.fullmatch(name):
+            continue
+        said, fields = [], 0
+        for element in parse_xml(package.read(name), name).iter(*_SAID):
+            kind = local(element)
+            if kind == "fldChar":
+                fields += {"begin": 1, "end": -1}.get(element.get(f"{{{_W}}}fldCharType"), 0)
+            elif not fields and not any(local(one) in ("Fallback", "fld", "fldSimple") for one in element.iterancestors()):
+                said.append("\ufffc" if kind == "blip" else "".join((element.text or "").split()))
+        out.add("".join(said))
+    return out - {""}
 
 
 def missing(o: bytes, n0: bytes) -> list[str]:

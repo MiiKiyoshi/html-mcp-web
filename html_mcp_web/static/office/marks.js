@@ -4,9 +4,10 @@
 const MARK_MS = 4000;
 const COLOR = 'rgba(255, 196, 0, .35)';
 
-/** The marker of the window *win*. Its function takes what gives the places to mark now, each {left, top,
- * width, height} on that window's screen, asked again as the reader scrolls. */
-export function marker(win) {
+/** The marker over the element *over* (its id) of the window *win*. Its function takes what gives the
+ * places to mark now, each {left, top, width, height} on that window's screen, asked again as the reader
+ * scrolls. */
+export function marker(win, over = 'id_main_view') {
   let layer = null;
   function clear() {
     layer?.remove();
@@ -23,7 +24,7 @@ export function marker(win) {
         clear();
         return;
       }
-      const view = win.document.getElementById('id_main_view').getBoundingClientRect();
+      const view = win.document.getElementById(over).getBoundingClientRect();
       own.style.cssText = `position:fixed;overflow:hidden;pointer-events:none;z-index:5;left:${view.left}px;top:${view.top}px;width:${view.width}px;height:${view.height}px`;
       own.replaceChildren(...places().map(({ left, top, width, height }) => {
         const one = win.document.createElement('div');

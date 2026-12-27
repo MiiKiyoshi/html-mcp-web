@@ -206,7 +206,7 @@ class _Told(Writer):
         if self.n1 is not self.n0:
             self.recounted()
         stories = [(self.o.main, self.n0.main)]
-        mine, theirs = self.o.sections(), self.n0.sections()
+        mine, theirs, later = (side.sections() for side in (self.o, self.n0, self.n1))
         for place, part in theirs.items():
             if place in mine and (mine[place], part) not in stories:
                 stories.append((mine[place], part))
@@ -230,7 +230,7 @@ class _Told(Writer):
                 if paragraph.get(_PARA_ID):
                     self.before[paragraph.get(_PARA_ID)] = paragraph
         homes = {theirs[place]: mine[place] for place in theirs if place in mine}
-        now = {part: homes.get(theirs.get(place)) for place, part in self.n1.sections().items()}
+        now = {part: homes.get(theirs.get(place)) for place, part in later.items()}
         out = []
         for part, other in stories:
             same = other if "header" not in other and "footer" not in other else next(
@@ -497,7 +497,7 @@ class _Told(Writer):
         if theirs in self.styled:
             return self.styled[theirs]
         found = next((one for one in self.n1.all("word/styles.xml", "style") if one.get(_w("styleId")) == theirs), None)
-        if found is None:
+        if found is None or found.find(_w("name")) is None:
             raise refuse("the editor gave text a style it does not describe")
         root = self.related("word/styles.xml", f"{OFFICE}styles", f"{_ML}styles+xml", _w("styles"))
         name = found.find(_w("name")).get(_VAL)
@@ -1097,6 +1097,10 @@ class _Told(Writer):
         """The owner's changes to the other parts, which the splice writes or refuses by their name."""
         known = {name for story in self.stories for name in story[1:]} | {"word/commentsExtended.xml", "word/comments.xml"}
         for name in self.n0.parts:
+            if name.startswith("word/theme/") and name.endswith(".xml") and name in self.n1.parts \
+                    and self.clean(self.n0.root(name)) != self.clean(self.n1.root(name)):
+                raise refuse("the editor changed the colours or fonts of the theme, which cannot be written into the file yet; "
+                             "undo it to save the rest")
             if name in known or name == "word/numbering.xml" or _OWN.fullmatch(name) or re.fullmatch(r"word/(header|footer)\d*\.xml", name):
                 continue
             before, after = self.n0.root(name), self.n1.root(name)

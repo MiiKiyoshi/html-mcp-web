@@ -101,11 +101,29 @@ def test_slides_come_go_and_move(change: str) -> None:
     assert [name for name in slides_of(PARTS) if after.get(name, PARTS[name]) != PARTS[name]] == []
 
 
-def test_the_masters_change_is_refused_by_its_name() -> None:
-    parts = {**PARTS, "ppt/slideMasters/slideMaster1.xml": PARTS["ppt/slideMasters/slideMaster1.xml"].replace(
-        b'type="title"', b'type="body"', 1)}
-    with pytest.raises(ReceivedFileError, match="the slide master"):
-        saved(parts=parts)
+def test_a_shape_brought_to_the_front_is_the_last() -> None:
+    page = "ppt/slides/slide2.xml"
+
+    def front(pages):
+        tree = pages[page].find(f"{{{P}}}cSld/{{{P}}}spTree")
+        tree.append(tree.find(f"{{{P}}}sp"))
+
+    names = lambda root: [one.get("name") for one in root.iter(f"{{{P}}}cNvPr")][1:]  # noqa: E731
+    before = names(etree.fromstring(PARTS[page]))
+    after = saved(front)
+    assert changed(after) == [page] and names(etree.fromstring(parts_of(after)[page])) == [*before[1:], before[0]]
+
+
+@pytest.mark.parametrize("name, old, new, said", [
+    ("ppt/slideMasters/slideMaster1.xml", b'type="title"', b'type="body"', "the slide master"),
+    ("ppt/theme/theme1.xml", b"<a:clrScheme name=", b"<a:clrScheme x=", "the colours or fonts of the theme"),
+    ("ppt/slides/_rels/slide2.xml.rels", b"slideLayout2.xml", b"slideLayout1.xml", "another layout"),
+    ("ppt/comments/comment1.xml", b"", b"<x/>", "a comment put in with the editor"),
+])
+def test_what_a_save_does_not_write_is_refused_by_its_name(name: str, old: bytes, new: bytes, said: str) -> None:
+    assert old in PARTS.get(name, b"")
+    with pytest.raises(ReceivedFileError, match=said):
+        saved(parts={**PARTS, name: PARTS.get(name, b"").replace(old, new, 1)})
 
 
 def test_another_deck_in_the_files_place_is_refused() -> None:

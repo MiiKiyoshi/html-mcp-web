@@ -14,6 +14,7 @@ from html_mcp_web.received.save import splice_package
 from tests.office_writer import W, W14, as_office, paragraph, source, text
 from tests.received import field_change_docx, hard_docx, review_docx, word_docx, word_sample
 
+THEME = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="one"/>'
 P, R, T = (f"{{{W}}}{name}" for name in ("p", "r", "t"))
 
 
@@ -50,6 +51,35 @@ def test_typing_changes_the_words_alone() -> None:
     after = saved(data, typed)
     assert changed(data, after) == ["word/document.xml"]
     assert source(after) == source(data).replace("A centred paragraph", "A well centred paragraph")
+
+
+def test_words_typed_in_a_header_go_to_the_files_header() -> None:
+    data = word_sample()
+
+    def typed(parts):
+        next(parts["word/header1.xml"].iter(f"{{{W}}}t")).text = "Another letterhead"
+
+    after = saved(data, typed)
+    assert changed(data, after) == ["word/header1.xml"] and "Another letterhead" in source(after, "word/header1.xml")
+
+
+def test_another_theme_is_refused_by_its_name() -> None:
+    data = word_sample()
+
+    def coloured(parts):
+        parts["word/theme/theme1.xml"] = etree.fromstring(THEME.replace("one", "two"))
+
+    with pytest.raises(ReceivedFileError, match="the colours or fonts of the theme"):
+        saved(data, coloured, lambda parts: parts.__setitem__("word/theme/theme1.xml", etree.fromstring(THEME)))
+
+
+def test_words_nothing_places_are_refused(monkeypatch) -> None:
+    from html_mcp_web.received import office_docx
+
+    monkeypatch.setattr(office_docx, "told", lambda o, *_: o)
+    with pytest.raises(ReceivedFileError, match="in a place html-mcp does not know; nothing was saved"):
+        saved(word_sample(), lambda parts: next(parts["word/header1.xml"].iter(f"{{{W}}}t")).set("x", "") or setattr(
+            next(parts["word/header1.xml"].iter(f"{{{W}}}t")), "text", "lost"))
 
 
 def test_a_paragraph_cut_in_two_keeps_its_look_in_both() -> None:

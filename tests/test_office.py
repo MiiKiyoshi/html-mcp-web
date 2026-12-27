@@ -6,7 +6,6 @@ import gzip
 import json
 import shutil
 import subprocess
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -107,7 +106,3 @@ async def test_a_file_it_cannot_open_whole_is_left_to_the_present_editor(cache, 
     ruby = tmp_path / "ruby.docx"
     ruby.write_bytes(word_docx("<w:p><w:r><w:ruby><w:rt/></w:ruby></w:r></w:p>"))
     assert "ruby" in office.unshown(ruby, "1")
-    drawing = tmp_path / "drawing.pptx"
-    with zipfile.ZipFile(drawing, "w") as archive:
-        archive.writestr("ppt/diagrams/data1.xml", "<x/>")
-    assert "SmartArt" in office.unshown(drawing, "2")

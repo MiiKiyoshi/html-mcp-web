@@ -2,7 +2,9 @@
 contract as the present editors' (test_native_apps.py), whose tests run here too where they fit both."""
 from __future__ import annotations
 
+import asyncio
 import io
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -18,11 +20,13 @@ from selenium.webdriver.common.keys import Keys  # noqa: E402
 
 import tests.test_native_apps as present  # noqa: E402
 from html_mcp_web.config import load_config  # noqa: E402
+from html_mcp_web.native.host import HostRunner  # noqa: E402
 from html_mcp_web.received.importer import import_file  # noqa: E402
 from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
-from tests.native import OFFICE, needs_office  # noqa: E402
-from tests.received import hard_docx, word_sample  # noqa: E402
+from tests.native import BUNDLE, NODE, OFFICE, needs_office  # noqa: E402
+from tests.received import hard_docx, review_docx, word_docx, word_sample  # noqa: E402
+from tests.received_pptx import korean_pptx  # noqa: E402
 from tests.test_browser import available_port  # noqa: E402
 from tests.test_native_apps import (  # noqa: E402,F401
     NOTHING, Held, test_an_edit_is_told_and_a_plain_save_is_not_one,
@@ -143,6 +147,35 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held) -> None:
     held.driver.switch_to.default_content()
     held.until(lambda: held.said("selection")[-1] == NOTHING)
     assert held.said("selection").count(NOTHING) == 1 and not held.said("dirty")
+
+
+NESTED = ("<w:p><w:r><w:t>first</w:t></w:r></w:p>{table}<w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:t>held</w:t></w:r></w:p>"
+          "{table}</w:sdtContent></w:sdt><w:p><w:r><w:t>one</w:t><w:tab/><w:t>two</w:t><w:br/><w:t>three</w:t></w:r></w:p>")
+CELL = "<w:tc><w:tcPr><w:tcW w:w='2000' w:type='dxa'/></w:tcPr>{}<w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+TABLE = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='2000'/><w:gridCol w:w='2000'/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"
+FILES = {"word": ("docx", word_sample), "changes": ("docx", review_docx), "deck": ("pptx", korean_pptx),
+         "nested": ("docx", lambda: word_docx(NESTED.format(table=TABLE.format(
+             CELL.format("", "a"), CELL.format(TABLE.format(CELL.format("", "in"), CELL.format("", "side")), "after")))))}
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_the_blocks_are_numbered_as_the_agents_host_numbers_them(opened, tmp_path, name: str) -> None:
+    kind, sample = FILES[name]
+    path = tmp_path / f"asked.{kind}"
+    path.write_bytes(sample())
+    read = asyncio.run(HostRunner(NODE, BUNDLE).read(path, kind, None, None))["text"]
+    host = [match.groups() for match in re.finditer(r"^(\S+) ¶ ?(?:\[[^\]]*\])? ?(.*)$", read, re.M)]
+    held = opened(sample(), kind)
+    own = held.driver.execute_async_script(INNER + """const done = arguments[arguments.length - 1];
+        const page = document.getElementById('editor-frame').contentWindow;
+        const load = new page.Function('name', 'return import(new URL(name, location.href).href)');
+        Promise.all([load(`../${arguments[0]}.js`), load('../text.js')]).then(([{ paragraphsOf }, { textOf }]) => done(
+          Array.from(paragraphsOf(logic), (one) => (Array.isArray(one) ? [one[0], textOf(one[1]).text] : [one.ref, one.text]))));""", kind)
+    assert [ref for ref, _ in own] == [ref for ref, _ in host]
+    plain = lambda text: re.sub(r"\\[trv]|\s", "", text)  # noqa: E731
+    differ = [(ref, text, theirs) for (ref, text), (_, theirs) in zip(own, host)
+              if not re.search(r"[{*¶]", theirs) and plain(text) != plain(theirs)]
+    assert differ == []
 
 
 def fields(message: dict) -> dict:

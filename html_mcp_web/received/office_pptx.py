@@ -62,7 +62,7 @@ _BODY = {"numCol": "1", "spcCol": "0", "rtlCol": "0", "vertOverflow": "overflow"
          "forceAA": "0", "fromWordArt": "0", "compatLnSpc": "0", "upright": "0", "rot": "0"}
 #: The parts the editor writes for itself at each save, and those told by others here.
 _ITS_OWN = re.compile(r"(docProps/.*|\[Content_Types\]\.xml|(.*/)?_rels/.*|ppt/(presProps|viewProps|tableStyles)\.xml"
-                      r"|ppt/(media|embeddings|slides|notesSlides|theme|printerSettings|fonts)/.*|ppt/presentation\.xml|customXml/.*)")
+                      r"|ppt/(media|embeddings|slides|notesSlides|printerSettings|fonts)/.*|ppt/presentation\.xml|customXml/.*)")
 
 
 @dataclass(eq=False)
@@ -140,6 +140,10 @@ class _Told(Writer):
     def notes(side: Side, slide: str) -> str | None:
         return next((target for kind, outside, target in side.links(slide).values()
                      if kind == f"{OFFICE}notesSlide" and target in side.parts), None)
+
+    @staticmethod
+    def layout(side: Side, slide: str) -> str | None:
+        return next((target for kind, _, target in side.links(slide).values() if kind == f"{OFFICE}slideLayout"), None)
 
     def trees(self, mine: Element, theirs: Element) -> None:
         self.of[theirs] = mine
@@ -267,6 +271,9 @@ class _Told(Writer):
             if slide not in self.stays:
                 continue
             was = self.stays[slide]
+            layouts = [self.same_layout.get(self.layout(side, page)) for side, page in ((self.n0, was), (self.n1, slide))]
+            if layouts[0] != layouts[1]:
+                raise refuse("the editor gave a slide another layout, which cannot be written into the file yet; undo it to save the rest")
             self.page(self.pages[was], was, slide)
             notes, before = self.notes(self.n1, slide), self.notes(self.n0, was)
             if notes is None or before is None:
@@ -378,7 +385,7 @@ class _Told(Writer):
                     end = next((index for index, kid in enumerate(mine) if kid.tag == f"{_P}extLst"), len(mine))
                     mine.insert(end if first is None else first, place)
                 else:
-                    mine.insert(mine.index(last) + (0 if place.getparent() is mine else 1), place)
+                    mine.insert(mine.index(last) + 1, place)
             last = place
         for number, was in inside.items():
             if number not in now and was in self.of and self.of[was].getparent() is mine:
@@ -390,7 +397,6 @@ class _Told(Writer):
 
     def group(self, shape: Element) -> Element:
         """A new group, of shapes the page has and new ones."""
-        shell = copy.copy(shape)
         shell = copy.deepcopy(shape)
         for kid in _shapes(shell):
             shell.remove(kid)
@@ -850,12 +856,14 @@ class _Told(Writer):
 
     def rest(self) -> None:
         """Refuse what the owner changed outside the slides, which a save does not write."""
+        if any("omment" in name and name not in self.n0.parts for name in self.n1.parts):
+            raise refuse("a comment put in with the editor cannot be written into the file; undo it, and use the page's comments")
         for name in (*(name for name in self.n0.parts if not _ITS_OWN.fullmatch(name)), PPTX_MAIN):
             if not name.endswith(".xml") or name not in self.n1.parts or self.n0.parts[name] == self.n1.parts[name]:
                 continue
             if self.said(self.n0, name) != self.said(self.n1, name):
                 what = {"charts": "a chart", "slideMasters": "the slide master", "slideLayouts": "a slide layout",
-                        "comments": "a comment kept in the file", "diagrams": "a SmartArt drawing"}.get(
+                        "comments": "a comment kept in the file", "diagrams": "a SmartArt drawing", "theme": "the colours or fonts of the theme"}.get(
                             name.split("/")[1], "the presentation's settings")
                 raise refuse(f"the editor changed {what}, which cannot be written into the file yet; undo it to save the rest")
 
