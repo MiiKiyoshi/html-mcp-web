@@ -81,6 +81,7 @@ _ORDER = {name: {_w(kid): rank for rank, kid in enumerate(order.split())} for na
 #: The places of a style's id, and of a list's.
 _STYLES = {_w(name): "paragraph" for name in ("pStyle", "basedOn", "next", "link")} | {_w("rStyle"): "character", _w("tblStyle"): "table"}
 _NOTES = {_w("footnoteReference"): "footnotes", _w("endnoteReference"): "endnotes"}
+_RANGES, _ENDS = ({_w(f"{name}{end}"): name for name in ("bookmark", "moveFromRange", "moveToRange")} for end in ("Start", "End"))
 _COMMENTS = frozenset(_w(name) for name in ("commentRangeStart", "commentRangeEnd", "commentReference"))
 #: The parts the editor writes anew for itself at each save.
 _OWN = re.compile(r"(docProps/.*|word/(fontTable|webSettings|people|commentsIds|commentsExtensible)\.xml|word/theme/.*"
@@ -363,10 +364,10 @@ class _Told(Writer):
                 element.set(_ID, self.comment_ids.get(element.get(_ID), f"\ufdd0{element.get(_ID)}"))
             elif tag in _NOTES:
                 element.set(_ID, self.notes[_NOTES[tag]].get(element.get(_ID), f"\ufdd0{element.get(_ID)}"))
-            elif tag == _w("bookmarkStart"):
-                marks[element.get(_ID)] = element.get(_w("name"))
-            elif tag == _w("bookmarkEnd"):
-                element.set(_w("name"), marks.get(element.get(_ID), ""))
+            elif tag in _RANGES:
+                marks[_RANGES[tag], element.get(_ID)] = element.get(_w("name"))
+            elif tag in _ENDS:
+                element.set(_w("name"), marks.get((_ENDS[tag], element.get(_ID)), ""))
             for name in [name for name in element.attrib if name.startswith(f"{{{R}}}")]:
                 kind, what = side.meaning(part, element.get(name))
                 element.set(name, f"\ufdd0{kind} {what}")
@@ -429,8 +430,9 @@ class _Told(Writer):
         """New numbers for what counts through a part."""
         if element.tag in _REVISIONS or element.tag in (_w("bookmarkStart"), _w("bookmarkEnd")) or local(element).endswith("Change") \
                 or local(element).startswith("move") and element.get(_ID) is not None:
-            element.set(_ID, str(self.free("w:id", element.get(_w("name")) if "Range" in local(element) or "bookmark" in element.tag else None)))
-            if element.tag == _w("bookmarkEnd"):
+            range_ = _RANGES.get(element.tag) or _ENDS.get(element.tag)
+            element.set(_ID, str(self.free("w:id", f"{range_} {element.get(_w('name'))}" if range_ else None)))
+            if element.tag in _ENDS:
                 element.attrib.pop(_w("name"), None)
         elif element.tag == f"{_WP}docPr":
             element.set("id", str(self.free("docPr")))

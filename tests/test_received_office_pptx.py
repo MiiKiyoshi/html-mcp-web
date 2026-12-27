@@ -376,3 +376,28 @@ def test_a_copied_slide_has_the_notes_it_shows(said: str) -> None:
     assert len(set(notes)) == 3
     told = ["".join(etree.fromstring(after[one]).itertext(f"{{{A}}}t")) for one in notes]
     assert "Other notes" in told[1] and said in told[2] and "Other notes" not in told[0]
+
+
+def test_words_typed_on_a_new_slide_with_the_templates_number_box_are_saved() -> None:
+    slide = next(name for name in slides_of(PARTS) if b'type="sldNum"' in PARTS[name])
+
+    def box(root):
+        return next(one for one in root.iter(f"{{{P}}}sp") if one.find(f".//{{{P}}}ph[@type='sldNum']") is not None)
+
+    def said(root, title):
+        number = box(root)
+        for one in [one for one in root.iter(f"{{{A}}}t") if number not in one.iterancestors()]:
+            one.text, title = title, ""
+
+    root = etree.fromstring(PARTS[slide])
+    said(root, "")
+    parts = {**PARTS, slide: etree.tostring(root)}
+    deck = zipped(parts)
+
+    def lacking(pages, title=""):  # the save of the new slide put the box on it, the editor has none
+        said(pages[slide], title)
+        box(pages[slide]).getparent().remove(box(pages[slide]))
+
+    told = office.as_the_file(deck, as_office_deck(parts, lacking), as_office_deck(parts, lambda pages: lacking(pages, "New title")))
+    after = parts_of(told)[slide].decode()
+    assert "New title" in after and 'type="sldNum"' in after

@@ -53,7 +53,11 @@ def as_the_file(o: bytes, n0: bytes, n1: bytes, seen: tuple[bytes, bytes] | None
         from html_mcp_web.received.office_docx import told
     made = told(o, n0, n1, seen)
     file, before, after, now = (_wordings(data) for data in (o, n0, n1, made))
-    if before != after and (now == file or (file == before and now != after)):
+    gone, new = before - after, after - before
+    # Where the file says more than the editor, a slide's own number box say, what is due may stand beside it.
+    lost = now != after if file == before else gone <= file and not all(
+        any(one in said for said in now) for one in (file - gone) | new)
+    if before != after and (now == file or lost):
         raise refuse("the editor changed words in a place html-mcp does not know")
     return made
 

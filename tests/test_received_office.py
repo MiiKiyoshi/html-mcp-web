@@ -361,3 +361,44 @@ def test_an_answer_to_a_comment_without_a_paragraph_id_knows_its_comment(done: s
     assert parent == comments[0].findall(P)[-1].get(f"{{{W14}}}paraId")
     states = {one.get(f"{{{W15}}}paraId"): one.get(f"{{{W15}}}done") for one in state}
     assert states.get(parent, "0") == done
+
+
+def test_a_moved_passage_that_comes_back_ends_where_it_began() -> None:
+    data = review_docx()
+
+    def without(parts):
+        for one in [one for one in parts["word/document.xml"].iter(P)
+                    if one.find(f"{{{W}}}moveToRangeStart") is not None or one.find(f"{{{W}}}moveFromRangeStart") is not None]:
+            one.getparent().remove(one)
+
+    first = as_office(data)
+    now = office.as_the_file(data, first, as_office(data, without))
+
+    def typed(parts):
+        for one in parts["word/document.xml"].iter(P):
+            if one.find(f"{{{W}}}moveToRangeStart") is not None or one.find(f"{{{W}}}moveFromRangeStart") is not None:
+                one.append(words("more"))
+
+    after = etree.fromstring(zipfile.ZipFile(io.BytesIO(
+        office.as_the_file(now, as_office(data, without), as_office(data, typed), (data, first)))).read("word/document.xml"))
+    for kind in ("moveFrom", "moveTo"):
+        starts, ends = ([one.get(f"{{{W}}}id") for one in after.iter(f"{{{W}}}{kind}Range{end}")] for end in ("Start", "End"))
+        assert len(starts) == 1 and starts == ends
+
+
+def test_words_lost_beside_words_written_are_refused(monkeypatch) -> None:
+    from html_mcp_web.received import office_docx
+
+    data = word_sample()
+
+    def edited(*texts):
+        def edit(parts):
+            next(parts["word/header1.xml"].iter(T)).text = "Read otherwise than the file has it"
+            for one, more in zip(list(parts["word/document.xml"].iter(T)), texts):
+                one.text += more
+        return edit
+
+    partly = office.as_the_file(data, as_office(data, edited()), as_office(data, edited(" more")))
+    monkeypatch.setattr(office_docx, "told", lambda *_: partly)
+    with pytest.raises(ReceivedFileError, match="in a place html-mcp does not know"):
+        office.as_the_file(data, as_office(data, edited()), as_office(data, edited(" more", " and more")))
