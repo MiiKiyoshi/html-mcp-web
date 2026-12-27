@@ -86,7 +86,7 @@ class HeldOffice(Held):
 
     def inner_focus(self) -> None:
         """The keyboard to the document, the driver being in the editor's frame."""
-        self.driver.execute_script("document.getElementById('area_id').focus()")
+        self.driver.execute_script("window.top.document.getElementById('editor-frame').focus(); document.getElementById('area_id').focus()")
 
     def saved(self) -> dict[str, bytes]:
         with zipfile.ZipFile(io.BytesIO(self.flush().encode("latin-1"))) as archive:

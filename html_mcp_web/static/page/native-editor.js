@@ -587,7 +587,8 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function turnedFrom(of, why) {
     if (!office || kept === null || of.session !== session) return;
     hold("Opening the file in the other editor…");
-    if (dirty) await saveAll();
+    // It may have taken words it had not told of.
+    await saveAll();
     if (problem === null) {
       turned = why;
       try {

@@ -3,6 +3,7 @@ does with an editor is told by the tests of the present ones (test_native_browse
 Word file as they are; then what is ONLYOFFICE's alone: a deck, and the files it is not for."""
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import time
@@ -13,6 +14,7 @@ import pytest
 pytest.importorskip("hwpx")
 
 import tests.test_native_browser as present  # noqa: E402
+from html_mcp_web import page_token  # noqa: E402
 from html_mcp_web.native import office  # noqa: E402
 from tests.furnished import furnished_docx, furnished_pptx  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
@@ -176,3 +178,21 @@ def test_what_onlyoffice_leaves_out_stays_in_the_file(tmp_path: Path, furnish, w
         assert said(after[part]).replace("Q", "") == said(before[part])
         # And the element typed in alone is another.
         assert len(re.findall(r"(?<=<[aw]:t>)[^<]*Q|Q(?=[^<]*</[aw]:t>)", after[part].decode("utf-8"))) == 1
+
+
+def test_onlyoffice_asks_no_other_server(tmp_path: Path, monkeypatch) -> None:
+    present.test_the_editors_make_no_request_outside_the_server(tmp_path, monkeypatch, "Letter.docx")
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx"])
+def test_no_window_of_onlyoffice_is_told_the_page_token(tmp_path: Path, monkeypatch, kind: str) -> None:
+    monkeypatch.setattr("html_mcp_web.config.USER_CONFIG_DIR", tmp_path / "config")
+    token = page_token.ensure_token()
+    (tmp_path / "project").mkdir()
+    data = word_sample() if kind == "docx" else korean_pptx()
+    with received(tmp_path / "project", (f"Letter.{kind}", data), address=f"/?token={token}", config="page_token: true\n") as page:
+        seen = page.run("""const windows = (win) => [win, ...Array.from({length: win.frames.length}, (_, at) => windows(win.frames[at])).flat()];
+          return windows(document.querySelector('#native-frame').contentWindow)
+            .map((win) => [win.location.href, win.document.referrer, win.document.cookie, win.name]);""")
+        assert len(seen) >= 3 and "/_editors/" in seen[0][0]
+        assert token not in json.dumps(seen) and "?token" not in json.dumps(seen)
