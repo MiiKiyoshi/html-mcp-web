@@ -339,6 +339,28 @@ def test_a_slide_emptied_and_drawn_on_in_one_save_keeps_its_notes() -> None:
     assert "Drawn" in after[slide].decode()
 
 
+def test_a_slide_emptied_beside_another_empty_one_keeps_its_notes() -> None:
+    slide = "ppt/slides/slide2.xml"
+
+    def emptied(root, first):
+        tree = root.find(f"{{{P}}}cSld/{{{P}}}spTree")
+        for number, one in enumerate(list(tree)[2:]):
+            if one.find(f".//{{{P}}}ph") is None:
+                tree.remove(one)
+                continue
+            one.find(f".//{{{P}}}cNvPr").set("id", str(first + number))
+            for text in one.iter(f"{{{A}}}t"):
+                text.text = ""
+
+    parts, twin = copied_slide(PARTS, slide)
+    root = etree.fromstring(parts[twin])
+    emptied(root, 40)
+    parts = {**parts, twin: etree.tostring(root)}
+    deck = zipped(parts)
+    after = parts_of(office.as_the_file(deck, as_office_deck(parts), as_office_deck(parts, lambda pages: emptied(pages[slide], 77_000_000))))
+    assert slides_of(after) == slides_of(parts) and after[rels_of(slide)] == parts[rels_of(slide)]
+
+
 def test_comments_the_editor_dropped_and_shows_again_are_not_new() -> None:
     slide, name = "ppt/slides/slide5.xml", "ppt/comments/comment1.xml"
     rels = PARTS[rels_of(slide)].replace(b"</Relationships>", (

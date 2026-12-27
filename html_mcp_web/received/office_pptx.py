@@ -156,11 +156,11 @@ class _Told(Writer):
         """Whether n1's *slide* is n0's *was* with all on it deleted: the editor puts its empty boxes there anew. With
         something drawn on it since, the notes or comments it still has tell it from a new one."""
         shapes, said = _shapes(_tree(self.n1.root(slide))), self.noted(self.n1, slide)
-        return bool(shapes) and (said and said == self.noted(self.n0, was) or bool(self.comments(self.n1, slide)) or all(
-            shape.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph") is not None for shape in shapes)) \
-            and self.same_layout.get(self.layout(self.n0, was)) == self.same_layout.get(self.layout(self.n1, slide)) \
-            and self.comments(self.n0, was) == self.comments(self.n1, slide) \
-            and not any(self.drawn(self.n0.root(other)) == self.drawn(self.n1.root(slide)) for other in self.n0.slides)
+        kept = said and said == self.noted(self.n0, was) or self.comments(self.n1, slide)
+        return bool(shapes) and self.same_layout.get(self.layout(self.n0, was)) == self.same_layout.get(self.layout(self.n1, slide)) \
+            and self.comments(self.n0, was) == self.comments(self.n1, slide) and bool(kept or (
+                all(shape.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph") is not None for shape in shapes)
+                and not any(self.drawn(self.n0.root(other)) == self.drawn(self.n1.root(slide)) for other in self.n0.slides)))
 
     @staticmethod
     def notes(side: Side, slide: str) -> str | None:
