@@ -404,6 +404,23 @@ def test_words_lost_beside_words_written_are_refused(monkeypatch) -> None:
         office.as_the_file(data, as_office(data, edited()), as_office(data, edited(" more", " and more")))
 
 
+@pytest.mark.parametrize("line", ["<w:cr/>", '<w:br w:type="textWrapping"/>'])
+def test_a_line_break_written_in_another_way_is_not_doubled_by_a_new_look(line: str) -> None:
+    data = word_docx(f"<w:p><w:r><w:t>One</w:t></w:r><w:r>{line}</w:r><w:r><w:t>two</w:t></w:r></w:p>")
+
+    def as_br(parts):  # what the editor makes of it
+        for one in [*parts["word/document.xml"].iter(f"{{{W}}}cr", f"{{{W}}}br")]:
+            one.getparent().replace(one, etree.Element(f"{{{W}}}br"))
+
+    def slanted(parts):
+        as_br(parts)
+        for run in parts["word/document.xml"].iter(R):
+            run.insert(0, etree.fromstring(f'<w:rPr xmlns:w="{W}"><w:i/></w:rPr>'))
+
+    after = source(saved(data, slanted, as_br))
+    assert after.count("<w:cr") + after.count("<w:br") == 1 and after.count("<w:i/>") > 0
+
+
 def test_a_tracked_change_of_look_cut_in_two_has_a_number_for_each_half() -> None:
     data = word_docx('<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="108" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:rPr/>'
                      "</w:rPrChange></w:rPr><w:t>bolder</w:t></w:r></w:p>")

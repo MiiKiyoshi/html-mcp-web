@@ -161,6 +161,8 @@ def _object(element: Element) -> tuple:
         return ("o", name, element.get(_w("name")))
     if name in ("instrText", "delInstrText"):
         return ("o", "instrText", " ".join((element.text or "").split()))
+    if name == "cr" or name == "br" and element.get(_w("type")) == "textWrapping":  # a plain line break to the editor
+        return ("o", "br", None, None)
     return ("o", name, element.get(_w("fldCharType")), element.get(_w("type")) if name == "br" else None)
 
 
