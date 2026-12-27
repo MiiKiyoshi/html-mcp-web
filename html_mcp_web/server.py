@@ -183,6 +183,8 @@ IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "co
 EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
                "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
                "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'")
+#: ONLYOFFICE makes its panels' templates into functions as it runs. Nothing goes out all the same.
+OFFICE_CSP = EDITORS_CSP.replace("'wasm-unsafe-eval'", "'unsafe-eval'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path], kind: str) -> None:
@@ -1287,23 +1289,21 @@ class HtmlReviewServer:
             path = bundle.joinpath(*parts)
             if path.is_dir():
                 path = path / "index.html"
+        policy = OFFICE_CSP if asked == prefix["office"] else EDITORS_CSP
         try:
             path.resolve().relative_to(bundle.resolve())
         except ValueError:
             raise web.HTTPNotFound(text="no such editors file") from None
         if not path.is_file():
             raise web.HTTPNotFound(text="no such editors file")
-        headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": EDITORS_CSP,
+        headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": policy,
                    "X-Content-Type-Options": "nosniff"}
         if path.suffix == ".wasm" or path.name.endswith(".wasm.br"):
             headers["Content-Type"] = "application/wasm"
         elif path.suffix == "":
             headers["Content-Type"] = "application/octet-stream"
-        pressed = path.with_name(path.name + ".gz")
-        accepted = request.headers.get("Accept-Encoding", "")
-        if path.suffix == ".br" and ("br" in accepted or not pressed.is_file()):
-            return web.FileResponse(path, headers={**headers, "Content-Encoding": "br", "Vary": "Accept-Encoding"})
         response = kept_file(path, headers)
+        pressed = path.with_name(path.name + ".gz")
         if pressed.is_file():
             response["pressed"] = pressed
         return response

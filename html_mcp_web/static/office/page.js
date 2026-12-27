@@ -1,0 +1,226 @@
+// The page around ONLYOFFICE's editors, for a Word or a PowerPoint file: spoken to in the page's
+// protocol (protocol.js, the same as the present editors'), and speaking to the editor through the
+// objects in its own frame, which is on the same address. None of the editor's code is here.
+import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from './protocol.js';
+import { selectionTeller, tellPlace } from './selection.js';
+import { docxWords } from './docx.js';
+import { pptxWords } from './pptx.js';
+
+const FORMAT = location.pathname.includes('/apps/pptx/') ? 'pptx' : 'docx';
+const SHELL = new URL(`../../editor.html?${new URLSearchParams({
+  embed: 1, embedSave: 1, locale: navigator.language.startsWith('ko') ? 'ko' : 'en', embedOrigin: location.origin })}`, location).href;
+// How often the editor is looked at for a change of the document, of the selection, and of the place shown.
+const LOOK_MS = 200;
+const START_MS = 60000;
+const OPEN_MS = 110000;
+
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** What *look* answers once it is anything, asked again and again for *most* ms. */
+async function until(look, most, late) {
+  for (const end = performance.now() + most; ; await pause(20)) {
+    const found = look();
+    if (found) return found;
+    if (performance.now() > end) throw new Error(late);
+  }
+}
+
+/** The bundle's page in a frame of its own, which opens one document. */
+function shell() {
+  const frame = document.createElement('iframe');
+  frame.src = SHELL;
+  document.body.replaceChildren(frame);
+  const asked = new Map();
+  let failure = null;
+  const receive = ({ source, origin, data }) => {
+    if (source !== frame.contentWindow || origin !== location.origin || !data) return;
+    if (data.type === 'document:open-failed') failure ??= new Error(data.payload?.message ?? 'no reason was given');
+    const answer = asked.get(data.id);
+    if (!answer) return;
+    asked.delete(data.id);
+    if (data.type === 'document:error') answer.reject(new Error(data.payload?.message ?? 'the editor failed'));
+    else answer.resolve(data.payload);
+  };
+  window.addEventListener('message', receive);
+  const own = {
+    frame,
+    ready: until(() => frame.contentDocument?.body?.classList.contains('embed-mode'), START_MS, 'the editor did not start'),
+    failure: () => failure,
+    ask: (type, payload = {}) => new Promise((resolve, reject) => {
+      const id = `${type}-${performance.now()}-${asked.size}`;
+      asked.set(id, { resolve, reject });
+      frame.contentWindow.postMessage({ id, type, payload }, location.origin);
+    }),
+    /** The window the editor itself runs in, once it is there. */
+    inner() {
+      const seek = (win) => {
+        if (win.document.getElementById('editor_sdk')) return win;
+        for (const one of win.document.querySelectorAll('iframe')) {
+          const found = one.contentWindow && seek(one.contentWindow);
+          if (found) return found;
+        }
+        return null;
+      };
+      return seek(frame.contentWindow);
+    },
+    close() {
+      window.removeEventListener('message', receive);
+      frame.remove();
+    },
+  };
+  return own;
+}
+
+/** The keys that would open, print or save a document of the editor's own, and files let go on it. */
+function guard(win) {
+  win.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    // Ctrl+S is the review page's, which hears it here.
+    if (['KeyO', 'KeyP'].includes(event.code) || (event.code === 'KeyS' && event.shiftKey)) event.stopImmediatePropagation();
+    if (['KeyO', 'KeyP', 'KeyS'].includes(event.code)) event.preventDefault();
+  }, true);
+  for (const type of ['dragover', 'drop']) win.addEventListener(type, (event) => event.preventDefault());
+}
+
+let host = null; // the shell now in the page
+let used = false; // whether it was given a document
+let open = null; // {api, logic, version(), words, revision, bytes, at}, once a document is open
+let loads = 0;
+let waiting = []; // what the page asked to be shown while the document was opening
+let locked = false;
+const selection = selectionTeller();
+
+function fresh() {
+  host?.close();
+  host = shell();
+  used = false;
+  host.frame.inert = locked;
+  return host.ready;
+}
+
+/** The state of edits as a name: undone changes give the one before them back. */
+function versionOf(win) {
+  const names = new WeakMap();
+  let count = 0;
+  return () => {
+    const { Points, Index } = win.AscCommon.History;
+    const point = Points[Index];
+    if (!point) return '0';
+    if (!names.has(point)) names.set(point, count += 1);
+    return `${names.get(point)}:${point.Items.length}`;
+  };
+}
+
+async function load({ bytes, revision, name }) {
+  const mine = loads += 1;
+  open = null;
+  waiting = [];
+  selection.now(null);
+  if (used) fresh();
+  used = true;
+  const mineHost = host;
+  await mineHost.ready;
+  if (loads !== mine) return;
+  const buffer = new Uint8Array(bytes).buffer;
+  mineHost.ask('document:open-buffer', { buffer, fileName: name, readonly: false }).catch(() => {}); // failure() has it
+  const win = await until(() => {
+    if (loads !== mine) return true;
+    if (mineHost.failure()) throw new Error(`ONLYOFFICE could not open the file (${mineHost.failure().message})`);
+    const inner = mineHost.inner();
+    const api = inner && (inner.editor || inner.Asc?.editor);
+    return api?.isDocumentLoadComplete && api.WordControl?.m_oLogicDocument ? inner : null;
+  }, OPEN_MS, 'ONLYOFFICE did not open the file in time');
+  if (loads !== mine) return;
+  const api = win.editor || win.Asc.editor;
+  const logic = api.WordControl.m_oLogicDocument;
+  const version = versionOf(win);
+  for (const one of [mineHost.frame.contentWindow, win]) guard(one);
+  const words = (FORMAT === 'pptx' ? pptxWords : docxWords)({ win, api, logic, version });
+  const now = { host: mineHost, win, api, logic, version, words, revision };
+  now.bytes = await exported(now);
+  now.at = version();
+  if (loads !== mine) return;
+  open = now;
+  post('loaded', { revision, baseline: now.bytes, tracking: words.tracking() });
+  for (const work of waiting.splice(0)) work();
+}
+
+/** The document as a file. One that was not changed since the last is that one: the editor writes the
+ * time into each. */
+async function exported(from) {
+  const at = from.version();
+  if (from.bytes && from.at === at) return from.bytes;
+  from.words.number();
+  const { file } = await from.host.ask('document:save');
+  if ((from.win.editor || from.win.Asc.editor) !== from.api || from.api.WordControl.m_oLogicDocument !== from.logic) throw new Error(ANOTHER);
+  from.bytes = new Uint8Array(await file.arrayBuffer());
+  from.at = at;
+  return from.bytes;
+}
+
+async function flush() {
+  const from = open;
+  if (from === null) throw new Error('no document is loaded to save');
+  if (from.host.failure()) throw new Error(ANOTHER);
+  from.words.settle();
+  await saveFrom(async () => {
+    const bytes = await exported(from);
+    tellPlace(() => from.words.viewing());
+    return bytes;
+  }, from.version, from.revision);
+}
+
+function lock(on) {
+  if (on) open?.words.settle();
+  locked = on;
+  if (host) host.frame.inert = on;
+}
+
+const once = (work) => (data) => {
+  if (open === null) waiting.push(() => work(data));
+  else work(data);
+};
+
+// The editor tells of its changes in many ways; what it holds is looked at instead.
+let seen = null; // {of, version, chosen, place}
+function look() {
+  if (open === null) return;
+  if (seen?.of !== open) seen = { of: open, version: open.version(), place: open.words.placeKey() };
+  const version = open.version();
+  if (version !== seen.version) {
+    seen.version = version;
+    post('dirty');
+  }
+  const place = open.words.placeKey();
+  if (place !== seen.place) seen.moved = true;
+  else if (seen.moved) {
+    seen.moved = false;
+    tellPlace(() => open.words.viewing());
+  }
+  seen.place = place;
+  try {
+    const chosen = open.words.selection();
+    // Told once it rests: it is the same as at the last look.
+    if ((chosen?.key ?? null) === seen.chosen) selection.now(seen.chosen, chosen?.read);
+    seen.chosen = chosen?.key ?? null;
+  } catch (error) {
+    console.warn('html-mcp: the selection could not be read:', error);
+  }
+}
+
+listen({
+  load,
+  flush,
+  lock: () => lock(true),
+  unlock: () => lock(false),
+  find: once((data) => {
+    open.words.find(data);
+    selection.own(open.words.selection()?.key ?? null);
+  }),
+  highlight: once((data) => open.words.highlight(data)),
+  view: once((data) => post('viewed', { caret: open.words.view(data) })),
+});
+keepKeys();
+for (const type of ['dragover', 'drop']) window.addEventListener(type, (event) => event.preventDefault());
+setInterval(look, LOOK_MS);
+fresh().then(() => post('ready', { format: FORMAT, version: VERSION }), (error) => post('failed', { message: describe(error) }));

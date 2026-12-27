@@ -15,7 +15,7 @@ pytest.importorskip("hwpx")
 
 from html_mcp_web.cli import main  # noqa: E402
 from html_mcp_web.native import editors, office  # noqa: E402
-from html_mcp_web.server import EDITORS_CSP  # noqa: E402
+from html_mcp_web.server import OFFICE_CSP  # noqa: E402
 from tests.native import NODE, needs_editors  # noqa: E402
 from tests.received import word_docx  # noqa: E402
 from tests.test_native_routes import BASE, served  # noqa: E402,F401
@@ -81,7 +81,7 @@ async def test_its_files_are_served_offline_under_their_own_prefix(cache, made, 
         return await client.get(f"/_editors/{prefix}/{path}", headers=headers)
 
     reply = await got("editor.html")
-    assert reply.status == 200 and reply.headers["Content-Security-Policy"] == EDITORS_CSP
+    assert reply.status == 200 and reply.headers["Content-Security-Policy"] == OFFICE_CSP
     assert reply.headers["Cache-Control"] == "max-age=31536000, immutable"
     assert (await got("sdkjs/word/sdk-all.js", **{"Accept-Encoding": "gzip"})).headers["Content-Encoding"] == "gzip"
     assert [await (await got(f"fonts/{name}")).read() for name in ("0001", "0002")] == [b"bundled", b"own"]

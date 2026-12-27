@@ -117,12 +117,13 @@ def _press(folder: Path, node: str) -> None:
         if not path.is_file() or packed.exists():
             continue
         if path.suffix == ".br":
-            # A browser takes brotli over https and from its own computer alone.
+            # Not every browser takes brotli, and over http none does.
             data = path.read_bytes()
             if data[:2] != b"\x1f\x8b":
                 data = subprocess.run([node, "-e", "process.stdout.write(require('zlib').brotliDecompressSync(require('fs').readFileSync(0)))"],
                                       input=data, capture_output=True, check=True).stdout
-                packed.write_bytes(gzip.compress(data, 9, mtime=0))
+                data = gzip.compress(data, 9, mtime=0)
+            packed.write_bytes(data)  # some builds have gzip under this name
         elif path.suffix in PRESSED and path.stat().st_size > PRESSED_BYTES:
             packed.write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))
 
