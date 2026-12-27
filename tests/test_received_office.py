@@ -1,0 +1,162 @@
+"""What ONLYOFFICE saves of a Word file, put on the file as received (received/office.py)."""
+from __future__ import annotations
+
+import copy
+import io
+import zipfile
+
+import pytest
+from lxml import etree
+
+from html_mcp_web.received import office
+from html_mcp_web.received.package import ReceivedFileError
+from html_mcp_web.received.save import splice_package
+from tests.office_writer import W, W14, as_office, paragraph, source, text
+from tests.received import field_change_docx, hard_docx, review_docx, word_docx, word_sample
+
+P, R, T = (f"{{{W}}}{name}" for name in ("p", "r", "t"))
+
+
+def saved(data: bytes, edit, before=lambda parts: None, seen=None) -> bytes:
+    """The file after the owner's *edit*, by the way a save takes."""
+    told = office.as_the_file(data, as_office(data, before), as_office(data, edit), seen)
+    return splice_package(data, data, told, mode="editor").data
+
+
+def words(run_text: str) -> etree._Element:
+    run = etree.Element(R)
+    etree.SubElement(run, T).text = run_text
+    return run
+
+
+def changed(before: bytes, after: bytes) -> list[str]:
+    a, b = (zipfile.ZipFile(io.BytesIO(data)) for data in (before, after))
+    return [name for name in dict.fromkeys([*a.namelist(), *b.namelist()])
+            if name not in a.namelist() or name not in b.namelist() or a.read(name) != b.read(name)]
+
+
+@pytest.mark.parametrize("data", [word_sample(), review_docx(), hard_docx(), field_change_docx()], ids=["letter", "review", "report", "field"])
+def test_what_the_owner_did_not_touch_stays_as_received(data: bytes) -> None:
+    assert office.as_the_file(data, as_office(data), as_office(data)) == data
+    assert office.missing(data, as_office(data)) == []
+
+
+def test_typing_changes_the_words_alone() -> None:
+    data = word_sample()
+
+    def typed(parts):
+        paragraph(parts, "A centred").find(R).find(T).text = "A well centred paragraph about the budget."
+
+    after = saved(data, typed)
+    assert changed(data, after) == ["word/document.xml"]
+    assert source(after) == source(data).replace("A centred paragraph", "A well centred paragraph")
+
+
+def test_a_paragraph_cut_in_two_keeps_its_look_in_both() -> None:
+    data = word_sample()
+
+    def cut(parts):
+        whole = paragraph(parts, "A centred")
+        rest = copy.deepcopy(whole)
+        rest.set(f"{{{W14}}}paraId", "00000001")
+        whole.find(R).find(T).text, rest.find(R).find(T).text = "A centred", " paragraph about the budget."
+        whole.addnext(rest)
+
+    after = saved(data, cut)
+    assert [one for one in text(after) if "entred" in one or "budget" in one] == ["A centred", " paragraph about the budget."]
+    assert source(after).count('<w:jc w:val="center"/>') == source(data).count('<w:jc w:val="center"/>') + 1
+    assert "00000001" not in source(after)
+
+
+def test_joined_paragraphs_are_one_and_what_the_editor_does_not_show_stays() -> None:
+    data = word_docx('<w:p><w:r><w:t>One</w:t></w:r><w:r><w:lastRenderedPageBreak/><w:t> more</w:t></w:r></w:p>'
+                     '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Two</w:t></w:r></w:p>')
+
+    def without_page_breaks(parts):
+        for one in list(parts["word/document.xml"].iter(f"{{{W}}}lastRenderedPageBreak")):
+            one.getparent().remove(one)
+
+    def joined(parts):
+        without_page_breaks(parts)
+        first, second = paragraph(parts, "One"), paragraph(parts, "Two")
+        first.extend(second.findall(R))
+        second.getparent().remove(second)
+
+    after = saved(data, joined, without_page_breaks)
+    assert text(after) == ["One moreTwo"]
+    assert "lastRenderedPageBreak" in source(after) and "<w:b/>" in source(after)
+
+
+def test_a_new_look_is_added_to_the_words_own() -> None:
+    data = word_docx('<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hint="eastAsia"/><w:sz w:val="30"/></w:rPr><w:t>Look here</w:t></w:r></w:p>')
+
+    def bold(parts):
+        run = paragraph(parts, "Look").find(R)
+        run.find(f"{{{W}}}rPr").append(etree.Element(f"{{{W}}}b"))
+
+    assert '<w:rFonts w:ascii="Arial" w:hint="eastAsia"/><w:b/><w:sz w:val="30"/>' in source(saved(data, bold))
+
+
+def test_a_comment_keeps_its_id_when_those_before_it_are_deleted() -> None:
+    data = review_docx()
+
+    def deleted(parts):
+        comments, threads = parts["word/comments.xml"], parts["word/commentsExtended.xml"]
+        gone = {comments[0].get(f"{{{W}}}id"), comments[1].get(f"{{{W}}}id")}  # a remark and its answer
+        comments[:] = comments[2:]
+        threads[:] = threads[2:]
+        for name in ("RangeStart", "RangeEnd", "Reference"):
+            for one in list(parts["word/document.xml"].iter(f"{{{W}}}comment{name}")):
+                if one.get(f"{{{W}}}id") in gone:
+                    one.getparent().remove(one)
+
+    before, after = source(data, "word/comments.xml"), source(saved(data, deleted), "word/comments.xml")
+    comments = before[before.index("<w:comment "):before.index("</w:comments>")].split("<w:comment ")[1:]
+    assert [one in after for one in comments] == [False, False, True]
+
+
+def test_what_is_deleted_and_back_is_the_files_own() -> None:
+    data = word_sample()
+    first = (data, as_office(data))
+
+    def gone(parts):
+        whole = paragraph(parts, "A centred")
+        whole.getparent().remove(whole)
+
+    without = saved(data, gone)
+    assert "A centred" not in source(without)
+    told = office.as_the_file(without, as_office(data, gone), first[1], first)
+    assert source(splice_package(without, without, told, mode="editor").data) == source(data)
+
+
+def test_a_list_with_other_numbers_is_a_new_one() -> None:
+    data = word_sample()
+
+    def bullets(parts):
+        next(parts["word/numbering.xml"].iter(f"{{{W}}}numFmt")).set(f"{{{W}}}val", "bullet")
+
+    after = saved(data, bullets)
+    before, now = source(data, "word/numbering.xml"), source(after, "word/numbering.xml")
+    assert now.startswith(before[:before.index("</w:abstractNum>")]) and now.count("<w:abstractNum ") == before.count("<w:abstractNum ") + 1
+
+
+def test_another_document_in_the_files_place_is_refused() -> None:
+    data = word_sample()
+
+    def other(parts):
+        for one in parts["word/document.xml"].iter(P):
+            one.set(f"{{{W14}}}paraId", "3" + one.get(f"{{{W14}}}paraId")[1:])
+
+    with pytest.raises(ReceivedFileError, match="another document"):
+        saved(data, other)
+
+
+def test_text_and_pictures_the_editor_does_not_show_are_named() -> None:
+    data = word_sample()
+
+    def poorer(parts):
+        run = paragraph(parts, "A picture").find(f".//{{{W}}}drawing")
+        run.getparent().remove(run)
+        paragraph(parts, "A centred").find(R).find(T).text = "A centred"
+
+    assert office.missing(data, as_office(data, poorer)) == ["“paragraph about the budget.”", "a picture or drawing"]
