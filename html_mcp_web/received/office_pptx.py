@@ -314,6 +314,9 @@ class _Told(Writer):
     def run(self) -> bytes:
         self.slide_of = {slide: self.pages[was] for slide, was in self.stays.items() if was in self.pages}
         self.rest()
+        if self.uneven(self.n1) > self.uneven(self.n0):
+            raise refuse("the editor left a row of a table with fewer or more cells than the table has columns, as it does when a "
+                         "column is deleted that merged cells reach over; undo that, or do it in PowerPoint")
         for slide in self.n1.slides:
             if slide not in self.stays:
                 continue
@@ -343,6 +346,12 @@ class _Told(Writer):
         if not self.changed and not self.written:
             return self.data
         return self.package(self.unreached(gone))
+
+    @staticmethod
+    def uneven(side: Side) -> int:
+        """How many rows of tables have not a cell for each column; PowerPoint takes such a file for a broken one."""
+        return sum(len(row.findall(f"{_A}tc")) != len(table.findall(f"{_A}tblGrid/{_A}gridCol"))
+                   for slide in side.slides for table in side.root(slide).iter(f"{_A}tbl") for row in table.findall(f"{_A}tr"))
 
     def page(self, part: str, was: str, now: str) -> None:
         old, new = self.n0.root(was), self.n1.root(now)

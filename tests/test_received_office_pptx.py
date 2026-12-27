@@ -563,6 +563,16 @@ def test_a_slide_moved_while_another_is_deleted_is_found_by_what_it_shows() -> N
     assert slides_of(after) == [slides[0], slides[-1], *slides[2:-1]]
 
 
+def test_a_table_the_editor_left_a_row_short_in_is_refused() -> None:
+    """As it does when a column is deleted that merged cells reach over; PowerPoint takes the file for a broken one."""
+    def short(pages):
+        row = pages["ppt/slides/slide4.xml"].findall(f".//{{{A}}}tr")[-1]
+        row.remove(row.findall(f"{{{A}}}tc")[-1])
+
+    with pytest.raises(ReceivedFileError, match="fewer or more cells"):
+        saved(short)
+
+
 def test_an_alternative_text_given_to_a_shape_of_a_copied_slide_is_kept() -> None:
     slide = "ppt/slides/slide2.xml"
     now, twin = copied_slide(PARTS, slide)
