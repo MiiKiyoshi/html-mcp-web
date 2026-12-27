@@ -23,6 +23,7 @@ from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.docx_patch import RPR_ORDER
 from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse
+from html_mcp_web.received.package import parse_xml
 
 Element = etree._Element
 _W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
@@ -440,9 +441,12 @@ class _Told(Writer):
     def free(self, kind: str, named: str | None = None) -> int:
         """A number of *kind* the part does not use; the same one again for the same *named*."""
         if kind not in self.taken:
-            root = self.o.root(self.part)
-            found = (one.get("id") for one in root.iter(f"{_WP}docPr")) if kind == "docPr" else (
-                one.get(_ID) for one in root.iter(etree.Element) if one.get(_ID) and one.tag not in _COMMENTS)
+            # As received too: what is being written anew is out of the tree meanwhile.
+            received = self.o.parts.get(self.part)
+            every = [one for root in (self.o.root(self.part), *([parse_xml(received, self.part)] if received else []))
+                     for one in root.iter(etree.Element)]
+            found = (one.get("id") for one in every if one.tag == f"{_WP}docPr") if kind == "docPr" else (
+                one.get(_ID) for one in every if one.get(_ID) and one.tag not in _COMMENTS)
             self.taken[kind] = {int(number) for number in found if number and number.lstrip("-").isdigit()}
             self.taken[f"{kind} names"] = {}
         names = self.taken[f"{kind} names"]

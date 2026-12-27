@@ -402,3 +402,19 @@ def test_words_lost_beside_words_written_are_refused(monkeypatch) -> None:
     monkeypatch.setattr(office_docx, "told", lambda *_: partly)
     with pytest.raises(ReceivedFileError, match="in a place html-mcp does not know"):
         office.as_the_file(data, as_office(data, edited()), as_office(data, edited(" more", " and more")))
+
+
+def test_a_tracked_change_cut_in_two_does_not_take_the_number_of_the_next() -> None:
+    ins = '<w:ins w:id="{}" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:ins>'
+    data = word_docx(f"<w:p>{ins.format(121, 'new row')}{ins.format(122, '100')}</w:p>")
+
+    def typed(parts):
+        first = next(parts["word/document.xml"].iter(f"{{{W}}}ins"))
+        rest = copy.deepcopy(first)
+        next(first.iter(T)).text, next(rest.iter(T)).text = "new ", "row"
+        first.addnext(words("typed"))
+        first.getnext().addnext(rest)
+
+    after = etree.fromstring(zipfile.ZipFile(io.BytesIO(saved(data, typed))).read("word/document.xml"))
+    ids = [one.get(f"{{{W}}}id") for one in after.iter(f"{{{W}}}ins")]
+    assert len(ids) == 3 == len(set(ids)) and "".join(one.text for one in after.iter(T)) == "new typedrow100"
