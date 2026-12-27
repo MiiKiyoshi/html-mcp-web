@@ -21,19 +21,23 @@
 //   of a refused save as a copy until this opening of the file (`session`) saves.
 // - The reader types on after a load: the editor puts the caret back where its paragraph is known,
 //   and the frame is given the focus it had. Where it is not, the keys go nowhere (`rests`).
+// - Until the editor has the file for the first time, the page made from it shows, to be read and
+//   scrolled (`bar.covered`). On a computer the editor starts while that page is read (`warm`).
 // - The file is asked for until it comes, with a limit on a server that goes silent.
 // - Another file imported under the name starts again at revision 1. It is told by the sha256, and
 //   loaded in the same way; the server keeps a save of the file before it as a conflict copy.
 //
 // nativeEditor takes alias and format ("docx", "hwpx" or "pptx"); frame, the iframe the editor runs in,
 // which is made anew each time the editor starts; bar, what the page shows of it: status(words,
-// state), hold(words) over the frame or hold(null), problem(message) or problem(null),
+// state), hold(words) over the frame or hold(null),
+// covered(on), whether the file's page shows in the editor's place, problem(message) or problem(null),
 // disk(message), why the working file lacks what was saved, or disk(null), conflict(name, at, why), a
 // version kept as a copy just now, copies(), one of a refused save that the editor holds no more, batch(message) after an agent's batch or batch(null), notice(words, name),
 // shut(message), the editor not to be had, and selection(words, place), the words chosen in the
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
 // send(message)); and fetchJson. It gives alias and format;
-// show("edit" or "read"); close(); settle(), everything typed saved, answering whether it is;
+// show("edit" or "read"); warm(), the editor started before it is
+// asked for; close(); settle(), everything typed saved, answering whether it is;
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
 // frame; heard(message), a native-* message of the server's; known(revision, sha256), a revision the
@@ -74,6 +78,11 @@ const PROTOCOL = 1;
 const APPS = { docx: "docx", hwpx: "hwp", pptx: "pptx" };
 // What takes the keys in an editor made anew with each file; the studio's stays.
 const KEYS = { docx: '.docx-pages[contenteditable="true"]', pptx: ".pptx-surface__input" };
+// The bar beside the Hangul editor's pages. A Mac hides its own at rest, and it is faint on their grey.
+const STUDIO_BAR = `#scroll-container::-webkit-scrollbar { width: 14px; height: 14px; background: #e6e6e6; }
+#scroll-container::-webkit-scrollbar-thumb { min-height: 40px; border: 3px solid #e6e6e6; border-radius: 7px; background: #7a7a7a; }
+#scroll-container::-webkit-scrollbar-thumb:hover { background: #555; }
+#scroll-container::-webkit-scrollbar-corner { background: #e6e6e6; }`;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // The name of a save, or of an opening of the file, 32 hexadecimal digits; crypto.randomUUID is not there over plain http.
@@ -276,6 +285,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     for (const win of windows()) {
       if (watched.has(win.document)) continue;
       watched.add(win.document);
+      if (format === "hwpx" && win.document.getElementById("scroll-container")) {
+        win.document.head.append(Object.assign(win.document.createElement("style"), { textContent: STUDIO_BAR }));
+      }
       win.addEventListener("keydown", (event) => {
         if (types(event)) lastKey = Date.now();
         pointer = null;
@@ -699,24 +711,38 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     if (socket.open()) socket.send({ type: "native-editor", artifact: alias, open });
   }
 
-  async function start() {
+  // The editor's page started. *early*, nobody has asked for it yet, and the file is not fetched.
+  async function start(early = false) {
     const state = await stateNow();
     if (state.editors === null) throw new Error(state.reason);
-    if (state.disk !== null) bar.notice(state.disk, null);
+    if (state.disk !== null && !early) bar.notice(state.disk, null);
     source = `/_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
-    marked(true);
+    if (!early) marked(true);
     startFrame(source);
     freeze();
     // The file comes while the editor starts; what is wrong with it is told once there is an editor.
     const ready = answer("ready", START_MS, "the editor did not start");
-    const file = fetched(ready);
-    file.catch(() => {});
+    const file = early ? null : fetched(ready);
+    file?.catch(() => {});
     const { version } = await ready;
     if (version !== PROTOCOL) throw new Error("the installed editors are of another version; run html-mcp-web editors fetch");
     watch();
-    await load(await file);
+    if (!early) await load(await file);
+  }
+
+  // Started while the file's page is read, so that Edit has only the file to open. What goes wrong is
+  // told when the editor is asked for, which then starts it anew.
+  async function warmed() {
+    if (source !== null || kept !== null || view !== "read") return;
+    try {
+      await start(true);
+    } catch {
+      if (closed) return;
+      source = null;
+      startFrame(null);
+    }
   }
 
   // The editor cannot be had: the page shows the file read only and says why.
@@ -733,6 +759,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
 
   async function open(anew = false) {
     if (kept !== null && !anew) return;
+    bar.covered(kept === null);
     hold("Opening the file…");
     bar.status("Opening…", "opening");
     try {
@@ -744,6 +771,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       if (kept === null) shut(error);
       else trouble(error);
     }
+    if (!closed) bar.covered(false);
     hold(null);
     draw();
   }
@@ -858,6 +886,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       if (wanted === "edit") return inTurn(() => open());
       return settle();
     },
+    warm: () => inTurn(warmed),
     close() {
       if (closed) return;
       closed = true;

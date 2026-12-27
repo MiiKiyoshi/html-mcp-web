@@ -46,6 +46,10 @@ const FORBIDDEN_NAMES = /editor-api|@docx-editor\.dev\/pro\b|docx-to-pdf|telemet
 const FORBIDDEN_WORDS = ['ingest.superdoc.dev', 'editor-api', '@anthropic-ai', 'opentelemetry', 'api.anthropic.com',
   'api.openai.com', 'generativelanguage.googleapis.com'];
 const FONT = /\.(ttf|otf|woff2?)$/i;
+// The studio decodes a font from its bytes, which holds the page up, one name after another. From the
+// address it already has for the same bytes the browser decodes them beside the page, all at once.
+const FONT_BYTES = 'new FontFace(entry.name, resource.bytes)';
+const FONT_URL = 'new FontFace(entry.name, `url("${resource.cssUrl}")`)';
 // eigenpal's font files and their licences (@docx-editor.dev/fonts/licenses, fonts-cjk/licenses).
 const EIGENPAL_FONTS = [
   [/^Caladea-/, 'Apache-2.0', 'fonts/licenses/LICENSE-Caladea.txt'],
@@ -222,6 +226,10 @@ try {
     '  build: { outDir: process.argv[2], emptyOutDir: true },',
     '  plugins: [{ name: "html-mcp-web-packages", generateBundle(_, bundle) {',
     '    for (const output of Object.values(bundle)) if (output.type === "chunk") for (const id of Object.keys(output.modules)) seen.add(id);',
+    '  } }, { name: "html-mcp-web-fonts", enforce: "pre", transform(code, id) {',
+    '    if (!id.endsWith("/src/core/font-loader.ts")) return null;',
+    `    if (code.split(${JSON.stringify(FONT_BYTES)}).length !== 2) throw new Error("rhwp-studio loads its fonts in another way now");`,
+    `    return { code: code.replace(${JSON.stringify(FONT_BYTES)}, () => ${JSON.stringify(FONT_URL)}), map: null };`,
     '  } }] });',
     'fs.writeFileSync(process.argv[3], JSON.stringify([...seen]));',
   ].join('\n'));

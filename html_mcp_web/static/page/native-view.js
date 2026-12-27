@@ -7,7 +7,8 @@
 // reader downloads it or dismisses the message, which the browser keeps. The copy of a refused save
 // that is still in the editor is told of with the refusal. The file's own tracked changes and
 // comments are in the Changes panel (native-review.js); native-copy.js makes the copy for sending.
-// Edit is the file in its editor; Read is the page made from it, read only. A file opens in Edit,
+// Edit is the file in its editor; Read is the page made from it, read only, which also shows while the
+// editor opens the file. A file opens in Edit,
 // or as the reader last chose for it. On a touch device it opens in Read, and the editor, tens of
 // megabytes, is loaded once Edit is tapped; so does a page that was ended while its editor loaded.
 // A deck or document made of the page's own HTML has the switch too, for its owner (native-first.js):
@@ -47,6 +48,9 @@ const button = (text, title, onclick) => h("button", { type: "button", text, tit
 // The note every batch has, of which of the file's parts it wrote; the reader is told the others.
 const ROUTINE = ", every other part kept as received";
 const toldNotes = (notes) => (notes ?? []).filter((note) => !note.endsWith(ROUTINE));
+
+// How long the page made from a file has been read when its editor is started behind it.
+const WARM_MS = 1500;
 
 // What an agent's batch changed, by the blocks it names: b12 a paragraph, t3 or t3.r2.c1 a table, and
 // s4 or s4.sh1.p0 a slide or something on it.
@@ -151,6 +155,9 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     hold(words) {
       $("#native-hold").hidden = words === null;
       if (words !== null) $("#native-hold-words").textContent = words;
+    },
+    covered(on) {
+      $(".native-holder").classList.toggle("opening", on);
     },
     problem(message) {
       if (message === null) {
@@ -279,6 +286,9 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     await session.show("read");
     // The page Read shows is made from the file as it is now, and comes over the socket.
     if (editor === session) await fetchJson(file("project"), { method: "POST" });
+    // A touch device is short of the memory for an editor nobody asked for.
+    if (navigator.maxTouchPoints > 1) return;
+    setTimeout(() => { if (editor === session && view === "read" && !document.hidden) session.warm(); }, WARM_MS);
   }
 
   const made = () => project.project().artifacts[shown]?.native?.made === true;
@@ -328,6 +338,7 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     comments.forget();
     bar.status("", "");
     bar.hold(null);
+    bar.covered(false);
     bar.batch(null);
     $(".layout").classList.remove("native-edit");
   }

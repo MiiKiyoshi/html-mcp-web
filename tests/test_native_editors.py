@@ -1,6 +1,7 @@
 """The editors bundle: the manifest that pins it, its download and unpacking into the user's cache,
 the Node it runs with, and what it may and may not hold."""
 import asyncio
+import gzip
 import hashlib
 import io
 import json
@@ -162,6 +163,18 @@ async def test_a_download_must_match_its_checksum(cache, served, monkeypatch, tm
     # A bundle built from another lockfile is not the one the manifest names.
     (folder / "bundle.json").write_text(json.dumps({"lock_sha256": "b" * 64, "rhwp_commit": COMMIT}), encoding="utf-8")
     assert editors.installed() is None
+
+
+async def test_the_pages_large_files_are_kept_compressed_too(cache, served, monkeypatch, tmp_path):
+    """Catches: 29 MB compressed anew for each browser, and a small or a finished file kept twice."""
+    files, base = served
+    program = b"wasm " * 40_000
+    data = files["bundle.tar.gz"] = bundle(("apps/hwp/a.wasm", program, None), ("apps/hwp/a.woff2", program, None),
+                                           ("host/a.wasm", program, None), ("apps/hwp/a.js", b"1", None))
+    pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data)
+    installed = await asyncio.to_thread(editors.fetch)
+    assert [path.relative_to(installed).as_posix() for path in installed.rglob("*.gz")] == ["apps/hwp/a.wasm.gz"]
+    assert gzip.decompress((installed / "apps/hwp/a.wasm.gz").read_bytes()) == program
 
 
 async def test_a_failed_download_says_so_and_installs_nothing(cache, served, monkeypatch, tmp_path):
