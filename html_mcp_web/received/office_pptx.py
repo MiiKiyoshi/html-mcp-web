@@ -358,7 +358,7 @@ class _Told(Writer):
 
     def told(self, part: str, mine: Element, old: Element, new: Element) -> None:
         """The change from the page *old* to *new* done on the file's page *part*, whose root is *mine*."""
-        self.part, self.numbers = part, {}
+        self.part, self.numbers, self.old = part, {}, old
         self.attributes(mine, old, new)
         sheets = [side.find(f"{_P}cSld") for side in (mine, old, new)]
         self.merge.child(sheets[0], *(sheet.find(f"{_P}bg") for sheet in sheets))
@@ -405,9 +405,9 @@ class _Told(Writer):
 
     def container(self, mine: Element, old: Element, new: Element) -> None:
         """The shapes of a slide or a group."""
-        page_old, page_new = old.getroottree().getroot(), new.getroottree().getroot()
+        page_new = new.getroottree().getroot()
         inside = {_number(shape): shape for shape in reversed(_shapes(old))}
-        elsewhere = {_number(shape): shape for shape in reversed(_every(page_old))}
+        elsewhere = {_number(shape): shape for shape in reversed(_every(self.old))}
         now = {_number(shape) for shape in _every(page_new)}
         last: Element | None = None
         for shape in _shapes(new):

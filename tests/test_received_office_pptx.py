@@ -516,6 +516,31 @@ def test_a_line_feed_in_the_text_is_not_doubled_by_a_new_look() -> None:
     assert len(paragraph.findall(f"{{{A}}}br")) == 1 and "\n" not in "".join(paragraph.itertext(f"{{{A}}}t"))
 
 
+@pytest.mark.parametrize("said", ["", "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Box %d</a:t></a:r></a:p></p:txBody>"])
+def test_shapes_put_into_a_group_are_the_files_and_not_doubled(said: str) -> None:
+    slide = "ppt/slides/slide2.xml"
+    boxes = "".join(
+        f'<p:sp><p:nvSpPr><p:cNvPr id="{at}" name="Box {at}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{at}000" y="0"/>'
+        f'<a:ext cx="900" cy="900"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>{said and said % at}</p:sp>'
+        for at in (91, 92, 93))
+    deck = zipped({**PARTS, slide: PARTS[slide].replace(b"</p:spTree>", boxes.encode() + b"</p:spTree>")})
+    parts = parts_of(deck)
+    group = (f'<p:grpSp xmlns:p="{P}" xmlns:a="{A}"><p:nvGrpSpPr><p:cNvPr id="77565096" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>'
+             '<a:xfrm><a:off x="91000" y="0"/><a:ext cx="1900" cy="900"/><a:chOff x="91000" y="0"/><a:chExt cx="1900" cy="900"/></a:xfrm></p:grpSpPr></p:grpSp>')
+
+    def grouped(pages):
+        tree = pages[slide].find(f".//{{{P}}}spTree")
+        made = etree.fromstring(group)
+        for name in ("Box 91", "Box 92"):
+            made.append(shape(pages[slide], name))
+        tree.append(made)
+
+    tree = etree.fromstring(parts_of(saved(grouped, parts, data=deck, before=as_office_deck(parts)))[slide]).find(f".//{{{P}}}spTree")
+    names = [one.get("name") for one in tree.iter(f"{{{P}}}cNvPr")]
+    assert [names.count(f"Box {at}") for at in (91, 92, 93)] == [1, 1, 1]
+    assert [one.get("id") for one in tree.find(f"{{{P}}}grpSp").iter(f"{{{P}}}cNvPr")][1:] == ["91", "92"]
+
+
 def test_an_alternative_text_given_to_a_shape_of_a_copied_slide_is_kept() -> None:
     slide = "ppt/slides/slide2.xml"
     now, twin = copied_slide(PARTS, slide)
