@@ -323,6 +323,22 @@ def test_a_slide_emptied_and_filled_again_is_the_same_slide() -> None:
     assert slides_of(parts_of(back)) == slides_of(PARTS) and parts_of(back)[slide] == PARTS[slide]
 
 
+def test_a_slide_emptied_and_drawn_on_in_one_save_keeps_its_notes() -> None:
+    slide = "ppt/slides/slide2.xml"
+
+    def redrawn(pages):
+        tree = pages[slide].find(f"{{{P}}}cSld/{{{P}}}spTree")
+        del tree[2:]
+        tree.append(etree.fromstring(
+            f'<p:sp xmlns:p="{P}" xmlns:a="{A}"><p:nvSpPr><p:cNvPr id="77000001" name="Drawn"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
+            '<a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+            "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Drawn</a:t></a:r></a:p></p:txBody></p:sp>"))
+
+    after = parts_of(saved(redrawn))
+    assert slides_of(after) == slides_of(PARTS) and after[rels_of(slide)].count(b"notesSlide") == PARTS[rels_of(slide)].count(b"notesSlide") > 0
+    assert "Drawn" in after[slide].decode()
+
+
 def test_comments_the_editor_dropped_and_shows_again_are_not_new() -> None:
     slide, name = "ppt/slides/slide5.xml", "ppt/comments/comment1.xml"
     rels = PARTS[rels_of(slide)].replace(b"</Relationships>", (
