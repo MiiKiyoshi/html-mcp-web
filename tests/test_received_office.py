@@ -421,6 +421,69 @@ def test_a_line_break_written_in_another_way_is_not_doubled_by_a_new_look(line: 
     assert after.count("<w:cr") + after.count("<w:br") == 1 and after.count("<w:i/>") > 0
 
 
+RUBY = ('<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/></w:rubyPr><w:rt><w:r><w:t>up</w:t></w:r></w:rt>'
+        "<w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby>")
+WINGDINGS = f'<w:rPr xmlns:w="{W}"><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/>%s</w:rPr>'
+
+
+def otherwise(inside: str, shown: str):
+    """A paragraph with *inside*, and what makes *shown* of it as the editor does, with and without a new look."""
+    data = word_docx(f"<w:p><w:r><w:t>One</w:t></w:r><w:r>{inside}</w:r><w:r><w:t>two</w:t></w:r></w:p><w:p><w:r><w:t>Next.</w:t></w:r></w:p>")
+
+    def as_shown(parts):
+        run = parts["word/document.xml"].findall(f".//{{{W}}}p/{R}")[1]
+        run[:] = list(etree.fromstring(f'<w:r xmlns:w="{W}">{shown}</w:r>'))
+
+    def slanted(parts):
+        as_shown(parts)
+        for run in parts["word/document.xml"].findall(f".//{{{W}}}p/{R}")[:3]:
+            if run.find(f"{{{W}}}rPr") is None:
+                run.insert(0, etree.Element(f"{{{W}}}rPr"))
+            etree.SubElement(run.find(f"{{{W}}}rPr"), f"{{{W}}}i")
+
+    def without(parts):
+        as_shown(parts)
+        run = parts["word/document.xml"].findall(f".//{{{W}}}p/{R}")[1]
+        run.getparent().remove(run)
+
+    return data, as_shown, slanted, without
+
+
+@pytest.mark.parametrize("inside, shown, kept", [
+    ('<w:sym w:font="Wingdings" w:char="F0FC"/>', (WINGDINGS % "") + "<w:t>\u00fc</w:t>", "<w:sym "),
+    ("<w:t>a\tb</w:t>", "<w:t>a</w:t><w:tab/><w:t>b</w:t>", "<w:tab/>"),
+])
+def test_what_the_editor_writes_in_another_way_is_changed_and_deleted_and_never_doubled(inside: str, shown: str, kept: str) -> None:
+    data, as_shown, slanted, without = otherwise(inside, shown)
+    after = source(saved(data, slanted, as_shown))
+    assert after.count(kept) == 1 and "<w:i/>" in after
+    assert "\u00fc" not in after and "\t" not in after
+    assert text(saved(data, without, as_shown))[0] == "Onetwo" and kept not in source(saved(data, without, as_shown))
+    assert saved(data, as_shown, as_shown) == data
+
+
+@pytest.mark.parametrize("inside, shown", [(RUBY, "<w:t>base</w:t>"), ('<w:sym w:font="Symbol" w:char="2192"/>', "<w:t>\u0192</w:t>")])
+def test_what_the_editor_shows_in_part_is_not_changed(inside: str, shown: str) -> None:
+    data, as_shown, slanted, without = otherwise(inside, shown)
+    for edit in (slanted, without):
+        with pytest.raises(ReceivedFileError, match="shows in part"):
+            saved(data, edit, as_shown)
+
+
+def test_a_list_the_editor_left_without_a_definition_is_no_obstacle() -> None:
+    data = review_docx()
+
+    def emptied(parts):
+        num = parts["word/numbering.xml"].find(f"{{{W}}}num")
+        num.remove(num.find(f"{{{W}}}abstractNumId"))
+
+    def typed(parts):
+        emptied(parts)
+        next(one for one in parts["word/document.xml"].iter(T) if one.text and one.text.strip()).text += " more"
+
+    assert " more" in source(saved(data, typed))
+
+
 def test_a_tracked_change_of_look_cut_in_two_has_a_number_for_each_half() -> None:
     data = word_docx('<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="108" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:rPr/>'
                      "</w:rPrChange></w:rPr><w:t>bolder</w:t></w:r></w:p>")

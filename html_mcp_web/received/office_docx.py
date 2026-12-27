@@ -22,7 +22,7 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.docx_import import R, W, W14
 from html_mcp_web.received.docx_patch import RPR_ORDER
-from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse
+from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse, symbol
 from html_mcp_web.received.package import parse_xml
 
 Element = etree._Element
@@ -39,6 +39,7 @@ def _w(name: str) -> str:
 
 _P, _RUN, _RPR, _PPR, _T, _DEL_TEXT, _TBL, _TR, _TC, _SDT, _VAL, _ID = (
     _w(name) for name in ("p", "r", "rPr", "pPr", "t", "delText", "tbl", "tr", "tc", "sdt", "val", "id"))
+_SYM = _w("sym")
 _PARA_ID = f"{{{W14}}}paraId"
 _REVISIONS = frozenset(_w(name) for name in ("ins", "del", "moveFrom", "moveTo"))
 #: What holds runs inside a paragraph.
@@ -93,7 +94,8 @@ class _Side(Side):
     def __init__(self, data: bytes, label: str):
         super().__init__(data, label, "docx")
         self.styles = {style.get(_w("styleId")): (style.get(_w("type")), _named(style)) for style in self.all("word/styles.xml", "style")}
-        self.numbers = {num.get(_w("numId")): num for num in self.all("word/numbering.xml", "num")}
+        self.numbers = {num.get(_w("numId")): num for num in self.all("word/numbering.xml", "num")
+                        if num.find(_w("abstractNumId")) is not None}
         self.lists = {one.get(_w("abstractNumId")): one for one in self.all("word/numbering.xml", "abstractNum")}
 
     def all(self, name: str, tag: str) -> list[Element]:
@@ -139,7 +141,13 @@ def tokens(holder: Element, wraps: tuple[Element, ...] = ()) -> Iterator[Token]:
             for one in kids(kid):
                 if one.tag in (_T, _DEL_TEXT):
                     for char in one.text or "":
-                        yield Token(("c", char), one, kid, look, wraps, deleted=one.tag == _DEL_TEXT)
+                        if char == "\t":
+                            tab = etree.Element(_w("tab"))
+                            yield Token(_object(tab), tab, kid, look, wraps)
+                        else:
+                            yield Token(("c", char), one, kid, look, wraps, deleted=one.tag == _DEL_TEXT)
+                elif one.tag == _SYM and (char := symbol(one)):
+                    yield Token(("c", char), one, kid, look, wraps)
                 elif one.tag != _RPR:
                     yield Token(_object(one), one, kid, look, wraps)
         elif kid.tag in _WRAPS:
@@ -766,6 +774,7 @@ class _Told(Writer):
         kept = pairs([token.key for _, token in before], [token.key for _, token in after])
         source = {after[j][1]: before[i][1] for i, j in kept}
         source |= _marks([token for _, token in before], [token for _, token in after], source)
+        self.partly(mine, before, source, partner)
         wraps = self.wrapped(source, partner)
         out: dict[Token, Token] = {}  # the file's token by its own, as it is written
         written: list[tuple[Element, Token]] = []
@@ -801,6 +810,15 @@ class _Told(Writer):
                 self.fill(target, row, mine[olds[0]] if new is news[0] and len(olds) == 1 else None)
             last = target
         return last
+
+    def partly(self, mine: dict, before: list, source: dict, partner: dict) -> None:
+        """Refuse a change of what stands for something of the file that the editor does not show as it is."""
+        held = set(partner.values())
+        if not any(token.element.tag in (_w("ruby"), _SYM) and token not in held for row in mine.values() for token in row):
+            return
+        now = {old: self.says(new) for new, old in source.items()}
+        if any(old.key[0] == "c" and old.key[1].strip() and old not in partner and now.get(old) != self.says(old) for _, old in before):
+            raise refuse("the editor changed a symbol or a reading over the text that it shows in part; undo that, or do it in Word")
 
     def read(self, paragraph: Element) -> list[Token]:
         """The tokens of n0's or n1's paragraph that say something."""
@@ -899,7 +917,7 @@ class _Told(Writer):
             while 0 <= place < len(after) and abs(place - at) < 200:
                 other = after[place][1]
                 base = partner.get(source.get(other))
-                if base is not None and base.run is not None and base.key[0] == "c":
+                if base is not None and base.run is not None and base.key[0] == "c" and base.element.tag != _SYM:
                     same = (b"" if other.look is None else self.clean(other.look)) == said
                     near = (base, source[other]) if same else near or (base, source[other])
                     break
@@ -987,7 +1005,7 @@ class _Told(Writer):
                     if change is not None:
                         self.looks.add((self.part, change.get(_ID)))
                 joined, text = token.joined, None
-            if token.key[0] != "c":
+            if token.key[0] != "c" or token.element.tag == _SYM:
                 run.append(copy.deepcopy(token.element))
                 text = None
                 continue

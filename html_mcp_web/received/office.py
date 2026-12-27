@@ -40,7 +40,7 @@ _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 #: The parts that hold the owner's words, and what holds them there.
 _SAYING = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml|ppt/(slides|notesSlides)/[^/]*\.xml")
-_SAID = (f"{{{_W}}}t", f"{{{_W}}}delText", f"{{{_W}}}fldChar", f"{{{_A}}}t", f"{{{_A}}}blip")
+_SAID = (f"{{{_W}}}t", f"{{{_W}}}sym", f"{{{_W}}}delText", f"{{{_W}}}fldChar", f"{{{_A}}}t", f"{{{_A}}}blip")
 
 Element = etree._Element
 
@@ -82,7 +82,7 @@ def _wordings(data: bytes) -> set[str]:
             if kind == "fldChar":
                 fields += {"begin": 1, "end": -1}.get(element.get(f"{{{_W}}}fldCharType"), 0)
             elif not fields and not any(local(one) in ("Fallback", "fld", "fldSimple") for one in element.iterancestors()):
-                said.append("\ufffc" if kind == "blip" else "".join((element.text or "").split()))
+                said.append("\ufffc" if kind == "blip" else "".join(((symbol(element) if kind == "sym" else element.text) or "").split()))
         out.add("".join(said))
     return out - {""}
 
@@ -106,6 +106,13 @@ def kids(element: Element | None) -> list[Element]:
 
 def local(element: Element) -> str:
     return element.tag.rpartition("}")[2]
+
+
+def symbol(element: Element) -> str | None:
+    """The character ONLYOFFICE shows for a w:sym, in the font it names; None for one it does not know."""
+    number = int(element.get(f"{{{_W}}}char", "0"), 16)
+    number -= 0xF000 if number >= 0xF000 else 0
+    return chr(number) if 0x20 < number < 0x100 else None
 
 
 def pairs(a: list[Hashable], b: list[Hashable]) -> list[tuple[int, int]]:
