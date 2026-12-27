@@ -54,6 +54,7 @@ _ORDER["endParaRPr"] = _ORDER["defRPr"] = _ORDER["rPr"]
 for _name in ("lnL", "lnR", "lnT", "lnB"):
     _ORDER[_name] = _ORDER["ln"]
 #: The places of a shape's number besides the shape itself.
+_SVG = "{http://schemas.microsoft.com/office/drawing/2016/SVG/main}svgBlip"
 _AIMS = {f"{_A}stCxn": "id", f"{_A}endCxn": "id", **{f"{_P}{name}": "spid" for name in (
     "spTgt", "bldP", "bldDgm", "bldGraphic", "bldOleChart")}}
 #: What a text's box is without a setting.
@@ -310,12 +311,16 @@ class _Told(Writer):
         old, new = self.n0.root(was), self.n1.root(now)
         if self.n0.parts[was] == self.n1.parts[now] or self.clean(old) == self.clean(new) and _numbers(old) == _numbers(new):
             return
-        self.part, self.numbers = part, {}
         mine = self.o.root(part)
         self.changed.add(part)
         if (first := self.first(new)) is not None and self.seen.clean(first) == self.clean(new) and _numbers(first) == _numbers(new):
             self.o.roots[part] = copy.deepcopy(self.seen.o.root(self.seen.page_of(first)))
             return
+        self.told(part, mine, old, new)
+
+    def told(self, part: str, mine: Element, old: Element, new: Element) -> None:
+        """The change from the page *old* to *new* done on the file's page *part*, whose root is *mine*."""
+        self.part, self.numbers = part, {}
         self.attributes(mine, old, new)
         sheets = [side.find(f"{_P}cSld") for side in (mine, old, new)]
         self.merge.child(sheets[0], *(sheet.find(f"{_P}bg") for sheet in sheets))
@@ -679,6 +684,7 @@ class _Told(Writer):
     def bring(self, slide: str) -> str:
         """A new slide of n1 put in the file: a copy of the file's where it is one, else the editor's; its part."""
         root = self.n1.root(slide)
+        self.vector(root)
         first = self.first(root)
         if first is not None and self.seen.page_of(first) not in self.o.parts:  # deleted, and back
             return self.returned(self.seen.page_of(first), first, root)
@@ -689,6 +695,8 @@ class _Told(Writer):
         notes = self.notes(self.n1, slide)
         if twin is not None:
             return self.copied(twin)
+        if (source := self.like(slide)) is not None:
+            return self.varied(slide, source)
         part = self.named("ppt/slides/slide1.xml")
         self.add(part, etree.Element(f"{_P}sld"), "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
         self.part, self.numbers = part, {}
@@ -703,6 +711,51 @@ class _Told(Writer):
         self.o.roots[part] = self.new(root)
         if notes is not None and _words(self.n1.root(notes)):
             raise refuse("speaker notes for a new slide cannot be written into the file yet; undo them, or write them in PowerPoint")
+        return part
+
+    def vector(self, root: Element) -> None:
+        """Give the pictures of *root* the drawing in SVG they were copied without."""
+        kept = {}
+        for side in (self.n0, self.n1):
+            for page in side.slides:
+                for drawing in side.root(page).iter(_SVG):
+                    extensions = drawing.getparent().getparent()
+                    kept.setdefault(extensions.getparent().get(f"{_R}embed"), extensions)
+        for blip in root.iter(f"{_A}blip"):
+            if blip.get(f"{_R}embed") in kept and blip.find(f"{_A}extLst") is None:
+                blip.append(copy.deepcopy(kept[blip.get(f"{_R}embed")]))
+
+    def like(self, slide: str) -> str | None:
+        """The slide of n1 that the new *slide* was copied from and changed since: one with the same notes
+        and at least half of its shapes."""
+        def shapes(page):
+            return [self.clean(shape) for shape in _shapes(_tree(self.n1.root(page)))]
+        def words(page):
+            notes = self.notes(self.n1, page)
+            return "" if notes is None else _words(self.n1.root(notes))
+        mine, found = shapes(slide), {}
+        for other in self.slide_of:
+            if other != slide and words(other) == words(slide):
+                found[other] = len(pairs(shapes(other), mine))
+        best = max(found, key=found.get, default=None)
+        return best if best is not None and found[best] * 2 >= max(len(mine), 1) else None
+
+    def varied(self, slide: str, source: str) -> str:
+        """A copy of the file's slide that n1's *source* is, with what makes n1's *slide* another; its part."""
+        part = self.copied(self.slide_of[source])
+        old, new, mine = self.n1.root(source), copy.deepcopy(self.n1.root(slide)), self.o.root(part)
+        self.trees(_tree(mine), _tree(old))
+        a, b = _every(old), _every(new)
+        same = {_number(b[j]): _number(a[i]) for i, j in alike(a, b, self.clean, lambda one: (_plain(one).tag, _name(one)))}
+        numbers = self.given_numbers[self.stays[source]] if source in self.stays else {}
+        for one in new.iter(etree.Element):
+            if local(one) == "cNvPr" and one.get("id") in same:
+                one.set("id", same[one.get("id")])
+            aim = one.get(_AIMS[one.tag]) if one.tag in _AIMS else None
+            if aim and aim[1:] in same:
+                one.set(_AIMS[one.tag], numbers.get(same[aim[1:]], f"\ufdd0{same[aim[1:]]}"))
+        self.changed.add(part)
+        self.told(part, mine, old, new)
         return part
 
     def returned(self, part: str, first: Element, root: Element) -> str:
@@ -894,8 +947,6 @@ class _Told(Writer):
             if theirs.tag == mine.tag and theirs.tag != _GROUP and _words(mine).split() != _words(theirs).split() \
                     and mine.tag != _TREE:
                 out.append(f"“{_words(mine).strip()[:40]}”")
-            if any(True for _ in mine.iter("{http://schemas.microsoft.com/office/drawing/2016/SVG/main}svgBlip")) and mine.tag != _TREE:
-                out.append(_name(mine) or "a picture")
         return list(dict.fromkeys(out))
 
 

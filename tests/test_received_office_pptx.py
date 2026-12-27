@@ -194,3 +194,54 @@ def test_comments_go_with_their_slide_and_no_new_one_is_dropped() -> None:
     assert slides_of(parts_of(saved(parts=deleted_slide(PARTS, slide), before=before))) == [one for one in slides_of(PARTS) if one != slide]
     with pytest.raises(ReceivedFileError, match="a comment put in"):
         saved(parts=commented(PARTS, slide, "one", "two"), before=before)
+
+
+@pytest.mark.parametrize("name", ["ppt/slides/slide2.xml", "ppt/slides/slide9.xml"])
+def test_a_copy_changed_before_the_save_is_the_files_slide_with_that_change(name: str) -> None:
+    """Slide 2 has notes, a link and pictures, slide 9 animations: none of it is made anew."""
+    parts, copy = copied_slide(PARTS, name)
+
+    def typed(pages):
+        next(one for one in pages[copy].iter(f"{{{A}}}t") if (one.text or "").strip()).text += " 새 글"
+
+    after = parts_of(saved(typed, parts))
+    order = slides_of(after)
+    made = order[order.index(name) + 1]
+    assert after[name] == PARTS[name] and made not in PARTS
+    words = lambda xml: re.sub(r"<[^>]+>", "", xml.decode()).strip()  # noqa: E731
+    assert words(after[made]).replace(" 새 글", "") == words(PARTS[name]) and " 새 글" in words(after[made])
+    shapes = lambda xml: re.findall(r'<p:cNvPr id="\d+" name="[^"]*"', xml.decode())  # noqa: E731
+    assert shapes(after[made]) == shapes(PARTS[name])
+    assert (b"<p:timing" in after[made]) == (b"<p:timing" in PARTS[name])
+    kinds = lambda xml: sorted(re.findall(r'relationships/(\w+)"', xml.decode()))  # noqa: E731
+    assert kinds(after[rels_of(made)]) == kinds(PARTS[rels_of(name)])
+
+
+def test_a_copied_picture_keeps_its_drawing_in_svg() -> None:
+    """The editor writes the copy of a picture without the drawing in SVG the picture had."""
+    svg = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+    slide = next(name for name in slides_of(PARTS) if b"<p:pic>" in PARTS[name] and b"<p:timing" not in PARTS[name])
+    root = etree.fromstring(PARTS[slide])
+    blip = next(root.iter(f"{{{P}}}pic")).find(f".//{{{A}}}blip")
+    for old in blip:
+        blip.remove(old)
+    blip.append(etree.fromstring(f'<a:extLst xmlns:a="{A}"><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><s:svgBlip xmlns:s="{svg}" '
+                                 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId97"/></a:ext></a:extLst>'))
+    rels = PARTS[rels_of(slide)].replace(b"</Relationships>", (
+        '<Relationship Id="rId97" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+        'Target="../media/drawn.svg"/></Relationships>').encode())
+    types = PARTS["[Content_Types].xml"].replace(b"<Default ", b'<Default Extension="svg" ContentType="image/svg+xml"/><Default ', 1)
+    parts = {**PARTS, slide: etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True), rels_of(slide): rels,
+             "[Content_Types].xml": types, "ppt/media/drawn.svg": b"<svg xmlns='http://www.w3.org/2000/svg'/>"}
+    data, (twice, copy) = zipped(parts), copied_slide(parts, slide)
+
+    def bare(pages):
+        for one in list(pages[copy].iter(f"{{{svg}}}svgBlip")):
+            extensions = one.getparent().getparent()
+            extensions.getparent().remove(extensions)
+
+    after = parts_of(splice_pptx(data, data, office.as_the_file(data, as_office_deck(parts), as_office_deck(twice, bare)),
+                                 mode="editor", pristine=data).data)
+    order = slides_of(after)
+    made = order[order.index(slide) + 1]
+    assert after[slide] == parts[slide] and b"svgBlip" in after[made] and b"drawn.svg" in after[rels_of(made)]
