@@ -721,10 +721,12 @@ class _Told(Writer):
         first = self.first(root)
         if first is not None and self.seen.page_of(first) not in self.o.parts:  # deleted, and back
             return self.returned(self.seen.page_of(first), first, slide, root)
+        said = self.noted(self.n1, slide)
         twin = next((self.slide_of.get(other) for other in self.n1.slides if other in self.slide_of and other != slide
-                     and self.drawn(self.n1.root(other)) == self.drawn(root)), None)
+                     and self.noted(self.n1, other) == said and self.drawn(self.n1.root(other)) == self.drawn(root)), None)
         if twin is None and _tops(root):
-            twin = next((self.pages[other] for other in self.n0.slides if self.drawn(self.n0.root(other)) == self.drawn(root)), None)
+            twin = next((self.pages[other] for other in self.n0.slides if self.noted(self.n0, other) == said
+                         and self.drawn(self.n0.root(other)) == self.drawn(root)), None)
         notes = self.notes(self.n1, slide)
         if twin is not None:
             return self.copied(twin)
@@ -746,6 +748,11 @@ class _Told(Writer):
             raise refuse("speaker notes for a new slide cannot be written into the file yet; undo them, or write them in PowerPoint")
         return part
 
+    def noted(self, side: Side, slide: str) -> str:
+        """The speaker notes of *slide*."""
+        notes = self.notes(side, slide)
+        return "" if notes is None else _words(side.root(notes))
+
     def vector(self, root: Element) -> None:
         """Give the pictures of *root* the drawing in SVG they were copied without."""
         kept = {}
@@ -760,24 +767,31 @@ class _Told(Writer):
 
     def like(self, slide: str) -> str | None:
         """The slide of n1 that the new *slide* was copied from and changed since: one on the same layout
-        with the same notes and, where it has none, at least half of the shapes that hold something."""
+        with the same notes or at least half of the shapes that hold something."""
         def shapes(page):
             return [self.clean(shape) for shape in _shapes(_tree(self.n1.root(page)))
                     if _words(shape) or shape.tag not in (f"{_P}sp", f"{_P}cxnSp")]
-        def words(page):
-            notes = self.notes(self.n1, page)
-            return "" if notes is None else _words(self.n1.root(notes))
-        mine, found = shapes(slide), {}
+        mine, said, found = shapes(slide), self.noted(self.n1, slide), {}
         for other in self.slide_of:
-            if other != slide and words(other) == words(slide) and self.layout(self.n1, other) == self.layout(self.n1, slide):
-                found[other] = len(pairs(shapes(other), mine))
+            if other != slide and self.layout(self.n1, other) == self.layout(self.n1, slide):
+                found[other] = self.noted(self.n1, other) == said, len(pairs(shapes(other), mine))
         best = max(found, key=found.get, default=None)
-        return best if best is not None and (words(slide) or found[best] * 2 >= max(len(mine), 1)) else None
+        return best if best is not None and (found[best][0] and said or found[best][1] * 2 >= max(len(mine), 1)) else None
 
     def varied(self, slide: str, source: str) -> str:
         """A copy of the file's slide that n1's *source* is, with what makes n1's *slide* another; its part."""
         part = self.copied(self.slide_of[source])
-        old, new, mine = self.n1.root(source), copy.deepcopy(self.n1.root(slide)), self.o.root(part)
+        self.differing(part, source, slide)
+        notes, before, now = self.notes(self.o, part), self.notes(self.n1, source), self.notes(self.n1, slide)
+        if self.noted(self.n1, source) != self.noted(self.n1, slide):
+            if None in (notes, before, now):
+                raise refuse("speaker notes for a new slide cannot be written into the file yet; undo them, or write them in PowerPoint")
+            self.differing(notes, before, now)
+        return part
+
+    def differing(self, part: str, source: str, page: str) -> None:
+        """What makes n1's *page* another than its *source* done on the file's *part*, a copy of that one's."""
+        old, new, mine = self.n1.root(source), copy.deepcopy(self.n1.root(page)), self.o.root(part)
         self.trees(_tree(mine), _tree(old))
         a, b = _every(old), _every(new)
         same = {_number(b[j]): _number(a[i]) for i, j in alike(a, b, self.clean, lambda one: (_plain(one).tag, _name(one)))}
@@ -790,7 +804,6 @@ class _Told(Writer):
                 one.set(_AIMS[one.tag], numbers.get(same[aim[1:]], f"\ufdd0{same[aim[1:]]}"))
         self.changed.add(part)
         self.told(part, mine, old, new)
-        return part
 
     def returned(self, part: str, first: Element, slide: str, root: Element) -> str:
         """The slide *part* the file had when the editor opened it, with what only it had, put back."""

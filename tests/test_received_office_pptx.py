@@ -12,7 +12,7 @@ from html_mcp_web.received.pptx_save import splice_pptx
 from tests.furnished import furnished_pptx
 from tests.office_writer import A, P, as_office_deck
 from tests.received_pptx import (
-    added_slide, copied_slide, deleted_slide, korean_pptx, moved_slide, parts_of, rels_of, slides_of, zipped)
+    added_slide, copied_slide, deleted_slide, korean_pptx, led_to, moved_slide, parts_of, rels_of, slides_of, zipped)
 
 DECK = korean_pptx()
 PARTS = parts_of(DECK)
@@ -346,3 +346,33 @@ def test_a_slide_changed_deleted_and_back_is_the_files_with_that_change() -> Non
     assert slides_of(back) == slides_of(PARTS)
     now, meant, was = (etree.tostring(etree.fromstring(side[slide]), method="c14n") for side in (back, parts_of(changed_first), PARTS))
     assert now == meant != was
+
+
+@pytest.mark.parametrize("said", ["Other notes", "Notes of the copy"])
+def test_a_copied_slide_has_the_notes_it_shows(said: str) -> None:
+    def noting(parts, slide, words):
+        notes = next(name for name in led_to(parts, slide).values() if "notesSlides/" in name)
+        root = etree.fromstring(parts[notes])
+        texts = [one for body in root.iter(f"{{{P}}}sp") if body.find(f".//{{{P}}}ph[@type='body']") is not None for one in body.iter(f"{{{A}}}t")]
+        for one in texts:
+            one.text = ""
+        texts[0].text = words
+        return {**parts, notes: etree.tostring(root)}
+
+    slide = next(name for name in slides_of(PARTS) if any("notesSlides/" in one for one in led_to(PARTS, name).values()))
+    base, twin = copied_slide(PARTS, slide)  # looks like the first, and has notes of its own
+    base = noting(base, twin, "Other notes")
+    now, copy = copied_slide(base, twin)
+
+    def other_numbers(pages):
+        for name in (copy, next(name for name in led_to(now, copy).values() if "notesSlides/" in name)):
+            for one in pages[name].iter(f"{{{P}}}cNvPr"):
+                if int(one.get("id")) > 1000:
+                    one.set("id", str(int(one.get("id")) + 5_000_000))
+
+    after = parts_of(office.as_the_file(zipped(base), as_office_deck(base), as_office_deck(noting(now, copy, said), other_numbers)))
+    at = slides_of(after).index(slide)
+    notes = [next(name for name in led_to(after, one).values() if "notesSlides/" in name) for one in slides_of(after)[at:at + 3]]
+    assert len(set(notes)) == 3
+    told = ["".join(etree.fromstring(after[one]).itertext(f"{{{A}}}t")) for one in notes]
+    assert "Other notes" in told[1] and said in told[2] and "Other notes" not in told[0]

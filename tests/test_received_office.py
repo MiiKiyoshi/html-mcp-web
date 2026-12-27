@@ -280,3 +280,27 @@ def test_words_put_beside_others_whose_look_changes_too_take_the_new_one() -> No
 
     assert ("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Xabc</w:t></w:r><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Y</w:t></w:r></w:p>"
             in source(saved(data, edited)))
+
+
+def test_a_tracked_change_of_settings_says_there_were_none() -> None:
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p>")
+
+    def centred(parts):
+        paragraph(parts, "One").insert(0, etree.fromstring(
+            f'<w:pPr xmlns:w="{W}"><w:jc w:val="center"/><w:pPrChange w:id="1" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:pPr>'
+            "<w:pBdr/><w:spacing/></w:pPr></w:pPrChange></w:pPr>"))
+
+    assert 'w:date="2026-12-01T00:00:00Z"><w:pPr/></w:pPrChange>' in source(saved(data, centred)).replace(' w:id="1"', "")
+
+
+def test_everything_deleted_and_back_is_the_same_document() -> None:
+    data = word_docx("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>")
+
+    def others(parts):
+        for index, one in enumerate(list(parts["word/document.xml"].iter(P))):
+            one.set(f"{{{W14}}}paraId", f"2000009{index}")
+            one.find(f".//{T}").text = "Other"
+
+    first = as_office(data)
+    now = office.as_the_file(data, first, as_office(data, lambda parts: paragraph(parts, "Two").getparent().remove(paragraph(parts, "Two"))))
+    assert office.as_the_file(now, as_office(now, others), first, (data, first)) is not None

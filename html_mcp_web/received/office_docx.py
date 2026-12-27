@@ -561,6 +561,8 @@ class _Told(Writer):
         ids = [{one.get(_PARA_ID) for one in side.root(side.main).iter(_P)} for side in (self.n0, self.n1)]
         said = "\n".join(_text(one) for one in self.n1.root(self.n1.main).iter(_P))
         only = [_text(one) for one in self.n0.root(self.n0.main).iter(_P)]
+        if self.seen is not None:
+            ids[0].update(self.seen.before)  # all that was deleted is back
         if ids[0] and not ids[0] & ids[1] and not (len(only) == 1 and only[0].strip() and only[0] in said):
             raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         for part, before, after in self.stories:
@@ -1312,7 +1314,7 @@ def _tidy(root: Element) -> None:
             or one.tag in (_w("ins"), _w("del")) and not len(one) and one.getparent() is not None and one.getparent().tag == _P \
             or one.tag == _w("isLgl") and one.get(_VAL) == "false" or one.tag == _w("highlight") and one.get(_VAL) == "none" \
             or one.tag == _w("shd") and one.get(_VAL) == "nil" and one.getparent() is not None and one.getparent().tag == _PPR
-        if empty and one is not root:
+        if empty and one is not root and not local(one.getparent()).endswith("Change"):  # which must say what it was, if nothing
             one.getparent().remove(one)
 
 
