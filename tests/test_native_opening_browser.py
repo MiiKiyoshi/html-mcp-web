@@ -2,6 +2,7 @@
 editor starts, and the editor starts while the page is read (static/page/native-editor.js)."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ pytest.importorskip("hwpx")
 pytest.importorskip("pptx")
 
 from html_mcp_web.native.routes import NativeRoutes  # noqa: E402
+from html_mcp_web.server import HtmlReviewServer  # noqa: E402
 from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.test_comment_panel_browser import wait_until  # noqa: E402
@@ -97,6 +99,56 @@ def test_the_editor_starts_while_the_page_is_read(tmp_path: Path, fmt: str) -> N
         if fmt == "hwpx":
             page.type("\ud594")
             page.saved("\ud594")
+
+
+@pytest.fixture
+def slow_editor(monkeypatch):
+    """The editor's own page kept back until the event is set."""
+    going, real = threading.Event(), HtmlReviewServer.editors_file
+
+    async def slow(self, request):
+        import asyncio
+        if request.path.endswith("/apps/docx/"):
+            await asyncio.to_thread(going.wait, 60)
+        return await real(self, request)
+
+    monkeypatch.setattr(HtmlReviewServer, "editors_file", slow)
+    yield going
+    going.set()
+
+
+def test_nothing_waits_for_an_editor_starting_behind_the_page(tmp_path: Path, monkeypatch, slow_editor) -> None:
+    """Catches: Edit pressed meanwhile showing an empty editor that says nothing and takes keys; what is
+    done in Read waiting for the editor; why the working file was not taken left untold."""
+    refused, real = [False], NativeRoutes.state
+
+    async def state(self, request):
+        told = json.loads((await real(self, request)).body)
+        return web.json_response({**told, **({"disk": "the working file was not taken"} if refused[0] else {})})
+
+    monkeypatch.setattr(NativeRoutes, "state", state)
+    slow_editor.set()
+    with received(tmp_path, letter("docx"), opened=False) as page:
+        page.opened()
+        page.button("#native-switch", "Read")
+        refused[0] = True
+        page.browser.driver.execute_cdp_cmd("Network.clearBrowserCache", {})
+        slow_editor.clear()
+        page.browser.navigate(page.base + "/")
+        wait_until(lambda: "/_editors/" in page.run("return document.querySelector('#native-frame')?.src ?? ''"), 20)
+        page.run("""window.asked = []; const real = window.fetch;
+          window.fetch = (...of) => { window.asked.push(String(of[0])); return real(...of); };
+          document.querySelector('#download-docx-btn').click();""")
+        wait_until(lambda: any("/download/" in url for url in page.run("return window.asked")), 3)
+        assert "not taken" not in page.run("return document.body.innerText")
+        page.button("#native-switch", "Edit")
+        wait_until(lambda: page.run(HELD) == "Opening the file\u2026", 3)
+        seen = page.run(SEEN)
+        assert (seen["at"], seen["editor"], page.run("return document.querySelector('#native-frame').inert")) == (
+            "artifact-frame", "hidden", True)
+        slow_editor.set()
+        page.opened()
+        assert "the working file was not taken" in page.run("return document.body.innerText")
 
 
 def test_an_editor_that_did_not_start_behind_the_page_starts_again(tmp_path: Path, monkeypatch) -> None:

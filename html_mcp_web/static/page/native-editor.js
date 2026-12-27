@@ -100,6 +100,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   let source = null;
   let hung = false;
   let awaited = null;
+  // The editor starting behind the page being read, and what was to be told of the working file then.
+  let warming = null;
+  let untold = null;
   // The editor's output the server knows, while a document is open: its bytes, the revision and the
   // key it goes by there, null until the server has it, and the id of the save it was. The first one
   // after a load has the `file` that was loaded too, until then. After a rebased save, `before` is the
@@ -715,7 +718,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   async function start(early = false) {
     const state = await stateNow();
     if (state.editors === null) throw new Error(state.reason);
-    if (state.disk !== null && !early) bar.notice(state.disk, null);
+    if (closed) return;
+    if (early) untold = state.disk;
+    else if (state.disk !== null) bar.notice(state.disk, null);
     source = `/_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
@@ -733,16 +738,18 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   }
 
   // Started while the file's page is read, so that Edit has only the file to open. What goes wrong is
-  // told when the editor is asked for, which then starts it anew.
+  // told when the editor is asked for, which then starts it anew. Nothing but the opening waits for it:
+  // with no file in the editor the rest of the queue asks it nothing.
   async function warmed() {
-    if (source !== null || kept !== null || view !== "read") return;
     try {
       await start(true);
     } catch {
       if (closed) return;
       source = null;
+      untold = null;
       startFrame(null);
     }
+    warming = null;
   }
 
   // The editor cannot be had: the page shows the file read only and says why.
@@ -779,6 +786,10 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
   // The file in the editor. With none in it there is nothing to go on with, so a server that does not
   // answer is asked again, until it does or another artifact is chosen.
   async function opened() {
+    await warming;
+    if (closed) return;
+    if (untold !== null) bar.notice(untold, null);
+    untold = null;
     for (let pause = AGAIN_MS; ; pause = Math.min(2 * pause, AGAIN_MOST_MS)) {
       try {
         if (source === null || hung) await start();
@@ -886,7 +897,9 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       if (wanted === "edit") return inTurn(() => open());
       return settle();
     },
-    warm: () => inTurn(warmed),
+    warm: () => inTurn(() => {
+      if (source === null && kept === null && warming === null && view === "read") warming = warmed();
+    }),
     close() {
       if (closed) return;
       closed = true;
