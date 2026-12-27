@@ -3,6 +3,7 @@ does with an editor is told by the tests of the present ones (test_native_browse
 Word file as they are; then what is ONLYOFFICE's alone: a deck, and the files it is not for."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
@@ -173,7 +174,7 @@ def test_a_file_shown_with_something_missing_goes_to_the_simpler_editor_with_wha
     async def poorer(self, n0: bytes, revision: int):
         sha, _ = await real(self, n0, revision)
         while not getattr(self, "go", False):
-            await __import__("asyncio").sleep(0.05)
+            await asyncio.sleep(0.05)
         return sha, ["a stamp"]
 
     monkeypatch.setattr(Coordinator, "office_baseline", poorer)
@@ -252,3 +253,21 @@ def test_a_file_with_a_template_is_edited_and_what_is_tracked_is_signed(tmp_path
         assert after["word/_rels/settings.xml.rels"] == link and after["word/settings.xml"] == parts["word/settings.xml"]
         made = re.search(rb'<w:ins [^>]*w:author="([^"]*)"', after["word/document.xml"])
         assert made and made[1].decode() == accounts.name_of(accounts.owner())
+
+
+def test_what_only_the_other_editor_does_not_show_is_not_said(tmp_path: Path, monkeypatch) -> None:
+    """Catches: the words on struck-out text, which ONLYOFFICE shows, told until it is known which editor opens."""
+    from html_mcp_web.native.routes import NativeRoutes
+
+    real = NativeRoutes.state
+
+    async def late(self, request):
+        await asyncio.sleep(3)
+        return await real(self, request)
+
+    monkeypatch.setattr(NativeRoutes, "state", late)
+    with received(tmp_path, ("Letter.docx", word_sample()), opened=False, told=False) as page:
+        wait_until(lambda: page.run("return document.querySelector('#changes-tab-count').textContent") == "1", 20)
+        assert page.run(BAND) == ""
+        page.opened()
+        assert page.run(EDITOR) == office.installed() and page.run(BAND) == ""

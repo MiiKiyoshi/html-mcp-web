@@ -257,7 +257,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     box.focus();
   }
 
-  let office = false; // whether the file is in ONLYOFFICE
+  let office = null; // whether the file is in ONLYOFFICE; null until that is known
 
   function draw() {
     if (open === null) return;
@@ -268,7 +268,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
     const asked = (list?.comments ?? []).filter(({ resolved }) => !resolved).length;
     const struck = listed.some(({ held, kind }) => !held && (format === "hwpx" || STRIKING.includes(kind)));
     // ONLYOFFICE tracks what is typed, and shows the words struck out.
-    const words = office ? null : [...(list?.tracking ? [NOT_TRACKED] : []), ...(struck ? [NOT_SHOWN] : [])].join(" ") || null;
+    const words = office !== false ? null : [...(list?.tracking ? [NOT_TRACKED] : []), ...(struck ? [NOT_SHOWN] : [])].join(" ") || null;
 
     const count = total || asked;
     bar.hidden = count === 0 && failed === null;
@@ -468,6 +468,7 @@ export function createNativeReview({ root, project, fetchJson, settle, view }) {
         list.replaceChildren();
         list.rows = undefined;
       }
+      office = null;
       view.tell(null);
       bar.hidden = true;
       if (open === null) {
