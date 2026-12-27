@@ -209,6 +209,13 @@ def test_onlyoffice_asks_no_other_server(tmp_path: Path, monkeypatch) -> None:
     present.test_the_editors_make_no_request_outside_the_server(tmp_path, monkeypatch, "Letter.docx")
 
 
+def test_a_file_that_leads_to_another_host_opens_in_the_simpler_editor(tmp_path: Path) -> None:
+    with received(tmp_path, ("Linked.docx", present.linked_picture()), opened=False) as page:
+        wait_until(lambda: "it uses a file kept elsewhere (image)" in page.run(BAND), 60)
+        page.opened()
+        assert page.run(BAND).startswith(SIMPLER) and page.run(EDITOR) != office.installed()
+
+
 @pytest.mark.parametrize("kind", ["docx", "pptx"])
 def test_no_window_of_onlyoffice_is_told_the_page_token(tmp_path: Path, monkeypatch, kind: str) -> None:
     monkeypatch.setattr("html_mcp_web.config.USER_CONFIG_DIR", tmp_path / "config")

@@ -245,3 +245,29 @@ def test_a_copied_picture_keeps_its_drawing_in_svg() -> None:
     order = slides_of(after)
     made = order[order.index(slide) + 1]
     assert after[slide] == parts[slide] and b"svgBlip" in after[made] and b"drawn.svg" in after[rels_of(made)]
+
+
+def test_a_new_slide_is_no_copy_of_one_with_the_same_empty_boxes() -> None:
+    """Slide 9 has animations and notes of its own, and an empty box as the new slide has."""
+    first, animated = slides_of(PARTS)[0], "ppt/slides/slide9.xml"
+
+    def boxed(parts, *slides):
+        out = dict(parts)
+        for name in slides:
+            root = etree.fromstring(out[name])
+            tree = root.find(f".//{{{P}}}spTree")
+            tree.append(etree.fromstring(
+                f'<p:sp xmlns:p="{P}" xmlns:a="{A}"><p:nvSpPr><p:cNvPr id="77" name="Empty"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+                '<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>'))
+            out[name] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        return out
+
+    parts = boxed(PARTS, first, animated)
+    more, new = added_slide(parts, 1, "처음 쓰는 제목")
+    more, data = boxed(more, new), zipped(parts)
+    after = parts_of(splice_pptx(data, data, office.as_the_file(data, as_office_deck(parts), as_office_deck(more)), mode="editor", pristine=data).data)
+    made = slides_of(after)[1]
+    assert "처음 쓰는 제목" in after[made].decode() and b"<p:timing" not in after[made]
+    layout = lambda some, name: re.search(r"slideLayout\d+\.xml", some[rels_of(name)].decode())[0]  # noqa: E731
+    assert layout(after, made) == layout(more, new) and b"notesSlide" not in after[rels_of(made)]
+    assert [name for name in parts if name.startswith("ppt/slides/") and after[name] != parts[name]] == []

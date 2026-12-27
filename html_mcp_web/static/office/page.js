@@ -190,12 +190,13 @@ async function load({ bytes, revision, name }) {
   open = now;
   post('loaded', { revision, baseline: null, tracking: words.tracking() });
   for (const work of waiting.splice(0)) work();
-  const baseline = await now.baseline;
-  if (loads === mine) window.parent.postMessage(message('baseline', { revision, baseline }, BASELINE), location.origin);
+  const made = await now.baseline.then((baseline) => ({ baseline }), (error) => ({ baseline: null, refused: describe(error) }));
+  if (loads === mine) window.parent.postMessage(message('baseline', { revision, ...made }, BASELINE), location.origin);
 }
 
-/** Beside the protocol's messages: the `baseline` of `loaded`, which is null there. It comes before any `save`. */
-const BASELINE = { baseline: ['revision', 'baseline'] };
+/** Beside the protocol's messages: the `baseline` of `loaded`, which is null there, or why there is none
+ * (`refused`). It comes before any `save`. */
+const BASELINE = { baseline: ['revision', 'baseline', 'refused'] };
 
 /** The document as a file. One that is as it was at one of the last, after an undo too, is that one: the
  * editor writes the time into each. *begun* is given its version once the editor has let its content go. */
@@ -208,12 +209,12 @@ async function exported(from, begun = () => {}) {
   const known = from.made.find(({ at }) => at === from.version());
   if (known) return known.bytes;
   from.words.number();
-  let at = from.version();
+  // Read before the editor writes: an edit it may lack is of a later version, and is asked for again.
+  const at = from.version();
   const { x2t } = from.win.AscCommon;
   const { convertFromBin } = x2t;
   x2t.convertFromBin = (...given) => {
     x2t.convertFromBin = convertFromBin;
-    at = from.version();
     begun(at);
     return convertFromBin.apply(x2t, given);
   };

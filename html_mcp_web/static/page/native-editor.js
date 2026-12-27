@@ -212,17 +212,16 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
       resolve(message);
     } else if (message?.type === "failed") {
       const error = new Error(String(message.message));
-      if (kept?.bytes === null) {
-        const of = kept;
-        inTurn(() => turnedFrom(of, error.message));
-      }
       if (awaited !== null) stopWaiting(error);
       else if (kept !== null) {
         problem = error;
         draw();
       }
     } else if (message?.type === "baseline") {
-      if (kept?.bytes === null && message.revision === kept.revision) based(message.baseline);
+      const of = kept;
+      if (of === null || of.bytes !== null || message.revision !== of.revision) return;
+      if (message.baseline) based(message.baseline);
+      else inTurn(() => turnedFrom(of, message.refused));
     } else if (message?.type === "selection") {
       choose(message.quote ? message : null);
     } else if (message?.type === "viewing") {

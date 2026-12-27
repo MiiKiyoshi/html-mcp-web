@@ -726,19 +726,20 @@ class _Told(Writer):
                 blip.append(copy.deepcopy(kept[blip.get(f"{_R}embed")]))
 
     def like(self, slide: str) -> str | None:
-        """The slide of n1 that the new *slide* was copied from and changed since: one with the same notes
-        and at least half of its shapes."""
+        """The slide of n1 that the new *slide* was copied from and changed since: one on the same layout
+        with the same notes and, where it has none, at least half of the shapes that hold something."""
         def shapes(page):
-            return [self.clean(shape) for shape in _shapes(_tree(self.n1.root(page)))]
+            return [self.clean(shape) for shape in _shapes(_tree(self.n1.root(page)))
+                    if _words(shape) or shape.tag not in (f"{_P}sp", f"{_P}cxnSp")]
         def words(page):
             notes = self.notes(self.n1, page)
             return "" if notes is None else _words(self.n1.root(notes))
         mine, found = shapes(slide), {}
         for other in self.slide_of:
-            if other != slide and words(other) == words(slide):
+            if other != slide and words(other) == words(slide) and self.layout(self.n1, other) == self.layout(self.n1, slide):
                 found[other] = len(pairs(shapes(other), mine))
         best = max(found, key=found.get, default=None)
-        return best if best is not None and found[best] * 2 >= max(len(mine), 1) else None
+        return best if best is not None and (words(slide) or found[best] * 2 >= max(len(mine), 1)) else None
 
     def varied(self, slide: str, source: str) -> str:
         """A copy of the file's slide that n1's *source* is, with what makes n1's *slide* another; its part."""

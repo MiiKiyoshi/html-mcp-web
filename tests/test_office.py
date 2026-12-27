@@ -15,7 +15,8 @@ from html_mcp_web.cli import main  # noqa: E402
 from html_mcp_web.native import editors, office  # noqa: E402
 from html_mcp_web.server import OFFICE_CSP  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
-from tests.received import word_docx  # noqa: E402
+from tests.received import RELATIONSHIPS, word_docx, word_sample  # noqa: E402
+from tests.received_pptx import korean_pptx, parts_of, zipped  # noqa: E402
 from tests.test_native_routes import BASE, served  # noqa: E402,F401
 
 pytestmark = needs_editors
@@ -99,3 +100,17 @@ async def test_a_file_it_cannot_open_whole_is_left_to_the_present_editor(cache, 
     ruby = tmp_path / "ruby.docx"
     ruby.write_bytes(word_docx("<w:p><w:r><w:ruby><w:rt/></w:ruby></w:r></w:p>"))
     assert "ruby" in office.unshown(ruby, "1")
+
+
+@pytest.mark.parametrize("kind, sample, part, said", [
+    ("attachedTemplate", word_sample, "word/_rels/settings.xml.rels", True), ("image", word_sample, "word/_rels/header1.xml.rels", True),
+    ("hyperlink", word_sample, "word/_rels/header1.xml.rels", False),
+    ("image", korean_pptx, "ppt/slides/_rels/slide99.xml.rels", True), ("video", korean_pptx, "ppt/slides/_rels/slide99.xml.rels", False)])
+def test_a_file_using_one_kept_elsewhere_is_not_for_onlyoffice(tmp_path, kind: str, sample, part: str, said: bool) -> None:
+    held = {name: data for name, data in parts_of(sample()).items() if name != part}
+    held[part] = (f'<Relationships><Relationship Id="rId1" Type="{RELATIONSHIPS}/{kind}" Target="http://far.example/a" TargetMode="External"/>'
+                  "</Relationships>").encode()
+    path = tmp_path / "file"
+    path.write_bytes(zipped(held))
+    why = office.unshown(path, f"{kind}{part}{sample.__name__}")
+    assert (why is not None and kind in why) == said and (said or why is None)

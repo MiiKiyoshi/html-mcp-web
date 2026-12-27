@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -68,12 +69,22 @@ def served(parts: list[str]) -> tuple[Path, Path] | None:
     return (path / "index.html" if path.is_dir() else path), root
 
 
+_OUTSIDE = re.compile(rb"""<Relationship\b[^>]*\bTargetMode\s*=\s*["']External["'][^>]*>""")
+_KIND = re.compile(rb"""\bType\s*=\s*["'][^"']*/(\w+)["']""")
+
+
 @functools.lru_cache(maxsize=64)
 def _unshown(sha256: str, path: Path) -> str | None:
     with zipfile.ZipFile(path) as archive:
         for name in archive.namelist():
             if name.startswith("word/") and name.endswith(".xml") and b"<w:ruby>" in archive.read(name):
                 return "it holds ruby text, which ONLYOFFICE takes apart"
+            if name.endswith(".rels"):
+                for link in _OUTSIDE.findall(archive.read(name)):
+                    kind = _KIND.search(link)
+                    # A Word file with any is refused; a deck with a picture from outside never finishes opening.
+                    if kind and (kind[1] == b"image" or name.startswith("word/") and kind[1] != b"hyperlink"):
+                        return f"it uses a file kept elsewhere ({kind[1].decode()}), which ONLYOFFICE does not open"
     return None
 
 
