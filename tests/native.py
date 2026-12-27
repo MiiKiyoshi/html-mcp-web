@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from html_mcp_web.native import editors
+from html_mcp_web.native import editors, office
 
 BUNDLE = editors.installed()
 NODE = editors.node()
@@ -21,3 +21,6 @@ MISSING = [what for what, found in (("the editors bundle (html-mcp-web editors f
 if MISSING and os.environ.get("CI"):
     raise RuntimeError(f"CI runs the tests with the editors, but {' and '.join(MISSING)} cannot be found")
 needs_editors = pytest.mark.skipif(bool(MISSING), reason=f"{' and '.join(MISSING)} required")
+# ONLYOFFICE's editors are put in by hand (native/office.py), and no test may count on them, in CI neither.
+OFFICE = office.installed() if not MISSING else None
+needs_office = pytest.mark.skipif(OFFICE is None, reason="ONLYOFFICE's editors (html-mcp-web editors office) required")

@@ -183,6 +183,8 @@ IMPORT_WRITES = ("received.docx", "received.hwpx", "received.json", "media", "co
 EDITORS_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
                "img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; "
                "object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'self'")
+#: ONLYOFFICE makes its panels' templates into functions as it runs. Nothing goes out all the same.
+OFFICE_CSP = EDITORS_CSP.replace("'wasm-unsafe-eval'", "'unsafe-eval'")
 
 
 def _taken_back(config_path: Path, alias: str, target: Path, made: list[Path], kind: str) -> None:
@@ -735,8 +737,8 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
     if response.prepared or request.method != "GET" or "gzip" not in request.headers.get("Accept-Encoding", ""):
         return response
     if isinstance(response, web.FileResponse):
-        kind = FILE_TYPES.guess_type(request.path)[0] or ""
-        if "file" not in response or "Range" in request.headers or not kind.startswith(COMPRESSED_TYPES):
+        kind = FILE_TYPES.guess_type(request.path)[0] or response.headers.get("Content-Type", "")
+        if "file" not in response or "Range" in request.headers or not (kind.startswith(COMPRESSED_TYPES) or "pressed" in response):
             return response
         # Answered here and not by aiohttp's FileResponse, which with compression on ends a 304
         # with the end of a compressed body, and the browser's next reply on that connection broke.
@@ -1223,9 +1225,10 @@ class HtmlReviewServer:
 
     def native_editors(self) -> dict[str, Any]:
         """The editors' URL prefix under /_editors/ ({"editors": the first 12 hex digits of the
-        bundle's sha256}), or None and the reason they cannot run here."""
+        bundle's sha256}), or None and the reason they cannot run here; and that of ONLYOFFICE's
+        ({"office": prefix}) where it is installed too."""
         if self._editors is None:
-            from .native import editors
+            from .native import editors, office
 
             if self._editors_bundle is None:
                 self._editors_bundle = editors.installed()
@@ -1237,7 +1240,7 @@ class HtmlReviewServer:
                 return {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
                                                    "it as node: in the config"}
             self._editors_node = node
-            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
+            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None, "office": office.installed()}
         return self._editors
 
     def native_host(self) -> Any:
@@ -1261,33 +1264,44 @@ class HtmlReviewServer:
         """GET /_editors/<prefix>/<path>: a file of the editors' pages from the installed bundle,
         kept by the browser for good, as the prefix changes with the bundle. A folder answers its
         index.html. The studio fetches any file a url= names: that parameter is dropped."""
-        from .native import editors
+        from .native import editors, office
 
         if "url" in request.query or "filename" in request.query:
             query = {key: value for key, value in request.query.items() if key not in ("url", "filename")}
             raise web.HTTPSeeOther(request.rel_url.raw_path + (f"?{urlencode(query)}" if query else ""))
-        prefix = self.native_editors()["editors"]
+        prefix, asked = self.native_editors(), request.match_info["prefix"]
         bundle = self._editors_bundle or editors.installed()
-        if prefix is None or bundle is None or request.match_info["prefix"] != prefix:
+        if prefix["editors"] is None or bundle is None or asked not in (prefix["editors"], prefix["office"]):
             raise web.HTTPNotFound(text="no such editors file")
         relative = request.match_info["path"]
         parts = [part for part in relative.split("/") if part]
-        if not parts or parts[0] not in ("apps", "licenses", "NOTICE.md") or any(
+        if not parts or any(
                 part in (".", "..") or "\\" in part or ":" in part or part.endswith((".", " ")) for part in parts):
             raise web.HTTPNotFound(text="no such editors file")
-        path = bundle.joinpath(*parts)
-        if path.is_dir():
-            path = path / "index.html"
+        if asked == prefix["office"]:
+            found = office.served(parts)
+            if found is None:
+                raise web.HTTPNotFound(text="no such editors file")
+            path, bundle = found
+        elif parts[0] not in ("apps", "licenses", "NOTICE.md"):
+            raise web.HTTPNotFound(text="no such editors file")
+        else:
+            path = bundle.joinpath(*parts)
+            if path.is_dir():
+                path = path / "index.html"
+        policy = OFFICE_CSP if asked == prefix["office"] else EDITORS_CSP
         try:
             path.resolve().relative_to(bundle.resolve())
         except ValueError:
             raise web.HTTPNotFound(text="no such editors file") from None
         if not path.is_file():
             raise web.HTTPNotFound(text="no such editors file")
-        headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": EDITORS_CSP,
+        headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": policy,
                    "X-Content-Type-Options": "nosniff"}
         if path.suffix == ".wasm":
             headers["Content-Type"] = "application/wasm"
+        elif path.suffix == "":
+            headers["Content-Type"] = "application/octet-stream"
         response = kept_file(path, headers)
         pressed = path.with_name(path.name + ".gz")
         if pressed.is_file():

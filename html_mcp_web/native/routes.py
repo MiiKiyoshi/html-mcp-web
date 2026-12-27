@@ -29,6 +29,7 @@ from aiohttp import web
 
 from html_mcp_web.config import FILE_FORMATS
 from html_mcp_web.native import thin
+from html_mcp_web.native.office import FORMATS
 from html_mcp_web.native.review import COMMENTS, Review, Together
 from html_mcp_web.native.revisions import KEEP, MAX_BYTES, Revisions, free_name
 from html_mcp_web.native.session import Conflict, Coordinator, Failed, NeedBaseline, NeedWhole, Stale, make, mend
@@ -199,8 +200,21 @@ class NativeRoutes:
 
     @_answered
     async def state(self, request: web.Request) -> web.Response:
-        coordinator = self.coordinator(request)
-        return web.json_response({**coordinator.state(), **self.server.native_editors()})
+        """How the file stands, and the editors for it: "office" is ONLYOFFICE's prefix, or null with
+        "office_reason" where it is installed and the file is not one for it; with it "signed", the name
+        that comments and tracked changes made there get."""
+        from html_mcp_web.shared import accounts
+
+        coordinator, editors = self.coordinator(request), {**self.server.native_editors()}
+        if editors.get("office") is not None:
+            reason = None
+            if coordinator.fmt in FORMATS:
+                reason = await asyncio.get_running_loop().run_in_executor(None, coordinator.unshown)
+            if coordinator.fmt not in FORMATS or reason is not None:
+                editors |= {"office": None, "office_reason": reason}
+            else:
+                editors["signed"] = request.get("account") or accounts.name_of(accounts.owner())
+        return web.json_response({**editors, **coordinator.state()})
 
     @_answered
     async def baseline(self, request: web.Request) -> web.Response:
@@ -208,7 +222,10 @@ class NativeRoutes:
         if "thin" in request.query:
             number, sha256 = self.number(request.query.get("revision"), "revision"), self.sha256(request.query.get("sha256"))
             data = await asyncio.get_running_loop().run_in_executor(None, coordinator.whole_output, data, number, sha256)
-        return web.json_response({"baseline": await coordinator.baseline(data)})
+        if "office" not in request.query:
+            return web.json_response({"baseline": await coordinator.baseline(data)})
+        baseline, missing = await coordinator.office_baseline(data, self.number(request.query.get("revision"), "revision"))
+        return web.json_response({"baseline": baseline, "missing": missing})
 
     @_answered
     async def save(self, request: web.Request) -> web.Response:

@@ -163,6 +163,12 @@ kept. The received file stays beside it as it came. This needs Node 20.16 or new
 editors, fetched once with `html-mcp-web editors fetch` (about 76 MB, checked against a pinned
 sha256, offline after). Without them the page shows the file read only and says why.
 
+A Word or PowerPoint file can open in ONLYOFFICE instead. Its editors are no part of this package: put a
+bundle of them made for it, and a folder of fonts, in place with
+`html-mcp-web editors office <bundle> [<fonts>]` and restart the server. A change it makes that cannot
+be written into the file as received is refused, and a file it cannot open or show whole opens in the
+other editor, which the page says.
+
 - **Edit** is the file in its editor and **Read** the pages made from it. On a tablet or phone the
   file opens in Read, and the editor loads when you tap Edit.
 - What you type is saved about 1.5 seconds after you stop, or 5 in a file over 10 MB,

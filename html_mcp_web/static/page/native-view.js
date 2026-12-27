@@ -84,7 +84,7 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
   const band = $("#native-band");
   // What the band says, by its kind; the first of these that is set shows. "gone" is of a file no
   // longer shown, and stays until it is dismissed; "typing" is told while Edit shows.
-  const said = { unreadable: null, problem: null, gone: null, disk: null, conflict: null, notice: null, comment: null, shut: null, typing: null };
+  const said = { unreadable: null, problem: null, gone: null, disk: null, conflict: null, notice: null, editor: null, comment: null, shut: null, typing: null };
   // What waits for the editor to have nothing unsaved, or null.
   let waiting = null;
 
@@ -174,6 +174,10 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     },
     disk(message) {
       if (message !== (said.disk?.words ?? null)) say("disk", message);
+    },
+    editor(why, office) {
+      review.editor(office);
+      say("editor", why === null ? null : `This file opens in the simpler editor: ${why}`, [dismiss("editor")]);
     },
     copies() {
       tellCopies().catch((error) => console.error(error));
