@@ -404,6 +404,23 @@ def test_words_lost_beside_words_written_are_refused(monkeypatch) -> None:
         office.as_the_file(data, as_office(data, edited()), as_office(data, edited(" more", " and more")))
 
 
+def test_a_tracked_change_of_look_cut_in_two_has_a_number_for_each_half() -> None:
+    data = word_docx('<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="108" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:rPr/>'
+                     "</w:rPrChange></w:rPr><w:t>bolder</w:t></w:r></w:p>")
+
+    def raised(parts):
+        first = next(parts["word/document.xml"].iter(R))
+        rest = copy.deepcopy(first)
+        first.find(T).text, rest.find(T).text = "bold", "er"
+        etree.SubElement(rest.find(f"{{{W}}}rPr"), f"{{{W}}}vertAlign").set(f"{{{W}}}val", "superscript")
+        rest.find(f"{{{W}}}rPr").append(rest.find(f"{{{W}}}rPr/{{{W}}}rPrChange"))
+        first.addnext(rest)
+
+    after = etree.fromstring(zipfile.ZipFile(io.BytesIO(saved(data, raised))).read("word/document.xml"))
+    ids = [one.get(f"{{{W}}}id") for one in after.iter(f"{{{W}}}rPrChange")]
+    assert len(ids) == 2 == len(set(ids)) and "108" in ids
+
+
 def test_a_tracked_change_cut_in_two_does_not_take_the_number_of_the_next() -> None:
     ins = '<w:ins w:id="{}" w:author="Kim" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:ins>'
     data = word_docx(f"<w:p>{ins.format(121, 'new row')}{ins.format(122, '100')}</w:p>")

@@ -200,6 +200,7 @@ class _Told(Writer):
         self.cleaned: dict[Element, bytes] = {}
         self.wrote: dict[str, str] = {}  # the ids given to new comments
         self.shelled: set[Element] = set()  # the file's links, tracked changes and controls written so far
+        self.looks: set[tuple] = set()  # the numbers of the tracked changes of look written so far, by part
         self.para_ids: set[str] = set()  # and to their paragraphs
         self.stories = self.name()
 
@@ -978,6 +979,11 @@ class _Told(Writer):
                 look = token.given if token.given is not None else token.look
                 if look is not None and (len(look) or token.given is None):
                     run.append(copy.deepcopy(look))
+                    change = run[0].find(_w("rPrChange"))
+                    if change is not None and (self.part, change.get(_ID)) in self.looks:  # cut in two, as below
+                        self.numbers_given(change)
+                    if change is not None:
+                        self.looks.add((self.part, change.get(_ID)))
                 joined, text = token.joined, None
             if token.key[0] != "c":
                 run.append(copy.deepcopy(token.element))
