@@ -99,6 +99,7 @@ class _Told(Writer):
         self.numbers: dict[str, str] = {}  # the numbers given to new shapes of the page being written
         self.pages: dict[str, str] = {}  # the file's page for n0's
         self.stays: dict[str, str] = {}  # n0's slide for n1's
+        self.back: set[str] = set()  # the slides that were deleted and are again
         self.same_layout = self.furniture()
         if len(self.o.slides) != len(before.slides):
             raise refuse("the editor reads another number of slides than the file has")
@@ -809,6 +810,7 @@ class _Told(Writer):
 
     def returned(self, part: str, first: Element, slide: str, root: Element) -> str:
         """The slide *part* the file had when the editor opened it, with what only it had, put back."""
+        self.back.add(part)
         source, pending, back = self.seen.o, [part], []
         types = {entry.get("PartName"): entry.get("ContentType") for entry in kids(source.root("[Content_Types].xml"))}
         while pending:
@@ -911,20 +913,34 @@ class _Told(Writer):
             entry.set(f"{_R}id", self.led(PPTX_MAIN, f"{OFFICE}slide", slide))
             listed.append(entry)
         dropped = {links[slide] for slide in gone if slide in links}
-        ids = {entries[rid].get("id") for rid in dropped}
         slides[:] = listed
         for entry in list(root.iter(f"{_P}sld")):
             if entry.get(f"{_R}id") in dropped:
                 entry.getparent().remove(entry)
-        self.sections(root, [entry.get("id") for entry in listed], ids)
+        homes = self.shown_again(root, dict(zip(order, listed))) if self.back else {}
+        self.sections(root, [entry.get("id") for entry in listed], homes)
         rels = self.o.root(rels_of(PPTX_MAIN))
         for entry in kids(rels):
             if entry.get("Id") in dropped:
                 rels.remove(entry)
                 self.changed.add(rels_of(PPTX_MAIN))
 
+    def shown_again(self, root: Element, now: dict[str, Element]) -> dict[str, str]:
+        """Put the slides that are back into the custom shows they were in; the section each was in, by its number *now*."""
+        was = self.seen.o.root(PPTX_MAIN)
+        slides = {rid: target for rid, (_, _, target) in self.seen.o.links(PPTX_MAIN).items()}
+        shows = {show.get("id"): show.find(f"{_P}sldLst") for show in root.iter(f"{_P}custShow")}
+        for show in was.iter(f"{_P}custShow"):
+            named = [slides.get(one.get(f"{_R}id")) for one in show.iter(f"{_P}sld")]
+            if shows.get(show.get("id")) is not None and not self.back.isdisjoint(named):
+                shows[show.get("id")][:] = [etree.Element(f"{_P}sld", {f"{_R}id": now[slide].get(f"{_R}id")})
+                                            for slide in named if slide in now]
+        numbers = {entry.get("id"): slides[entry.get(f"{_R}id")] for entry in was.iter(f"{_P}sldId")}
+        return {now[slide].get("id"): section.get("id") for section in was.iter(etree.Element) if local(section) == "section"
+                for one in section.iter(etree.Element) if (slide := numbers.get(one.get("id"))) in self.back and slide in now}
+
     @staticmethod
-    def sections(root: Element, order: list[str], gone: set[str]) -> None:
+    def sections(root: Element, order: list[str], back: dict[str, str]) -> None:
         holders = [one for one in root.iter(etree.Element) if local(one) == "section" and one.getparent() is not None]
         if not holders:
             return
@@ -932,10 +948,13 @@ class _Told(Writer):
         home = {entry.get("id"): index for index, one in enumerate(lists) for entry in one}
         was = [id for one in lists for id in (entry.get("id") for entry in one)]
         steady = {was[i] for i, _ in pairs(was, order)}
+        places = {section.get("id"): index for index, section in enumerate(holders)}
+        home.update({id: places[section] for id, section in back.items() if section in places})
         placed: list[list[str]] = [[] for _ in lists]
         at = 0
-        for id in order:
-            if id in steady and home[id] >= at:
+        for index, id in enumerate(order):
+            until = next((home[other] for other in order[index:] if other in steady), len(lists))
+            if (id in steady or id in back and id in home and home[id] <= until) and home[id] >= at:
                 at = home[id]
             placed[at].append(id)
         tag = next((entry.tag for one in lists for entry in one), None)

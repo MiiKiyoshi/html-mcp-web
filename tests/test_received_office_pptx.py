@@ -14,6 +14,7 @@ from tests.office_writer import A, P, as_office_deck
 from tests.received_pptx import (
     added_slide, copied_slide, deleted_slide, korean_pptx, led_to, moved_slide, parts_of, rels_of, slides_of, zipped)
 
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 DECK = korean_pptx()
 PARTS = parts_of(DECK)
 
@@ -369,6 +370,49 @@ def test_comments_the_editor_dropped_and_shows_again_are_not_new() -> None:
     whole = {**PARTS, rels_of(slide): rels, name: (f'<p:cmLst xmlns:p="{P}"><p:cm authorId="1" dt="2026-12-01T00:00:00Z" idx="1">'
                                                    "<p:text>one</p:text></p:cm></p:cmLst>").encode()}
     saved(parts=whole, seen=(DECK, as_office_deck(whole)))
+
+
+def in_sections(data: bytes) -> bytes:
+    """*data* with its slides in two sections, the second from its fourth slide on, and the fourth in a custom show."""
+    parts = parts_of(data)
+    entries = re.findall(rb'<p:sldId [^>]*?\bid="(\d+)"[^>]*?r:id="(\w+)"', parts["ppt/presentation.xml"])
+    section = b"".join(
+        b'<p14:section name="%s" id="{0000000%d-0000-0000-0000-000000000000}"><p14:sldIdLst>%s</p14:sldIdLst></p14:section>' % (
+            name, at, b"".join(b'<p14:sldId id="%s"/>' % one for one, _ in some))
+        for at, (name, some) in enumerate([(b"One", entries[:3]), (b"Two", entries[3:])]))
+    show = b'<p:custShowLst><p:custShow name="Short" id="0"><p:sldLst><p:sld r:id="%s"/><p:sld r:id="%s"/></p:sldLst></p:custShow></p:custShowLst>' % (
+        entries[1][1], entries[3][1])
+    root = etree.fromstring(parts["ppt/presentation.xml"])
+    space = f'xmlns:p="{P}" xmlns:r="{R}"'.encode()
+    root.find(f"{{{P}}}notesSz").addnext(etree.fromstring(show.replace(b"<p:custShowLst", b"<p:custShowLst " + space, 1)))
+    lists = root.find(f"{{{P}}}extLst")
+    if lists is None:
+        lists = etree.SubElement(root, f"{{{P}}}extLst")
+    lists.append(etree.fromstring(
+        b'<p:ext xmlns:p="%s" uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst xmlns:p14='
+        b'"http://schemas.microsoft.com/office/powerpoint/2010/main">%s</p14:sectionLst></p:ext>' % (P.encode(), section)))
+    parts["ppt/presentation.xml"] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    return zipped(parts)
+
+
+def test_a_slide_deleted_and_back_is_in_its_section_and_its_custom_show() -> None:
+    deck = in_sections(DECK)
+    whole = parts_of(deck)
+    deleted = deleted_slide(whole, slides_of(whole)[3])
+    first, without = as_office_deck(whole), as_office_deck(deleted)
+    gone = splice_pptx(deck, deck, office.as_the_file(deck, first, without), mode="editor", pristine=deck).data
+    told = office.as_the_file(gone, without, first, (deck, first))
+    back = parts_of(splice_pptx(gone, gone, told, mode="editor", pristine=deck).data)
+
+    def places(parts):
+        """The slides of each section and show."""
+        root, links = etree.fromstring(parts["ppt/presentation.xml"]), led_to(parts, "ppt/presentation.xml")
+        by_id = {one.get("id"): one.get(f"{{{R}}}id") for one in root.iter(f"{{{P}}}sldId")}
+        return ([[links[by_id[one.get("id")]] for one in section.iter("{*}sldId")] for section in root.iter("{*}section")],
+                [links[one.get(f"{{{R}}}id")] for one in root.iter(f"{{{P}}}sld")])
+
+    assert places(back) == places(whole)
+    assert sorted(led_to(back, "ppt/presentation.xml").values()) == sorted(led_to(whole, "ppt/presentation.xml").values())
 
 
 def test_a_slide_changed_deleted_and_back_is_the_files_with_that_change() -> None:
