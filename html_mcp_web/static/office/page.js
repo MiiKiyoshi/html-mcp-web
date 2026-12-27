@@ -4,11 +4,13 @@
 import { ANOTHER, VERSION, describe, keepKeys, listen, post, saveFrom } from './protocol.js';
 import { selectionTeller, tellPlace } from './selection.js';
 import { docxWords } from './docx.js';
+import { limit } from './limits.js';
 import { pptxWords } from './pptx.js';
 
 const FORMAT = location.pathname.includes('/apps/pptx/') ? 'pptx' : 'docx';
+const KOREAN = navigator.language.startsWith('ko');
 const SHELL = new URL(`../../editor.html?${new URLSearchParams({
-  embed: 1, embedSave: 1, locale: navigator.language.startsWith('ko') ? 'ko' : 'en', embedOrigin: location.origin })}`, location).href;
+  embed: 1, embedSave: 1, locale: KOREAN ? 'ko' : 'en', embedOrigin: location.origin })}`, location).href;
 // How often the editor is looked at for a change of the document, of the selection, and of the place shown.
 const LOOK_MS = 200;
 const START_MS = 60000;
@@ -83,9 +85,16 @@ function guard(win) {
   for (const type of ['dragover', 'drop']) win.addEventListener(type, (event) => event.preventDefault());
 }
 
+// The page saves by itself, and has the file and its versions; a print is not of the file as received.
+// Nor can what is drawn by hand be written into the file.
+const UNNEEDED = '#slot-btn-dt-save, #slot-btn-dt-print, [data-layout-name=toolbar-file], [data-layout-name=toolbar-draw] { display: none !important; }';
+function unneeded(win) {
+  win.document.head.appendChild(win.document.createElement('style')).textContent = UNNEEDED;
+}
+
 let host = null; // the shell now in the page
 let used = false; // whether it was given a document
-let open = null; // {api, logic, version(), words, revision, bytes, at}, once a document is open
+let open = null; // {host, win, api, logic, version(), words, revision, bytes, at, loaded}, once a document is open
 let loads = 0;
 let waiting = []; // what the page asked to be shown while the document was opening
 let locked = false;
@@ -136,11 +145,13 @@ async function load({ bytes, revision, name }) {
   const logic = api.WordControl.m_oLogicDocument;
   const version = versionOf(win);
   for (const one of [mineHost.frame.contentWindow, win]) guard(one);
+  limit(api, FORMAT, KOREAN);
+  unneeded(win);
   const words = (FORMAT === 'pptx' ? pptxWords : docxWords)({ win, api, logic, version });
   const now = { host: mineHost, win, api, logic, version, words, revision };
   now.bytes = await exported(now);
-  now.at = version();
   if (loads !== mine) return;
+  now.loaded = now.at;
   open = now;
   post('loaded', { revision, baseline: now.bytes, tracking: words.tracking() });
   for (const work of waiting.splice(0)) work();
@@ -154,9 +165,9 @@ async function exported(from) {
     return win === from.win && (win.editor || win.Asc.editor) === from.api && from.api.WordControl.m_oLogicDocument === from.logic;
   };
   if (!same()) throw new Error(ANOTHER);
-  const at = from.version();
-  if (from.bytes && from.at === at) return from.bytes;
+  if (from.bytes && from.at === from.version()) return from.bytes;
   from.words.number();
+  const at = from.version();
   const { file } = await from.host.ask('document:save');
   if (!same()) throw new Error(ANOTHER);
   from.bytes = new Uint8Array(await file.arrayBuffer());
@@ -192,7 +203,7 @@ const once = (work) => (data) => {
 let seen = null; // {of, version, chosen, place}
 function look() {
   if (open === null) return;
-  if (seen?.of !== open) seen = { of: open, version: open.version(), place: open.words.placeKey() };
+  if (seen?.of !== open) seen = { of: open, version: open.loaded, place: open.words.placeKey() };
   const version = open.version();
   if (version !== seen.version) {
     seen.version = version;

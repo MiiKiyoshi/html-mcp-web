@@ -559,7 +559,7 @@ class _Told(Writer):
             return self.data
         ids = [{one.get(_PARA_ID) for one in side.root(side.main).iter(_P)} for side in (self.n0, self.n1)]
         if ids[0] and not ids[0] & ids[1]:
-            raise refuse("another document was opened in the editor in the place of this file")
+            raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         for part, before, after in self.stories:
             if part == "word/comments.xml":
                 continue
@@ -1104,7 +1104,11 @@ class _Told(Writer):
             if name in known or name == "word/numbering.xml" or _OWN.fullmatch(name) or re.fullmatch(r"word/(header|footer)\d*\.xml", name):
                 continue
             before, after = self.n0.root(name), self.n1.root(name)
-            if after is None or self.n0.parts[name] == self.n1.parts[name] or name not in self.o.parts:
+            if after is None or self.n0.parts[name] == self.n1.parts[name]:
+                continue
+            if name not in self.o.parts:
+                if self.clean(before) != self.clean(after):
+                    raise refuse(f"the editor changed {name}, which the file does not have")
                 continue
             if name == "word/styles.xml":
                 self.restyled(before, after)

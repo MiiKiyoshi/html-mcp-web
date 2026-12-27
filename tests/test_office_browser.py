@@ -26,8 +26,9 @@ from html_mcp_web.project_server import SharedProjectServer  # noqa: E402
 from tests.html_chrome import launch, needs_browser  # noqa: E402
 from tests.native import BUNDLE, NODE, OFFICE, needs_office  # noqa: E402
 from tests.received import hard_docx, review_docx, word_docx, word_sample  # noqa: E402
-from tests.received_pptx import korean_pptx  # noqa: E402
+from tests.received_pptx import deleted_slide, korean_pptx, parts_of, zipped  # noqa: E402
 from tests.test_browser import available_port  # noqa: E402
+from tests.test_native_review_browser import with_settings  # noqa: E402
 from tests.test_native_apps import (  # noqa: E402,F401
     NOTHING, Held, test_an_edit_is_told_and_a_plain_save_is_not_one,
     test_finding_viewing_and_marking_leave_the_document_as_it_was)
@@ -310,3 +311,87 @@ def test_a_locked_editor_takes_no_keys(held) -> None:
     ActionChains(held.driver).send_keys("X").perform()
     held.driver.switch_to.default_content()
     held.wait("dirty")
+
+
+@pytest.mark.parametrize("sample, kind, command", [(word_sample, "docx", "asc_AddFootnote"), (korean_pptx, "pptx", "asc_HideSlides")])
+def test_a_change_the_server_cannot_write_is_not_begun(opened, sample, kind: str, command: str) -> None:
+    held = opened(sample(), kind)
+    held.inner(f"api.{command}(true)")
+    assert "cannot be saved here" in held.script("return document.getElementById('editor-frame').contentDocument.querySelector('.said').textContent")
+    time.sleep(0.6)
+    assert held.flush() == held.baseline and not held.said("dirty")
+
+
+def test_changes_are_tracked_where_the_document_says_so(opened) -> None:
+    held = opened(with_settings(word_docx("<w:p><w:r><w:t>The budget of the year</w:t></w:r></w:p>"), "<w:trackRevisions/>"), "docx")
+    assert held.wait("loaded")["tracking"] is True
+    held.tell("find", quote="budget", prefix="", suffix="", block="b0")
+    held.until(held.chosen)
+    held.type_in_text()
+    ActionChains(held.driver).send_keys("X").perform()
+    held.driver.switch_to.default_content()
+    held.wait("dirty")
+    assert b"<w:ins " in held.saved()["word/document.xml"]
+
+
+def test_a_decks_words_are_told_found_and_marked(opened) -> None:
+    held = opened(korean_pptx(), "pptx")
+    on = lambda number: held.until(lambda: held.inner("return logic.CurPage") == number - 1)  # noqa: E731
+    marks = "return win.document.querySelectorAll('.html-mcp-marks > *').length"
+
+    # Words asked for are shown on their slide, and are not the owner's.
+    for quote, block, slide, chosen in (("재료비", "s4.sh1", 4, "재료비"), ("안쪽 묶음의 글", None, 5, "안쪽 묶음의 글"),
+                                        ("nowhere to be found", "s6.sh0.p0", 6, None), ("둘째 메모", None, 11, None),
+                                        ("예산 검토", "s2", 2, "예산 검토")):
+        held.tell("find", quote=quote, prefix="", suffix="", block=block)
+        on(slide)
+        if chosen:
+            held.until(lambda: held.chosen() == chosen)
+    held.tell("view", block="s4", offset=0)
+    on(4)
+    held.tell("highlight", blocks=["s4.sh1.r1.c1", "s4.sh0.p0", "s2.n", "s99.sh1", "b3"])
+    held.until(lambda: held.inner(marks) == 4)
+    held.until(lambda: held.inner(marks) == 0)
+    assert [one["quote"] for one in held.said("selection")] in ([], [""])
+
+    # The owner's own: a cell's words, a box alone as its words under its own ref, the notes.
+    cell = """const cell = logic.Slides[3].cSld.spTree[1].graphicObject.Content[1].Content[0].Content;
+        cell.Content[0].Document_SetThisElementCurrent(false); cell.SelectAll();"""
+    box = """api.WordControl.GoToPage(1); const c = logic.GetCurrentController(); c.resetSelection();
+        c.selectObject(logic.Slides[1].cSld.spTree[1], 1);"""
+    notes = """logic.FocusOnNotes = true; const n = logic.Slides[1].notes.getBodyShape().getDocContent();
+        n.Content[0].Document_SetThisElementCurrent(false); n.SelectAll();"""
+    for code, block, quote in ((cell, "s4.sh1.r1.c0", "인건비\n재료비"), (box, "s2.sh1", "지역혁신 연구사업 추진 계획을 검토한다\n"
+                               "자세한 내용은 사업 안내 참고\n둘째 줄\n예산 검토"), (notes, "s2.n", "발표자 메모: 예산 표를 먼저 설명한다")):
+        held.inner(code)
+        held.until(lambda: held.said("selection")[-1:] and held.said("selection")[-1]["block"] == block)
+        assert held.said("selection")[-1]["quote"] == quote
+    assert held.flush() == held.baseline
+    assert not held.said("dirty") and not held.said("failed")
+
+
+def test_the_reader_of_a_deck_is_put_back_where_they_were(opened) -> None:
+    held = opened(korean_pptx(), "pptx")
+    held.tell("find", quote="장비비", prefix="", suffix="", block="s4.sh1")
+    held.until(lambda: held.chosen() == "장비비")
+    held.flush()
+    was = held.said("viewing")[-1]
+    assert was["block"] == "s4.sh0.p0" and {**was["caret"], "block": "s4.sh1.r3.c0", "text": "장비비", "offset": 3} == was["caret"]
+    # An agent has taken slide 2 away meanwhile: what was slide 4 is slide 3 now.
+    fewer = zipped(deleted_slide(parts_of(korean_pptx()), "ppt/slides/slide2.xml"))
+    held.script("said.length = 0; tell({ type: 'load', revision: 2, name: 'sample.pptx', bytes: new Uint8Array(arguments[0]) })", list(fewer))
+    held.tell("view", **fields(was))
+    held.wait("loaded", seconds=60)
+    assert held.wait("viewed")["caret"] is True and held.inner("return logic.CurPage") == 2
+    held.flush()
+    now = held.said("viewing")[-1]
+    assert now["block"] == "s3.sh0.p0" and {**now["caret"], "block": "s3.sh1.r3.c0", "text": "장비비", "offset": 3} == now["caret"]
+    assert not held.said("dirty") and not held.said("failed")
+
+
+def test_a_slide_without_notes_has_no_box_to_type_them_in(opened) -> None:
+    held = opened(korean_pptx(), "pptx")
+    shown = "return api.WordControl.IsSupportNotes"
+    for slide, noted in ((3, False), (2, True), (1, False)):
+        held.tell("view", block=f"s{slide}")
+        held.until(lambda: held.inner(shown) is noted)

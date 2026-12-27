@@ -95,7 +95,11 @@ export function pptxWords({ win, api, logic, version }) {
     const [content, from] = put(first, start);
     if (last !== null) {
       const [other, to] = put(last, end);
-      if (other === content) content.SetSelectionByContentPositions(from, to);
+      if (other === content) { // SetSelectionByContentPositions, which takes a cell's text for a Word document's
+        content.RemoveSelection();
+        Object.assign(content.Selection, { Use: true, Start: false, Flag: 0 });
+        content.SetContentSelection(from, to, 0, 0, 0);
+      }
     }
     logic.Document_UpdateSelectionState();
     logic.Document_UpdateInterfaceState();

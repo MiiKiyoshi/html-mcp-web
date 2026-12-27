@@ -124,7 +124,7 @@ class _Told(Writer):
             else:
                 new.append(slide)
         if any(tops.values()) and not self.stays:
-            raise refuse("another document was opened in the editor in the place of this file")
+            raise refuse("nothing of this file is left in the editor, or another document was opened there in its place")
         empty = [slide for slide in self.n0.slides if slide in left and not tops[slide]]
         bare = [slide for slide in new if not _tops(self.n1.root(slide))]
         for i, j in alike(empty, bare, lambda one: one, lambda one: 0):
