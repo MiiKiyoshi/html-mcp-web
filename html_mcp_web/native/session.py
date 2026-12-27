@@ -82,7 +82,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, NamedTuple
 
-from html_mcp_web.native import own, thin
+from html_mcp_web.native import office, own, thin
 from html_mcp_web.native.mark import stamped, unstamped
 from html_mcp_web.native.projection import is_current, marker
 from html_mcp_web.native.revisions import Revision, Revisions, alias_folder, set_aside, write_atomically
@@ -365,6 +365,8 @@ class Coordinator:
         self._disk_wanted = False
         # The revision listed last, and where in it each part named by a hash stands (thin.py).
         self._parts: tuple[int, dict[str, tuple[int, int]]] = (0, {})
+        # The sha256 of a revision that ONLYOFFICE opened with something missing, and what.
+        self._lost: tuple[str, list[str]] = ("", [])
         # How many agent batches hold the editor locked.
         self._locks = 0
         #: Whether the artifact is edited in this file: not after its owner went back to the page (server.follow),
@@ -593,18 +595,20 @@ class Coordinator:
         maps (a reload starts the editor's ids afresh), and return its sha256."""
         return await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n0, None)
 
-    async def office_baseline(self, n0: bytes, office: int) -> tuple[str, list[str]]:
-        """baseline() for ONLYOFFICE, which loaded revision *office*: the maps name what it opened, for
+    async def office_baseline(self, n0: bytes, revision: int) -> tuple[str, list[str]]:
+        """baseline() for ONLYOFFICE, which loaded *revision*: the maps name what it opened, for
         each save after it (received/office.py). And what the file shows and the editor does not."""
         with tempfile.TemporaryDirectory(prefix="html_mcp_native_") as folder:
             output = Path(folder) / f"n0.{self.fmt}"
             output.write_bytes(n0)
-            answer = await self.child({"do": "missing", "o": str(self.revisions.path(office)), "n0": str(output)})
+            answer = await self.child({"do": "missing", "o": str(self.revisions.path(revision)), "n0": str(output)})
         if "refused" in answer:
             raise ReceivedFileError(str(answer["refused"]))
         if "result" not in answer:
             raise Failed(f"the editor's output could not be read: {answer.get('failed', 'no answer')}")
-        maps = {"office": {"first": _sha(n0), "revision": str(office)}}
+        if answer["result"]:
+            self._lost = (self.revisions.find(revision).sha256, answer["result"])
+        maps = {"office": {"first": _sha(n0), "revision": str(revision)}}
         return await asyncio.get_running_loop().run_in_executor(None, self._keep_baseline, n0, maps), answer["result"]
 
     def _opened(self, known: dict | None) -> list[str] | None:
@@ -1359,6 +1363,15 @@ class Coordinator:
             write_atomically(self.revisions.folder / "projected", made.encode("utf-8"))
 
     # The page
+
+    def unshown(self) -> str | None:
+        """Why the current revision is not one for ONLYOFFICE, or None."""
+        current = self.revisions.current()
+        sha, lost = self._lost
+        if sha == current.sha256:
+            named = ", ".join(lost[:3]) + (f" and {len(lost) - 3} more" if len(lost) > 3 else "")
+            return f"ONLYOFFICE does not show {named}"
+        return office.unshown(self.revisions.path(current.number), current.sha256)
 
     def state(self) -> dict:
         current = self.revisions.current()

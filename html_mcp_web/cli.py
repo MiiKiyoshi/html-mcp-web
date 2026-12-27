@@ -244,10 +244,29 @@ def cmd_link(args: argparse.Namespace) -> int:
     return 0
 
 
+def install_office(args: argparse.Namespace) -> int:
+    """Keep a bundle of ONLYOFFICE's editors, and the fonts for it, where the server looks for them."""
+    from .native import editors, office
+
+    node = editors.node()
+    if args.bundle is None or node is None:
+        print("editors office takes the bundle's folder and then the fonts'" if node else
+              "Node 20.16 or later was not found on PATH", file=sys.stderr)
+        return 1
+    try:
+        print(office.install(args.bundle, args.fonts, node))
+    except (editors.EditorsError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_editors(args: argparse.Namespace) -> int:
     """Install the editors bundle editors.json names, or say where it is."""
     from .native import editors
 
+    if args.action == "office":
+        return install_office(args)
     found = editors.installed()
     if args.action == "path":
         if found is None:
@@ -357,8 +376,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     editors = subcommands.add_parser(
         "editors", help="install the editors received Word, Hangul and PowerPoint files open in, or print where they are")
-    editors.add_argument("action", choices=["fetch", "path"],
-                         help="fetch downloads, checks and keeps the pinned bundle once; path prints its folder")
+    editors.add_argument("action", choices=["fetch", "path", "office"],
+                         help="fetch downloads, checks and keeps the pinned bundle once; path prints its folder; "
+                              "office keeps a copy of an ONLYOFFICE bundle and its fonts, which Word and PowerPoint "
+                              "files then open in")
+    editors.add_argument("bundle", nargs="?", type=Path, help="for office: the bundle's folder")
+    editors.add_argument("fonts", nargs="?", type=Path, help="for office: the fonts' folder")
     editors.set_defaults(handler=cmd_editors)
 
     render = subcommands.add_parser(

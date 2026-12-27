@@ -735,8 +735,8 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
     if response.prepared or request.method != "GET" or "gzip" not in request.headers.get("Accept-Encoding", ""):
         return response
     if isinstance(response, web.FileResponse):
-        kind = FILE_TYPES.guess_type(request.path)[0] or ""
-        if "file" not in response or "Range" in request.headers or not kind.startswith(COMPRESSED_TYPES):
+        kind = FILE_TYPES.guess_type(request.path)[0] or response.headers.get("Content-Type", "")
+        if "file" not in response or "Range" in request.headers or not (kind.startswith(COMPRESSED_TYPES) or "pressed" in response):
             return response
         # Answered here and not by aiohttp's FileResponse, which with compression on ends a 304
         # with the end of a compressed body, and the browser's next reply on that connection broke.
@@ -1223,9 +1223,10 @@ class HtmlReviewServer:
 
     def native_editors(self) -> dict[str, Any]:
         """The editors' URL prefix under /_editors/ ({"editors": the first 12 hex digits of the
-        bundle's sha256}), or None and the reason they cannot run here."""
+        bundle's sha256}), or None and the reason they cannot run here; and that of ONLYOFFICE's
+        ({"office": prefix}) where it is installed too."""
         if self._editors is None:
-            from .native import editors
+            from .native import editors, office
 
             if self._editors_bundle is None:
                 self._editors_bundle = editors.installed()
@@ -1237,7 +1238,7 @@ class HtmlReviewServer:
                 return {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
                                                    "it as node: in the config"}
             self._editors_node = node
-            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None}
+            self._editors = {"editors": editors.manifest()["sha256"][:12], "reason": None, "office": office.installed()}
         return self._editors
 
     def native_host(self) -> Any:
@@ -1261,23 +1262,31 @@ class HtmlReviewServer:
         """GET /_editors/<prefix>/<path>: a file of the editors' pages from the installed bundle,
         kept by the browser for good, as the prefix changes with the bundle. A folder answers its
         index.html. The studio fetches any file a url= names: that parameter is dropped."""
-        from .native import editors
+        from .native import editors, office
 
         if "url" in request.query or "filename" in request.query:
             query = {key: value for key, value in request.query.items() if key not in ("url", "filename")}
             raise web.HTTPSeeOther(request.rel_url.raw_path + (f"?{urlencode(query)}" if query else ""))
-        prefix = self.native_editors()["editors"]
+        prefix, asked = self.native_editors(), request.match_info["prefix"]
         bundle = self._editors_bundle or editors.installed()
-        if prefix is None or bundle is None or request.match_info["prefix"] != prefix:
+        if prefix["editors"] is None or bundle is None or asked not in (prefix["editors"], prefix["office"]):
             raise web.HTTPNotFound(text="no such editors file")
         relative = request.match_info["path"]
         parts = [part for part in relative.split("/") if part]
-        if not parts or parts[0] not in ("apps", "licenses", "NOTICE.md") or any(
+        if not parts or any(
                 part in (".", "..") or "\\" in part or ":" in part or part.endswith((".", " ")) for part in parts):
             raise web.HTTPNotFound(text="no such editors file")
-        path = bundle.joinpath(*parts)
-        if path.is_dir():
-            path = path / "index.html"
+        if asked == prefix["office"]:
+            found = office.served(parts)
+            if found is None:
+                raise web.HTTPNotFound(text="no such editors file")
+            path, bundle = found
+        elif parts[0] not in ("apps", "licenses", "NOTICE.md"):
+            raise web.HTTPNotFound(text="no such editors file")
+        else:
+            path = bundle.joinpath(*parts)
+            if path.is_dir():
+                path = path / "index.html"
         try:
             path.resolve().relative_to(bundle.resolve())
         except ValueError:
@@ -1286,10 +1295,15 @@ class HtmlReviewServer:
             raise web.HTTPNotFound(text="no such editors file")
         headers = {"Cache-Control": "max-age=31536000, immutable", "Content-Security-Policy": EDITORS_CSP,
                    "X-Content-Type-Options": "nosniff"}
-        if path.suffix == ".wasm":
+        if path.suffix == ".wasm" or path.name.endswith(".wasm.br"):
             headers["Content-Type"] = "application/wasm"
-        response = kept_file(path, headers)
+        elif path.suffix == "":
+            headers["Content-Type"] = "application/octet-stream"
         pressed = path.with_name(path.name + ".gz")
+        accepted = request.headers.get("Accept-Encoding", "")
+        if path.suffix == ".br" and ("br" in accepted or not pressed.is_file()):
+            return web.FileResponse(path, headers={**headers, "Content-Encoding": "br", "Vary": "Accept-Encoding"})
+        response = kept_file(path, headers)
         if pressed.is_file():
             response["pressed"] = pressed
         return response
