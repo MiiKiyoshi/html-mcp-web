@@ -264,10 +264,10 @@ def held(tmp_path, request):
     yield from opened(tmp_path, request.param)
 
 
-def opened(tmp_path, kind: str, before: str = ""):
+def opened(tmp_path, kind: str, before: str = "", sample: bytes | None = None):
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
-    sample = {"hwpx": hangul_sample, "docx": word_sample}[kind]()
+    sample = sample or {"hwpx": hangul_sample, "docx": word_sample}[kind]()
     import_file(tmp_path, config_path, sample, f"sample.{kind}", port=port, native=True)
     shared = SharedProjectServer(load_config(config_path))
     shared.ensure()
@@ -431,6 +431,73 @@ def test_an_edit_the_studio_calls_only_a_change_is_told(held):
     assert not held.said("dirty")
     held.script(STUDIO + "deps.wasm.insertText(0, 2, 0, 'X'); deps.eventBus.emit('document-changed')")
     held.wait("dirty")
+
+
+# A point of the window from one of the first page, and the document as it is saved.
+SPOTS = STUDIO + """const pages = input.virtualScroll, content = studio.document.getElementById('scroll-content');
+    const box = content.getBoundingClientRect(), zoom = input.viewportManager.getZoom();
+    const spot = (x, y) => [box.left + pages.getPageLeftResolved(0, content.clientWidth) + x * zoom, box.top + pages.getPageOffset(0) + y * zoom];
+    """
+CELLS = SPOTS + """const cells = deps.wasm.getTableCellBboxes(...arguments[0], 0);
+    return cells.map(({ x, y, w, h }) => ({ at: spot(x, y), w, h }));"""
+
+
+@pytest.fixture
+def roomy(tmp_path):
+    """The Hangul sample with cells larger than their words, whose lines can move both ways."""
+    with zipfile.ZipFile(io.BytesIO(hangul_sample())) as made:
+        parts = {name: made.read(name) for name in made.namelist()}
+    name = "Contents/section0.xml"
+    parts[name] = parts[name].replace(b'<hp:cellSz width="1000" height="1000"/>', b'<hp:cellSz width="12000" height="4500"/>')
+    yield from opened(tmp_path, "hwpx", sample=zipped(parts))
+
+
+@needs_editors
+@needs_browser
+def test_a_click_beside_a_line_or_on_a_picture_changes_nothing(roomy):
+    """The studio takes a table's line from 4 px beside it and put it where the mouse was let go: a
+    click there resized the row. A picture followed the mouse from its first pixel."""
+    held = roomy
+    controls = held.script(SPOTS + """const found = [];
+        for (let page = 0; page < 1; page += 1) found.push(...deps.wasm.getPageControlLayout(page).controls);
+        return found.map((one) => ({ ...one, at: spot(one.x, one.y) }));""")
+    table = next(one for one in controls if one["type"] == "table")
+    picture = next(one for one in controls if one["type"] == "image")
+    of = [table["secIdx"], table["paraIdx"], table["controlIdx"]]
+    cells = lambda: held.script(CELLS, of)  # noqa: E731
+    before, pixels = cells(), held.script(SPOTS + "return zoom")
+
+    def press(x: float, y: float, dx: int = 0, dy: int = 0) -> None:
+        mouse = lambda kind, x, y, held_down: held.driver.execute_cdp_cmd("Input.dispatchMouseEvent", {  # noqa: E731
+            "type": kind, "x": x, "y": y, "button": "left", "buttons": held_down, "clickCount": 1})
+        mouse("mouseMoved", x, y, 0)
+        mouse("mousePressed", x, y, 1)
+        if dx or dy:
+            mouse("mouseMoved", x + dx / 2, y + dy / 2, 1)
+            time.sleep(0.1)
+            mouse("mouseMoved", x + dx, y + dy, 1)
+            time.sleep(0.1)
+        mouse("mouseReleased", x + dx, y + dy, 0)
+        time.sleep(0.3)
+
+    left, top = before[0]["at"]
+    middle, foot, side = left + before[0]["w"] * pixels / 2, top + before[0]["h"] * pixels, left + before[0]["w"] * pixels
+    press(middle, top + 8)  # into the table: its lines are taken from there on
+    for x, y, dx, dy in [(middle, foot - 3, 0, 0), (middle, foot + 2, 0, 0), (middle, foot - 3, 0, 2),
+                         (side - 3, top + 8, 0, 0), (side + 2, top + 8, 2, 0)]:
+        press(x, y, dx, dy)
+        assert cells() == before, (x, y, dx, dy)
+    centre = [picture["at"][0] + picture["w"] * pixels / 2, picture["at"][1] + picture["h"] * pixels / 2]
+    press(*centre)
+    press(*centre, 2, 0)
+    time.sleep(1)
+    assert not held.said("dirty")
+
+    # A drag still does its work, and the line goes as far as the mouse, wherever it was taken.
+    press(middle, top + 8)
+    press(middle, foot - 3, 0, 12)
+    held.wait("dirty")
+    assert abs(cells()[0]["h"] - before[0]["h"] - 12 / pixels) < 0.5
 
 
 # Everything a page can use to ask for a file or give one, kept in `asked` instead of done.

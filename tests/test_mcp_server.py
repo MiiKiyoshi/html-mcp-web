@@ -1905,6 +1905,34 @@ def test_a_bound_session_serves_the_project_again_once_the_one_serving_it_has_go
         second.stop()
 
 
+def test_a_first_start_that_failed_is_tried_again(tmp_path: Path, monkeypatch) -> None:
+    """After an update every session's server starts at once, and one that a busy machine gave up
+    on stayed away until the agent's next tool call."""
+    from html_mcp_web import project_server
+    from html_mcp_web.mcp_client import ProjectSetupError
+
+    config = project(tmp_path)
+    load = project_server.load_config
+    monkeypatch.setattr(project_server, "load_config", lambda path: time.sleep(1) or load(path))
+    monkeypatch.setattr(project_server.SharedProjectServer, "START_TIMEOUT", 0.3)
+    binding = ProjectBinding(tmp_path)
+    try:
+        with pytest.raises(ProjectSetupError):
+            binding.connect()
+        assert binding.bound_config_path() is None
+        monkeypatch.undo()
+        monkeypatch.setattr(ProjectBinding, "KEEP_EVERY", 0.2)
+        threading.Thread(target=binding.keep, daemon=True).start()
+        deadline = time.monotonic() + 30
+        while binding.bound_config_path() is None:
+            assert time.monotonic() < deadline, "the project was not served"
+            time.sleep(0.1)
+        with urllib.request.urlopen(f"http://127.0.0.1:{config.port}/state", timeout=3) as response:
+            assert response.status == 200
+    finally:
+        binding.stop()
+
+
 def test_html_mcp_relays_by_itself_and_keeps_its_process_name(tmp_path: Path) -> None:
     """The program the agent starts runs the server as its child, the same program, which tools
     that list running servers know by its name."""

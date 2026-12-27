@@ -9,6 +9,8 @@ import { blocksOf, paragraphsOf } from '../../host/blocks-hwp.mjs';
 import { again, place, quoted, sure, told } from '../../host/words.mjs';
 
 const MARK_MS = 4000;
+// How far the mouse goes, held down, before it drags a table's line or a picture. Less is a click.
+const DRAG_PX = 3;
 // What a save can write as a new picture (received/registry.py), by its first bytes.
 const PICTURE = /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a)/;
 const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
@@ -113,6 +115,40 @@ export function studio(frame) {
     };
   }
   guardPictures();
+
+  /** Let a click change no size and no place. The studio takes a table's line from 4 px beside it, and put
+   * the line where the mouse was let go: a click there, without any drag, moved the line to the mouse. A
+   * picture followed the mouse from its first pixel. */
+  function steadyDrags() {
+    const input = getInputHandler();
+    let pressed = { clientX: 0, clientY: 0 };
+    let dragging = false;
+    frame.addEventListener('mousedown', ({ clientX, clientY }) => { pressed = { clientX, clientY }; dragging = false; }, true);
+    const drags = ({ clientX, clientY }) => {
+      dragging ||= Math.hypot(clientX - pressed.clientX, clientY - pressed.clientY) >= DRAG_PX;
+      return dragging;
+    };
+    const { startResizeDrag, updateResizeDrag, finishResizeDrag, updatePictureMoveDrag, updatePictureResizeDrag,
+      finishPictureResizeDrag } = input;
+    let beside = { x: 0, y: 0 }; // from the line to where it was taken, on the screen
+    input.startResizeDrag = (edge, x, y, boxes) => {
+      startResizeDrag.call(input, edge, x, y, boxes);
+      const line = input.resizeDragState?.borderOriginalPos;
+      const zoom = input.viewportManager.getZoom();
+      beside = edge.type === 'row' ? { x: 0, y: (y - line) * zoom } : { x: (x - line) * zoom, y: 0 };
+    };
+    // Where the mouse would be had it taken the line itself.
+    const onLine = (event) => {
+      const { clientX, clientY } = drags(event) ? event : pressed;
+      return { clientX: clientX - beside.x, clientY: clientY - beside.y };
+    };
+    input.updateResizeDrag = (event) => updateResizeDrag.call(input, onLine(event));
+    input.finishResizeDrag = (event) => finishResizeDrag.call(input, onLine(event));
+    input.updatePictureMoveDrag = (event) => { if (drags(event)) updatePictureMoveDrag.call(input, event); };
+    input.updatePictureResizeDrag = (event) => { if (drags(event)) updatePictureResizeDrag.call(input, event); };
+    input.finishPictureResizeDrag = (event) => finishPictureResizeDrag.call(input, drags(event) ? event : pressed);
+  }
+  steadyDrags();
 
   /** The document's blocks and paragraphs as they are now. */
   function read() {
