@@ -736,7 +736,12 @@ async def compress(request: web.Request, handler: Callable[[web.Request], Awaita
                    "ETag": f'"{mark}"', "Vary": "Accept-Encoding"}
         if any(tag.value == mark for tag in request.if_none_match or ()):
             return web.Response(status=304, headers=headers)
-        response = web.Response(body=await asyncio.to_thread(path.read_bytes), headers={**headers, "Content-Type": kind})
+        pressed: Path | None = response.get("pressed")
+        body = await asyncio.to_thread((pressed or path).read_bytes)
+        response = web.Response(body=body, headers={**headers, "Content-Type": kind})
+        if pressed is not None:
+            response.headers["Content-Encoding"] = "gzip"
+            return response
     elif not (isinstance(response, web.Response) and isinstance(response.body, bytes) and len(response.body) > 1400
               and response.content_type.startswith(COMPRESSED_TYPES)):
         return response
@@ -1272,7 +1277,11 @@ class HtmlReviewServer:
                    "X-Content-Type-Options": "nosniff"}
         if path.suffix == ".wasm":
             headers["Content-Type"] = "application/wasm"
-        return kept_file(path, headers)
+        response = kept_file(path, headers)
+        pressed = path.with_name(path.name + ".gz")
+        if pressed.is_file():
+            response["pressed"] = pressed
+        return response
 
     def _artifact_roots(self) -> list[Path]:
         # Only the directories that hold artifact files are watched recursively; the

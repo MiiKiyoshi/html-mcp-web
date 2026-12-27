@@ -406,7 +406,7 @@ async def test_an_export_cannot_name_the_files_html_mcp_keeps(served, tmp_path: 
 
 
 @needs_editors
-async def test_editors_are_served_offline_with_their_types(served) -> None:
+async def test_editors_are_served_offline_with_their_types(served, monkeypatch) -> None:
     """Catches (F16, Task 5): the editors' files served without their types, cached under a path
     that outlives a bundle, reachable outside the bundle's pages, framed by another site, or the
     studio sent to fetch a file it was not given."""
@@ -426,6 +426,12 @@ async def test_editors_are_served_offline_with_their_types(served) -> None:
         assert (packed.headers["Content-Encoding"], packed.content_type) == ("gzip", kind)
         assert {name: packed.headers[name] for name in policies} == policies
         assert await packed.read() == file.read_bytes()
+    # Compressed when the bundle was installed (editors.fetch), and so not again for each browser.
+    monkeypatch.setattr("aiohttp.web.Response.enable_compression", lambda *_: pytest.fail("compressed anew"))
+    if wasm.with_name(f"{wasm.name}.gz").is_file():
+        packed = await client.get(f"/_editors/{prefix}/{wasm.relative_to(BUNDLE).as_posix()}", headers={"Accept-Encoding": "gzip"})
+        assert packed.headers["Content-Encoding"] == "gzip" and await packed.read() == wasm.read_bytes()
+    monkeypatch.undo()
     policy = reply.headers["Content-Security-Policy"]
     assert policy == EDITORS_CSP
     page = await client.get(f"/_editors/{prefix}/apps/hwp/")

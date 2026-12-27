@@ -32,6 +32,9 @@ MANIFEST = Path(__file__).with_name("editors.json")
 # A download or an unpacking in progress, in the cache folder; one left by a crash is removed by
 # a later fetch once it is an hour old.
 TEMP_PREFIX = ".fetch-"
+# What is kept compressed too (_press), from this size on.
+PRESSED = (".wasm", ".js", ".ttf")
+PRESSED_BYTES = 100_000
 TEMP_SECONDS = 3600
 VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\s*")
 # What a download may be: https, or http to this machine for the tests; at most the size the
@@ -166,6 +169,7 @@ def fetch(progress: Callable[[int, int], None] | None = None) -> Path:
             raise EditorsError("the editors download did not match its checksum; nothing was installed")
         staging = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=root))
         _unpack(Path(download), staging)
+        _press(staging)
         if installed() != target:
             if target.exists():
                 shutil.rmtree(target)
@@ -202,6 +206,14 @@ def _unpack(archive: Path, target: Path) -> None:
         raise EditorsError(f"the editors download names {Path(error.filename).name!r} twice; refused") from error
     except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile) as error:
         raise EditorsError(f"the editors download is not a readable archive ({error}); refused") from error
+
+
+def _press(folder: Path) -> None:
+    """Keep the pages' large files compressed beside themselves, as <name>.gz: the Hangul editor's
+    program is 29 MB, and compressing it anew for each browser took two seconds."""
+    for path in sorted((folder / "apps").rglob("*")):
+        if path.suffix in PRESSED and path.is_file() and path.stat().st_size > PRESSED_BYTES:
+            path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes(), 6, mtime=0))
 
 
 def _check(member: tarfile.TarInfo) -> None:
