@@ -4,7 +4,8 @@ The built editors (rhwp-studio, the Word editor's page, the headless hosts, thei
 release asset, pinned by its sha256 in editors.json beside this file. It is downloaded once into
 the user's cache, checked and unpacked into a folder named by the first 16 hex digits of its
 sha256 (short enough for Windows' path limit), and read from there. Without it, or without Node
-20.16 or later, a received file opens in the Read view only."""
+20.16 or later, a received file opens in the Read view only. An update of html-mcp-web may name a
+newer bundle: outdated() says that only an earlier one is there, and renew() brings the newer."""
 
 from __future__ import annotations
 
@@ -26,12 +27,15 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
 
-from html_mcp_web.shared import shared_file
+from html_mcp_web.shared import filelock, shared_file
 
 MANIFEST = Path(__file__).with_name("editors.json")
 # A download or an unpacking in progress, in the cache folder; one left by a crash is removed by
 # a later fetch once it is an hour old.
 TEMP_PREFIX = ".fetch-"
+# Held in the cache folder while a server brings the bundle an update named (renew).
+RENEWING = ".renew.lock"
+BUNDLE_FOLDER = re.compile(r"[0-9a-f]{16}")
 # What is kept compressed too (_press), from this size on.
 PRESSED = (".wasm", ".js", ".ttf")
 PRESSED_BYTES = 100_000
@@ -88,6 +92,28 @@ def installed() -> Path | None:
         return None
     same = built.get("lock_sha256") == pinned["lock_sha256"] and built.get("rhwp_commit") == pinned["rhwp_commit"]
     return folder if same else None
+
+
+def outdated() -> bool:
+    """Whether the editors were installed here for an earlier version, and not yet those this one names."""
+    if installed() is not None:
+        return False
+    try:
+        return any(BUNDLE_FOLDER.fullmatch(entry.name) and (entry / "bundle.json").is_file()
+                   for entry in cache_root().iterdir())
+    except OSError:
+        return False
+
+
+def renew() -> Path:
+    """The bundle editors.json names, fetched in place of the earlier one. After an update every
+    server of the install starts again at once: one of them fetches, and the others wait for it."""
+    with (cache_root() / RENEWING).open("a") as handle:
+        filelock.lock(handle)
+        try:
+            return installed() or fetch()
+        finally:
+            filelock.unlock(handle)
 
 
 def redirect_allowed(old: str, new: str) -> bool:
@@ -240,7 +266,7 @@ def _remove_others(root: Path, keep: str) -> None:
                     continue
             except OSError:
                 continue
-        elif not (re.fullmatch(r"[0-9a-f]{16}", entry.name) and entry.is_dir()):
+        elif not (BUNDLE_FOLDER.fullmatch(entry.name) and entry.is_dir()):
             continue
         if entry.is_dir():
             shutil.rmtree(entry, ignore_errors=True)

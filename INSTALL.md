@@ -70,7 +70,8 @@ its file.
     "$DIR/.venv/bin/html-mcp-web" mcp --check                          # lists the tools
     "$DIR/.venv/bin/html-mcp-web" editors fetch                        # with Node: the editors, once per release
 
-Run `editors fetch` again after each update: it downloads only when the pinned editors changed.
+After an update that pins newer editors, the page's server downloads them itself as it starts, where
+earlier ones are installed and `update_check` is not `false`. Otherwise run `editors fetch` again.
 
 The `[mcp]` extra brings python-pptx, which writes the PPTX export, python-docx, which
 writes the DOCX export, and python-hwpx, which writes the HWPX export, reads the received

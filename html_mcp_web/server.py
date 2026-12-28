@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -1008,6 +1009,7 @@ class HtmlReviewServer:
         self._editors: dict[str, Any] | None = None
         self._editors_bundle: Path | None = None
         self._editors_node: str | None = None
+        self._editors_missing = "the editors are not installed; run html-mcp-web editors fetch"
         self.native_editor_sockets: dict[web.WebSocketResponse, set[str]] = {}
         self._sync_natives()
         self.watcher = self._create_watcher(config)
@@ -1233,8 +1235,7 @@ class HtmlReviewServer:
             if self._editors_bundle is None:
                 self._editors_bundle = editors.installed()
             if self._editors_bundle is None:
-                return {"editors": None,
-                        "reason": "the editors are not installed; run html-mcp-web editors fetch"}
+                return {"editors": None, "reason": self._editors_missing}
             node = editors.node(self.config.node)
             if node is None:
                 return {"editors": None, "reason": "Node 20.16 or later was not found; install it, or name "
@@ -3275,6 +3276,34 @@ class HtmlReviewServer:
         for coordinator in list(self.natives.values()):
             asyncio.ensure_future(coordinator.start())
 
+    async def renew_editors(self, app: web.Application) -> None:
+        """Download the editors this version names, in an install that updates itself and has an
+        earlier version's: the update brings the code alone, and every Edit was refused after it.
+        A daemon thread does it, so the server's end never waits for a download."""
+        from .native import editors
+
+        if not (self.config.update_check and self.update.way() is not None and editors.outdated()):
+            return
+        loop = asyncio.get_running_loop()
+        missing, self._editors_missing = self._editors_missing, (
+            "the editors this version needs are being downloaded; try again in a minute")
+
+        def ended(reason: str) -> None:
+            self._editors_missing = reason
+            asyncio.ensure_future(self.broadcast({"type": "state", **self.project_state()}))
+
+        def work() -> None:
+            reason = missing
+            try:
+                editors.renew()
+            except (editors.EditorsError, OSError) as error:
+                reason = (f"the editors this version needs could not be downloaded ({error}); "
+                          "run html-mcp-web editors fetch")
+            with contextlib.suppress(RuntimeError):  # the server ended meanwhile
+                loop.call_soon_threadsafe(ended, reason)
+
+        threading.Thread(target=work, name="editors", daemon=True).start()
+
     async def stop_natives(self, app: web.Application) -> None:
         for coordinator in self.natives.values():
             coordinator.close()
@@ -3395,6 +3424,7 @@ class HtmlReviewServer:
         app.router.add_get("/_editors/{prefix}/{path:.*}", self.editors_file)
         app.on_startup.append(self.start_watcher)
         app.on_startup.append(self.start_natives)
+        app.on_startup.append(self.renew_editors)
         app.on_startup.append(self.sweep_check_profiles)
         app.on_shutdown.append(self.release_waiters)
         app.on_shutdown.append(self.close_pages)

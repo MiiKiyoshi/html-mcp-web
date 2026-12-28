@@ -1,6 +1,7 @@
 """The editors bundle: the manifest that pins it, its download and unpacking into the user's cache,
 the Node it runs with, and what it may and may not hold."""
 import asyncio
+import dataclasses
 import gzip
 import hashlib
 import io
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from html_mcp_web import cli
 from html_mcp_web.config import Config
 from html_mcp_web.native import editors
 from html_mcp_web.native.editors import EditorsError
+from html_mcp_web.server import HtmlReviewServer
 from tests.native import BUNDLE, needs_editors
 
 REPO = Path(__file__).resolve().parent.parent
@@ -446,6 +449,48 @@ async def test_the_cli_fetches_once_and_names_the_folder(cache, served, monkeypa
     pin(monkeypatch, tmp_path, base + "bundle.tar.gz", data, sha256="1" * 64)
     assert await asyncio.to_thread(cli.main, ["editors", "fetch"]) == 1
     assert capsys.readouterr().err.strip() == "could not download the editors: HTTP Error 404: Not Found"
+
+
+async def test_an_updated_install_brings_its_editors(cache, served, monkeypatch, tmp_path):
+    """The page's Update brings the code alone: where the newer code named newer editors, Edit was
+    refused until somebody ran the download by hand. The server that starts on it downloads them,
+    where earlier ones are installed and the install updates itself, and says so meanwhile."""
+    files, base = served
+    config = Config.from_dict({"artifacts": {"a": {"layout": "report", "main": "a.html"}}}, tmp_path / ".html-mcp-web.yaml")
+    (tmp_path / "a.html").write_text("<p>Bread</p>", encoding="utf-8")
+    held = files["new.tar.gz"] = bundle(("apps/new", b"new", None))
+    manifest = pin(monkeypatch, tmp_path, base + "new.tar.gz", held)
+
+    async def reasons(way: str | None, **settings) -> tuple[str | None, str | None]:
+        """What Edit is refused with as a server starts, and once its download has ended."""
+        review = HtmlReviewServer(dataclasses.replace(config, **settings))
+        monkeypatch.setattr(review.update, "way", lambda: way)
+        await review.renew_editors(web.Application())
+        first = review.native_editors()["reason"]
+        for thread in threading.enumerate():
+            if thread.name == "editors":
+                await asyncio.to_thread(thread.join)
+        await asyncio.sleep(0)
+        return first, review.native_editors()["reason"]
+
+    missing = "the editors are not installed; run html-mcp-web editors fetch"
+    assert await reasons("checkout") == (missing, missing)  # never installed here
+    earlier = cache / ("e" * 16)
+    earlier.mkdir(parents=True)
+    (earlier / "bundle.json").write_text("{}", encoding="utf-8")
+    assert await reasons(None) == (missing, missing)  # a checkout that is worked on
+    assert await reasons("checkout", update_check=False) == (missing, missing)
+    del files["new.tar.gz"]
+    first, then = await reasons("checkout")
+    assert "being downloaded" in first
+    assert "HTTP Error 404" in then and "run html-mcp-web editors fetch" in then
+    assert earlier.exists() and editors.outdated()
+    files["new.tar.gz"] = held
+    first, then = await reasons("checkout")
+    # Without Node here, the editors are told of as installed, and Node is what is asked for.
+    assert "being downloaded" in first and (then is None or then.startswith("Node 20.16"))
+    assert (editors.installed() / "apps" / "new").read_bytes() == b"new"
+    assert editors.installed().name == manifest["sha256"][:16] and not earlier.exists()
 
 
 def test_the_config_names_node(tmp_path):

@@ -161,7 +161,8 @@ An imported `.docx`, `.hwpx` or `.pptx` opens on the page in an editor for its f
 file itself is what you and the agent edit. A change is written into the file's own XML and every other byte is
 kept. The received file stays beside it as it came. This needs Node 20.16 or newer and the
 editors, fetched once with `html-mcp-web editors fetch` (about 76 MB, checked against a pinned
-sha256, offline after). Without them the page shows the file read only and says why.
+sha256, offline after). When an update needs newer ones, the page's server downloads them as it
+starts, unless `update_check` is `false`. Without them the page shows the file read only and says why.
 
 A Word or PowerPoint file can open in ONLYOFFICE instead. Its editors are no part of this package: put a
 bundle of them made for it, and a folder of fonts, in place with
