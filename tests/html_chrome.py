@@ -45,11 +45,19 @@ LAYOUT_CHECK_SECONDS = HtmlReviewServer.LAYOUT_CHECK_SECONDS
 CHECK_MARGIN = 15.0
 # How long a closing Chrome's driver is waited for, for each of its answers.
 CLOSE_SECONDS = 15.0
-# What a test waiting for the review page to say "ready" reports when it does not: the status
-# the page shows, and each artifact's layout check and error as the server has them.
+# Whether the page says "ready" and the artifact on screen is there to be used. The word is the
+# server's layout check alone, which can end before the artifact's document has come: a pinch on
+# the frame still empty zoomed the window, and a page looked for in it was not there.
+READY = """
+  return document.querySelector("#artifact-status")?.textContent === "ready"
+    && document.querySelector("#artifact-frame")?.contentDocument?.documentElement?.dataset.htmlMcpRevision !== undefined;
+"""
+# What a test waiting for READY reports when it does not come: the status the page shows, the
+# revision of the document set up, and each artifact's layout check and error as the server has them.
 READY_SEEN = """
   const status = document.querySelector("#artifact-status")?.textContent;
-  return fetch("/state").then((reply) => reply.json()).then((state) => JSON.stringify({status,
+  const setUp = document.querySelector("#artifact-frame")?.contentDocument?.documentElement?.dataset.htmlMcpRevision ?? null;
+  return fetch("/state").then((reply) => reply.json()).then((state) => JSON.stringify({status, setUp,
     artifacts: Object.fromEntries(Object.entries(state.artifacts).map(([alias, artifact]) =>
       [alias, {error: artifact.error, checked: artifact.layout_check.checked_revision, revision: artifact.revision,
                errors: artifact.layout_check.errors, warnings: artifact.layout_check.warnings}]))}).slice(0, 3000));

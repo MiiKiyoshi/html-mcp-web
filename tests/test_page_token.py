@@ -22,7 +22,7 @@ from html_mcp_web import config as config_module
 from html_mcp_web.config import ArtifactConfig, Config, load_config
 from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.server import HtmlReviewServer
-from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY_SEEN, launch, needs_browser
+from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY, READY_SEEN, launch, needs_browser
 
 SLIDES = """<!doctype html>
 <html><head><meta charset="utf-8"><title>Slides</title></head><body>
@@ -274,7 +274,7 @@ def test_a_page_with_its_token_on_opens_from_its_link_and_then_from_its_plain_ad
     config = load_config(project(tmp_path, port=port))
     shared = SharedProjectServer(config)
     browser = None
-    ready = lambda: browser.execute_script('return document.querySelector("#artifact-status")?.textContent === "ready"')
+    ready = lambda: browser.execute_script(READY)
     try:
         shared.ensure()
         browser = launch()

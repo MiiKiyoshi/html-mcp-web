@@ -50,10 +50,11 @@ return {arranged: layout.classList.contains("arranged"),
   areas: [...document.querySelectorAll("#files-panel, #sidebar, #workspace > *")].map((pane) => pane.style.gridArea)};'''
 NO_TRACES = {"arranged": False, "grid": ["", "", ""], "grips": 0, "areas": [""] * 6}
 # The deck's first page fitted to the Preview: inside the frame's window, as far from its left
-# edge as from its right.
+# edge as from its right, in a document the page has set up. One whose stylesheet has not come yet
+# lies between two equal margins too, and none of the page's tools work in it.
 PAGE_FITS = '''const frame = document.querySelector("#artifact-frame");
 const page = frame.contentDocument?.querySelector("section.page");
-if (!page) return false;
+if (!page || frame.contentDocument.documentElement.dataset.htmlMcpRevision === undefined) return false;
 const box = page.getBoundingClientRect();
 const right = frame.contentWindow.innerWidth - box.right;
 return box.width > 100 && box.left >= 0 && right >= -1 && Math.abs(box.left - right) <= 2;'''
@@ -76,8 +77,12 @@ def assert_quiet_console(browser) -> None:
 
 
 def open_settings(browser) -> None:
+    """Settings open, with the accounts it lists. The page asks for those as it is loaded, and the
+    dialog, held in the middle of the window, grows and moves up when they come."""
     browser.execute_script('document.querySelector("#settings-btn").click()')
-    wait_until(lambda: browser.execute_script('return document.querySelector("#settings-dialog").open'))
+    wait_until(lambda: browser.execute_script('''return fetch("/account").then((answer) => answer.json()).then(({can_share}) =>
+      document.querySelector("#settings-dialog").open
+        && (!can_share || document.querySelector("#share-place .share-people")?.childElementCount > 0));'''))
 
 
 def close_settings(browser) -> None:

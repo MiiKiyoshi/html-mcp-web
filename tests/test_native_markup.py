@@ -6,6 +6,7 @@ import asyncio
 import http.server
 import re
 import threading
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -148,12 +149,15 @@ RUNS = ('<p>Words</p><figure><svg viewBox="0 0 40 30" width="40" height="30" onl
 
 @pytest.fixture
 def elsewhere():
-    """Another server on this machine: its address, and the paths it was asked for."""
+    """Another server on this machine: its address, and the paths it was asked for under that. A program
+    that asks each port of the machine what runs there does not know the address."""
     asked: list[str] = []
+    name = f"/{uuid.uuid4().hex}/"
 
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            asked.append(self.path.strip("/"))
+            if self.path.startswith(name):
+                asked.append(self.path[len(name):])
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -165,16 +169,20 @@ def elsewhere():
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}", asked
+    yield f"http://127.0.0.1:{server.server_port}{name[:-1]}", asked
     server.shutdown()
 
 
 def watched(app: web.Application) -> list[str]:
-    """What the review server *app* is asked for beside pages, pictures and styles, from here on."""
+    """What the review server *app* is asked for beside pages, pictures and styles, from here on. A program that
+    asks each port of the machine what runs there, which unlike a browser gives no name, is turned away: asked
+    for its state, the server opens a browser of its own to check the layout."""
     asked: list[str] = []
 
     @web.middleware
     async def note(request: web.Request, handler) -> web.StreamResponse:
+        if "User-Agent" not in request.headers:
+            raise web.HTTPNotFound()
         if not request.path.startswith(("/project/", "/static/")) and "piece" not in request.query:
             asked.append(f"{request.method} {request.path_qs}")
         return await handler(request)

@@ -9,7 +9,7 @@ import yaml
 from html_mcp_web.config import load_config
 from html_mcp_web.project_server import SharedProjectServer
 from tests.chrome import MOD
-from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY_SEEN, launch, needs_browser
+from tests.html_chrome import CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY, READY_SEEN, launch, needs_browser
 
 
 def type_keys(browser, keys):
@@ -86,8 +86,7 @@ def test_source_selection_wraps_exactly_and_split_divider_resizes(tmp_path: Path
         browser = launch()
         browser.set_window_rect(width=1200, height=760)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         # The artifact's tab names its file from the home folder, as ~.
         assert browser.execute_script(

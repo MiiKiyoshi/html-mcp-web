@@ -156,6 +156,17 @@ def test_the_browser_keeps_the_pictures(tmp_path: Path, monkeypatch) -> None:
         assert len(fetched) == 1 and "햔" in page.run(SHOWN)
 
 
+def test_the_layout_checks_own_browser_opens_no_editor(tmp_path: Path) -> None:
+    """Catches: the file opened a second time, in the browser the server checks the layout of its page with,
+    and that editor counted among those an agent's edit waits for."""
+    with received(tmp_path, ("Deck.pptx", korean_pptx()), opened=False) as page:
+        page.browser.navigate(f"{page.base}/?artifact=Deck&check=another")
+        # The socket opens last, and tells the server which artifact the page shows.
+        wait_until(lambda: "Deck" in page.shared.review.websocket_artifacts.values(), 30)
+        assert page.run("return document.querySelector('#native-frame').contentWindow.location.href") == "about:blank"
+        assert page.run("return document.querySelector('#artifact-frame').contentDocument.querySelector('main.pages') !== null")
+
+
 def test_the_editor_opens_in_a_page_of_another_address(tmp_path: Path) -> None:
     """Catches: the review page held by a dashboard of another address, and the browser keeping the editor
     out: "Opening the file…" for three minutes, and then the file shown read only."""

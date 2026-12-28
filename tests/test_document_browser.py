@@ -67,7 +67,7 @@ def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
     """Export DOCX and Export HWPX are in the menu of a document and Export PPTX in that of
     slides, each hidden on the other kind; the download keeps the Hangul name its header carries."""
     from tests.documents import build_document
-    from tests.html_chrome import READY_SEEN, launch
+    from tests.html_chrome import READY, READY_SEEN, launch
     from tests.test_browser import slides_html
 
     (tmp_path / "memo").mkdir()
@@ -90,8 +90,7 @@ def test_the_menu_offers_the_export_of_each_kind(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         def hidden():
@@ -131,7 +130,7 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
     a wide and at a narrow window, and a later export that leaves nothing out clears it."""
     hwpx = pytest.importorskip("hwpx")  # noqa: F841
     from tests.documents import build_document
-    from tests.html_chrome import READY_SEEN, launch
+    from tests.html_chrome import READY, READY_SEEN, launch
 
     # The picture's document stands in the project folder, as a relative <img> is read from it.
     (tmp_path / "plain").mkdir()
@@ -157,8 +156,7 @@ def test_the_menu_names_the_pictures_an_export_left_out(tmp_path: Path) -> None:
         browser = launch()
         browser.navigate(f"http://127.0.0.1:{port}")
         browser.set_window_rect(width=1400, height=900)
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         def state():
@@ -228,7 +226,7 @@ def test_export_pdf_closes_the_menu_as_before_and_a_tabbed_focus_is_kept(tmp_pat
     export keeps it where it is."""
     pytest.importorskip("hwpx")
     from tests.documents import build_document
-    from tests.html_chrome import READY_SEEN, launch
+    from tests.html_chrome import READY, READY_SEEN, launch
     from tests.test_browser import slides_html
 
     (tmp_path / "talk").mkdir()
@@ -250,8 +248,7 @@ def test_export_pdf_closes_the_menu_as_before_and_a_tabbed_focus_is_kept(tmp_pat
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         def choose(name, button):
@@ -672,7 +669,7 @@ def served_page(tmp_path: Path, imports: tuple = ()):
     and a browser on its page once it is ready. Returns the server, the browser and the port;
     the caller quits and stops them."""
     from tests.documents import build_document
-    from tests.html_chrome import READY_SEEN
+    from tests.html_chrome import READY, READY_SEEN
     from html_mcp_web.received.importer import import_file
 
     (tmp_path / "memo").mkdir()
@@ -692,8 +689,7 @@ def served_page(tmp_path: Path, imports: tuple = ()):
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}/?artifact=memo")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         return shared, browser, port
     except BaseException:

@@ -3,6 +3,7 @@ import { scrollToShow } from "./shared/dom.js";
 
 // Set only in the browser the server opens for its own layout check.
 const checkToken = new URLSearchParams(location.search).get("check");
+export const isServersCheck = checkToken !== null;
 
 export function createLayoutChecks(dependencies) {
   const {

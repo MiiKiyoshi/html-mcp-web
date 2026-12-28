@@ -14,6 +14,8 @@
 // A deck or document made of the page's own HTML has the switch too, for its owner (native-first.js):
 // it opens in Read, the page as it always was, and its first Edit, once confirmed, makes the file. It
 // goes on opening in Read until the reader chooses Edit; Versions goes back to its page.
+// The browser the server opens for its own layout check gets the page made from the file alone: it
+// opened the file in an editor as well, tens of megabytes, and an agent's edit waited for that one too.
 // Every message is shown as text: a refusal quotes the file.
 //
 // createNativeView takes project; saveSource(), what is typed in the Source saved; the socket (open(),
@@ -28,6 +30,7 @@
 // the page's own keys rest, those pressed being meant for the editor; heard(message), a message of
 // the server's; connected() and lost(), the socket's; and attach().
 
+import { isServersCheck } from "../layout-check.js";
 import { $, h, scrollToShow } from "../shared/dom.js";
 import { viewer } from "../shared/share.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
@@ -348,6 +351,7 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
   }
 
   function render() {
+    if (isServersCheck) return;
     renderFile();
     review.render();
   }

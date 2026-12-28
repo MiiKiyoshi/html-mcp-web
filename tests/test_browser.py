@@ -18,7 +18,7 @@ from html_mcp_web.project_server import SharedProjectServer
 from html_mcp_web.server import HtmlReviewServer
 from tests import chrome
 from tests.chrome import MOD, MOD_ALT, not_in_safari
-from tests.html_chrome import (CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY_SEEN, launch, needs_browser,
+from tests.html_chrome import (CHECK_MARGIN, LAYOUT_CHECK_SECONDS, READY, READY_SEEN, launch, needs_browser,
                                 needs_full_screen)
 
 
@@ -302,8 +302,7 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         base = f"http://127.0.0.1:{port}"
         browser.navigate(base)
 
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script('''
           const button = document.querySelector("#call-agent-btn");
@@ -576,15 +575,23 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         assert placed["inside"], placed
 
         # At the bottom edge the same placement would hang the button off the pane, so it
-        # goes above the words instead and stays whole.
+        # goes above the words instead and stays whole. The words are selected once the scroll to
+        # them has been told of, which takes the button away.
+        browser.driver.execute_async_script('''
+          const done = arguments[0];
+          const view = document.querySelector("#artifact-frame").contentWindow;
+          view.getSelection().removeAllRanges();
+          view.document.querySelector("#hidden td").scrollIntoView({block: "end"});
+          requestAnimationFrame(() => requestAnimationFrame(done));
+        ''')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#selection-menu").classList.contains("hidden")'))
         browser.execute_script('''
           const frame = document.querySelector("#artifact-frame");
           const doc = frame.contentDocument;
           const view = frame.contentWindow;
           const cell = doc.querySelector("#hidden td").firstChild;
-          cell.parentElement.scrollIntoView({block: "end"});
           const selection = view.getSelection();
-          selection.removeAllRanges();
           const range = doc.createRange();
           range.setStart(cell, 0);
           range.setEnd(cell, 5);
@@ -921,6 +928,9 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         stops = re.search(r'stops (\d+\.\d)px from the label "label"\. Leave (\d+\.\d)px or more', touch[0])
         assert stops and float(stops[1]) < float(stops[2]), touch
         if chrome.KIND == "chrome":
+            # The errors are the server's, which can have them before the page has the document.
+            wait_until(lambda: browser.execute_script(
+                'return document.querySelector("#artifact-frame").contentDocument?.querySelector("#touch text") != null'))
             gap = browser.execute_script("""
               const doc = document.querySelector("#artifact-frame").contentDocument;
               const text = doc.querySelector("#touch text");
@@ -1242,8 +1252,13 @@ return [items.slice(1).map((item, at) => item.top - items[at].bottom), parseFloa
         # turns filling the half pixel a rounded height gave them, and the items moved every frame.
         def near(height: float | None) -> dict:
             if height is not None:
-                browser.execute_script(f"document.getElementById('near-tall').style.height = '{height}px'")
-                time.sleep(0.3)
+                # Measured some drawn frames later, however long a busy machine takes to draw them:
+                # the items move as the browser tells of the new height, which it does when it draws.
+                browser.driver.execute_async_script("""const [height, done] = arguments;
+document.getElementById('near-tall').style.height = `${height}px`;
+let frames = 6;
+const next = () => { if (frames-- > 0) requestAnimationFrame(next); else done(); };
+next();""", height)
             return browser.execute_script("""
 const list = document.getElementById('near-notes');
 const items = Array.from(list.children).map((item) => item.getBoundingClientRect());
@@ -2091,8 +2106,7 @@ def test_source_beside_comment_selects_the_words_in_the_editor_in_split(tmp_path
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         # Pressed in the Preview alone, Source turns the view to Split and selects the words.
         browser.execute_script(select)
@@ -2169,8 +2183,7 @@ def test_source_and_page_find_a_formula_by_the_tex_katex_keeps(tmp_path: Path) -
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         browser.find_element("css selector", '[data-view="split"]').click()
         wait_until(lambda: browser.execute_script(
@@ -2256,8 +2269,7 @@ def test_a_drag_over_a_formula_selects_the_letters_it_went_over(tmp_path: Path) 
         browser = launch()
         browser.set_window_rect(width=1400, height=1000)
         browser.navigate(base)
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#artifact-frame").contentDocument.querySelectorAll(".katex").length === 3'))
@@ -2407,8 +2419,7 @@ def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(base)
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         page = browser.execute_script('''
           const frame = document.querySelector("#artifact-frame");
@@ -2491,8 +2502,7 @@ def test_the_top_bar_starts_with_the_folder_and_the_file_and_every_tab_keeps_its
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script('return document.querySelector(".topbar h1")') is None
         assert browser.execute_script('return [...document.querySelector(".topbar").children].slice(0, 3)'
@@ -2553,7 +2563,7 @@ def test_the_top_bar_is_one_row_at_every_width_and_the_artifacts_tabs_scroll(tmp
         browser.set_window_rect(width=1500, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
         script = browser.execute_script
-        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: script(READY),
                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
         wait_until(lambda: script('return document.querySelectorAll(".artifact-tab").length') == len(names))
         bar = '''return (async () => {
@@ -2669,8 +2679,7 @@ def test_a_narrow_screen_puts_the_comments_under_the_artifact(tmp_path: Path) ->
         browser = launch()
         browser.set_window_rect(width=420, height=800)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         measured = browser.execute_script('''
           const pane = document.querySelector("#artifact-pane").getBoundingClientRect();
@@ -2899,8 +2908,7 @@ def test_slide_previews_open_from_the_first_button_and_lead_to_a_page(tmp_path: 
         browser = launch()
         browser.set_window_rect(width=1400, height=900)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         order = browser.execute_script(
             'return Array.from(document.querySelector(".workspace-toolbar").children).map((child) => child.id || child.className)')
@@ -3026,8 +3034,7 @@ def test_hiding_the_comments_keeps_the_page_being_read(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=1000, height=800)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         browser.execute_script('''
           const win = document.querySelector("#artifact-frame").contentWindow;
@@ -4072,8 +4079,7 @@ def test_a_selection_inside_an_svg_is_marked_where_its_letters_are(tmp_path: Pat
         browser = launch()
         browser.set_window_rect(width=1400, height=1000)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         wait_until(lambda: browser.execute_script(
             'const d = document.querySelector("#artifact-frame").contentDocument;'
@@ -4426,8 +4432,7 @@ def test_full_screen_shows_a_deck_as_a_slide_show_and_a_report_as_its_page(tmp_p
         browser = launch()
         base = f"http://127.0.0.1:{port}"
         browser.navigate(base)
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         anchor = browser.execute_script('''
           const doc = document.querySelector("#artifact-frame").contentDocument;
@@ -4524,8 +4529,7 @@ def test_without_full_screen_the_show_lies_over_the_page(tmp_path: Path) -> None
         browser = launch(fullscreen=False)
         browser.set_window_rect(width=900, height=700)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script("return document.fullscreenEnabled") is False
         shown = """
@@ -4577,8 +4581,7 @@ def test_two_fingers_in_the_slide_show_carry_nothing(tmp_path: Path) -> None:
         browser = launch(touch=True)
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         browser.find_element("css selector", "#fullscreen-btn").click()
         wait_until(lambda: browser.execute_script("""
@@ -4667,8 +4670,7 @@ def test_a_sideways_wheel_stays_in_the_artifact(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         taken = browser.execute_script("""
@@ -4730,8 +4732,7 @@ def test_two_fingers_move_a_zoomed_deck_both_ways_at_once(tmp_path: Path) -> Non
         browser = launch()
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         send = """
           const view = document.querySelector("#artifact-frame").contentWindow;
@@ -4804,7 +4805,7 @@ def test_on_a_touch_phone_the_artifact_button_and_fit_column_keep_their_bars_thi
         browser.set_window_rect(width=390, height=844)
         browser.navigate(f"http://127.0.0.1:{port}/")
         script = browser.execute_script
-        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: script(READY),
                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
         heights = '''
           const tall = (selector) => document.querySelector(selector).getBoundingClientRect().height;
@@ -4939,7 +4940,7 @@ def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp
         browser.set_window_rect(width=390, height=844)
         browser.navigate(f"http://127.0.0.1:{port}/")
         script = browser.execute_script
-        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: script(READY),
                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
         if script('return document.querySelector("#sidebar").getBoundingClientRect().height') == 0:
             browser.find_element("css selector", "#sidebar-toggle-btn").click()
@@ -4988,7 +4989,7 @@ def test_a_finger_on_the_panels_tabs_drags_the_panel_and_a_tap_chooses_a_tab(tmp
         browser.navigate(holder.as_uri())
         driver = browser.driver
         driver.switch_to.frame(driver.find_element("css selector", "iframe"))
-        wait_until(lambda: script('return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: script(READY),
                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: script(READY_SEEN))
         if script('return document.querySelector("#sidebar").getBoundingClientRect().height') == 0:
             script('document.querySelector("#sidebar-toggle-btn").click()')
@@ -5079,8 +5080,7 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
             if above:
                 wait_until(lambda: driver.find_elements("css selector", "#framed"))
                 driver.switch_to.frame(driver.find_element("css selector", "#framed"))
-            wait_until(lambda: browser.execute_script(
-                'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+            wait_until(lambda: browser.execute_script(READY),
                 timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
             bar = browser.execute_script(
                 'const box = document.querySelector(".topbar").getBoundingClientRect();'
@@ -5093,36 +5093,10 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
             driver.switch_to.default_content()
 
             # At the page's own size, two fingers on the artifact zoom the artifact alone.
-            # Pinched again when nothing came of it: on GitHub's Windows runners the first pinch
-            # in the frame of another site, just loaded, zoomed nothing. Why is not known, and a
-            # failure says when each pinch was made, which touches the artifact had of them, and
-            # the window's own zoom.
-            pinched, began = [], time.monotonic()
-
-            def zoomed_alone() -> bool:
-                driver.switch_to.default_content()
-                pinched.append(round(time.monotonic() - began, 1))
-                pinch(artifact["x"], above + artifact["y"], 40, 120)
-                if above:
-                    driver.switch_to.frame(driver.find_element("css selector", "#framed"))
-                time.sleep(0.5)
-                return browser.execute_script(reset_shown)
-
+            pinch(artifact["x"], above + artifact["y"], 40, 120)
             if above:
                 driver.switch_to.frame(driver.find_element("css selector", "#framed"))
-            browser.execute_script(
-                'window.touched = {}; window.touchedDocument = document.querySelector("#artifact-frame").contentDocument;'
-                'for (const kind of ["touchstart", "touchmove", "touchend", "touchcancel"]) window.touchedDocument'
-                '.addEventListener(kind, () => { window.touched[kind] = (window.touched[kind] ?? 0) + 1; }, true);')
-
-            def pinches_seen() -> tuple:
-                inside = browser.execute_script(
-                    'return {touched: window.touched, inner: [innerWidth, innerHeight], sameDocument: window.touchedDocument'
-                    ' === document.querySelector("#artifact-frame").contentDocument};')
-                driver.switch_to.default_content()
-                return place, pinched, inside, artifact, driver.execute_script(page_zoom)
-
-            wait_until(zoomed_alone, seen=pinches_seen)
+            wait_until(lambda: browser.execute_script(reset_shown))
             driver.switch_to.default_content()
             assert driver.execute_script(page_zoom) == 1, place
 
@@ -5172,8 +5146,7 @@ def test_pinching_the_artifact_leaves_the_comments_alone(tmp_path: Path) -> None
         browser = launch(touch=True)
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         measure = """
@@ -5678,8 +5651,7 @@ def test_the_artifact_stays_selectable_under_the_zoom(tmp_path: Path) -> None:
         browser = launch(touch=True)
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         # A long press is a finger that lands and stays, with the small wobble a hand
@@ -5764,8 +5736,7 @@ def test_a_fitted_page_sits_evenly_on_a_phone(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=390, height=844)      # a phone, in CSS pixels
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         sides = wait_until(lambda: browser.execute_script("""
           const frame = document.querySelector("#artifact-frame");
@@ -5858,8 +5829,7 @@ def test_a_touch_screen_keeps_the_two_buttons_in_their_corners(tmp_path: Path) -
         browser = launch(touch=True)
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         assert browser.execute_script(
             'return window.matchMedia("(pointer: coarse)").matches') is True
@@ -5955,8 +5925,7 @@ def test_a_selection_the_browser_took_over_still_brings_the_button(tmp_path: Pat
         browser = launch(touch=True)
         browser.set_window_rect(width=900, height=1200)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         # A finger lands on the word and the browser makes the selection under it.
@@ -6465,8 +6434,7 @@ def test_a_comment_whose_text_is_gone_keeps_its_place(tmp_path: Path) -> None:
         base = f"http://127.0.0.1:{port}"
         browser = launch()
         browser.navigate(base)
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         anchor = wait_until(lambda: browser.execute_script("""
           const doc = document.querySelector("#artifact-frame").contentDocument;
@@ -6717,8 +6685,7 @@ def test_a_page_left_open_across_a_code_change_reloads_itself(tmp_path: Path, mo
         shared.ensure()
         browser = launch()
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         stamped = browser.execute_script(
             'return document.querySelector(\'meta[name="html-mcp-static"]\').content')
@@ -6800,8 +6767,7 @@ def test_an_edit_replaces_the_deck_with_no_blank_and_no_jump(tmp_path: Path) -> 
         shared.ensure()
         browser = launch()
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         # The preview column is open too, and the drawn place of its first preview is held, read
         # once its document has loaded as the samples below require: read before, on a loaded
@@ -7125,8 +7091,7 @@ def test_a_tab_comes_back_to_where_it_was_left(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=1000, height=700)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
 
         def shown():
@@ -7236,8 +7201,7 @@ def test_the_slide_previews_follow_a_tab_shown_again(tmp_path: Path) -> None:
         browser = launch()
         browser.set_window_rect(width=1000, height=700)
         browser.navigate(f"http://127.0.0.1:{port}?artifact=first")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         browser.find_element("css selector", "#thumbs-btn").click()
 
@@ -7289,8 +7253,7 @@ def test_a_review_page_shows_the_servers_check_and_measures_nothing_itself(tmp_p
         browser = launch()
         browser.set_window_rect(width=1000, height=600)
         browser.navigate(f"http://127.0.0.1:{port}")
-        wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-status")?.textContent === "ready"'),
+        wait_until(lambda: browser.execute_script(READY),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         base = f"http://127.0.0.1:{port}"
         first = get_json(f"{base}/state")["artifacts"]["slides"]
@@ -7415,7 +7378,8 @@ for (const [index, page] of Array.from(doc.querySelectorAll("main.pages > *")).e
               Math.round(box.width)]);
   }
 }
-return {served: doc.documentElement.dataset.htmlMcpServed, frames: document.querySelectorAll("iframe.artifact-frame").length, out};
+return {served: doc.documentElement.dataset.htmlMcpServed, revision: doc.documentElement.dataset.htmlMcpRevision,
+        frames: document.querySelectorAll("iframe.artifact-frame").length, out};
 """
     try:
         shared.ensure()
@@ -7430,15 +7394,16 @@ return {served: doc.documentElement.dataset.htmlMcpServed, frames: document.quer
             time.sleep(0.3)
 
         def settled():
-            # The build has read the last save, and the page has kept one document for a
-            # few seconds, its only frame.
+            # The build has read the last save, and the page has kept the document of that
+            # revision for a few seconds, its only frame.
             state = get_json(f"http://127.0.0.1:{port}/state")["artifacts"]["report"]
             if state["build_error"] is not None or report.stat().st_mtime < content.stat().st_mtime:
                 return None
             first = browser.execute_script("return (() => {" + shown + "})()")
             time.sleep(3)
             then = browser.execute_script("return (() => {" + shown + "})()")
-            return then if first is not None and first == then and then["frames"] == 1 else None
+            return then if (first is not None and first == then and then["frames"] == 1
+                            and then["revision"] == str(state["revision"])) else None
 
         edited = wait_until(settled, timeout=120)
         browser.refresh()
