@@ -1095,8 +1095,8 @@ class Coordinator:
                      number: int = 0) -> tuple[bytes, list[str], list[str]]:
         """The file *then*, which is revision *number*, with the host's edit *ops* spliced in, the refs of the
         blocks it wrote, its notes."""
-        if own.among(ops, self.fmt):
-            return await own.edited(self, work, then, ops, author, number)
+        if mine := await asyncio.get_running_loop().run_in_executor(None, own.unknown_to_host, ops, self.fmt, then):
+            return await own.edited(self, work, then, ops, author, number, mine)
         file = work / f"file.{self.fmt}"
         file.write_bytes(await self.shown(then))
         answer = await self.host.edit(file, self.fmt, ops, work, author=author)

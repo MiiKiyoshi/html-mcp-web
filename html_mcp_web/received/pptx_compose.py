@@ -1,5 +1,6 @@
 """Slides made by the pptx export, pictures and frames written into a working .pptx: what the agent's
-insert_slides, replace_slide, insert_picture, replace_picture and set_frame do to the package.
+insert_slides, replace_slide, insert_picture, replace_picture and set_frame do to the package, and
+replace_text and set_text in an equation box.
 
 The editors' host knows none of these, so they are written here, after the host's own operations of the
 batch (native/slides.py plans them). Every part they do not name keeps its bytes, and what only a
@@ -11,6 +12,7 @@ replaced slide or picture led to is taken out.
 - A replaced slide gives its place in the deck, the sections and the custom shows to the new one, which
   is a part of its own: a change made since to the one it replaces is a conflict and is not lost.
 - What makes a picture is kept in its shape's properties, which editors keep (sources).
+- An equation box is one shape kept twice, and both are written (pptx_equations.py).
 
 A splice of one version of the file onto another compares their masters, so same_masters() first gives
 each version the layouts and the notes master the others have.
@@ -29,6 +31,7 @@ from lxml import etree
 from html_mcp_web.document.model import made_by
 from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, ReceivedFileError, parse_xml, shown
 from html_mcp_web.received.page_total import layout_of
+from html_mcp_web.received.pptx_equations import BREAK, FIELD, LOOK, RUN, pieces, settle, versions
 from html_mcp_web.received.pptx_rules import A, P
 from html_mcp_web.received.pptx_save import (_IMAGE, _MEDIA, _OFFICE, _P14, _RELATIONSHIP, _SLIDE, _TYPES, _free, _links,
                                              _part_of, _references, _rels_of, _target, _types, _without,
@@ -371,6 +374,25 @@ class Composed:
             found = inside[number]
         return found
 
+    def reword(self, slide: str, box: etree._Element, step: dict[str, Any]) -> None:
+        """Do the replace_text or set_text *step* in the equation box *box*, in both its versions."""
+        at, ref = step["at"], step["ref"]
+        shape = versions(box)[0]
+        body, before = shape.find(f"{{{P}}}txBody"), copy.deepcopy(shape)
+        paragraphs = [] if body is None else body.findall(f"{{{A}}}p")
+        if step["para"] is None or step["para"] >= len(paragraphs):
+            why = f"name a paragraph of the shape, as {ref}.p0" if step["para"] is None else f"there is no paragraph {ref}"
+            raise ReceivedFileError(f"{at}: {why}; nothing was written")
+        _write(paragraphs[step["para"]], step, at, ref)
+        edit = self.edit(slide)
+        used = {node.get(key) for node, key in _references(box)}
+        settle(box, before)
+        edit.changed(box)
+        used -= {node.get(key) for node, key in _references(edit.root)}
+        rels = self.edit(_rels_of(slide))
+        for entry in [entry for entry in rels.root if entry.get("Id") in used and entry.get("Type") == _IMAGE]:
+            rels.remove(entry)
+
     def frame(self, slide: str, shape: etree._Element) -> list[int]:
         """The place and size of *shape*, its layout's where it has none itself, in EMU."""
         from pptx import Presentation
@@ -499,6 +521,63 @@ def _behind(edit: PartEdit, parent: etree._Element, previous: etree._Element | N
     edit.added(entry)
 
 
+def _typed(text: str, look: etree._Element | None) -> list[etree._Element]:
+    """*text* as runs and line breaks, each with the properties *look*."""
+    out = []
+    for part in re.findall(r"\v|[^\v]+", text):
+        run = etree.Element(BREAK if part == "\v" else RUN)
+        if look is not None:
+            run.append(copy.deepcopy(look))
+        if part != "\v":
+            etree.SubElement(run, f"{{{A}}}t").text = part
+        out.append(run)
+    return out
+
+
+def _write(paragraph: etree._Element, step: dict[str, Any], at: str, ref: str) -> None:
+    """The text operation *step* in *paragraph*. The new text looks as the first character it is put over."""
+    parts = pieces(paragraph)
+    text, new = "".join(said for _, said in parts), step["with"] if step["op"] == "replace_text" else step["text"]
+    start, end = 0, len(text)
+    if step["op"] == "replace_text":
+        start, nth = -1, step.get("nth") or 1
+        for _ in range(nth):
+            if (start := text.find(step["find"], start + 1)) < 0:
+                raise ReceivedFileError(f"{at}: '{step['find'][:60]}' is not in the block{f' {nth} times' if nth > 1 else ''}; "
+                                        "nothing was written")
+        end = start + len(step["find"])
+    place, look, first, gone = 0, None, None, []
+    for piece, said in parts:
+        begins, place = place, place + len(said)
+        if begins >= end or place <= start:
+            continue
+        if piece.tag not in (RUN, BREAK):
+            what = "a field" if piece.tag == FIELD else "an equation"
+            raise ReceivedFileError(f"{at}: the text runs through {what} in {ref}; change the words beside it with replace_text; "
+                                    "nothing was written")
+        if first is None:
+            first, look = piece, piece.find(LOOK)
+        gone.append((piece, said[:max(0, start - begins)], said[max(0, end - begins):]))
+    if first is None:  # an empty paragraph
+        last = paragraph.find(f"{{{A}}}endParaRPr")
+        if last is not None:
+            look = copy.deepcopy(last)
+            look.tag = LOOK
+        index = len(paragraph) if last is None else paragraph.index(last)
+        paragraph[index:index] = _typed(new, look)
+        return
+    if len(gone) == 1 and "\v" not in new and first.tag == RUN and gone[0][1] + new + gone[0][2]:
+        first.find(f"{{{A}}}t").text = gone[0][1] + new + gone[0][2]
+        return
+    index = paragraph.index(first)
+    head, tail = gone[0][1], gone[-1][2]
+    last_look = gone[-1][0].find(LOOK)
+    for piece, _, _ in gone:
+        paragraph.remove(piece)
+    paragraph[index:index] = [*_typed(head + new, look), *_typed(tail, last_look)] if "\v" not in new else [
+        *_typed(head, look), *_typed(new, look), *_typed(tail, last_look)]
+
+
 def _xfrm(shape: etree._Element) -> etree._Element | None:
     """The element that places *shape*, when it has one."""
     for path in (f"{{{P}}}spPr/{{{A}}}xfrm", f"{{{P}}}grpSpPr/{{{A}}}xfrm", f"{{{P}}}xfrm"):
@@ -532,12 +611,20 @@ def compose(data: bytes, plan: dict[str, Any], made: bytes | None) -> tuple[byte
         shape = deck.shape(slide, step["place"], at, step["ref"])
         if step["op"] == "replace_picture":
             deck.replace_picture(slide, shape, step, at)
+        elif step["op"] in ("replace_text", "set_text"):
+            deck.reword(slide, shape, step)
+            refs.append((slide, f".sh{'.'.join(map(str, step['place']))}.p{step['para']}"))
+            continue
         else:
             if len(step["place"]) > 1:
                 raise ReceivedFileError(f"{at}: {step['ref']} is in a group; name the group; nothing was written")
-            now = deck.frame(slide, shape)
-            deck.set_frame(slide, shape, [given if given is not None else had for given, had in zip(
+            box = (versions(shape) or [shape])[0]
+            now, before = deck.frame(slide, box), copy.deepcopy(box)
+            deck.set_frame(slide, box, [given if given is not None else had for given, had in zip(
                 [None if value is None else emu([value])[0] for value in step["frame"]], now)])
+            if box is not shape:
+                settle(shape, before)
+                deck.edit(slide).changed(shape)
         refs.append((slide, f".sh{'.'.join(map(str, step['place']))}"))
     replaced = {page: old for old, page in plan["replaced"].items()}
     brought = {int(page): deck.bring_slide(pages, pages.slides[at], replaced.get(int(page)))

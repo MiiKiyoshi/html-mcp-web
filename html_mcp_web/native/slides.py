@@ -1,5 +1,5 @@
 """The operations of a PowerPoint batch that the editors' host does not have: slides written as a kit's
-html, pictures, and the place and size of a shape.
+html, pictures, the place and size of a shape, and the words of an equation box, which the host has no handle for.
 
 own.py says how they join a batch; the worker writes them (received/pptx_compose.py).
 
@@ -29,6 +29,7 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _KIT_SIZE = ("12192000", "6858000")
 _SLIDE = re.compile(r"s([1-9]\d{0,5})")
 _SHAPE = re.compile(r"s([1-9]\d{0,5})\.sh(\d{1,6}(?:\.\d{1,6})*)")
+_PARAGRAPH = re.compile(_SHAPE.pattern + r"(?:\.p(\d{1,6}))?")
 #: The most a place or a size may be, in the kit's pixels.
 _FAR = 10000
 #: The box a drawing's fallback picture is made to fit, in pixels; the export's pixel ratio triples it.
@@ -63,6 +64,37 @@ OPERATIONS: dict[str, own.Fields] = {
     "replace_picture": [("block", _shape, True), *own.PICTURE],
     "set_frame": [("block", _shape, True), ("x", _place, False), ("y", _place, False), ("w", _size, False), ("h", _size, False)],
 }
+
+#: The host's operations on a text, done here where the text is in an equation box.
+WORDS: dict[str, own.Fields] = {
+    "replace_text": [("block", own.named, True), ("find", lambda value: own.text(value) and value != "", True), ("with", own.text, True),
+                     ("nth", lambda value: isinstance(value, int) and not isinstance(value, bool) and value >= 1, False)],
+    "set_text": [("block", own.named, True), ("text", own.text, True)],
+}
+
+
+def equations(ops: list[dict[str, Any]], then: bytes) -> dict[int, own.Fields]:
+    """Which of *ops* change the words of an equation box of the deck *then*, with their fields."""
+    from html_mcp_web.received.pptx_compose import Composed
+    from html_mcp_web.received.pptx_equations import versions
+
+    found, file, deck = {}, None, None
+    for at, op in enumerate(ops):
+        if not isinstance(op.get("op"), str) or op["op"] not in WORDS or not isinstance(op.get("block"), str):
+            continue
+        if (named := _PARAGRAPH.fullmatch(op["block"])) is None:
+            continue
+        file = file or Package.open(then)
+        if int(named[1]) > len(file.sections) or b"oMath" not in file.read(file.sections[int(named[1]) - 1]):
+            continue
+        deck = deck or Composed(then)
+        try:
+            shape = deck.shape(deck.slides[int(named[1]) - 1], [int(one) for one in named[2].split(".")], "", "")
+        except ReceivedFileError:
+            continue  # the host says what is wrong
+        if versions(shape):
+            found[at] = WORDS[op["op"]]
+    return found
 
 
 def check(ops: list[dict[str, Any]], labels: list[str]) -> None:
@@ -118,7 +150,7 @@ def _apart(ops: list[dict[str, Any]], labels: list[str]) -> None:
         slide = op["after"] if inserts else _names(op)
         if not inserts and replaced.get(slide, at) != at:
             raise refused(f"{labels[at]}: op {replaced[slide] + 1} replaces that slide; change the new one in the next batch")
-        if op["op"] in OPERATIONS and slide in deleted:
+        if (op["op"] in OPERATIONS or "equation" in op) and slide in deleted:
             raise refused(f"{labels[at]}: op {deleted[slide] + 1} deletes that slide")
 
 
@@ -145,7 +177,7 @@ class _Plan:
                 self.insert(op, labels[at], ops[:at])
             elif op["op"] == "replace_slide":
                 self.replaced[self.part(op["slide"], labels[at])] = self.read(op, labels[at], 1)[0]
-            elif op["op"] in OPERATIONS:
+            elif op["op"] in OPERATIONS or "equation" in op:
                 self.shapes.append(self.step(op, labels[at]))
         self.number(appendix)
         # Where the export has each page. A closing page is the last a build takes.
@@ -163,8 +195,9 @@ class _Plan:
         step = {**op, "at": at, "ref": op.get("block")}
         if op["op"] == "insert_picture":
             return {**step, "slide": self.part(op["slide"], at), "frame": [op["frame"][name] for name in "xywh"]}
-        slide, place = _SHAPE.fullmatch(op["block"]).groups()
-        step |= {"slide": self.part(f"s{slide}", at), "place": [int(number) for number in place.split(".")]}
+        slide, place, para = _PARAGRAPH.fullmatch(op["block"]).groups()
+        step |= {"slide": self.part(f"s{slide}", at), "place": [int(number) for number in place.split(".")],
+                 "para": None if para is None else int(para)}
         return step | ({"frame": [op.get(name) for name in "xywh"]} if op["op"] == "set_frame" else {})
 
     def insert(self, op: dict[str, Any], at: str, before: list[dict[str, Any]]) -> None:

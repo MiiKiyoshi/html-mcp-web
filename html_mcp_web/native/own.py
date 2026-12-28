@@ -54,6 +54,13 @@ def among(ops: list[dict[str, Any]], fmt: str) -> bool:
     return any(name in _does(fmt).OPERATIONS for op in ops if isinstance(name := op.get("op"), str))
 
 
+def unknown_to_host(ops: list[dict[str, Any]], fmt: str, then: bytes) -> dict[int, Fields]:
+    """Which of *ops* on the file *then* the host does not do, by their place in the batch, with their fields."""
+    does = _does(fmt)
+    found = {at: does.OPERATIONS[name] for at, op in enumerate(ops) if isinstance(name := op.get("op"), str) and name in does.OPERATIONS}
+    return found | (does.equations(ops, then) if fmt == "pptx" else {})
+
+
 def _check(op: dict[str, Any], at: str, fields: Fields) -> None:
     for key in op.keys() - {"op", *(name for name, _, _ in fields)}:
         raise refused(f"{at}: it takes no '{str(key)[:60]}'")
@@ -66,8 +73,8 @@ def _check(op: dict[str, Any], at: str, fields: Fields) -> None:
 
 
 async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, Any]], author: str,
-                 number: int) -> tuple[bytes, list[str], list[str]]:
-    """Coordinator.edited() for a batch that holds one of these operations."""
+                 number: int, mine: dict[int, Fields]) -> tuple[bytes, list[str], list[str]]:
+    """Coordinator.edited() for a batch that holds one of these operations; *mine* is unknown_to_host()'s."""
     from html_mcp_web.native.markup import still
 
     does = _does(coordinator.fmt)
@@ -75,13 +82,13 @@ async def edited(coordinator: Any, work: Path, then: bytes, ops: list[dict[str, 
         raise refused(f"op {at}: it names no operation")
     labels = [f"op {at} ({op['op']} {op.get('block') or op.get('slide') or op.get('after') or ''}".rstrip() + ")"
               for at, op in enumerate(ops, 1)]
-    for op, at in zip(ops, labels):
-        if op["op"] in does.OPERATIONS:
-            _check(op, at, does.OPERATIONS[op["op"]])
+    for at, fields in mine.items():
+        _check(ops[at], labels[at], fields)
+    ops = [{**op, "equation": True} if at in mine and op["op"] not in does.OPERATIONS else op for at, op in enumerate(ops)]
     does.check(ops, labels)
     ops = [{**op, "html": still(op["html"], at, coordinator.project_dir)}
            if op["op"] in does.OPERATIONS and "html" in op else op for op, at in zip(ops, labels)]
-    hosts = [at for at, op in enumerate(ops) if op["op"] not in does.OPERATIONS]
+    hosts = [at for at in range(len(ops)) if at not in mine]
     data, blocks, notes = then, [], []
     if hosts:
         try:

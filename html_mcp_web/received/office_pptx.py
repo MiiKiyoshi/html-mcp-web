@@ -19,6 +19,7 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse, rels_of
 from html_mcp_web.received.package import PPTX_MAIN
+from html_mcp_web.received.pptx_equations import settle, versions
 
 Element = etree._Element
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -478,6 +479,11 @@ class _Told(Writer):
         return None
 
     def shape(self, place: Element, was: Element, shape: Element) -> None:
+        if shape.tag != _ALTERNATE and (boxes := versions(place)):
+            before = copy.deepcopy(boxes[0])
+            self.shape(boxes[0], was, shape)
+            settle(place, before)
+            return
         if place.tag == _ALTERNATE and shape.tag != _ALTERNATE:
             for version in kids(place):
                 if _shapes(version):

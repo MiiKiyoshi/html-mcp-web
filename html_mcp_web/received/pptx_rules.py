@@ -14,7 +14,7 @@ PptxRules has three steps, two before the graft and one after it:
   place, size, turn, geometry, fills, lines, order, name and alternative text, shapes, groups,
   pictures, tables and connectors that are new, any shape deleted, and the animations a deleted
   shape or an edited text takes along. Refused: anything changed in an
-  mc:AlternateContent (an equation box), a chart, SmartArt, ink or an embedded object, a new one
+  mc:AlternateContent (but an equation box whose versions agree, pptx_equations.py), a chart, SmartArt, ink or an embedded object, a new one
   of these, a field taken out of a text that stays, any other animation, and the slide's own
   settings, background and transition.
 - kept(o, n0, n1, written), in both modes: the written part holds everything the file held but
@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
+from html_mcp_web.received.pptx_equations import settled
 from html_mcp_web.received.package import ReceivedFileError, shown
 from html_mcp_web.received.wording import Said, say
 
@@ -460,6 +461,8 @@ class PptxRules:
 
     def changed(self, was: etree._Element, now: etree._Element) -> None:
         """Judge a shape n0 and n1 both have, and which differs."""
+        if settled(was, now):
+            return
         if was.tag in (_ALTERNATE, _INK):
             raise self.refused(was, _what(was))
         if was.tag == _FRAME:
