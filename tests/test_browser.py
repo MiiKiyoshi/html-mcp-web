@@ -2328,8 +2328,8 @@ def test_a_drag_over_a_formula_selects_the_letters_it_went_over(tmp_path: Path) 
         assert fraction["whole"] == [False] * 3 and set("minab,pw0.5(+q)") == set(fraction["text"].replace(" ", "")), fraction
         assert drag(tall[0], edges(LINES, "n")[0])["whole"] == [False, False, True]
 
-        def comment(text: str) -> list[dict]:
-            """What is selected, commented on; the marks the comment has then, on screen."""
+        def comment(text: str) -> tuple[list[dict], dict]:
+            """What is selected, commented on; the marks the comment has then, and its number, on screen."""
             browser.find_element("css selector", "#selection-comment-btn").click()
             wait_until(lambda: browser.execute_script('return document.querySelector("#compose-dialog").open === true'))
             browser.find_element("css selector", "#compose-text").send_keys(text)
@@ -2339,20 +2339,25 @@ def test_a_drag_over_a_formula_selects_the_letters_it_went_over(tmp_path: Path) 
                                             if one["thread"][0]["text"] == text), None))
             return wait_until(lambda: browser.execute_script('''
               const frame = document.querySelector("#artifact-frame");
-              const marks = [...frame.contentDocument.querySelectorAll(".html-mcp-highlight")]
-                .filter((mark) => mark.dataset.commentId === arguments[0]).map((mark) => mark.getBoundingClientRect());
               const outer = frame.getBoundingClientRect();
-              return marks.length > 0 && marks.map((mark) => ({left: outer.left + mark.left, right: outer.left + mark.right,
-                top: outer.top + mark.top, bottom: outer.top + mark.bottom}));
+              const on = (element) => {
+                const box = element.getBoundingClientRect();
+                return {left: outer.left + box.left, right: outer.left + box.right, top: outer.top + box.top, bottom: outer.top + box.bottom};
+              };
+              const marks = [...frame.contentDocument.querySelectorAll(".html-mcp-highlight")]
+                .filter((mark) => mark.dataset.commentId === arguments[0]);
+              return marks.length > 0 && [marks.map(on), on(marks.at(-1).nextElementSibling)];
             ''', script_args=[made["id"]]))
 
         k = edges(LINES, "k")
         drag(k[0], k[1])
-        [mark] = comment("Which one is this?")
+        [mark], number = comment("Which one is this?")
         assert abs(mark["left"] - k[0][0]) < 3 and abs(mark["right"] - k[1][0]) < 3, (mark, k)
         assert mark["top"] < k[0][1] < mark["bottom"], (mark, k)
+        # Its number hides no letter: left of it stands the =, so it is above.
+        assert number["bottom"] <= mark["top"] + 1 and abs(number["left"] - mark["left"]) < 2, (number, mark)
         drag(edges(LINES, "H")[0], edges(LINES, "n")[0])
-        [mark] = comment("Both lines.")
+        [mark], number = comment("Both lines.")
         # All of the formula's letters and nothing beside them: its hidden copy reaches far to the right.
         drawn = browser.execute_script('''
           const frame = document.querySelector("#artifact-frame");
@@ -2363,6 +2368,8 @@ def test_a_drag_over_a_formula_selects_the_letters_it_went_over(tmp_path: Path) 
         ''')
         assert abs(mark["left"] - drawn["left"]) < 4 and abs(mark["right"] - drawn["right"]) < 4, (mark, drawn)
         assert abs(mark["top"] - drawn["top"]) < 12 and abs(mark["bottom"] - drawn["bottom"]) < 12, (mark, drawn)
+        # Where nothing stands left of the words, the number does.
+        assert number["right"] <= mark["left"], (number, mark)
 
         drag(edges(FIGURE, "crust")[0], edges(FIGURE, "oven")[1])
         wait_until(lambda: browser.execute_script(

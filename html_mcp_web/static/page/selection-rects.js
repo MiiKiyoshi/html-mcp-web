@@ -2,6 +2,7 @@
 // over. selectionRects(range) gives the boxes on screen of the range's letters, one per line and a
 // formula's in one, and of its pictures, which the comments' marks, the search's marks and the
 // selection's menu are placed by; and selectionSpan(selection), the selection as one range.
+// NOT_DRAWN is what holds text of a page's that is no part of it as read.
 
 import { frameDocument, frameWindow } from "./deck-dom.js";
 import { HIDDEN_COPY } from "./formula-glyphs.js";
@@ -34,7 +35,7 @@ const PICTURE = "img, video, canvas, svg";
 const STROKE = ".frac-line, .hide-tail, .stretchy, .overline-line, .underline-line";
 // What a formula breaks into lines between, and its number.
 const LINE = ".katex .base, .katex .tag";
-const NOT_DRAWN = `${HIDDEN_COPY}, .html-mcp-highlight-layer, .html-mcp-search-layer`;
+export const NOT_DRAWN = `${HIDDEN_COPY}, .html-mcp-highlight-layer, .html-mcp-search-layer`;
 
 const shows = (box) => box.width > 0 && box.height > 0;
 

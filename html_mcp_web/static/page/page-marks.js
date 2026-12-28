@@ -1,6 +1,6 @@
 // The comments' marks on the pages: the words an open comment is on, drawn over in yellow with
-// the comment's number beside them, a box drawn on a page, and a dashed mark where words a comment
-// quotes stood before an edit took them away. The words of the source shown on the page by
+// the comment's number by them (badge-places.js), a box drawn on a page, and a dashed mark where
+// words a comment quotes stood before an edit took them away. The words of the source shown on the page by
 // → Preview are marked in blue for a moment. The marks lie in a layer inside each page, in the
 // page's own pixels, so they move and scale with it. This module keeps the words shown and the
 // comments whose words the page no longer finds, which their cards mark stale.
@@ -15,6 +15,7 @@
 
 import { clear } from "../shared/dom.js";
 import { createListeners } from "../shared/listeners.js";
+import { badgePlaces } from "./badge-places.js";
 import { deckPages, frameDocument, frameOf, frameWindow } from "./deck-dom.js";
 import { selectionRects } from "./selection-rects.js";
 
@@ -37,7 +38,7 @@ export function createPageMarks({ marked, anchors }) {
       .html-mcp-highlight-layer { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: hidden; z-index: 2147483646; pointer-events: none; }
       .html-mcp-highlight-layer, .html-mcp-highlight-layer * { margin: 0; }
       .html-mcp-highlight { position: absolute; border-radius: 2px; background: rgba(246, 216, 74, .42); box-shadow: inset 0 -1px rgba(171, 139, 0, .28); }
-      .html-mcp-highlight-badge { position: absolute; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid #8b7413; border-radius: 9px; color: #302900; background: #ffe77a; font: 11px/16px system-ui, sans-serif; pointer-events: auto; cursor: pointer; }
+      .html-mcp-highlight-badge { position: absolute; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid #8b7413; border-radius: 9px; color: #302900; background: #ffe77a; font: 11px/16px system-ui, sans-serif; pointer-events: auto; cursor: pointer; z-index: 1; }
       .html-mcp-highlight.flash { background: rgba(255, 177, 60, .68); }
       .html-mcp-lost { position: absolute; border-radius: 2px; border: 1px dashed rgba(150, 122, 8, .8); background: rgba(246, 216, 74, .1); }
       .html-mcp-lost.flash { background: rgba(255, 177, 60, .4); }
@@ -79,15 +80,15 @@ export function createPageMarks({ marked, anchors }) {
       width: rect.width / frame.ratio,
       height: rect.height / frame.ratio,
     });
-    const numberedBadge = (comment, count, box, lost) => {
+    const placeBadge = badgePlaces(local);
+    const numberedBadge = (comment, count, frame, box, lost) => {
       const badge = frameDocument().createElement("button");
       badge.type = "button";
       badge.className = lost ? "html-mcp-highlight-badge lost" : "html-mcp-highlight-badge";
       badge.textContent = String(count);
       badge.title = lost ? `${comment.thread[0].text}\n(the text this quotes is gone)` : comment.thread[0].text;
-      Object.assign(badge.style, {
-        left: `${Math.max(0, box.left - 21)}px`, top: `${Math.max(0, box.top - 1)}px`,
-      });
+      const { left, top } = placeBadge(frame, box, badge.textContent.length);
+      Object.assign(badge.style, { left: `${left}px`, top: `${top}px` });
       badge.addEventListener("click", () => pressed.tell(comment.id));
       return badge;
     };
@@ -109,7 +110,7 @@ export function createPageMarks({ marked, anchors }) {
           left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
         });
         marks.appendChild(mark);
-        marks.appendChild(numberedBadge(comment, number, box, false));
+        marks.appendChild(numberedBadge(comment, number, frameOf(page), box, false));
         continue;
       }
       const range = anchors.resolveAnchor(comment.anchor);
@@ -131,7 +132,7 @@ export function createPageMarks({ marked, anchors }) {
           left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
         });
         marks.appendChild(mark);
-        marks.appendChild(numberedBadge(comment, number, box, true));
+        marks.appendChild(numberedBadge(comment, number, placeFrame, box, true));
         continue;
       }
       const marks = layer(frame.page);
@@ -147,7 +148,7 @@ export function createPageMarks({ marked, anchors }) {
         marks.appendChild(mark);
       }
       const firstRect = rects[0];
-      if (firstRect !== undefined) marks.appendChild(numberedBadge(comment, number, local(frame, firstRect), false));
+      if (firstRect !== undefined) marks.appendChild(numberedBadge(comment, number, frame, local(frame, firstRect), false));
     }
     const shown = shownRange;
     const shownFrame = shown === null ? null : frameOf(shown.startContainer);
