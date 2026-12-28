@@ -235,6 +235,7 @@ def test_mcp_connects_after_config_is_created_without_restarting(tmp_path: Path)
         assert "as a confusion report on that page" in mcp.instructions
         assert "judged from the rendered pages alone" in mcp.instructions
         assert "repaired in the content guideline's repair order" in mcp.instructions
+        assert "A request to explain gets a reply, no edit." in mcp.instructions
         # Read only when it applies: the geometric advice rides on a layout answer with errors.
         for gone in ("templates/README.md", "Monitor", "inspect", "resource_uri", "geometric"):
             assert gone not in mcp.instructions, gone

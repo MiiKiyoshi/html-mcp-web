@@ -132,14 +132,15 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
     mcp = _Server(
         "html-mcp-web",
         instructions=(
-            "Work from read_comments(new=True), and pass ids to reread a whole thread. "
+            "Work from read_comments(new=True), and pass ids to reread a thread. "
             "Before editing an artifact, call guide() and read every file in its read list in full. "
             "Treat a question about what any part of a page means as a confusion report on that page, "
             "judged from the rendered pages alone and repaired in the content guideline's repair order. "
+            "A request to explain gets a reply, no edit. "
             "Within the requester's editing "
             "scope, edit, check the affected pages with layout() and image(), and reply with "
             "write_comments. After replying, write in chat only what no thread carries, such as a failed tool or a choice left to the user, not the replies or the edits they report. When a change lies outside that scope or its wording is the "
-            "requester's to choose, suggest instead of editing. The requester resolves threads. Call listen() when the user asks "
+            "requester's to choose, suggest it instead. The requester resolves threads. Call listen() when the user asks "
             "to listen and follow how. Do not poll or duplicate it. "
             f"Setup: read {INIT_GUIDE}."
         ),
