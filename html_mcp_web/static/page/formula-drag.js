@@ -1,14 +1,15 @@
-// A drag of the mouse over a formula selects the whole formula. KaTeX lays a formula out in
-// inline tables whose cells (.vlist) lie over its letters, so the pointer meets a cell rather
-// than a letter: a drag over the words under a brace selected nothing, and one from the words
-// beside a formula into it selected a block of cells that ended wherever the cells did. The
-// source writes a formula as one stretch of TeX, which a comment and Source take whole, so a
-// drag with an end on a formula reaches that formula's edge, and one whose ends are both in
-// one formula selects that formula. A drag whose ends are both outside formulas is left to the
-// browser, as is a touch, whose handles set the selection themselves.
+// A drag of the mouse within a formula selects the letters it went over, and one between a formula
+// and the words around it takes the formula whole. KaTeX lays a formula out in inline tables whose
+// cells (.vlist) lie over its letters, so the pointer meets a cell rather than a letter: left to
+// the browser, a drag over the words under a brace selected nothing, and one from the words beside
+// a formula into it selected a block of cells that ended wherever the cells did. So the letters are
+// found by where they are drawn (formula-glyphs.js). A drag whose ends are both outside formulas is
+// left to the browser, as is a touch, whose handles set the selection themselves.
 //
 // createFormulaDrag(doc) gives down(event) and up(event), for the document's pointerdown and
 // pointerup; up sets the selection before the selection's menu reads it.
+
+import { partBetween } from "./formula-glyphs.js";
 
 const MOVED = 4;
 
@@ -47,10 +48,11 @@ export function createFormulaDrag(doc) {
       if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < MOVED) return;
       const to = end(event.clientX, event.clientY);
       if (to === null || (!from.end.formula && !to.formula)) return;
-      const range = doc.createRange();
+      let range;
       if (from.end.formula && from.end.formula === to.formula) {
-        range.selectNode(from.end.formula);
+        range = partBetween(to.formula, from, { x: event.clientX, y: event.clientY });
       } else {
+        range = doc.createRange();
         // Which end comes first in the text: the drag may run backwards.
         const before = (point) => (point.formula
           ? { node: point.formula.parentNode, offset: Array.prototype.indexOf.call(point.formula.parentNode.childNodes, point.formula) }

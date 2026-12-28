@@ -2,8 +2,8 @@
 // and Source, which shows them where the edit file writes them. The menu comes once a selection
 // has settled, by a mouse, the keys or a finger, and goes with a scroll, a press elsewhere, a
 // gesture that carries the deck, and full screen. This module keeps the anchor the selection
-// would be commented on by, and whether a pointer is down. A drag with an end on a formula
-// selects to that formula's edge (formula-drag.js).
+// would be commented on by, and whether a pointer is down. A drag over a formula selects the
+// letters it went over (formula-drag.js).
 //
 // createSelection takes base(), the route of the artifact's calls; captureTextAnchor(range);
 // pinching(), whether a gesture carries the deck; inFullscreen(); commentOn(anchor); and

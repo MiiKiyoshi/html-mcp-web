@@ -1,9 +1,10 @@
 // Where the words of a range in the artifact are drawn, and the whole of what a reader dragged
-// over. selectionRects(range) gives the boxes on screen of the range's letters, one per line,
-// which the comments' marks, the search's marks and the selection's menu are placed by; and
-// selectionSpan(selection), the selection as one range.
+// over. selectionRects(range) gives the boxes on screen of the range's letters, one per line and a
+// formula's in one, and of its pictures, which the comments' marks, the search's marks and the
+// selection's menu are placed by; and selectionSpan(selection), the selection as one range.
 
 import { frameDocument, frameWindow } from "./deck-dom.js";
+import { HIDDEN_COPY } from "./formula-glyphs.js";
 
 // The whole of what the reader dragged over, as one range. A drag usually leaves one, but KaTeX
 // draws a fraction or a subscript as an inline table (.vlist is a table-cell), and a drag that
@@ -25,8 +26,88 @@ export function selectionSpan(selection) {
 }
 
 export function selectionRects(range) {
-  return svgSelectionRects(range)
-    ?? Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+  return svgSelectionRects(range) ?? pageSelectionRects(range);
+}
+
+const PICTURE = "img, video, canvas, svg";
+// What a formula draws beside its letters: the lines of fractions, roots and bars, and braces.
+const STROKE = ".frac-line, .hide-tail, .stretchy, .overline-line, .underline-line";
+// What a formula breaks into lines between, and its number.
+const LINE = ".katex .base, .katex .tag";
+const NOT_DRAWN = `${HIDDEN_COPY}, .html-mcp-highlight-layer, .html-mcp-search-layer`;
+
+const shows = (box) => box.width > 0 && box.height > 0;
+
+// A range's own client rects hold the box of every element inside it, over the letters' own: a
+// paragraph as wide as the page, and in a formula each of KaTeX's boxes and those of its hidden
+// copy, which reaches far out of the formula. So the letters and the pictures are measured one by
+// one. A formula's letters stand at many heights, and are one box for each line it breaks into.
+function pageSelectionRects(range) {
+  const doc = range.startContainer.ownerDocument;
+  const found = [];
+  const add = (boxes, base, picture = false) => {
+    for (const box of boxes) {
+      if (!shows(box)) continue;
+      const same = base === null ? undefined : found.find((one) => one.base === base);
+      if (same === undefined) {
+        found.push({ base, picture, left: box.left, top: box.top, right: box.right, bottom: box.bottom });
+      } else {
+        same.left = Math.min(same.left, box.left);
+        same.top = Math.min(same.top, box.top);
+        same.right = Math.max(same.right, box.right);
+        same.bottom = Math.max(same.bottom, box.bottom);
+      }
+    }
+  };
+  const inside = (element) => {
+    const own = doc.createRange();
+    own.selectNode(element);
+    return range.compareBoundaryPoints(Range.START_TO_START, own) <= 0
+      && range.compareBoundaryPoints(Range.END_TO_END, own) >= 0;
+  };
+  const visit = (node) => {
+    if (!range.intersectsNode(node)) return;
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const base = element?.closest(LINE) ?? null;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const from = node === range.startContainer ? range.startOffset : 0;
+      const to = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+      if (from >= to || (base !== null && /^[\s\u200b]*$/.test(node.nodeValue.slice(from, to)))) return;
+      const words = doc.createRange();
+      words.setStart(node, from);
+      words.setEnd(node, to);
+      add(svgSelectionRects(words) ?? words.getClientRects(), base);
+      return;
+    }
+    if (element.matches(NOT_DRAWN)) return;
+    if (element.matches(base === null ? PICTURE : STROKE) && inside(element)) {
+      add([element.getBoundingClientRect()], base, base === null);
+      return;
+    }
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.ELEMENT_NODE) visit(child);
+    }
+  };
+  visit(range.commonAncestorContainer);
+  // Words set in pieces, as a bold one in a sentence, are one stretch where no more than a space is
+  // between the pieces; and a formula's bases where they stand side by side, as it breaks into lines
+  // between them only.
+  const joined = [];
+  for (const one of found) {
+    const last = joined[joined.length - 1];
+    const height = last === undefined ? 0 : Math.min(one.bottom - one.top, last.bottom - last.top);
+    const level = height > 0 && Math.min(one.bottom, last.bottom) - Math.max(one.top, last.top) > height / 2;
+    const formula = one.base?.closest(".katex");
+    const beside = level && last.base?.closest(".katex") === formula
+      && (formula || (!one.picture && !last.picture && Math.abs(one.left - last.right) <= height / 4));
+    if (beside) {
+      last.left = Math.min(last.left, one.left);
+      last.top = Math.min(last.top, one.top);
+      last.right = Math.max(last.right, one.right);
+      last.bottom = Math.max(last.bottom, one.bottom);
+    } else joined.push(one);
+  }
+  return joined.map(({ left, top, right, bottom }) => ({ left, top, right, bottom, width: right - left, height: bottom - top }));
 }
 
 // A Range inside an <svg> does not report the characters it holds. Selecting nine letters of a

@@ -2219,12 +2219,14 @@ def test_source_and_page_find_a_formula_by_the_tex_katex_keeps(tmp_path: Path) -
         shared.stop()
 
 
-def test_a_drag_over_a_formula_selects_the_whole_formula(tmp_path: Path) -> None:
+def test_a_drag_over_a_formula_selects_the_letters_it_went_over(tmp_path: Path) -> None:
     """KaTeX lays a formula out in inline tables whose cells lie over its letters. A drag over
     the words under a brace in a figure's formula selected nothing, and one from the words
-    beside an inline formula into it selected a block of cells. A drag with an end on a
-    formula reaches that formula's edge, one with both ends in one formula selects it, and
-    Source then shows the formula's TeX. A press that does not move selects nothing."""
+    beside an inline formula into it selected a block of cells. A drag within a formula selects
+    the letters it went over, and whole what it cuts through; one between a formula and the words
+    beside it takes the formula whole. Source shows the formula's TeX for any of its letters, and
+    a comment is marked by one box over its letters, not by each of KaTeX's boxes and those of its
+    hidden copy. A press that does not move selects nothing."""
     content = tmp_path / "content.html"
     content.write_text(
         '<!doctype html>\n<meta charset="utf-8">\n<title>Math</title>\n'
@@ -2234,7 +2236,9 @@ def test_a_drag_over_a_formula_selects_the_whole_formula(tmp_path: Path) -> None
         '<foreignObject x="0" y="0" width="1000" height="120"><div style="font-size: 24px; text-align: center">'
         '$t + \\underbrace{\\boxed{a\\,\\mathrm{TOP} + b\\,\\mathrm{BASE}}}_{\\text{bake cost, the crust from oven heat}}$'
         '</div></foreignObject>\n</svg>\n'
-        '<p id="words">Bake it at $T_{oven} = 220$ for a while.</p>\n</section>\n'
+        '<p id="words">Bake it at $T_{oven} = 220$ for a while.</p>\n'
+        '<p id="lines" style="text-align: center">$$\\begin{gathered} t_{\\mathrm{bake}}(h) = k\\, H + t_0 \\\\[4pt] '
+        'k = \\min_{a,\\, b}\\; \\frac{p_a + 0.5\\,(b + q)}{w} \\end{gathered}$$</p>\n</section>\n'
         '</body>\n', encoding="utf-8")
     port = available_port()
     config_path = tmp_path / ".html-mcp-web.yaml"
@@ -2248,70 +2252,119 @@ def test_a_drag_over_a_formula_selects_the_whole_formula(tmp_path: Path) -> None
     browser = None
     try:
         shared.ensure()
+        base = f"http://127.0.0.1:{port}"
         browser = launch()
-        browser.set_window_rect(width=1400, height=900)
-        browser.navigate(f"http://127.0.0.1:{port}")
+        browser.set_window_rect(width=1400, height=1000)
+        browser.navigate(base)
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#artifact-status")?.textContent === "ready"'),
             timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
         wait_until(lambda: browser.execute_script(
-            'return document.querySelector("#artifact-frame").contentDocument.querySelectorAll(".katex").length === 2'))
-        # The screen points of words: the first text node holding each, in the frame.
-        points = browser.execute_script('''
-          const frame = document.querySelector("#artifact-frame");
-          const doc = frame.contentDocument;
-          doc.querySelector(".svg-html").scrollIntoView({block: "center"});
-          const outer = frame.getBoundingClientRect();
-          const place = (root, word, side) => {
-            const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-              const at = node.nodeValue.indexOf(word);
-              if (at < 0 || node.parentElement.closest(".katex-mathml")) continue;
+            'return document.querySelector("#artifact-frame").contentDocument.querySelectorAll(".katex").length === 3'))
+
+        def edges(formula: int, word: str) -> tuple[list[float], list[float]]:
+            """The screen points just inside the left and the right edge of the first *word* that the
+            page's *formula*th formula draws, or of a word of the text around them with -1."""
+            return browser.execute_script('''
+              const [formula, word] = arguments;
+              const frame = document.querySelector("#artifact-frame");
+              const doc = frame.contentDocument;
+              const root = formula < 0 ? doc.getElementById("words") : doc.querySelectorAll(".katex-html")[formula];
+              doc.querySelector("#words").scrollIntoView({block: "center"});
+              const outer = frame.getBoundingClientRect();
+              const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+              const nodes = [];
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+              // A letter by itself before the same one inside a word.
+              const node = nodes.find((one) => one.nodeValue === word) ?? nodes.find((one) => one.nodeValue.includes(word));
               const range = doc.createRange();
-              range.setStart(node, at);
-              range.setEnd(node, at + word.length);
+              range.setStart(node, node.nodeValue.indexOf(word));
+              range.setEnd(node, node.nodeValue.indexOf(word) + word.length);
               const box = range.getBoundingClientRect();
-              return [outer.left + (side === "left" ? box.left + 1 : box.right - 1), outer.top + box.top + box.height / 2];
-            }
-          };
-          const figure = doc.querySelector(".svg-html .katex-html");
-          const words = doc.getElementById("words");
-          return {crust: place(figure, "crust", "left"), oven: place(figure, "oven", "right"),
-                  bake: place(words, "Bake", "left"), inside: place(words.querySelector(".katex-html"), "220", "right")};
-        ''')
+              const y = outer.top + box.top + box.height / 2;
+              return [[outer.left + box.left + 1, y], [outer.left + box.right - 1, y]];
+            ''', script_args=[formula, word])
 
         def drag(start, end) -> dict:
             browser.execute_script('document.querySelector("#artifact-frame").contentWindow.getSelection().removeAllRanges()')
             browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
-                .pointer_move(int(start[0]), int(start[1])).pointer_down() \
-                .pointer_move(int(end[0]), int(end[1]), duration=300).pointer_up().perform()
+                .pointer_move(round(start[0]), round(start[1])).pointer_down() \
+                .pointer_move(round(end[0]), round(end[1]), duration=300).pointer_up().perform()
             time.sleep(0.3)
             return browser.execute_script('''
               const doc = document.querySelector("#artifact-frame").contentDocument;
               const selection = doc.defaultView.getSelection();
               if (selection.rangeCount === 0 || selection.isCollapsed) return {collapsed: true};
               const range = selection.getRangeAt(0);
-              const [figure, inline] = doc.querySelectorAll(".katex");
-              const whole = (formula) => range.comparePoint(formula, 0) === 0
-                && range.comparePoint(formula, formula.childNodes.length) === 0;
-              return {figure: whole(figure), inline: whole(inline), text: range.toString().slice(0, 4),
+              const whole = [...doc.querySelectorAll(".katex")].map((formula) => range.comparePoint(formula, 0) === 0
+                && range.comparePoint(formula, formula.childNodes.length) === 0);
+              return {whole, text: range.toString().replace(/\\u200b/g, "").replace(/\\s+/g, " "),
                       menu: !document.querySelector("#selection-menu").classList.contains("hidden")};
             ''')
 
-        under_brace = drag(points["crust"], points["oven"])
-        assert under_brace.get("figure") and not under_brace["inline"] and under_brace["menu"], under_brace
-        backwards = drag(points["oven"], points["crust"])
-        assert backwards.get("figure") and backwards["menu"], backwards
-        into = drag(points["bake"], points["inside"])
-        assert into.get("inline") and into["text"] == "Bake" and into["menu"], into
+        FIGURE, INLINE, LINES = 0, 1, 2
+        crust, oven = edges(FIGURE, "crust")[0], edges(FIGURE, "oven")[1]
+        for start, end in ((crust, oven), (oven, crust)):
+            assert drag(start, end) == {"whole": [False] * 3, "text": "crust from oven", "menu": True}
+        into = drag(edges(-1, "Bake")[0], edges(INLINE, "220")[1])
+        assert into["whole"] == [False, True, False] and into["text"].startswith("Bake it at") and into["menu"], into
         browser.execute_script('document.querySelector("#artifact-frame").contentWindow.getSelection().removeAllRanges()')
         browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
-            .pointer_move(int(points["oven"][0]), int(points["oven"][1])).pointer_down().pointer_up().perform()
+            .pointer_move(round(oven[0]), round(oven[1])).pointer_down().pointer_up().perform()
         time.sleep(0.3)
         assert browser.execute_script(
             'return document.querySelector("#artifact-frame").contentWindow.getSelection().isCollapsed')
 
-        drag(points["crust"], points["oven"])
+        # Two lines: t_bake(h) = k H + t_0, and k = min over a, b of a fraction.
+        k, tall = edges(LINES, "k"), edges(LINES, "H")
+        for start, end, text in (
+                (k[0], k[1], "k"), (k[1], k[0], "k"), (k[0], tall[1], "kH"),
+                # A script from outside it, and part of a fraction's half from inside.
+                (tall[0], edges(LINES, "0")[1], "H+t0"),
+                (edges(LINES, "0.5")[0], edges(LINES, "q")[1], "0.5(b+q")):
+            assert drag(start, end) == {"whole": [False] * 3, "text": text, "menu": True}
+        # From outside a fraction into it, all of it, and from one line into the other, both.
+        fraction = drag(edges(LINES, "n")[0], edges(LINES, "0.5")[1])
+        assert fraction["whole"] == [False] * 3 and set("minab,pw0.5(+q)") == set(fraction["text"].replace(" ", "")), fraction
+        assert drag(tall[0], edges(LINES, "n")[0])["whole"] == [False, False, True]
+
+        def comment(text: str) -> list[dict]:
+            """What is selected, commented on; the marks the comment has then, on screen."""
+            browser.find_element("css selector", "#selection-comment-btn").click()
+            wait_until(lambda: browser.execute_script('return document.querySelector("#compose-dialog").open === true'))
+            browser.find_element("css selector", "#compose-text").send_keys(text)
+            browser.find_element("css selector", "#compose-submit").click()
+            wait_until(lambda: browser.execute_script('return document.querySelector("#compose-dialog").open === false'))
+            made = wait_until(lambda: next((one for one in get_json(f"{base}/artifacts/slides/comments")["comments"]
+                                            if one["thread"][0]["text"] == text), None))
+            return wait_until(lambda: browser.execute_script('''
+              const frame = document.querySelector("#artifact-frame");
+              const marks = [...frame.contentDocument.querySelectorAll(".html-mcp-highlight")]
+                .filter((mark) => mark.dataset.commentId === arguments[0]).map((mark) => mark.getBoundingClientRect());
+              const outer = frame.getBoundingClientRect();
+              return marks.length > 0 && marks.map((mark) => ({left: outer.left + mark.left, right: outer.left + mark.right,
+                top: outer.top + mark.top, bottom: outer.top + mark.bottom}));
+            ''', script_args=[made["id"]]))
+
+        k = edges(LINES, "k")
+        drag(k[0], k[1])
+        [mark] = comment("Which one is this?")
+        assert abs(mark["left"] - k[0][0]) < 3 and abs(mark["right"] - k[1][0]) < 3, (mark, k)
+        assert mark["top"] < k[0][1] < mark["bottom"], (mark, k)
+        drag(edges(LINES, "H")[0], edges(LINES, "n")[0])
+        [mark] = comment("Both lines.")
+        # All of the formula's letters and nothing beside them: its hidden copy reaches far to the right.
+        drawn = browser.execute_script('''
+          const frame = document.querySelector("#artifact-frame");
+          const outer = frame.getBoundingClientRect();
+          const base = frame.contentDocument.querySelector("#lines .katex-html .base").getBoundingClientRect();
+          return {left: outer.left + base.left, right: outer.left + base.right,
+                  top: outer.top + base.top, bottom: outer.top + base.bottom};
+        ''')
+        assert abs(mark["left"] - drawn["left"]) < 4 and abs(mark["right"] - drawn["right"]) < 4, (mark, drawn)
+        assert abs(mark["top"] - drawn["top"]) < 12 and abs(mark["bottom"] - drawn["bottom"]) < 12, (mark, drawn)
+
+        drag(edges(FIGURE, "crust")[0], edges(FIGURE, "oven")[1])
         wait_until(lambda: browser.execute_script(
             'return !document.querySelector("#selection-menu").classList.contains("hidden")'))
         browser.find_element("css selector", "#selection-source-btn").click()
