@@ -28,6 +28,7 @@ from tests.html_chrome import needs_browser  # noqa: E402
 from tests.native import needs_editors  # noqa: E402
 from tests.received import word_sample  # noqa: E402
 from tests.received_pptx import picture  # noqa: E402
+from tests.test_browser import wait_until  # noqa: E402
 from tests.test_mcp_server import available_port  # noqa: E402
 from tests.test_native_slides import CONTENT, Talk, exported  # noqa: E402
 
@@ -214,8 +215,19 @@ async def test_the_browser_asks_for_nothing_but_the_page(tmp_path: Path, elsewhe
     secret = tmp_path / "secret.png"
     secret.write_bytes(picture((255, 0, 255), "PNG", (400, 300)))
     monkeypatch.setattr(markup, "still", lambda text, *others: text)
+    ran = {"img", "fetch", "beacon", "socket", "frame"}
     if not kept:
         monkeypatch.setattr(Page, "keep_to", lambda *others: None)
+        navigate = Page.navigate
+
+        def staying(page: Page, url: str) -> None:
+            """A page's load does not wait for what its scripts ask for, and the browser is closed once
+            it is drawn: here it stays until all of that was asked."""
+            navigate(page, url)
+            if page.execute_script("return document.querySelector('svg[onload]') !== null"):
+                wait_until(lambda: ran <= set(asked) and "GET /state?fetch" in (talk.asked if fmt == "pptx" else own))
+
+        monkeypatch.setattr(Page, "navigate", staying)
     (root := tmp_path / "project").mkdir()
 
     def filled(port: int, alias: str) -> str:
@@ -254,7 +266,7 @@ async def test_the_browser_asks_for_nothing_but_the_page(tmp_path: Path, elsewhe
         assert {"css", "import", "font", "image", "feimage", "iframe", "object"} <= set(asked), asked
         assert {"GET /state?image", "GET /state?use"} <= set(own)
     else:
-        assert {"img", "fetch", "beacon", "socket", "frame"} <= set(asked), asked
+        assert ran <= set(asked), asked
         assert "GET /state?fetch" in own and any(one.startswith("POST") for one in own)
 
 

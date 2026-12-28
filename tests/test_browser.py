@@ -5177,19 +5177,21 @@ def test_a_trackpads_pinch_never_magnifies_the_window_and_always_shrinks_it_back
         wait_until(lambda: driver.execute_script(previews) > 0)
         pinch("#thumbs-frame", 2)
         assert scale() == 1, "over the slide previews"
-        # Safari's pinch, each step of which is refused or left to it alone.
-        assert driver.execute_script("""
-            const root = document.querySelector("#thumbs-frame").contentDocument.documentElement;
-            return [1.01, 1.8, 1, 0.99, 0.4].map((scale) => {
-              const step = new Event("gesturechange", { bubbles: true, cancelable: true });
-              step.scale = scale;
-              return !root.dispatchEvent(step);
-            });""") == [True, True, False, False, False]
+        # Safari takes the whole of a pinch whose start is not refused.
+        refused = """
+            const documents = [document, ...["#thumbs-frame", "#artifact-frame"].map((frame) => document.querySelector(frame).contentDocument)];
+            return documents.map((doc) => {
+              const refused = !doc.documentElement.dispatchEvent(new Event("gesturestart", { bubbles: true, cancelable: true }));
+              doc.documentElement.dispatchEvent(new Event("gestureend", { bubbles: true, cancelable: true }));
+              return refused;
+            });"""
+        assert driver.execute_script(refused) == [True, True, True]
 
         zoomed = 'return !document.querySelector("#zoom-reset-btn").classList.contains("hidden")'
         for place in ("#artifact-frame", ".topbar"):
             driver.execute_cdp_cmd("Emulation.setPageScaleFactor", {"pageScaleFactor": 2})
             wait_until(lambda: scale() == 2, seen=scale)
+            assert driver.execute_script(refused) == [False, False, False]
             pinch(place, 0.3)
             wait_until(lambda: scale() == 1, seen=lambda: (place, scale()))
             assert not driver.execute_script(zoomed), place

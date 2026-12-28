@@ -564,6 +564,7 @@ export function createZoom({ showing, layout = () => null }) {
     settled: settled.add,
     applied: applied.add,
     attach() {
+      window.htmlMcpHoldSize.zoomed = pageIsZoomed;
       document.addEventListener("wheel", handleViewerWheel, { passive: false });
       for (const kind of ["gesturestart", "gesturechange", "gestureend"]) {
         document.addEventListener(kind, handleViewerGesture, { passive: false });
