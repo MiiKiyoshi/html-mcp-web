@@ -400,10 +400,14 @@ class Composed:
         own = _xfrm(shape)
         if own is not None:
             return [int(own[at].get(name)) for at, name in ((0, "x"), (0, "y"), (1, "cx"), (1, "cy"))]
-        tree = shape.getparent()
+        tree, held = shape.getparent(), shape.find("{*}nvSpPr/{*}nvPr/{*}ph")
+        while etree.QName(tree).namespace == _MC:
+            tree = tree.getparent()
         deck = Presentation(io.BytesIO(self.data))
-        found = next((one for page in deck.slides if str(page.part.partname) == f"/{slide}" for one in page.shapes
-                      if one.shape_id == int(shape[0][0].get("id"))), None)
+        page = next(page for page in deck.slides if str(page.part.partname) == f"/{slide}")
+        found = next((one for one in page.shapes if one.shape_id == int(shape[0][0].get("id"))), None)
+        if found is None and held is not None:  # an equation box, which python-pptx does not list
+            found = next((one for one in page.slide_layout.placeholders if one.placeholder_format.idx == int(held.get("idx", 0))), None)
         if tree.tag != f"{{{P}}}spTree" or found is None or found.width is None:
             raise ReceivedFileError("the shape has no place of its own; nothing was written")
         return [found.left, found.top, found.width, found.height]

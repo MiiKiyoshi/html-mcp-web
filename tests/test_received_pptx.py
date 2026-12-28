@@ -268,8 +268,11 @@ def test_a_deck_saved_by_libreoffice_keeps_its_own_spacing():
 # What is refused, by name
 
 
-def test_an_equation_box_is_refused():
-    message = refusal(korean_pptx(), (slide(12), typed("넓이는", "둘레는")))
+def test_an_equation_box_changed_only_where_programs_without_equations_look_is_refused():
+    def other(root):
+        choice, fallback = root.find(f".//{tag('mc:AlternateContent')}")
+        next(fallback.iter(tag("a:t"))).text = "둘레는"
+    message = refusal(korean_pptx(), (slide(12), other))
     assert message.startswith("slide 12 ('수식 상자'): the editor changed an equation box")
 
 

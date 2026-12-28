@@ -19,7 +19,7 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.office import OFFICE, Merge, Side, Writer, alike, kids, local, pairs, refuse, rels_of
 from html_mcp_web.received.package import PPTX_MAIN
-from html_mcp_web.received.pptx_equations import settle, versions
+from html_mcp_web.received.pptx_equations import equation_in, settle, versions
 
 Element = etree._Element
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -440,6 +440,7 @@ class _Told(Writer):
                         self.of[was] = place = back
                     else:
                         self.shape(place, was, shape)
+                        place = self.of[was]
             if place.getparent() is not mine or last is not None and mine.index(place) < mine.index(last):
                 if last is None:
                     first = next((index for index, kid in enumerate(mine) if kid.tag in _SHAPES), None)
@@ -482,7 +483,12 @@ class _Told(Writer):
         if shape.tag != _ALTERNATE and (boxes := versions(place)):
             before = copy.deepcopy(boxes[0])
             self.shape(boxes[0], was, shape)
-            settle(place, before)
+            if equation_in(boxes[0]):
+                settle(place, before)
+            else:  # without its equation it is a shape as any other
+                place.getparent().replace(place, boxes[0])
+                boxes[0].tail = None
+                self.of[was] = boxes[0]
             return
         if place.tag == _ALTERNATE and shape.tag != _ALTERNATE:
             for version in kids(place):

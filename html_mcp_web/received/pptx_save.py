@@ -45,6 +45,7 @@ from lxml import etree
 from html_mcp_web.received.canon import canonical
 from html_mcp_web.received.graft import SpliceConflict, graft, too_large
 from html_mcp_web.received.package import CONTENT_TYPES, PPTX_MAIN, Package, ReceivedFileError, parse_xml, shown
+from html_mcp_web.received.pptx_equations import versions
 from html_mcp_web.received.pptx_history import Before, Since
 from html_mcp_web.received.pptx_rules import (A, P, Earlier, PptxRules, _shapes, _timings, copy_loses, held_by,
                                               lacks, listed, reordered, touched, unseen)
@@ -845,6 +846,8 @@ class _PptxSave:
         """Remember what the page no longer shows, for stay_inside (*n0* and *n1* name relationships
         by the file's ids)."""
         links, now = _links(self.o_parts, name), {node.get(key) for node, key in _references(n1)}
+        # The picture of an equation box is of no shape the owner sees.
+        now |= {node.get(key) for shape in _shapes(n0).values() for other in versions(shape)[1:] for node, key in _references(other)}
         self.unshown += [(where, links[rid].get("Type", "").rpartition("/")[2], _target(name, links[rid]))
                          for rid in dict.fromkeys(node.get(key) for node, key in _references(n0))
                          if rid in links and rid not in now and links[rid].get("TargetMode") != "External"

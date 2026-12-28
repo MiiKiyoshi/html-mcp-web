@@ -43,22 +43,30 @@ def settle(box: etree._Element, before: etree._Element) -> None:
     first, *others = versions(box)
     moved = _elsewhere(before) == _elsewhere(first)
     for other in others:
-        old, new = other.find(_XFRM), first.find(_XFRM)
-        if moved and old is not None and new is not None:
-            old.getparent().replace(old, _alone(new))
+        old, new, looks = other.find(_XFRM), first.find(_XFRM), other.find(f"{{{P}}}spPr")
+        if moved and new is not None and looks is not None:
+            if old is not None:
+                looks.remove(old)
+            looks.insert(0, _alone(new))
         elif not moved or _place(before) != _place(first):
             other.getparent().replace(other, _in_words(first))
 
 
-def settled(was: etree._Element, now: etree._Element) -> bool:
-    """Whether *now* is the equation box *was* after a change that settle() followed."""
+def followed(was: etree._Element, now: etree._Element) -> etree._Element | None:
+    """The equation box *was* with the first version of *now*, and the others brought after it; None for others."""
     if not versions(was) or not versions(now):
-        return False
-    due = copy.deepcopy(was)
+        return None
+    due = _alone(was)
     first = versions(due)[0]
     first.getparent().replace(first, _alone(versions(now)[0]))
     settle(due, versions(was)[0])
-    return _said(due) == _said(now)
+    return due
+
+
+def settled(was: etree._Element, now: etree._Element) -> bool:
+    """Whether *now* is the equation box *was* after a change that settle() followed."""
+    due = followed(was, now)
+    return due is not None and _said(due) == _said(now)
 
 
 def _alone(element: etree._Element) -> etree._Element:
@@ -136,7 +144,7 @@ def in_line(element: etree._Element | None) -> str:
         found = element.find(f"*/{{{M}}}{name}")
         return usual if found is None else found.get(f"{{{M}}}val", "")
 
-    low, high = held("sub") and f"_{held('sub')}", held("sup") and f"^{held('sup')}"
+    low, high = (said and mark + said for mark, said in (("_", held("sub")), ("^", held("sup"))))
     match etree.QName(element).localname:
         case "t":
             return element.text or ""
@@ -152,6 +160,10 @@ def in_line(element: etree._Element | None) -> str:
             return f"{sign('chr', '∫')}{low}{high} {part('e')}"
         case "limLow" | "limUpp":
             return f"{part('e')}{'_' if element.tag.endswith('Low') else '^'}{held('lim')}"
+        case "acc":
+            return part("e") + sign("chr", "\u0302")
+        case "bar":
+            return part("e") + ("\u0305" if sign("pos", "bot") == "top" else "\u0332")
         case "func":
             return f"{part('fName')} {part('e')}"
         case "d":

@@ -152,6 +152,9 @@ def _apart(ops: list[dict[str, Any]], labels: list[str]) -> None:
             raise refused(f"{labels[at]}: op {replaced[slide] + 1} replaces that slide; change the new one in the next batch")
         if (op["op"] in OPERATIONS or "equation" in op) and slide in deleted:
             raise refused(f"{labels[at]}: op {deleted[slide] + 1} deletes that slide")
+        copied = next((later for later, one in enumerate(ops) if later > at and one["op"] == "duplicate_slide" and one.get("slide") == slide), None)
+        if "equation" in op and copied is not None:
+            raise refused(f"{labels[at]}: op {copied + 1} copies that slide as it was; change the words beside an equation in the batch before")
 
 
 class _Plan:

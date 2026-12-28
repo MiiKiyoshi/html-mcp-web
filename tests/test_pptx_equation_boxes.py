@@ -207,3 +207,117 @@ def test_a_save_of_the_page_writes_both_versions(fallback: str, equation: str) -
     first, *others = boxes(saved(typed))
     assert words(first).startswith("높이는 5 ") and (first.find(".//{*}sSup") is not None) == (equation == SQUARED)
     assert [words(box) for box in others] == ["높이는 5 " + ("x^2" if equation == SQUARED else "μm") + " 이하"] * (fallback != "nothing")
+
+
+class Page:
+    """The deck open in ONLYOFFICE, whose outputs show the box once, saved again and again."""
+
+    def __init__(self, data: bytes):
+        root = etree.fromstring(parts_of(data)[SLIDE])
+        both = root.find(f".//{tag('mc:AlternateContent')}")
+        both.getparent().replace(both, versions(both)[0])
+        self.shown = {**parts_of(data), SLIDE: etree.tostring(root)}
+        self.opened = self.file, self.output = data, self.told()
+        self.before: list[bytes] = []
+        self.notes: list[str] = []
+
+    def told(self, *changes) -> bytes:
+        from tests.office_writer import as_office_deck
+
+        def on(pages):
+            for change in changes:
+                change(next(one for one in pages[SLIDE].iter(tag("p:sp")) if one[0][0].get("name") == "수식 상자"))
+        return as_office_deck(self.shown, on)
+
+    def save(self, *changes) -> list[str]:
+        """What each version of the box says once the page is as opened but for *changes*."""
+        from html_mcp_web.received import office
+        from html_mcp_web.received.pptx_save import splice_pptx
+
+        output = self.told(*changes)
+        done = splice_pptx(self.file, self.file, office.as_the_file(self.file, self.output, output, self.opened), mode="editor",
+                           pristine=self.opened[0], earlier=self.before[::-1])
+        self.before.append(self.file)
+        self.file, self.output, self.notes = done.data, output, done.notes
+        both = etree.fromstring(parts_of(self.file)[SLIDE]).find(f".//{tag('mc:AlternateContent')}")
+        return [words(one) for one in versions(both)] if both is not None else []
+
+
+def typed(box: etree._Element) -> None:
+    next(box.iter(tag("a:t"))).text = "높이는 5 "
+
+
+def with_fit(kind: str, **values: str) -> bytes:
+    parts = parts_of(deck())
+    root = etree.fromstring(parts[SLIDE])
+    etree.SubElement(versions(root.find(f".//{tag('mc:AlternateContent')}"))[0].find(f".//{tag('a:bodyPr')}"), tag(kind), **values)
+    return zipped({**parts, SLIDE: etree.tostring(root)})
+
+
+def test_what_was_typed_is_undone_after_a_save() -> None:
+    page = Page(deck())
+    assert page.save(typed) == ["높이는 5 μm 이하"] * 2
+    assert not any("picture" in note for note in page.notes)  # the owner deleted none
+    assert page.save() == ["두께는 5 μm 이하"] * 2
+    assert page.save(typed) == ["높이는 5 μm 이하"] * 2
+
+
+def test_a_size_the_editor_works_out_alone_is_no_change() -> None:
+    def taller(box):
+        box.find(f"{tag('p:spPr')}/{tag('a:xfrm')}")[1].set("cy", "510000")
+
+    def smaller(box):
+        box.find(f".//{tag('a:normAutofit')}").set("fontScale", "85000")
+
+    page = Page(with_fit("a:spAutoFit"))
+    assert page.save(taller) == ["두께는 5 μm 이하", " "] and {place(box)[3] for box in boxes(page.file)} == {"500000"}
+    page = Page(with_fit("a:normAutofit", fontScale="92500"))
+    assert page.save(smaller) == ["두께는 5 μm 이하", " "]
+
+
+def test_the_equation_is_deleted_and_comes_back() -> None:
+    def without(box):
+        for one in list(box.iter("{*}m")):
+            one.getparent().remove(one)
+
+    page = Page(deck())
+    assert page.save(without) == [] and "두께는 5  이하" in "".join(etree.fromstring(parts_of(page.file)[SLIDE]).itertext())
+    assert page.save(without, typed) == []
+    assert page.save()[0] == "두께는 5 μm 이하"
+
+
+def test_a_field_of_the_box_is_not_lost() -> None:
+    parts = parts_of(deck())
+    root = etree.fromstring(parts[SLIDE])
+    paragraph = versions(root.find(f".//{tag('mc:AlternateContent')}"))[0].find(f".//{tag('a:p')}")
+    field = etree.SubElement(paragraph, tag("a:fld"), id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}", type="datetime1")
+    etree.SubElement(field, tag("a:t")).text = "1/1"
+    page = Page(zipped({**parts, SLIDE: etree.tostring(root)}))
+    with pytest.raises(ReceivedFileError, match="a field"):
+        page.save(lambda box: [one.getparent().remove(one) for one in list(box.iter(tag("a:fld")))])
+
+
+def test_a_box_that_stands_where_its_layout_says_is_moved() -> None:
+    from pptx import Presentation
+
+    data = deck()
+    layout = Presentation(io.BytesIO(data)).slides[11].slide_layout
+    held = next(one for one in layout.placeholders if one.width)
+    parts = parts_of(data)
+    root = etree.fromstring(parts[SLIDE])
+    for box in versions(root.find(f".//{tag('mc:AlternateContent')}")):
+        looks = box.find(tag("p:spPr"))
+        looks.remove(looks.find(tag("a:xfrm")))
+        etree.SubElement(box.find(f"{tag('p:nvSpPr')}/{tag('p:nvPr')}"), tag("p:ph"), idx=str(held.placeholder_format.idx))
+    moved = boxes(edit(zipped({**parts, SLIDE: etree.tostring(root)}), {"op": "set_frame", "block": "s12.sh1", "x": 0})[0])
+    assert [place(box) for box in moved] == [["0", str(held.top), str(held.width), str(held.height)]] * 2
+    assert moved[1].find(".//{*}blip") is not None
+
+
+def test_a_slide_changed_beside_an_equation_is_not_copied_in_the_same_batch() -> None:
+    from html_mcp_web.native import slides
+
+    ops = [{**replaced("5", "6"), "equation": True}, {"op": "duplicate_slide", "slide": "s12"}]
+    with pytest.raises(ReceivedFileError, match="op 2 copies that slide"):
+        slides.check(ops, ["op 1", "op 2"])
+    slides.check(ops[::-1], ["op 1", "op 2"])
