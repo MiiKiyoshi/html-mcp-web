@@ -558,11 +558,18 @@ def test_the_agent_reads_and_edits_a_deck(deck, tmp_path: Path) -> None:
     assert "s4.sh1.r3.c0 ¶ 장비\n" in text and "s6.sh0.p0 ¶ [title] 현장 사진" in text and "s12" not in text
     with pytest.raises(Exception, match="equation"):
         tool(mcp, "edit_document", artifact="Deck", revision=2, ops=[{"op": "set_text", "block": "s11.sh1.p0", "text": "x"}])
+    # The words beside the equation are html-mcp's own to change, in one batch with the host's.
+    moved = answer(tool(mcp, "edit_document", artifact="Deck", revision=2, ops=[
+        {"op": "replace_text", "block": "s11.sh1.p0", "find": "넓이는", "with": "면적은"}, {"op": "set_frame", "block": "s11.sh1", "x": 64},
+        {"op": "set_text", "block": "s11.sh0.p0", "text": "새 제목"}]))
+    assert moved["changed"] == ["s11.sh0.p0", "s11.sh1.p0", "s11.sh1"]
+    text = answer(tool(mcp, "read_document", artifact="Deck", blocks="11-11"))["text"]
+    assert "s11.sh1.p0 ¶ 면적은 {equation}" in text and "새 제목" in text
     # What only a Word or Hangul file has is refused in words, by the routes the page calls too.
-    for path, body in (("decide", {"revision": 2, "ids": "all", "accept": True}), ("copy", {"threads": True})):
+    for path, body in (("decide", {"revision": 3, "ids": "all", "accept": True}), ("copy", {"threads": True})):
         status, said = asked(f"{base}/native/review/{path}", body)
         assert status == 400 and "PowerPoint" in json.loads(said)["refused"], path
-    assert answer(tool(mcp, "read_document", artifact="Deck", blocks="1-1"))["revision"] == 2
+    assert answer(tool(mcp, "read_document", artifact="Deck", blocks="1-1"))["revision"] == 3
 
 
 @needs_editors

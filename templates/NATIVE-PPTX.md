@@ -58,7 +58,7 @@ Prefer `insert_slides` to `add_slide` for a slide with a figure, a table or more
 
 `path` is an svg, png, jpg or gif inside the project. `insert_picture` fits it into `frame`. `replace_picture` keeps the place, the width, and a `source` and `alt` you leave out. `source` is the link to where it is made (Figma, datadeck), if the svg's root has none. A figure changed there: export it to an svg in the project and `replace_picture` the one of that link.
 
-Frames are in pixels of a slide 1280 wide (720 high at 16:9). `set_frame` moves and sizes any shape. A group is moved whole.
+Frames are in pixels of a slide 1280 wide (720 high at 16:9). `set_frame` moves and sizes any shape, a group whole. Beside an `{equation}`, use `replace_text`.
 
 Text you make longer in a box that shrinks its text to fit is not fitted again until the box is edited in PowerPoint or on the page, so it may run out of the box. Keep to the length that was there, and look at each slide you changed with `image(artifact, page=N)`.
 

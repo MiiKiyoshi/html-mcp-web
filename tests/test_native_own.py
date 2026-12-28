@@ -82,7 +82,7 @@ async def test_fields_are_checked_before_anything_is_done(op, said):
         fmt = "hwpx"
 
     with pytest.raises(ReceivedFileError, match=said):
-        await own.edited(Untouched(), None, b"", [op], "Agent", 1)
+        await own.edited(Untouched(), None, b"", [op], "Agent", 1, own.unknown_to_host([op], "hwpx", b""))
 
 
 def test_the_source_is_told_of_each_picture_of_a_line(monkeypatch):

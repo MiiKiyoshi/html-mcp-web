@@ -109,6 +109,23 @@ def test_a_deck_is_edited_by_both(tmp_path: Path) -> None:
         page.browser.assert_quiet_console()
 
 
+def test_an_equation_box_is_typed_in_and_moved(tmp_path: Path) -> None:
+    """Catches: the save of a change to one refused, and with it every later save of the file."""
+    from tests.test_pptx_equation_boxes import boxes, deck, place, words
+
+    with received(tmp_path, ("Letter.pptx", deck())) as page:
+        page.run(INNER + "api.WordControl.GoToPage(11)")
+        page.click("pptx", "두께")
+        page.type("햔")
+        wait_until(lambda: [words(box) for box in boxes(page.file())] == ["두께는 햔5 μm 이하"] * 2 and page.status() == "Saved", 30)
+        page.run(INNER + """const box = logic.Slides[11].cSld.spTree.find((one) => one.getObjectName() === '수식 상자');
+          logic.StartAction(1); box.spPr.xfrm.setOffX(20); box.recalculate(); logic.Recalculate(); logic.FinalizeAction();""")
+        page.type("귤")
+        wait_until(lambda: [(words(box), place(box)[0]) for box in boxes(page.file())] == [("두께는 햔귤5 μm 이하", "720000")] * 2
+                   and page.status() == "Saved", 30)
+        page.browser.assert_quiet_console()
+
+
 SIMPLER = "This file opens in the simpler editor: "
 
 

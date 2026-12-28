@@ -14,7 +14,7 @@ PptxRules has three steps, two before the graft and one after it:
   place, size, turn, geometry, fills, lines, order, name and alternative text, shapes, groups,
   pictures, tables and connectors that are new, any shape deleted, and the animations a deleted
   shape or an edited text takes along. Refused: anything changed in an
-  mc:AlternateContent (an equation box), a chart, SmartArt, ink or an embedded object, a new one
+  mc:AlternateContent (but an equation box whose versions agree, pptx_equations.py), a chart, SmartArt, ink or an embedded object, a new one
   of these, a field taken out of a text that stays, any other animation, and the slide's own
   settings, background and transition.
 - kept(o, n0, n1, written), in both modes: the written part holds everything the file held but
@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable
 from lxml import etree
 
 from html_mcp_web.received.canon import canonical
+from html_mcp_web.received.pptx_equations import followed, settled, versions
 from html_mcp_web.received.package import ReceivedFileError, shown
 from html_mcp_web.received.wording import Said, say
 
@@ -346,6 +347,10 @@ class PptxRules:
         """Take out of *n0* and *n1*, in place, the fit values that did not change with a text or
         a table. A value kept back in an earlier save stays in the editor's outputs, so *n0* takes
         the file's value also where the text did change: then n1's is written over it."""
+        # An equation box that differs only in its version without the equation is left to be refused.
+        shown = _shapes(n1)
+        boxes = [(was, now) for key, was in _shapes(n0).items() if (now := shown.get(key)) is not None and versions(was)
+                 and versions(now) and (settled(was, now) or not _same(versions(was)[0], versions(now)[0]))]
         mine, before, after = (_keyed(root.iter(_SP, _FRAME)) for root in (o, n0, n1))
         for key, was in before.items():
             now, file = after.get(key), mine.get(key)
@@ -367,6 +372,11 @@ class PptxRules:
                 if self.height(*places, edited):
                     self.notes.append(say("kept height" if was.tag == _SP else "kept table height",
                                           where=self.at(now)))
+        # The other version of an equation box goes by the one whose values are now taken out.
+        for was, now in boxes:
+            due = followed(was, now)
+            due.tail = now.tail
+            now.getparent().replace(now, due)
 
     @staticmethod
     def shrink(file, was, now, edited: bool) -> bool:
@@ -420,7 +430,7 @@ class PptxRules:
                 touched.update(named.get("id") for named in _own(shape).iter(_C_NV_PR))
             elif not _same(was_own := _own(shape), now_own := _own(now)):
                 self.changed(was_own, now_own)
-                if not _same(shape.find(_TX_BODY), now.find(_TX_BODY)):
+                if not _same(*((versions(one) or [one])[0].find(_TX_BODY) for one in (shape, now))):
                     touched.add(key[1])
         for key, shape in after.items():
             if key not in before:
@@ -460,6 +470,8 @@ class PptxRules:
 
     def changed(self, was: etree._Element, now: etree._Element) -> None:
         """Judge a shape n0 and n1 both have, and which differs."""
+        if settled(was, now):
+            was, now = versions(was)[0], versions(now)[0]
         if was.tag in (_ALTERNATE, _INK):
             raise self.refused(was, _what(was))
         if was.tag == _FRAME:

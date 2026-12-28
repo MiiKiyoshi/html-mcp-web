@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import io
 import random
-import re
 import time
 from pathlib import Path
 
@@ -207,25 +206,42 @@ def test_a_dragged_box_is_saved(tmp_path: Path) -> None:
         assert sum(was.get(number) != now[number] for number in now) == 1
 
 
-def test_a_refused_edit_says_why(tmp_path: Path) -> None:
+def test_words_beside_an_equation_are_saved(tmp_path: Path) -> None:
     data = korean_pptx()
     with received(tmp_path, ("Deck.pptx", data)) as page:
         deck = Deck(page)
         deck.turn_to(12, "넓이는")
         deck.write_after("넓이는")
         page.type("가")
+        deck.saved(2)
+        assert differing(parts_of(data), deck.parts()) == {SLIDE(12)}
+        # In the version with the equation and in the one for programs that show none.
+        assert deck.parts()[SLIDE(12)].decode().count("<a:t>가</a:t>") == 2
+
+
+@not_in_safari("its engine sends no cut or paste for an object chosen as a whole")
+def test_a_refused_edit_says_why(tmp_path: Path) -> None:
+    data = korean_pptx()
+    with received(tmp_path, ("Deck.pptx", data)) as page:
+        deck = Deck(page)
+        deck.turn_to(6, "분기별 매출")
+        deck.press_at(wait_until(lambda: page.run(PART, ".pptx-surface__slide [data-kind=chart]")))
+        for key in "xv":
+            keys(page, key, held=MOD)
+            time.sleep(0.4)
         wait_until(lambda: page.status() == "Not saved", 30)
-        assert re.match(r"Not saved: .*slide 12 \('수식 상자'\)", page.run(BAND)), page.run(BAND)
-        assert page.file("Deck") == data and page.revision("Deck") == 1
+        assert page.run(BAND).startswith("Not saved: the editor holds a chart pasted into the deck"), page.run(BAND)
+        kept, revision = page.file("Deck"), page.revision("Deck")
         with page.reloading():
             page.button("#native-band", "Reload file")
         assert page.run(BAND).startswith("A version of this file with changes that are not in it is kept")
         page.button("#native-band", "Dismiss")
-        assert page.file("Deck") == data
+        assert page.file("Deck") == kept
+        deck.turn_to(12, "넓이는")
         deck.write_after("삼각형")
         page.type("나")
-        deck.saved(2)
-        assert differing(parts_of(data), deck.parts()) == {SLIDE(12)}
+        deck.saved(revision + 1)
+        assert differing(parts_of(kept), deck.parts()) == {SLIDE(12)}
 
 
 @not_in_safari("its engine sends no cut or paste for an object chosen as a whole")
