@@ -54,6 +54,8 @@ const toldNotes = (notes) => (notes ?? []).filter((note) => !note.endsWith(ROUTI
 
 // How long the page made from a file has been read when its editor is started behind it.
 const WARM_MS = 1500;
+// How long the page has been out of sight when such an editor is let go again.
+const REST_MS = 60000;
 
 // What an agent's batch changed, by the blocks it names: b12 a paragraph, t3 or t3.r2.c1 a table, and
 // s4 or s4.sh1.p0 a slide or something on it.
@@ -295,8 +297,35 @@ export function createNativeView({ project, saveSource, socket, prefix, anchors,
     if (editor === session) await fetchJson(file("project"), { method: "POST" });
     // A touch device is short of the memory for an editor nobody asked for.
     if (navigator.maxTouchPoints > 1) return;
-    setTimeout(() => { if (editor === session && view === "read" && !document.hidden) session.warm(); }, WARM_MS);
+    warmSoon();
   }
+
+  // An editor nobody asked for takes some 300 MB. In a tab behind others, or in a frame whose
+  // window is put away, which its document's `hidden` does not say, it is let go after a while.
+  let inSight = true;
+  let resting = null;
+  const watched = () => inSight && !document.hidden;
+
+  function warmSoon() {
+    const session = editor;
+    setTimeout(() => { if (editor === session && view === "read" && watched()) session?.warm(); }, WARM_MS);
+  }
+
+  function sight() {
+    if (!watched()) {
+      resting ??= setTimeout(() => { if (view === "read") editor?.cool(); }, REST_MS);
+      return;
+    }
+    if (resting === null) return;
+    clearTimeout(resting);
+    resting = null;
+    if (editor !== null && view === "read" && !(navigator.maxTouchPoints > 1)) warmSoon();
+  }
+  document.addEventListener("visibilitychange", sight);
+  new IntersectionObserver((entries) => {
+    inSight = entries.at(-1).isIntersecting;
+    sight();
+  }).observe(document.documentElement);
 
   const made = () => project.project().artifacts[shown]?.native?.made === true;
   const ask = firstEdit({

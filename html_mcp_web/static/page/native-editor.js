@@ -22,7 +22,8 @@
 // - The reader types on after a load: the editor puts the caret back where its paragraph is known,
 //   and the frame is given the focus it had. Where it is not, the keys go nowhere (`rests`).
 // - Until the editor has the file for the first time, the page made from it shows, to be read and
-//   scrolled (`bar.covered`). On a computer the editor starts while that page is read (`warm`).
+//   scrolled (`bar.covered`). On a computer the editor starts while that page is read (`warm`),
+//   and is let go again while the page is out of sight (`cool`).
 // - A Word or PowerPoint file opens in ONLYOFFICE where the server has it (native/office.py). One it is
 //   not for, by the server's word, by failing to open or by lacking something once open, opens in the
 //   editor of the editors bundle, and the bar says why (`turned`).
@@ -40,7 +41,7 @@
 // editor or null, with where the pointer chose them on the screen or null; socket (open(),
 // send(message)); and fetchJson. It gives alias and format;
 // show("edit" or "read"); warm(), the editor started before it is
-// asked for; close(); settle(), everything typed saved, answering whether it is;
+// asked for; cool(), one started so and not used let go; close(); settle(), everything typed saved, answering whether it is;
 // leave(), the same before the page goes to another artifact, answering null or why not, and
 // stay(), when it does not go after all; keydown(event), Ctrl+S or Cmd+S in the page around the
 // frame; heard(message), a native-* message of the server's; known(revision, sha256), a revision the
@@ -981,6 +982,12 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     },
     warm: () => inTurn(() => {
       if (source === null && kept === null && warming === null && view === "read") warming = warmed();
+    }),
+    cool: () => inTurn(() => {
+      if (source === null || kept !== null || warming !== null || view !== "read") return;
+      source = null;
+      untold = null;
+      startFrame(null);
     }),
     close() {
       if (closed) return;
