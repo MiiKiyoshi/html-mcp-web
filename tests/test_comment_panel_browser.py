@@ -1072,6 +1072,8 @@ def test_the_slides_and_their_previews_keep_their_keys(tmp_path: Path) -> None:
         script(f"{thumbs}.contentWindow.focus()")
         current = (f'return [...{thumbs}.contentDocument.querySelectorAll("main.pages > section.page")]'
                    '.findIndex((page) => page.classList.contains("html-mcp-thumb-current")) + 1')
+        # The previews mark a page once they take the keys.
+        wait_until(lambda: script(current) > 0)
         press(browser, HOME)
         wait_until(lambda: script(current) == 1)
         press(browser, DOWN)

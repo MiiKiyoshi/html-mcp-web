@@ -1131,6 +1131,8 @@ def test_browser_review_contract(tmp_path: Path) -> None:
         assert closed["status"] == "resolved"
         assert closed["thread"][-1]["author"] == "human"   # the reviewer closed it, not the agent
 
+        # The page lets go of the ones it resolved once the server's answer to it has come.
+        wait_until(lambda: label("#resolve-picked-btn") == "Resolve")
         # Select all takes the view, and in the resolved view the picked ones reopen.
         browser.execute_script('''
           const filter = document.querySelector("#comment-filter");
@@ -5117,6 +5119,89 @@ def test_a_page_the_browser_zoomed_comes_back_under_two_fingers_on_the_artifact(
         if browser is not None:
             browser.quit()
         outer.shutdown()
+        shared.stop()
+
+
+@needs_browser
+@not_in_safari("a trackpad's pinch cannot be made there")
+def test_a_trackpads_pinch_never_magnifies_the_window_and_always_shrinks_it_back(tmp_path: Path, monkeypatch) -> None:
+    """A trackpad's pinch that landed before the artifact had come, or on the slide previews,
+    magnified the whole window, and every pinch over the artifact then went to the artifact's own
+    zoom, so the bar and the comments stayed out of the window. Such a pinch does nothing, and one
+    over the artifact brings back a window magnified in some other way."""
+    import asyncio
+
+    (tmp_path / "slides.html").write_text(slides_html(), encoding="utf-8")
+    held = {"artifact": True}
+    served = HtmlReviewServer.artifact
+
+    async def late(self, request):
+        while held["artifact"]:
+            await asyncio.sleep(0.05)
+        return await served(self, request)
+
+    monkeypatch.setattr(HtmlReviewServer, "artifact", late)
+    port = available_port()
+    config_path = tmp_path / ".html-mcp-web.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+        "watch": ["*.html"],
+        "port": port,
+    }, sort_keys=False), encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = launch()
+        browser.set_window_rect(width=1300, height=900)
+        driver = browser.driver
+        scale = lambda: driver.execute_script("return visualViewport.scale")
+
+        def pinch(place: str, by: float) -> None:
+            x, y = driver.execute_script(
+                "const box = document.querySelector(arguments[0]).getBoundingClientRect();"
+                "return [box.left + box.width / 2, box.top + 150].map((at) => at / visualViewport.scale);", place)
+            driver.execute_cdp_cmd("Input.synthesizePinchGesture", {
+                "x": x, "y": y, "scaleFactor": by, "relativeSpeed": 800, "gestureSourceType": "mouse"})
+
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        wait_until(lambda: driver.execute_script('return document.querySelector("#artifact-frame").dataset.artifact'))
+        pinch("#artifact-frame", 2)
+        assert scale() == 1, "before the artifact has come"
+        held["artifact"] = False
+        wait_until(lambda: browser.execute_script(READY),
+            timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN, seen=lambda: browser.execute_script(READY_SEEN))
+
+        driver.execute_script('document.querySelector("#thumbs-btn").click()')
+        previews = 'return document.querySelector("#thumbs-frame").contentDocument.querySelectorAll("section.page").length'
+        wait_until(lambda: driver.execute_script(previews) > 0)
+        pinch("#thumbs-frame", 2)
+        assert scale() == 1, "over the slide previews"
+        # Safari's pinch, each step of which is refused or left to it alone.
+        assert driver.execute_script("""
+            const root = document.querySelector("#thumbs-frame").contentDocument.documentElement;
+            return [1.01, 1.8, 1, 0.99, 0.4].map((scale) => {
+              const step = new Event("gesturechange", { bubbles: true, cancelable: true });
+              step.scale = scale;
+              return !root.dispatchEvent(step);
+            });""") == [True, True, False, False, False]
+
+        zoomed = 'return !document.querySelector("#zoom-reset-btn").classList.contains("hidden")'
+        for place in ("#artifact-frame", ".topbar"):
+            driver.execute_cdp_cmd("Emulation.setPageScaleFactor", {"pageScaleFactor": 2})
+            wait_until(lambda: scale() == 2, seen=scale)
+            pinch(place, 0.3)
+            wait_until(lambda: scale() == 1, seen=lambda: (place, scale()))
+            assert not driver.execute_script(zoomed), place
+            # A pinch that comes as a wheel ends 150 ms after its last step.
+            time.sleep(0.3)
+        pinch("#artifact-frame", 2)
+        wait_until(lambda: driver.execute_script(zoomed))
+        assert scale() == 1
+    finally:
+        held["artifact"] = False
+        if browser is not None:
+            browser.quit()
         shared.stop()
 
 

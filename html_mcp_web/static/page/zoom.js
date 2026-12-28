@@ -53,6 +53,9 @@ export function createZoom({ showing, layout = () => null }) {
   // lift: see pageIsZoomed.
   let pageGesture = false;
   let pageTouch = false;
+  // The same for a trackpad's pinch that comes as a wheel, which has no lift: it ends where its
+  // steps stop, when this timer runs out.
+  let pageWheel = null;
   let pinchSettle = null;
   let settledScroll = null;
   // A settled pinch is told 60 ms after the last scroll it causes.
@@ -223,6 +226,12 @@ export function createZoom({ showing, layout = () => null }) {
   function zoomFromWheel(event, point) {
     settledScroll = null;
     if (!(event.ctrlKey || event.metaKey) || showing()) return;
+    const notch = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(event.deltaY) >= 40;
+    if (pageWheel !== null || (pinch === null && event.ctrlKey && !notch && pageIsZoomed())) {
+      clearTimeout(pageWheel);
+      pageWheel = setTimeout(() => { pageWheel = null; }, 150);
+      return;
+    }
     event.preventDefault();
     // A gesture that drives the zoom is the whole gesture: a wheel beside it is not a step.
     if (pinch !== null && pinch.driver === "gesture") return;
@@ -235,7 +244,6 @@ export function createZoom({ showing, layout = () => null }) {
     // would multiply the size by e, so a notch has a step of its own. Both multiply, so a step
     // moves the same share of the size at any zoom and zooming in then out by the same amount
     // lands back where it started.
-    const notch = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(event.deltaY) >= 40;
     const factor = notch
       ? (event.deltaY < 0 ? 1.25 : 1 / 1.25)
       : Math.exp(-event.deltaY / 100);

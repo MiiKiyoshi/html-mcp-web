@@ -164,7 +164,8 @@ def test_the_layout_checks_own_browser_opens_no_editor(tmp_path: Path) -> None:
         # The socket opens last, and tells the server which artifact the page shows.
         wait_until(lambda: "Deck" in page.shared.review.websocket_artifacts.values(), 30)
         assert page.run("return document.querySelector('#native-frame').contentWindow.location.href") == "about:blank"
-        assert page.run("return document.querySelector('#artifact-frame').contentDocument.querySelector('main.pages') !== null")
+        wait_until(lambda: page.run(
+            "return document.querySelector('#artifact-frame').contentDocument.querySelector('main.pages') !== null"), 30)
 
 
 def test_the_editor_opens_in_a_page_of_another_address(tmp_path: Path) -> None:

@@ -120,6 +120,7 @@ export function createDeck({ project, showing, pagesChanged }) {
     const look = () => {
       const doc = frame.contentDocument;
       if (frame.id !== "artifact-frame" || doc === null || ready.has(doc)) return;
+      window.htmlMcpHoldSize(doc);
       const styled = doc.documentElement?.dataset.htmlMcpLayout !== undefined && doc.querySelector(PAGE) !== null
         && Array.from(doc.querySelectorAll('link[rel~="stylesheet"]')).every((link) => link.sheet !== null);
       if (styled && drawn !== doc) {
