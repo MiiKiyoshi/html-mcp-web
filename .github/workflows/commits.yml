@@ -1,0 +1,36 @@
+name: commits
+
+# GitHub lists whoever a commit names as its author or co-author among the contributors, and
+# an AI tool is not one of them. The main branch takes a pull request only after this check, so
+# it runs on every change, whatever files the change touches.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  authors:
+    name: commit authors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: No commit names Claude as an author or co-author
+        run: |
+          claude='(@anthropic\.com|\+claude@users\.noreply\.github\.com)'
+          list() { git log --regexp-ignore-case --extended-regexp --format='%h %s' "$@"; }
+          found=$(list --grep="^[[:space:]]*co-authored-by:.*$claude"
+                  list --author="$claude"
+                  list --committer="$claude")
+          if [ -n "$found" ]; then
+            echo "These commits name Claude as an author or co-author:"
+            echo "$found" | sort -u
+            echo "Take the Co-Authored-By line out of their messages, or make yourself the author, and push again."
+            exit 1
+          fi
