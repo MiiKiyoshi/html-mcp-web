@@ -735,6 +735,37 @@ SHOWN = "return document.querySelector('#native-switch .active')?.textContent"
 LOADING = "return sessionStorage.getItem('html-mcp-native-loading:Letter')"
 
 
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_an_editor_nobody_asked_for_is_let_go_out_of_sight(tmp_path: Path, fmt: str) -> None:
+    """The editor started behind a page being read goes once the page has been out of sight for a
+    while, as in a window put away, and is there again for the reader who comes back. One with the
+    file open stays. Catches: some 300 MB held by every document nobody looks at."""
+    started = "return document.querySelector('#native-frame').hasAttribute('src')"
+    sight = "document.documentElement.style.display = arguments[0]"
+    with received(tmp_path, letter(fmt)) as page:
+        page.press("#native-switch [data-native-view=read]")
+        wait_until(lambda: page.run(SHOWN) == "Read")
+        page.browser.refresh()
+        wait_until(lambda: page.run(started), 30)
+        page.run("""const wait = window.setTimeout;
+          window.setTimeout = (work, ms, ...rest) => wait(work, ms === 60000 ? 300 : ms, ...rest);""")
+        time.sleep(4)  # the editor has started: one still starting is left to
+        page.run(sight, "none")
+        wait_until(lambda: not page.run(started), 10)
+        page.run(sight, "")
+        wait_until(lambda: page.run(started), 10)
+        page.press(EDIT)
+        page.opened()
+        page.run(sight, "none")
+        time.sleep(1.5)
+        page.run(sight, "")
+        page.opened()
+        page.click(fmt)
+        page.type("햔")
+        wait_until(lambda: page.revision() == 2, 30)
+        assert "햔" in page.text()
+
+
 @not_in_safari("its driver plays no finger")
 def test_a_touch_device_starts_in_read(tmp_path: Path, fmt: str) -> None:
     """Catches: the editors' many megabytes loaded on a tablet before they are asked for, even when
