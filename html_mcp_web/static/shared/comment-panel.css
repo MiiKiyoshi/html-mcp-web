@@ -376,6 +376,20 @@
 .thread-text :not(pre) > code { padding: 0 0.25em; }
 .thread-text pre { margin: 0; padding: 0.25rem 0.45rem; white-space: pre-wrap; }
 .thread-text a { color: var(--accent); }
+/* A table keeps its words whole, Korean ones too, and scrolls across where the card is too
+   narrow for that. A path or another long run of letters goes on to the next line. */
+.thread-text .table { overflow-x: auto; margin: 0.2rem 0; }
+.thread-text table { border-collapse: collapse; font-size: var(--text-small); line-height: 1.45; }
+.thread-text :is(th, td) {
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+.thread-text :is(th, td).long { min-width: 9em; overflow-wrap: anywhere; }
+.thread-text th { background: color-mix(in srgb, var(--fg) 7%, transparent); font-weight: 600; }
 /* Math (markdown.js), in an entry and in a closed card's words, at the size of the words
    around it, which KaTeX would set a fifth larger. A formula set apart fills its line, and scrolls across where the card is too
    narrow for it; it stays in the line, so the line break written after it ends that line and
