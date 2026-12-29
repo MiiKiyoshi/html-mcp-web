@@ -1,6 +1,6 @@
 // The words of a comment as the markdown an agent writes them: **bold**, *italic* and
-// _italic_, `code`, links, fenced code blocks, lists and headings, and TeX math between $ and $,
-// or $$ and $$ for a formula set apart, drawn by KaTeX. Every line stays where it
+// _italic_, `code`, links, fenced code blocks, lists, headings and tables, and TeX math between
+// $ and $, or $$ and $$ for a formula set apart, drawn by KaTeX. Every line stays where it
 // was written, blank lines too, and anything else is shown as written: a word with
 // underscores, a*b*c, a path, a backslash, HTML, and a line of a suggestion that starts with
 // − or +.
@@ -10,8 +10,9 @@
 //                         loaded, which happens once, the first time a text has math, and
 //                         stays as written where KaTeX cannot read it.
 //   renderWords(text)     the same words without their marks, line by line, for a one-glance
-//                         preview: a bullet as •, a numbered item with its number, and math
-//                         drawn in the line, a formula set apart too
+//                         preview: a bullet as •, a numbered item with its number, a table's
+//                         row with | between its cells, and math drawn in the line, a formula
+//                         set apart too
 //
 // Text with no markdown in it comes back as it was, as one text node.
 //
@@ -26,6 +27,12 @@ const FENCE_END = /^ {0,3}(`{3,}|~{3,}) *$/;
 const HEADING = /^ {0,3}(#{1,3}) +(\S.*?)(?: +#+)? *$/;
 // - or * and a space, or a number with . or ) and a space.
 const ITEM = /^( *)([-*]|\d{1,9}[.)]) +(\S.*)$/;
+// The line under a table's first row: dashes for each column, a : at the side its cells go to.
+const RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+// A line break in a cell, which has no other way to write one.
+const BREAK = /<br *\/?>/i;
+// A run of letters longer than a column should be wide, such as a path.
+const LONG = /\S{17}/;
 // A line of a suggestion: − the words it replaces, + the words it puts in their place.
 const SUGGESTED = /^[−+] /;
 const LINK = /^\[([^[\]]+)\]\((https?:\/\/[^\s()<>]+)\)/;
@@ -50,12 +57,13 @@ let katexLoading = null;
 export function renderMarkdown(text) {
   const parts = [];
   blocksOf(text).forEach((block, index, blocks) => {
-    // A line ends with its line break. A list, a code block or a heading ends its own line,
-    // and a line break after it would show as an empty line.
+    // A line ends with its line break. A list, a code block, a heading or a table ends its own
+    // line, and a line break after it would show as an empty line.
     if (index > 0 && blocks[index - 1].line !== undefined) parts.push("\n");
     if (block.line !== undefined) parts.push(...(SUGGESTED.test(block.line) ? [block.line] : inline(block.line)));
     else if (block.code) parts.push(h("pre", {}, h("code", { text: block.code.join("\n") })));
     else if (block.heading !== undefined) parts.push(h("div", {}, h("strong", {}, ...inline(block.heading))));
+    else if (block.rows) parts.push(drawTable(block));
     else parts.push(drawList(block));
   });
   const fragment = document.createDocumentFragment();
@@ -69,6 +77,7 @@ export function renderWords(text) {
     if (block.line !== undefined) return [SUGGESTED.test(block.line) ? [block.line] : wordsOf(block.line)];
     if (block.code) return block.code.map((line) => [line]);
     if (block.heading !== undefined) return [wordsOf(block.heading)];
+    if (block.rows) return block.rows.map(rowWords);
     return listWords(block);
   }).forEach((line, index) => {
     if (index > 0) fragment.append("\n");
@@ -113,7 +122,7 @@ function draw(spans) {
 
 
 // The text's blocks in order: { line } for a line drawn as written, { code: lines },
-// { heading }, and lists, { tag: "ul" or "ol", items }.
+// { heading }, tables, { rows, sides }, and lists, { tag: "ul" or "ol", items }.
 function blocksOf(text) {
   const lines = text.split("\n");
   const blocks = [];
@@ -121,6 +130,7 @@ function blocksOf(text) {
     const line = lines[index];
     const fence = FENCE.exec(line)?.[1];
     const heading = HEADING.exec(line);
+    const table = tableAt(lines, index);
     if (fence) {
       // An unclosed fence runs to the end.
       const end = lines.findIndex((each, at) => at > index && FENCE_END.exec(each)?.[1].startsWith(fence));
@@ -135,16 +145,75 @@ function blocksOf(text) {
       for (; index < lines.length; index++) {
         const item = ITEM.exec(lines[index]);
         if (item) items.push({ indent: item[1], marker: item[2], lines: [item[3]] });
-        else if (/^ {2,}\S/.test(lines[index])) items.at(-1).lines.push(lines[index].trim());
+        else if (/^ {2,}\S/.test(lines[index]) && !tableAt(lines, index)) items.at(-1).lines.push(lines[index].trim());
         else break;
       }
       index--;
       blocks.push(...listsOf(items));
+    } else if (table) {
+      blocks.push(table);
+      index += table.rows.length;
     } else {
       blocks.push({ line });
     }
   }
   return blocks;
+}
+
+// The table that starts at a line, or null: a first row, the rule under it with as many columns,
+// and each line after them with a | in it. *sides* has where each column's cells go, or null. A
+// row with too few cells is filled up, and one with too many keeps the rest in its last cell.
+function tableAt(lines, start) {
+  const rule = lines[start + 1] ?? "";
+  if (!lines[start].includes("|") || !rule.includes("|") || !RULE.test(rule) || SUGGESTED.test(lines[start])) return null;
+  const sides = cellsOf(rule).map((cell) => (cell.endsWith(":") ? (cell.startsWith(":") ? "center" : "right") : null));
+  const first = cellsOf(lines[start], sides.length);
+  if (first.length !== sides.length) return null;
+  const rows = [first];
+  for (const line of lines.slice(start + 2)) {
+    if (!line.includes("|")) break;
+    const cells = cellsOf(line, sides.length);
+    rows.push(sides.map((_, column) => (column < sides.length - 1 ? cells[column] ?? "" : cells.slice(column).join(" | "))));
+  }
+  return { rows, sides };
+}
+
+// A row's cells. A | in code or in math is part of its cell, unless the row has the *count* of
+// cells it should have only when every | parts two; \| is a | anywhere but in math.
+function cellsOf(line, count) {
+  const row = line.trim().replace(/^\|/, "");
+  const split = (whole) => {
+    const cells = [""];
+    for (let at = 0; at < row.length;) {
+      const rest = row.slice(at);
+      const math = whole && row[at - 1] !== "\\" ? MATH.exec(rest)?.[0] : undefined;
+      const piece = math ?? (whole ? /^`[^`]+`/.exec(rest)?.[0] : undefined) ?? /^\\\|/.exec(rest)?.[0] ?? rest[0];
+      if (piece === "|") cells.push("");
+      else cells[cells.length - 1] += math ?? piece.replaceAll("\\|", "|");
+      at += piece.length;
+    }
+    // The | at the row's end closes its last cell.
+    if (cells.length > 1 && cells.at(-1).trim() === "") cells.pop();
+    return cells.map((cell) => cell.trim());
+  };
+  const cells = split(true);
+  const plain = cells.length === count ? cells : split(false);
+  return plain.length === count ? plain : cells;
+}
+
+// The table in a box of its own, which scrolls across where the card is too narrow for it.
+function drawTable({ rows, sides }) {
+  const drawRow = (tag) => (cells) => h("tr", {}, ...cells.map((cell, column) =>
+    h(tag, { ...(LONG.test(cell) && { class: "long" }), ...(sides[column] && { style: { textAlign: sides[column] } }) },
+      ...joined(cell.split(BREAK).flatMap((line, index) => [index > 0 ? "\n" : "", ...inline(line.trim())])))));
+  return h("div", { class: "table" }, h("table", {},
+    h("thead", {}, drawRow("th")(rows[0])),
+    rows.length > 1 ? h("tbody", {}, ...rows.slice(1).map(drawRow("td"))) : null));
+}
+
+// A row's words, with | between its cells.
+function rowWords(cells) {
+  return cells.flatMap((cell, column) => [column > 0 ? " | " : "", ...wordsOf(cell.split(BREAK).join(" "))]);
 }
 
 // Items in lists: a list for each run of bulleted or numbered ones, and an item indented two
