@@ -1595,6 +1595,57 @@ return Array.from(document.querySelectorAll("section.page.contents")).map((page)
 
 
 @needs_browser
+def test_a_contents_lists_columns_start_level_with_nothing_drawn_over_their_edges(tmp_path: Path) -> None:
+    """In Safari the gap under a column's last item went on into the next column, whose first
+    item stood that much lower, and the foot of a g in that last item was drawn at the next
+    column's head. The columns now start level, where the list starts in one column, and each
+    has room of its own over its first number and under its last line."""
+    from html_mcp_web.slides import build
+
+    subs = "<ul><li>Folding</li><li>Glazing</li></ul>"
+    listed = lambda part: "<ol>" + "".join(f"<li>Item {n} gyp{part}</li>" for n in range(7)) + "</ol>"
+    pages = [("1", "1", ""), ("2", "1", ""), ("3", "1", ""), ("1", "0.7", ""), ("2", "0.7", ""), ("1", "0.5", subs), ("2", "0.5", subs)]
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Contents</title>\n<body data-author="A" data-meta="B">\n'
+        + "".join(f'<section data-layout="contents" data-title="Bread" data-columns="{columns}" data-scale="{scale}">{listed(part)}</section>\n'
+                  for columns, scale, part in pages) + "</body>\n", encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded'"))
+        drawn = browser.execute_script("""
+return Array.from(document.querySelectorAll("section.page.contents")).map((page) => {
+  const scale = page.getBoundingClientRect().width / page.offsetWidth;
+  const at = (y) => (y - page.getBoundingClientRect().top) / scale;
+  const list = page.querySelector("ol"), columns = new Map();
+  for (const item of list.children) {
+    const words = document.createRange();
+    words.selectNodeContents(item);
+    const box = item.getBoundingClientRect(), left = Math.round(box.left);
+    const drawnAt = box.height / item.offsetHeight * parseFloat(getComputedStyle(item).paddingTop);
+    columns.set(left, [columns.get(left)?.[0] ?? at(box.top + drawnAt), at(words.getBoundingClientRect().bottom)]);
+  }
+  const edges = list.getBoundingClientRect();
+  return {columns: Array.from(columns.values()), top: at(edges.top), bottom: at(edges.bottom)};
+});
+""")
+        for (count, scale, part), page in zip(pages, drawn):
+            assert len(page["columns"]) == int(count), page
+            start = next(one for (columns, *rest), one in zip(pages, drawn) if columns == "1" and rest == [scale, part])
+            assert all(abs(top - start["columns"][0][0]) < 0.6 for top, _ in page["columns"]), (count, scale, page, start)
+            if count != "1":
+                assert all(top - page["top"] > 5 * float(scale) and page["bottom"] - bottom > 4 * float(scale)
+                           for top, bottom in page["columns"]), (count, scale, page)
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_html_lifted_from_a_figure_stays_on_its_place_in_the_drawing(tmp_path: Path) -> None:
     """Safari drew the HTML in a figure's foreignObject away from its place on a scaled
     page. The builder lifts it into a layer over the svg, and the deck's script maps the

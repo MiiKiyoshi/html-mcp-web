@@ -30,6 +30,8 @@
   --cover-padding: 0 92px;
   --cover-right: 120px;
   --lead-gap: 8px;
+  /* The gap between the items of a contents list, which a skin sets here and not as their margin. */
+  --contents-gap: 18px;
   /* The colour an outline page draws the part about to begin in. */
   --outline-current: var(--accent);
 }
@@ -186,7 +188,7 @@
 .contents ol { margin: 0; padding: 0; list-style: none; counter-reset: item; }
 .contents li {
   position: relative;
-  margin-bottom: 18px;
+  margin-bottom: var(--contents-gap);
   padding-left: 62px;
   font-size: 25px;
   line-height: 42px;
@@ -205,9 +207,22 @@
    or two for a list with sub-items under two or more outer items that overflows one
    column, which the deck's script tells. Items fill the left column first, no item
    breaks across columns, and the skin's picture behind the list fades so the right
-   column reads over it. */
-.contents .wide.columns ol { columns: var(--contents-columns); column-gap: 48px; }
-.contents .wide.columns ol > li { break-inside: avoid; }
+   column reads over it.
+   The gap between items is inside each item here, a little of it under the item and the
+   rest over it, and the list is drawn up by what the first item has over it. As a margin
+   it was carried by Safari into the next column, whose first item then stood lower than
+   the first column's, and a column that ended at its last line cut the foot of a g there,
+   which Safari drew at the head of the next column. */
+.contents .wide.columns ol {
+  --under: 5px;
+  --over: calc(var(--contents-gap) - var(--under));
+  columns: var(--contents-columns);
+  column-gap: 48px;
+  margin-top: calc(-1 * var(--over));
+}
+.contents .wide.columns.scaled > .list > ol { transform-origin: 0 var(--over); }
+.contents .wide.columns ol > li { break-inside: avoid; margin-bottom: 0; padding-block: var(--over) var(--under); }
+.contents .wide.columns ol > li::before { top: var(--over); }
 .contents.columns .full-art { opacity: 0.3; }
 .contents li::before {
   counter-increment: item;
