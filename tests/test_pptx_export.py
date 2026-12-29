@@ -431,7 +431,7 @@ def test_the_page_is_carried_over_as_it_is_laid_out(tmp_path: Path) -> None:
   <img src="fig/wide.png" style="width:300px;height:100px;object-fit:contain">
   <div><svg viewBox="0 0 200 100" width="200" height="100"><rect x="5" y="5" width="190" height="90" fill="none" stroke="#333"/><text x="10" y="60" font-size="12">axis label</text></svg></div>
   <p>step <span style="display:inline-block;min-width:1.25em;height:1.25em;text-align:center;border-radius:50%;background:#243943;color:#fff;font-size:13px">2</span> then <code>chip</code></p>
-  <table><tr><td><mark data-hl="2">marked</mark></td><td><span style="background:#f6dfc9">painted</span></td></tr></table>
+  <table class="fill"><tr><td><mark data-hl="2">marked</mark></td><td><span style="background:#f6dfc9">painted</span></td></tr></table>
   <div class="table-fit"><table><tr><td>12</td><td>aes_cipher_top</td></tr></table></div>
 </section>
 </body>

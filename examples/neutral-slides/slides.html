@@ -33,6 +33,13 @@
   --hl-3: #d4ecd2;
   --hl-4: #e6daf3;
   --hl-5: #f6ebb0;
+  /* The colour of a callout, the numbered ring that ties a bullet to a place in a figure. */
+  --callout: var(--accent);
+  /* A callout's ring across, in its own type; its type, of the text around it; and the gap
+     after a ring that opens a list item, in the item's type. */
+  --callout-ring-scale: 1.7;
+  --callout-type: .82;
+  --callout-gap: .3;
   /* KaTeX's faces stand smaller than most text faces, so math is set 1.21 times the text
      unless a layout's own face is matched to it at another size. */
   --math-scale: 1.21em;
@@ -161,6 +168,72 @@ table.num :is(th, td):first-child { text-align: left; }
 table.num :is(th, td):first-child[data-column] { text-align: right; }
 /* A head cell over several columns names their group and stands over their middle. */
 table thead th[colspan] { text-align: center; }
+/* A document whose body sets data-tables="plain" draws its tables as a paper does, over
+   any skin: the head, the rules under the head and over a tfoot, the units and the
+   table's heading in the text's own colour, and no cell bold but what the content marks,
+   so the words the page is about are the ones that stand out. pos and neg keep their
+   colours. The rule under the head stays heavy and the rows keep their light lines, as
+   booktabs draws them, so a th starting a body row takes a row's line. Each rule is
+   reached through the body attribute, so it outranks a skin's plain th or .units, which
+   comes later. Widths and colours only: a layout that draws no border under a cell, as a
+   report does, draws none here either. */
+body[data-tables="plain"] :is(th, .table-head, .units) { color: var(--ink); }
+body[data-tables="plain"] :is(th, tfoot td) { font-weight: 400; }
+body[data-tables="plain"] table :is(.pos, .neg):not(strong, b) { font-weight: 400; }
+body[data-tables="plain"] thead th { border-bottom-color: var(--ink); }
+body[data-tables="plain"] tbody th { border-bottom-width: 1px; border-bottom-color: var(--line); }
+body[data-tables="plain"] tfoot td { border-top-color: var(--ink); }
+/* A callout is a number in a ring, written in text as span.callout and in a figure as a
+   text.callout, which the builder sets in its ring. In text the ring is --callout-ring
+   across, in the callout's own type, and its digits stand in the middle of it by their own
+   height, as the contents page's ring holds its number: the line is trimmed to the digits'
+   cap height and the padding fills the rest, so no face's ascent or descent moves them. The
+   ring is raised so its middle stands at the middle of the capitals around it. */
+span.callout {
+  --callout-ring: calc(var(--callout-ring-scale) * 1em);
+  --callout-line: max(1px, .09em);
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--callout-ring);
+  height: var(--callout-ring);
+  padding-block: calc((var(--callout-ring) - 1cap) / 2 - var(--callout-line));
+  border: var(--callout-line) solid var(--callout);
+  border-radius: 50%;
+  color: var(--callout);
+  font-size: calc(var(--callout-type) * 1em);
+  font-weight: 650;
+  font-variant-numeric: proportional-nums;
+  line-height: 1;
+  text-align: center;
+  text-indent: 0;
+  text-box: trim-both cap alphabetic;
+  /* Its digits' baseline is half a cap below the ring's middle, and the capitals around it,
+     at 1/.82 of its size, have their middle 0.11 of its cap higher than its own. */
+  vertical-align: calc(.11 * 1cap);
+  /* The ring stands a little taller than a report's line, and its margins take back what it
+     would add, so a line holding one keeps the pitch of the others. */
+  margin-block: calc(var(--callout-ring) / -2);
+}
+/* A list item opening with a callout, which the builder marks, is numbered by it: the item
+   draws no marker of its own, its first line starts with the ring, and its later lines,
+   wrapped or after a br, start under the words after the ring. A list of such items stands
+   where its text would without a marker. */
+li[data-callout] {
+  --callout-hang: calc((var(--callout-ring-scale) * var(--callout-type) + var(--callout-gap)) * 1em);
+  list-style: none;
+  padding-left: var(--callout-hang);
+  text-indent: calc(-1 * var(--callout-hang));
+}
+/* A report or a document sets each of its lines in a span.ln of its own, and the first takes
+   the item's hang. */
+li[data-callout] > span.callout:first-child, li[data-callout] > .ln:first-child > span.callout:first-child {
+  margin-inline-end: calc(var(--callout-gap) / var(--callout-type) * 1em);
+}
+li[data-callout] > .ln:first-child { text-indent: inherit; }
+li[data-callout] :is(p, div, ul, ol, li, table, pre, figure) { text-indent: 0; }
+:is(ul, ol)[data-callouts] { padding-left: 0; }
+svg g.callout circle { fill: var(--paper); stroke: var(--callout); }
+svg g.callout text { fill: var(--callout); font-weight: 650; font-variant-numeric: proportional-nums; }
 
 /* Slide engine skeleton: where things sit on a 1280x720 page. A skin sets the variables
    below and supplies chrome images through the slots the builder emits; it does not
@@ -194,6 +267,10 @@ table thead th[colspan] { text-align: center; }
   --cover-padding: 0 92px;
   --cover-right: 120px;
   --lead-gap: 8px;
+  /* The gap between the items of a contents list, which a skin sets here and not as their margin. */
+  --contents-gap: 18px;
+  /* The colour an outline page draws the part about to begin in. */
+  --outline-current: var(--accent);
 }
 
 
@@ -256,8 +333,15 @@ table thead th[colspan] { text-align: center; }
    stretch handed an image with no stated width the whole column: max-height then cut only
    the height, so a 4:3 figure was drawn 1196x300, at 4:1. Centred because that is where a
    figure narrower than the text belongs, and held inside the column because an image wider
-   than it no longer has the stretch to keep it in. */
-.body > img, .body > .rest > img { align-self: center; max-width: 100%; }
+   than it no longer has the stretch to keep it in. A drawing and a column of two are the
+   same: a paper's first page in the wider column sat against its left edge with a third
+   of the column empty beside it, and an image wrapped in a column's div was stretched to
+   the column's width and ran below the page. */
+:is(.body, .body > .rest, .two > div, figure) > :is(img, svg) { align-self: center; max-width: 100%; }
+.two > :is(img, svg) { justify-self: center; max-width: 100%; }
+/* A drawing whose HTML the builder lifted keeps its wrapper the width of its place, since a
+   drawing with no width of its own takes that width, and stands in the middle of it. */
+.svg-html > svg { margin-inline: auto; max-width: 100%; }
 
 .bbar {
   position: absolute;
@@ -341,7 +425,7 @@ table thead th[colspan] { text-align: center; }
 .contents ol { margin: 0; padding: 0; list-style: none; counter-reset: item; }
 .contents li {
   position: relative;
-  margin-bottom: 18px;
+  margin-bottom: var(--contents-gap);
   padding-left: 62px;
   font-size: 25px;
   line-height: 42px;
@@ -360,9 +444,22 @@ table thead th[colspan] { text-align: center; }
    or two for a list with sub-items under two or more outer items that overflows one
    column, which the deck's script tells. Items fill the left column first, no item
    breaks across columns, and the skin's picture behind the list fades so the right
-   column reads over it. */
-.contents .wide.columns ol { columns: var(--contents-columns); column-gap: 48px; }
-.contents .wide.columns ol > li { break-inside: avoid; }
+   column reads over it.
+   The gap between items is inside each item here, a little of it under the item and the
+   rest over it, and the list is drawn up by what the first item has over it. As a margin
+   it was carried by Safari into the next column, whose first item then stood lower than
+   the first column's, and a column that ended at its last line cut the foot of a g there,
+   which Safari drew at the head of the next column. */
+.contents .wide.columns ol {
+  --under: 5px;
+  --over: calc(var(--contents-gap) - var(--under));
+  columns: var(--contents-columns);
+  column-gap: 48px;
+  margin-top: calc(-1 * var(--over));
+}
+.contents .wide.columns.scaled > .list > ol { transform-origin: 0 var(--over); }
+.contents .wide.columns ol > li { break-inside: avoid; margin-bottom: 0; padding-block: var(--over) var(--under); }
+.contents .wide.columns ol > li::before { top: var(--over); }
 .contents.columns .full-art { opacity: 0.3; }
 .contents li::before {
   counter-increment: item;
@@ -486,11 +583,44 @@ ul.notes li { margin-bottom: 3px; }
    whole line pitch of a notes item, so lines of math within one item touched. An item holding
    math takes a pitch that leaves the math the gap text has. */
 ul.notes li:has(.katex) { line-height: 1.8; }
+/* A footnote, the last block of the body or of a column of two, stands at that box's bottom
+   right in the references' type. The box spreads its other blocks as before: an empty first
+   item and space between leave the same room above the first block, between the blocks and
+   above the footnote, and none under it. */
+:is(.body > .rest, .two > div):has(> .footnote:last-child) { justify-content: space-between; }
+:is(.body > .rest, .two > div):has(> .footnote:last-child)::before { content: ""; }
+/* A column that stacks from the top (a picture, a drawing or a table in it, below) keeps
+   doing so, and its footnote alone goes to the bottom. */
+.two > div:has(> :is(img, svg, figure, table, .svg-html)):has(> .footnote:last-child) { justify-content: flex-start; }
+.two > div:has(> :is(img, svg, figure, table, .svg-html)) > .footnote:last-child { margin-top: auto; }
+.footnote {
+  flex: none;
+  align-self: flex-end;
+  max-width: 100%;
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+}
+/* A figure takes the width of its place, as a drawing with no width of its own does, and its
+   picture stands in the middle of it (above). The caption stands under the picture in small
+   type, centred on the same middle. */
+figure { display: flex; flex-direction: column; margin: 0; }
+figcaption { margin-top: 8px; font-size: 14px; line-height: 1.35; text-align: center; }
 .units { margin: 0 0 4px; color: var(--muted); font-size: 13px; text-align: right; }
 /* A slide table's heading: the name of the set its rows belong to, at the table's top left. */
 .table-head { margin: 0 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; text-align: left; }
 .feedback { margin-top: 16px; padding: 10px 0 10px 16px; border-left: 3px solid var(--accent); color: var(--ink-soft); font-size: 17px; }
 .feedback b { margin-right: 8px; }
+/* An outline page: the talk's parts as large items with a square marker, each part's
+   sub-items smaller and unmarked under it, and the part about to begin in its own colour. */
+.outline { margin: 0; padding-left: 34px; list-style: square; color: var(--ink); }
+.outline > li { margin: 0 0 30px; font-size: 30px; font-weight: 700; }
+.outline > li:last-child { margin-bottom: 0; }
+.outline > li.current { color: var(--outline-current); }
+.outline ul { margin: 6px 0 0; padding-left: 2px; list-style: none; }
+.outline ul li { color: var(--ink); font-size: 21px; }
 /* A labelled block of points raised about the work: the label on its own line, then the
    points as a list or a paragraph. */
 .concerns { margin-top: 16px; padding: 10px 0 10px 16px; border-left: 3px solid var(--accent); color: var(--ink-soft); }
@@ -499,6 +629,15 @@ ul.notes li:has(.katex) { line-height: 1.8; }
 .concerns ul { margin: 0; padding-left: 20px; font-size: 17px; line-height: 1.5; }
 .concerns ul li { margin-bottom: 2px; }
 
+/* A table is as wide as its contents, up to the width of its place, and stands in the middle
+   of it. Drawn over the whole width, a table of short cells set its columns far apart, and the
+   eye crossed empty space from a label to its value. table.fill takes the whole width, and so
+   does a table whose own style asks for a fixed layout, which shares out a given width. The
+   table's head and units follow it by the deck's script, and a card that holds nothing else
+   is as wide as the table, so its rule stands beside it. */
+table { width: auto; margin-inline: auto; }
+table:is(.fill, [style*="table-layout"]), .table-fit table { width: 100%; }
+.card:has(> table):not(.table-fit *, :has(> table:is(.fill, [style*="table-layout"])), :has(> :not(table, .units, .table-head))) { width: fit-content; margin-inline: auto; }
 /* Text right below a table hugs the last row line without this gap. */
 table + p, table + table { margin-top: 16px; }
 th, td { padding: 8px 13px; border-bottom: 1px solid var(--line); font-size: 17px; }
@@ -520,9 +659,13 @@ tfoot td { border-top: 2px solid var(--accent); border-bottom: 0; font-weight: 7
    spreads them over it the way the body spreads its own (.body > .rest above): beside a
    tall figure, a short stack of cards sat in a clump at the top and left the rest of the
    column empty. A column that is one block keeps its own height: a figure or a table draws
-   no box that a stretch would show, and a card sits at the row's middle (components.css). */
+   no box that a stretch would show, and a card sits at the row's middle (components.css).
+   A column holding a picture, a drawing or a table stacks its blocks from the top: spread,
+   the room went between a figure and the bullets that read it, and two figures side by
+   side started at different heights. */
 .two { grid-template-columns: 1.15fr 1fr; gap: 36px; align-items: stretch; }
 .two > div { display: flex; flex-direction: column; justify-content: space-evenly; }
+.two > div:has(> :is(img, svg, figure, table, .svg-html)) { justify-content: flex-start; }
 .card { padding: 4px 0 4px 22px; border-left: 2px solid var(--accent); }
 .card h3 { margin: 0 0 9px; color: var(--primary); font-size: 21px; }
 .card p { margin: 0 0 8px; color: var(--ink-soft); font-size: 16px; }
@@ -614,6 +757,20 @@ pre { margin: 12px 0; padding: 14px 18px; border-radius: 6px; background: var(--
     transform: none;
   }
 }
+
+/* A list item's lines after a label or an arrow, which the builder sets in span.hang, start
+   under the words after it, wrapped or after a br: the label or arrow takes the first column
+   and the words the second, standing on one baseline. */
+.hang { display: grid; grid-template-columns: auto 1fr; align-items: baseline; }
+/* The labels of one list take the room of the widest, which the deck's script measures and
+   sets on the list; a list inside an item measures its own. When the labels differ too much
+   for that, an item's arrow lines start one em in from its first letter. */
+:is(ul, ol) { --hang-label: 0px; }
+.hang.labelled > .hang-label { min-width: var(--hang-label); }
+.hang-step > li > .hang.labelled > .hang-text > .hang { margin-left: calc(1em - var(--hang-own)); }
+/* Items of a list stand apart by more than their lines, so an item of several lines shows
+   where it ends. */
+.body :is(ul, ol):not(.notes) > li + li { margin-top: 0.4em; }
 
 /* ---- skin: neutral-slides ---- */
 /* Neutral skin: the engine's skeleton defaults are this look, so nothing is overridden
@@ -805,6 +962,33 @@ pre { margin: 12px 0; padding: 14px 18px; border-radius: 6px; background: var(--
   const setup = (root) => root.querySelectorAll("table").forEach(fit);
   setup(document);
   document.fonts.ready.then(() => setup(document));
+  (window.htmlMcpPageSetup ??= []).push(setup);
+})();
+</script><script>
+(() => {
+  const LABEL = ".table-head, .units";
+  const under = (label) => {
+    let block = label.nextElementSibling;
+    while (block?.matches(LABEL)) block = block.nextElementSibling;
+    return block?.matches("table, div:has(> table)") ? block : null;
+  };
+  const align = (label) => {
+    const { style } = label;
+    ["width", "margin-left", "margin-right"].forEach((name) => style.removeProperty(name));
+    const place = label.offsetWidth, table = under(label).offsetWidth;
+    if (table === 0 || table >= place) return;
+    style.width = "max-content";
+    const width = Math.min(place, Math.max(table, Math.ceil(parseFloat(getComputedStyle(label).width))));
+    const beside = (place - table) / 2;
+    const left = label.matches(".units") ? Math.max(0, beside + table - width) : Math.min(beside, place - width);
+    style.width = `${width}px`;
+    style.marginLeft = `${left}px`;
+    style.marginRight = `${place - width - left}px`;
+  };
+  const labels = (root) => Array.from(root.querySelectorAll(LABEL)).filter((label) => under(label) !== null);
+  const sized = new ResizeObserver(() => labels(document).forEach(align));
+  const setup = (root) => labels(root).forEach((label) => { align(label); sized.observe(under(label)); });
+  setup(document);
   (window.htmlMcpPageSetup ??= []).push(setup);
 })();
 </script>

@@ -1697,26 +1697,42 @@ return [at(document.getElementById("label")), at(document.querySelector(".svg-ht
 
 
 @needs_browser
-def test_a_compact_table_keeps_its_size_in_the_middle_of_the_page(tmp_path: Path) -> None:
-    """A table fills its container, so a small table on its own page stretched to the body's
-    width and its columns stood far apart. Wrapped in div.table-fit it keeps the width its
-    contents need, with its type and cell padding unchanged, and sits in the middle of the
-    page in both directions. A table without the class keeps the full width. Its units and
-    notation key ride inside the wrapper and end at the table's right edge, and a key longer
-    than the table wraps there: counted in the wrapper's width, it stretched the table."""
+def test_a_decks_table_is_as_wide_as_its_contents(tmp_path: Path) -> None:
+    """A table filled its container, so a small table on its own page stretched to the body's
+    width and its columns stood far apart. It keeps the width its contents need and stands in
+    the middle of its place, in the body, in a column of two and in a card, which is then as
+    wide as the table. Its head starts and its units end where it does, whether they share a
+    box with the table alone or with other content. A key longer than the table keeps its one
+    line and runs past the table's left edge, and past the right one too once it meets the edge
+    of the place, where wrapped it pushed a page's last line off the page. Columns given shares in percent keep the shares and every line whole. table.fill
+    takes the whole width, and so does a table with a fixed layout of its own. In a
+    div.table-fit a longer key wraps to the table's width, as it did."""
     from html_mcp_web.slides import build
 
-    rows = "".join(f"<tr><td>L{n}</td><td>{n}.5</td><td>{n}.25</td></tr>" for n in range(1, 8))
-    table = f"<table class='dense tight'><tr><th>Name</th><th>A</th><th>B</th></tr>{rows}</table>"
-    key = ("<p class='units'>Time: ms · (%): relative difference from reference · "
-           "<b>bold</b>: closest to reference in each row of the comparison</p>")
+    rows = "".join(f"<tr><td>Loaf {n}</td><td>{n}.5</td><td>{n}.25</td></tr>" for n in range(1, 4))
+    head = "<tr><th>Name</th><th>Proof</th><th>Bake</th></tr>"
+    table = f"<table class='dense tight'>{head}{rows}</table>"
+    labels = "<p class='table-head'>Loaves</p><p class='units'>hours</p>"
+    key = "<p class='units'>Proof: from the last fold to the oven · Bake: until the crust is brown</p>"
+    longest = key.replace("</p>", " · <b>bold</b>: the shortest of each row of the comparison</p>")
+    shares = ("<table><colgroup><col style='width:50%'><col style='width:25%'><col style='width:25%'></colgroup>"
+              "<tr><th>Name</th><th>Proof</th><th>Bake</th></tr>"
+              "<tr><td>Rye</td><td>overnight in the cold</td><td>until brown</td></tr></table>")
+    pages = {
+        "plain": table, "card": f"<div class='card'>{table}</div>", "boxed": f"<div>{labels}{table}</div>",
+        "mixed": f"{labels}{table}<p>Every loaf rests under a cloth.</p>",
+        "keyed": f"{key}{table}<p>Every loaf rests under a cloth.</p>",
+        "longest": f"{longest}{table}<p>Every loaf rests under a cloth.</p>",
+        "column": f"<div class='two'><div>{labels}{table}<p>Rest.</p></div><div><p>Fold.</p></div></div>",
+        "shares": shares, "fill": f"<div>{labels}{table.replace('dense', 'fill dense')}</div>",
+        "fixed": table.replace("<table", "<table style='table-layout: fixed'"),
+        "wrapped": f"<div class='table-fit'>{key}{table}</div>",
+    }
     content = tmp_path / "content.html"
     content.write_text(
         '<!doctype html>\n<meta charset="utf-8">\n<title>Fit</title>\n<body data-author="A" data-meta="B">\n'
-        f'<section data-title="Plain"><div class="card" id="plain">{table}</div></section>\n'
-        f'<section data-title="Fit"><div class="card table-fit" id="fit">{table}</div></section>\n'
-        f'<section data-title="Keyed"><div class="table-fit" id="keyed">{key}<div class="card">{table}</div></div></section>\n'
-        "</body>\n", encoding="utf-8")
+        + "".join(f'<section data-title="{name}">{body}</section>\n' for name, body in pages.items())
+        + "</body>\n", encoding="utf-8")
     html = tmp_path / "slides.html"
     build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
 
@@ -1724,35 +1740,57 @@ def test_a_compact_table_keeps_its_size_in_the_middle_of_the_page(tmp_path: Path
     try:
         browser = launch()
         browser.navigate(html.as_uri())
-        wait_until(lambda: browser.execute_script("return !!document.getElementById('fit')"))
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded'"))
         seen = browser.execute_script("""
-          const measure = (id) => {
-            const card = document.getElementById(id);
-            const cell = card.querySelector("td");
-            const body = card.parentElement.getBoundingClientRect();
-            const box = card.getBoundingClientRect();
-            return {width: box.width, table: card.querySelector("table").getBoundingClientRect().width,
-                    body: body.width, left: box.left - body.left, right: body.right - box.right,
-                    top: box.top - body.top, bottom: body.bottom - box.bottom,
-                    type: getComputedStyle(cell).fontSize + " " + getComputedStyle(cell).padding};
-          };
-          return {plain: measure("plain"), fit: measure("fit")};
+          return Object.fromEntries(Array.from(document.querySelectorAll("section.page")).slice(1).map((page) => {
+            const span = (element) => {
+              if (element === null) return null;
+              const box = element.getBoundingClientRect();
+              return [box.left, box.right];
+            };
+            const text = (element) => {
+              if (element === null) return null;
+              const words = document.createRange();
+              words.selectNodeContents(element);
+              const box = words.getBoundingClientRect();
+              return [box.left, box.right, Math.round(box.height / parseFloat(getComputedStyle(element).lineHeight))];
+            };
+            const table = page.querySelector("table");
+            return [page.querySelector("h2").textContent, {
+              table: span(table), place: span(page.querySelector(".two > div") ?? page.querySelector(".rest")),
+              card: span(page.querySelector(".card")), head: text(page.querySelector(".table-head")),
+              units: text(page.querySelector(".units")),
+              lines: Math.max(...Array.from(table.querySelectorAll("td"), (cell) => {
+                const words = document.createRange();
+                words.selectNodeContents(cell);
+                return words.getClientRects().length;
+              }))}];
+          }));
         """)
-        plain, fit = seen["plain"], seen["fit"]
-        assert abs(plain["width"] - plain["body"]) < 1, seen
-        assert fit["width"] < fit["body"] / 2 and fit["table"] <= fit["width"], seen
-        assert abs(fit["left"] - fit["right"]) < 1, seen
-        assert abs(fit["top"] - fit["bottom"]) < 2, seen
-        assert fit["type"] == plain["type"], seen
-        keyed = browser.execute_script("""
-          const holder = document.getElementById("keyed");
-          const key = document.createRange();
-          key.selectNodeContents(holder.querySelector(".units"));
-          const table = holder.querySelector("table").getBoundingClientRect();
-          return {table: table.width, tableRight: table.right, keyRight: key.getBoundingClientRect().right};
-        """)
-        assert abs(keyed["table"] - fit["table"]) < 1, (keyed, fit)
-        assert abs(keyed["keyRight"] - keyed["tableRight"]) < 1, keyed
+        width = lambda span: span[1] - span[0]
+        for name, page in seen.items():
+            left, right = page["table"][0] - page["place"][0], page["place"][1] - page["table"][1]
+            if name in ("fill", "fixed"):
+                assert abs(left) < 1 and abs(right) < 1, (name, page)
+            else:
+                assert width(page["table"]) < 0.8 * width(page["place"]), (name, page)
+                assert name == "card" or abs(left - right) < 2, (name, page)
+            assert page["lines"] == 1, (name, page)
+        # A card adds its own rule and padding and nothing more.
+        assert width(seen["card"]["card"]) - width(seen["card"]["table"]) < 40, seen["card"]
+        for name in ("boxed", "mixed", "column", "fill"):
+            page = seen[name]
+            assert abs(page["head"][0] - page["table"][0]) < 1.5 and abs(page["units"][1] - page["table"][1]) < 1.5, (name, page)
+        long, longest, wrapped = seen["keyed"], seen["longest"], seen["wrapped"]
+        assert long["units"][2] == 1 and long["units"][0] < long["table"][0] - 20, long
+        assert abs(long["units"][1] - long["table"][1]) < 1.5, long
+        assert longest["units"][2] == 1 and abs(longest["units"][0] - longest["place"][0]) < 1.5, longest
+        assert wrapped["units"][2] > 1 and abs(wrapped["units"][1] - wrapped["table"][1]) < 8, wrapped
+        assert abs(width(wrapped["table"]) - width(seen["plain"]["table"])) < 1, wrapped
+        name, proof = browser.execute_script("""
+          return Array.from(document.querySelectorAll("col")).slice(0, 2).map((col, at) =>
+            col.closest("table").rows[1].cells[at].getBoundingClientRect().width);""")
+        assert abs(name - 2 * proof) < 2, (name, proof)
     finally:
         if browser is not None:
             browser.quit()

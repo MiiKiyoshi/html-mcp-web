@@ -392,6 +392,15 @@ figcaption { margin-top: 8px; font-size: 14px; line-height: 1.35; text-align: ce
 .concerns ul { margin: 0; padding-left: 20px; font-size: 17px; line-height: 1.5; }
 .concerns ul li { margin-bottom: 2px; }
 
+/* A table is as wide as its contents, up to the width of its place, and stands in the middle
+   of it. Drawn over the whole width, a table of short cells set its columns far apart, and the
+   eye crossed empty space from a label to its value. table.fill takes the whole width, and so
+   does a table whose own style asks for a fixed layout, which shares out a given width. The
+   table's head and units follow it by the deck's script, and a card that holds nothing else
+   is as wide as the table, so its rule stands beside it. */
+table { width: auto; margin-inline: auto; }
+table:is(.fill, [style*="table-layout"]), .table-fit table { width: 100%; }
+.card:has(> table):not(.table-fit *, :has(> table:is(.fill, [style*="table-layout"])), :has(> :not(table, .units, .table-head))) { width: fit-content; margin-inline: auto; }
 /* Text right below a table hugs the last row line without this gap. */
 table + p, table + table { margin-top: 16px; }
 th, td { padding: 8px 13px; border-bottom: 1px solid var(--line); font-size: 17px; }

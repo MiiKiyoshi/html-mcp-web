@@ -219,6 +219,41 @@ HANG_ALIGN_SCRIPT = """<script>
 })();
 </script>"""
 
+# A table is as wide as its contents and stands in the middle of its place, so its head and its
+# units, blocks of their own above it, ran to the edges of the place and away from the table.
+# The head starts where the table does and the units end where it does. One longer than the
+# table runs on past the table's other side, and is moved over only when the place ends there:
+# wrapped to the table's width instead, a long key took lines the page had no room for. Only
+# the page can tell these widths, so they are measured again when the table changes size.
+TABLE_LABELS_SCRIPT = """<script>
+(() => {
+  const LABEL = ".table-head, .units";
+  const under = (label) => {
+    let block = label.nextElementSibling;
+    while (block?.matches(LABEL)) block = block.nextElementSibling;
+    return block?.matches("table, div:has(> table)") ? block : null;
+  };
+  const align = (label) => {
+    const { style } = label;
+    ["width", "margin-left", "margin-right"].forEach((name) => style.removeProperty(name));
+    const place = label.offsetWidth, table = under(label).offsetWidth;
+    if (table === 0 || table >= place) return;
+    style.width = "max-content";
+    const width = Math.min(place, Math.max(table, Math.ceil(parseFloat(getComputedStyle(label).width))));
+    const beside = (place - table) / 2;
+    const left = label.matches(".units") ? Math.max(0, beside + table - width) : Math.min(beside, place - width);
+    style.width = `${width}px`;
+    style.marginLeft = `${left}px`;
+    style.marginRight = `${place - width - left}px`;
+  };
+  const labels = (root) => Array.from(root.querySelectorAll(LABEL)).filter((label) => under(label) !== null);
+  const sized = new ResizeObserver(() => labels(document).forEach(align));
+  const setup = (root) => labels(root).forEach((label) => { align(label); sized.observe(under(label)); });
+  setup(document);
+  (window.htmlMcpPageSetup ??= []).push(setup);
+})();
+</script>"""
+
 # Widths the embedded images are downscaled to; a slot only needs what its box shows.
 SLOT_WIDTHS = {
     "cover_band_left": 500,
@@ -784,6 +819,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
     assets = document_assets(body_html, content.lang)
     notes = NOTES_SPREAD_SCRIPT if re.search(r'<ul class="[^"]*\bnotes\b', body_html) else ""
     hangs = HANG_ALIGN_SCRIPT if 'class="hang labelled"' in body_html else ""
+    labels = TABLE_LABELS_SCRIPT if "<table" in body_html else ""
     document = f'''<!doctype html>
 <html lang="{content.lang}">
 <head>
@@ -803,7 +839,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
 
 {body_html}
 
-  </main>{assets[1]}{CONTENTS_FIT_SCRIPT if "data-contents-fit" in body_html else ""}{notes}{hangs}
+  </main>{assets[1]}{CONTENTS_FIT_SCRIPT if "data-contents-fit" in body_html else ""}{labels}{notes}{hangs}
 {FIT_SCRIPT}
 </body>
 </html>
