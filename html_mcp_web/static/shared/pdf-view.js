@@ -11,7 +11,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
-import EmbedPDF from "/static/embedpdf/embedpdf.js?v=selection-yellow";
+import EmbedPDF from "/static/embedpdf/embedpdf.js?v=canvas-pages";
 import { $, clear } from "./dom.js";
 import { viewerTheme, viewerStyle } from "./pdf-theme.js";
 import { attachPdfPresses } from "./pdf-touch.js";
@@ -139,12 +139,15 @@ export function createPdfView(given) {
     if (metrics.pageVisibilityMetrics.length === 0) return null;
     const topPage = metrics.pageVisibilityMetrics.reduce((closest, page) =>
       page.viewportY < closest.viewportY ? page : closest);
+    const scale = topPage.scaled.scale;
     return {
       zoomLevel: state.zoom.getState().currentZoomLevel,
       pageNumber: topPage.pageNumber,
+      // Where the viewport starts, in the page's own measure. The viewer adds its gap to a
+      // place it scrolls to, so the gap comes off here, or each opening would slip by it.
       pageCoordinates: {
-        x: topPage.original.pageX,
-        y: topPage.original.pageY,
+        x: topPage.original.pageX - (topPage.viewportX + state.gap) / scale,
+        y: topPage.original.pageY - (topPage.viewportY + state.gap) / scale,
       },
     };
   }
@@ -218,6 +221,7 @@ export function createPdfView(given) {
     state.annotations = annotationCapability.forDocument(DOCUMENT_ID);
     marks.start(state.viewer, state.annotations);
     state.scroll = scrollCapability.forDocument(DOCUMENT_ID);
+    state.gap = registry.getPlugin("viewport").provides().getViewportGap();
     state.scroll.onPageChange(() => host.pageChanged());
     state.zoom = zoomCapability.forDocument(DOCUMENT_ID);
 

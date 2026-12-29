@@ -22,8 +22,10 @@ lacks.
 An install updates itself when it is a git clone with its own virtual environment, as each
 tool's INSTALL.md makes it, and installs the clone again by pip install -e with the tool's
 extras. A tool on PyPI first fetches the tags and moves the clone to the newest release's tag by
-a fast-forward only, which leaves a clone already past it as it is and never discards anything.
-A tool without one pulls the clone, fast-forward only. For a tool on PyPI, the package in a
+a fast-forward, which leaves a clone already past it as it is and never discards anything. Where
+the project's history was written anew, no fast-forward leads to the new release: a clone that
+stands on a release's commit, and so has none of its own, checks the new one out. A tool without
+a project on PyPI pulls the clone, fast-forward only. For a tool on PyPI, the package in a
 virtual environment updates by pip install -U.
 """
 
@@ -237,7 +239,14 @@ class Update:
             if self.tool.pypi is not None:
                 newest = await self._latest()
                 await self._run(*git, "fetch", "-q", "--tags", timeout=self.FETCH_TIMEOUT)
-                await self._run(*git, "merge", "-q", "--ff-only", f"v{newest}")
+                try:
+                    await self._run(*git, "merge", "-q", "--ff-only", f"v{newest}")
+                except UpdateError as refused:
+                    try:
+                        await self._run(*git, "describe", "--tags", "--exact-match")
+                        await self._run(*git, "checkout", "-q", f"v{newest}")
+                    except UpdateError:
+                        raise refused from None
             else:
                 await self._run(*git, "pull", "-q", "--ff-only")
             await self._run(*pip, "-e", f"{self.root}{self.tool.extras}")
