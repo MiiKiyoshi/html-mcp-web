@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -48,3 +49,21 @@ def test_the_browser_the_tests_drive_is_the_copy_its_manifest_names() -> None:
     for name, digest in manifest["files"].items():
         assert hashlib.sha256((tests / name).read_bytes()).hexdigest() == digest, (
             f"tests/{name} differs from the copy of {manifest['source']}")
+
+
+def test_git_keeps_the_line_ends_of_every_shared_file() -> None:
+    """A copy is checked byte for byte, and git on Windows turns the line ends of a text file into
+    the system's when it checks the file out. .gitattributes keeps every file a manifest names from
+    that, so a file shared later needs its line there too."""
+    root = PACKAGE.parent
+    listed = subprocess.run(["git", "ls-files", "*MANIFEST.json"], cwd=root, capture_output=True, text=True, check=True)
+    shared = [(root / manifest).parent.relative_to(root) / name
+              for manifest in listed.stdout.split()
+              for name in json.loads((root / manifest).read_text(encoding="utf-8")).get("files", {})]
+    assert Path("tests/chrome.py") in shared
+    asked = subprocess.run(["git", "check-attr", "-z", "--stdin", "text", "eol"], cwd=root, check=True,
+                           input="".join(f"{path.as_posix()}\0" for path in shared), capture_output=True, text=True)
+    fields = asked.stdout.split("\0")
+    kept = {path for path, name, value in zip(fields[::3], fields[1::3], fields[2::3])
+            if (name, value) in {("text", "unset"), ("eol", "lf")}}
+    assert [path.as_posix() for path in shared if path.as_posix() not in kept] == []
