@@ -133,10 +133,11 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         "html-mcp-web",
         instructions=(
             "Work from read_comments(new=True), and pass ids to reread a thread. "
-            "Before editing an artifact, call guide() and read every file in its read list in full. "
-            "Treat a question about what any part of a page means as a confusion report on that page, "
-            "judged from the rendered pages alone and repaired in the content guideline's repair order. "
-            "A request to explain gets a reply, no edit. "
+            # What to write, and what a comment asks for, is the guideline's to say and never this
+            # text's: a rule written here too went out beside any guideline, one that says otherwise
+            # among them.
+            "Before answering a comment or editing an artifact, call guide() and read every file in its read list in full. "
+            "They say how each is done. "
             "Within the requester's editing "
             "scope, edit, check the affected pages with layout() and image(), and reply with "
             "write_comments. After replying, write in chat only what no thread carries, such as a failed tool or a choice left to the user, not the replies or the edits they report. When a change lies outside that scope or its wording is the "
@@ -567,19 +568,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         elif target is not None:
             raise ValueError("target needs page")
         if result["errors"]:
-            result["note"] = (
-                "Before fitting, check that the page answers one reader question: split "
-                "independent questions, or an explanation too dense to read, across pages. "
-                "Otherwise combine labels, clarify column ownership, or move blocks, and change "
-                "font size or padding only after that. Do not shrink, rewrite, or remove "
-                "content just to clear an error. "
-                # Only with a tail among the errors: words are cheapest to cut, and cut to clear
-                # one, a definition came out that no one could read.
-                + ("Clear a wasted last line with a line break, a column width, or a page split, "
-                   "without shortening the text. In a report's running text, rewrite a sentence of "
-                   "the paragraph so its last line carries more, never by cutting a definition. "
-                   if any("wastes its last line" in error for error in result["errors"]) else "")
-                + "Then check layout() and image() for the page again.")
+            result["note"] = ("Clear them as the files guide() lists say of layout errors, then check layout() and "
+                              "image() for the page again.")
         return result
 
     # The sha256 of each revision of a received file the agent was given, by artifact and number: a

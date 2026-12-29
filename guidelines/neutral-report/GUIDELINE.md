@@ -204,7 +204,7 @@ A list of names, such as datasets or models with their sizes or roles, goes in a
 
 6.4 **Each paragraph advances one line of thought.** Write each paragraph as one line of thought that every sentence advances. A Korean report uses the plain written style of a paper, ending its sentences in -다.
 
-6.5 **Clear layout errors by rewriting sentences.** The layout check's errors on text, a short last line, a word space or Korean letters opened too wide, and a head left at a column's foot, are the author's to clear by rewriting the sentences around them, keeping their meaning: cut redundancy, reorder, or choose another established word. Leave approved wording (1.5) unchanged, and report an error that only a change to it would clear.
+6.5 **Clear layout errors by rewriting sentences.** The layout check's errors on text, a short last line, a word space or Korean letters opened too wide, and a head left at a column's foot, are the author's to clear by rewriting the sentences around them, keeping their meaning and every definition: cut redundancy, reorder, or choose another established word. Leave approved wording (1.5) unchanged, and report an error that only a change to it would clear.
 
 ## Article 7. Check the rendered report
 
@@ -230,7 +230,7 @@ A list of names, such as datasets or models with their sizes or roles, goes in a
 4. After moves or removals, read connected instructions together, preserving distinctions and excluding rejected content.
 5. If materially different readings remain, ask one focused question.
 
-8.2 **A question about meaning reports confusion.** Answer each question in its thread. A question about what any part of the report means also reports that it confuses its reader, and its repair is made in the report itself. Within the editing scope, repair the report under 8.3. Outside it, answer in the thread, reassess in the order of 8.3, and propose the repair or report the defect.
+8.2 **A question about meaning reports confusion.** Answer each question in its thread. A request to explain something, such as how a step works, is answered there alone, and the report stays as it is. A question about what any part of the report means also reports that it confuses its reader, and its repair is made in the report itself. Within the editing scope, repair the report under 8.3. Outside it, answer in the thread, reassess in the order of 8.3, and propose the repair or report the defect.
 
 Comments written on the report's review page come from the requester unless the requester says otherwise. Findings from an independent reviewer, or from any reviewer without delegated authority, are proposals, which bind only once the requester adopts them (1.5). Hold one that conflicts with an active requirement for the requester, under 1.6.
 

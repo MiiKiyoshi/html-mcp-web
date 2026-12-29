@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 import queue
+import re
 import socket
 import shlex
 import subprocess
@@ -215,6 +216,24 @@ async def test_stdio_mcp_answers_the_handshake_while_the_project_server_is_slow_
         held.close()
 
 
+# What to write on a page is the guideline's to say, and the owner chooses the guideline. A rule in
+# the server's own text goes out beside every one of them, one that says the opposite included.
+WRITING_RULE = re.compile(r"audience|\breaders?\b|confus|explain|definition|sentence|shrink|shorten|"
+                          r"font size|type size|padding|\bsplit\b|reword|repair", re.IGNORECASE)
+
+
+def test_the_servers_own_text_carries_no_rule_on_what_to_write(tmp_path: Path) -> None:
+    binding = ProjectBinding(tmp_path)
+    try:
+        mcp = create_server(binding)
+        sent = {"instructions": mcp.instructions}
+        for tool in asyncio.run(mcp.list_tools()):
+            sent[tool.name] = tool.description + json.dumps(tool.inputSchema)
+        assert {name: WRITING_RULE.findall(text) for name, text in sent.items() if WRITING_RULE.search(text)} == {}
+    finally:
+        binding.stop()
+
+
 def test_mcp_connects_after_config_is_created_without_restarting(tmp_path: Path) -> None:
     binding = ProjectBinding(tmp_path)
     try:
@@ -229,13 +248,6 @@ def test_mcp_connects_after_config_is_created_without_restarting(tmp_path: Path)
         for needed in ("asks to listen", "do not poll", "duplicate",
                        "write in chat only what no thread carries", "not the replies or the edits they report"):
             assert needed in mcp.instructions.lower(), needed
-        # A comment asking what a page means is met where the comment is handled, as a
-        # report on the page rather than a question about the quoted words, judged from what
-        # the pages show rather than from what the author knows.
-        assert "as a confusion report on that page" in mcp.instructions
-        assert "judged from the rendered pages alone" in mcp.instructions
-        assert "repaired in the content guideline's repair order" in mcp.instructions
-        assert "A request to explain gets a reply, no edit." in mcp.instructions
         # Read only when it applies: the geometric advice rides on a layout answer with errors.
         for gone in ("templates/README.md", "Monitor", "inspect", "resource_uri", "geometric"):
             assert gone not in mcp.instructions, gone
@@ -845,14 +857,10 @@ def test_layout_reports_the_revisions_errors_and_a_pages_detail(tmp_path: Path, 
         whole = answer(mcp.call_tool("layout", {"artifact": "slides"}))
         assert whole["revision"] == revision
         assert len(whole["errors"]) == 3
-        # The advice on fixing them comes with errors, not with every session.
-        assert "font size or padding only after" in whole["note"]
-        # A wasted last line is cleared without touching the words: shortened to clear one,
-        # a definition came out that no one could read. The advice comes only with a tail.
-        assert "without shortening the text" in whole["note"]
+        # How they are cleared is in the files guide() lists, whatever the errors are.
+        assert "guide()" in whole["note"] and WRITING_RULE.search(whole["note"]) is None
         first = answer(mcp.call_tool("layout", {"artifact": "slides", "page": 1}))
-        assert "font size or padding only after" in first["note"]
-        assert "wasted last line" not in first["note"]
+        assert first["note"] == whole["note"]
         detailed = answer(mcp.call_tool("layout", {"artifact": "slides", "page": 1}))
         assert detailed["errors"] == ["page 1 exceeds the slides height at p1:0"]
         assert detailed["children"][0]["ref"] == "p1:0"
