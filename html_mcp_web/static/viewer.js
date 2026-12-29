@@ -199,7 +199,7 @@ const panel = createCommentPanel({
   // The bell (shared/agent-bell.js). A press goes to the session listening, or to the agent picked
   // beside the bell with its model and effort.
   bell: {
-    call: (lane) => fetchJson("/review-request", {
+    call: (lane) => fetchJson("review-request", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lane ?? {}),
     }),
   },

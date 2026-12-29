@@ -177,7 +177,7 @@ export function createSourceEditor({
   async function initialize() {
     if (editor !== null) return;
     if (window.ace === undefined) throw new Error("The source editor did not load");
-    window.ace.config.set("basePath", `/static/${servedStatic()}/ace`);
+    window.ace.config.set("basePath", `static/${servedStatic()}/ace`);
     // The editor is made with the reader's keys already here.
     await vim.ready();
     if (editor !== null) return;

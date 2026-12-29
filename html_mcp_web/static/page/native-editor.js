@@ -97,7 +97,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte
 const fieldAt = (element) => element?.closest?.("input, textarea, [contenteditable]") ?? null;
 
 export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
-  const base = `/artifacts/${encodeURIComponent(alias)}/native`;
+  const base = `artifacts/${encodeURIComponent(alias)}/native`;
   let view = "read";
   let closed = false;
   // The editor's page: its address while it is up, or null; whether it stopped answering; and the
@@ -804,7 +804,7 @@ export function nativeEditor({ alias, format, frame, bar, socket, fetchJson }) {
     else if (state.disk !== null) bar.notice(state.disk, null);
     office = Boolean(state.office) && turned === null;
     bar.editor(office ? null : turned ?? state.office_reason ?? null, office);
-    source = office ? `/_editors/${state.office}/apps/${format}/?${new URLSearchParams({ user: state.signed })}` : `/_editors/${state.editors}/apps/${APPS[format]}/`;
+    source = office ? `_editors/${state.office}/apps/${format}/?${new URLSearchParams({ user: state.signed })}` : `_editors/${state.editors}/apps/${APPS[format]}/`;
     kept = null;
     hung = false;
     if (!early) marked(true);

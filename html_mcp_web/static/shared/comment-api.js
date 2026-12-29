@@ -25,7 +25,7 @@ export async function responseError(response) {
   return (await refusalOf(response)).error;
 }
 
-// The calls, each under the base `base()` names when it is made: "" for the page's own routes,
+// The calls, each under the base `base()` names when it is made: "." for the page's own routes,
 // or null while the page shows nothing to comment on, when the list is empty and a change is
 // refused. Each answers { ok: true, data }, with the JSON the server sent back or null, or
 // { ok: false, error, reason, conflict }: the refusal, and whether it was a 409, refused

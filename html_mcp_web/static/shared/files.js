@@ -69,7 +69,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
   }
 
   function rawUrl(path) {
-    return `/files/raw?path=${encodeURIComponent(path)}`;
+    return `files/raw?path=${encodeURIComponent(path)}`;
   }
 
   async function post(url, body) {
@@ -160,7 +160,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
 
   async function refresh() {
     if (!$(".layout").classList.contains("files-open")) return;
-    const response = await fetch("/files");
+    const response = await fetch("files");
     if (!response.ok) return;
     const data = await response.json();
     state.entries = data.entries;
@@ -388,7 +388,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
   async function move(from, to, done) {
     const edits = editsIn(from);
     if (edits && !confirm(`${lost(edits, done)} ${done === "renamed" ? "Rename" : "Move"} ${from}?`)) return;
-    await change(edits, () => post("/files/rename", { from, to }), () => {
+    await change(edits, () => post("files/rename", { from, to }), () => {
       if (state.active === from) state.active = to;
       if (parentOf(to)) state.open.add(parentOf(to));
       keepOpenFolders();
@@ -399,7 +399,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
     const name = prompt(dir ? "New folder name" : `New file name (e.g. ${example})`);
     if (!name?.trim()) return;
     const path = folder ? `${folder}/${name.trim()}` : name.trim();
-    await post("/files/new", { path, dir });
+    await post("files/new", { path, dir });
     if (folder) state.open.add(folder);
     keepOpenFolders();
     await changed();
@@ -410,7 +410,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
     const edits = editsIn(entry.path);
     if (!confirm(`Delete ${what}? It goes to ${state.trash} in the ${noun}, which is emptied after ${state.trashDays} days.`
       + (edits ? ` ${lost(edits, "deleted")}` : ""))) return;
-    await change(edits, () => post("/files/delete", { path: entry.path }), () => {
+    await change(edits, () => post("files/delete", { path: entry.path }), () => {
       if (state.active === entry.path) state.active = parentOf(entry.path);
     });
   }
@@ -450,7 +450,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
           form.append("path", path);
           form.append("file", file, nameOf(path));
         }
-        const response = await fetch("/files/upload", { method: "POST", body: form });
+        const response = await fetch("files/upload", { method: "POST", body: form });
         if (response.status === 409 && !replace) {
           const why = await responseError(response);
           if (!confirm(`${why}. Replace the files that are already there?`)) return;

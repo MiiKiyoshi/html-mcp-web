@@ -40,7 +40,7 @@ export function nativeComments({ editor, file, anchors, commentOn, tell }) {
   // The page Read shows made from the file as it is now, and in its frame.
   async function pageNow(session) {
     await fetchJson(file("project"), { method: "POST" });
-    const { artifacts } = await fetchJson("/state");
+    const { artifacts } = await fetchJson("state");
     const { revision } = artifacts[session.alias];
     const shown = () => Number(frameDocument()?.documentElement?.dataset.htmlMcpRevision ?? -1);
     for (const end = Date.now() + PAGE_MS; shown() < revision;) {

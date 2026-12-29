@@ -18,7 +18,7 @@ export const viewer = { account: null, owner: null, ownerView: true, sharing: fa
 
 export async function loadViewer() {
   try {
-    const response = await fetch("/account");
+    const response = await fetch("account");
     if (response.ok) {
       const told = await response.json();
       Object.assign(viewer, { account: told.account, owner: told.owner, ownerView: told.owner_view,
@@ -65,7 +65,7 @@ export async function drawShare(place, note = "") {
   const list = h("div", { class: "share-people", role: "group", "aria-label": "Accounts to share this page with" });
   place.append(h("p", { class: "share-hint", text: "People on this machine who may open this page, comment and call the agent. "
     + `The agent they call is yours.${note ? ` ${note}` : ""}` }), list, status);
-  const response = await fetch("/share/accounts");
+  const response = await fetch("share/accounts");
   if (!response.ok) {
     status.textContent = await responseError(response);
     return;
@@ -73,7 +73,7 @@ export async function drawShare(place, note = "") {
   const people = await response.json();
   const save = async () => {
     const chosen = [...list.querySelectorAll("input:checked")].map((box) => box.value);
-    const answer = await fetch("/share", { method: "POST", headers: { "Content-Type": "application/json" },
+    const answer = await fetch("share", { method: "POST", headers: { "Content-Type": "application/json" },
                                            body: JSON.stringify({ accounts: chosen }) });
     status.textContent = answer.ok
       ? (chosen.length ? `Shared with ${chosen.join(", ")}.` : "Shared with no one but you.")

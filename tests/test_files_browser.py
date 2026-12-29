@@ -117,7 +117,7 @@ def test_the_folder_button_opens_the_projects_files_and_a_file_opens_where_it_is
         assert on_row(browser) == "references/survey.pdf"
         press(browser, "Enter")
         assert browser.execute_script('return document.querySelector(".files-preview iframe").getAttribute("src")') \
-            == "/files/raw?path=references%2Fsurvey.pdf"
+            == "files/raw?path=references%2Fsurvey.pdf"
         browser.execute_script('document.querySelector(".files-preview-close").click()')
 
         browser.execute_script('document.querySelector(\'[role=treeitem][data-path="notes/content.html"]\').focus()')

@@ -649,14 +649,16 @@ def artifact_html(main_file: Path, layout: str, static_dir: Path, for_print: boo
         # blocks at all.
         source = strip_script_blocks(source)
     page_size = PRINT_PAGE_SIZES[layout]
+    # Every address is from where the page is, <root>/artifacts/<alias>/artifact, so a proxy may show
+    # the review page under a path of its own. Those after <base> are from the project folder's.
     # The pages are made for light, and artifact.css says so with `color-scheme: only light`,
     # which keeps a browser's own dark painting off. Samsung Internet does not read that and
     # paints any page dark that does not name the dark scheme in this tag, so the tag names
     # both. The style sheet still decides what is drawn: light.
     head_content = (
         '<meta name="color-scheme" content="light dark">'
-        '<base href="/project/">'
-        f'<link rel="stylesheet" href="/static/artifact.css?v={artifact_css_version(static_dir)}">'
+        '<base href="../../project/">'
+        f'<link rel="stylesheet" href="../static/artifact.css?v={artifact_css_version(static_dir)}">'
         f'<style id="html-mcp-page-style">@page {{ size: {page_size}; margin: 0; }}</style>'
     )
     source = re.sub(
@@ -1533,7 +1535,7 @@ class HtmlReviewServer:
                             f'<meta charset="utf-8">\n'
                             f'  <meta name="html-mcp-static" content="{tag}">\n'
                             f'  <meta name="html-mcp-home" content="{html.escape(str(Path.home()), quote=True)}">', 1)
-        return web.Response(text=page.replace('"/static/', f'"/static/{tag}/'),
+        return web.Response(text=page.replace('"static/', f'"static/{tag}/'),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 
@@ -1606,7 +1608,7 @@ class HtmlReviewServer:
         def address(match: re.Match[str]) -> str:
             name = hashlib.sha1(match.group(2).encode("ascii")).hexdigest()
             assets.setdefault(name, (match.group(1), base64.b64decode(match.group(2))))
-            return f"{artifact_address(runtime.alias)}/asset/{name}"
+            return f"..{artifact_address(runtime.alias)}/asset/{name}"
 
         # Script text is left as written: a script may read its data as a data URI.
         pieces: list[str] = []

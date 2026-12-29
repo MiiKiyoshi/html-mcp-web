@@ -65,7 +65,7 @@ export function createUpdate({ name, server, how, menu, before, restart = null }
   }
 
   async function read() {
-    const response = await fetch("/update");
+    const response = await fetch("update");
     if (!response.ok) return null;
     const told = await response.json();
     pageVersion ??= told.version;
@@ -92,7 +92,7 @@ export function createUpdate({ name, server, how, menu, before, restart = null }
     button.disabled = true;
     say(`Updating ${name}…`);
     try {
-      const response = await fetch("/update", { method: "POST" });
+      const response = await fetch("update", { method: "POST" });
       if (!response.ok) throw new Error((await refusalOf(response)).error);
       const told = await read();
       // The commands ran and brought nothing newer, as in a clone that follows another branch.

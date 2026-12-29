@@ -2,7 +2,7 @@
 // light and a page kept at a larger size is not drawn at 100% first: the reader's last choice,
 // else the system's theme at 100%. The page names the prefix its choices are kept under, which
 // its own script reads from here too:
-// <script src="/static/shared/look-early.js" data-prefix="…"></script> in its head. This runs
+// <script src="static/shared/look-early.js" data-prefix="…"></script> in its head. This runs
 // before any module and imports nothing, so the themes and the sizes are named here as in
 // settings.js. On a page that names a theme-color before this, the browser's bar, and the bar
 // of the page installed as an app, take the page's ground, as settings.js keeps them after.

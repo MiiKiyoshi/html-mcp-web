@@ -86,11 +86,11 @@ export function createProject() {
   }
 
   function base() {
-    return shownAlias === null ? null : `/artifacts/${encodeURIComponent(shownAlias)}`;
+    return shownAlias === null ? null : `artifacts/${encodeURIComponent(shownAlias)}`;
   }
 
   async function read() {
-    if (!adopt(await fetchJson("/state"))) return false;
+    if (!adopt(await fetchJson("state"))) return false;
     const ids = Object.keys(described.artifacts);
     // ?artifact= names the artifact to open: a shareable link, and how the server's own
     // headless browser is pointed at the artifact whose layout it has to check.

@@ -3,7 +3,7 @@
 // menu over a selection, which comments on the words or shows them in their source; the preview
 // of a reference clicked; and the places the page scrolls it to. It draws into the page's
 // #pdf-viewer, shows a reference's words in #reference-preview-text inside #reference-preview,
-// and loads the viewer from the page's /static/embedpdf/. It takes the page's hooks DEFAULTS
+// and loads the viewer from the embedpdf folder beside this one. It takes the page's hooks DEFAULTS
 // lists. Its look is pdf-theme.js, the presses it reads first pdf-touch.js, and the marks on its
 // pages pdf-marks.js. A page holds none of what the view holds: it reads it, and changes it,
 // through the view createPdfView gives.
@@ -11,7 +11,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
-import EmbedPDF from "/static/embedpdf/embedpdf.js?v=canvas-pages";
+import EmbedPDF from "../embedpdf/embedpdf.js?v=canvas-pages";
 import { $, clear } from "./dom.js";
 import { viewerTheme, viewerStyle } from "./pdf-theme.js";
 import { attachPdfPresses } from "./pdf-touch.js";
@@ -33,7 +33,7 @@ const DEFAULTS = {
   url: null,
   // The root of the route a reference clicked is read from, before
   // /reference-preview?page=&bbox=, which answers { text }.
-  base: () => "",
+  base: () => ".",
   // The comment panel as the view reaches it: marked(), the open comments its highlights and
   // badges mark; ringed(), the ringed comment's id; opened(id), whether its card is open;
   // show(id), which shows a comment in the panel; showTab(), which first brings the panel's
@@ -167,7 +167,7 @@ export function createPdfView(given) {
     state.viewer = EmbedPDF.init({
       type: "container",
       target,
-      wasmUrl: "/static/embedpdf/pdfium.wasm",
+      wasmUrl: new URL("../embedpdf/pdfium.wasm", import.meta.url).href,
       worker: false,
       fonts: { ui: null, signature: null },
       theme: viewerTheme(document.documentElement.dataset.theme),

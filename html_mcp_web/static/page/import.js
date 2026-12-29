@@ -23,7 +23,7 @@ export function attachImport({ project }) {
 
   async function post(file, acceptLoss) {
     const query = new URLSearchParams({ accept_loss: acceptLoss ? "1" : "0" });
-    return fetch(`/import?${query}`, {
+    return fetch(`import?${query}`, {
       method: "POST", body: file, headers: { "X-File-Name": encodeURIComponent(file.name) },
     });
   }

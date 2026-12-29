@@ -39,9 +39,9 @@ const DEFAULTS = {
   // The page's Settings (createSettings): sendOn, sendKeyName, keyLetters, and prefix, what the
   // browser keeps the order of each tab's list under, before "CommentSort-<tab>".
   settings: null,
-  // The route base of the comment calls (createCommentApi): "" for the page's own routes, or
+  // The route base of the comment calls (createCommentApi): "." for the page's own routes, or
   // null while nothing is shown to comment on, when the list is empty.
-  base: () => "",
+  base: () => ".",
   // A comment's place as its card names it, from its anchor.
   label: (anchor) => anchor.kind,
   // The words a comment is on, which its opened card quotes; "" for none.

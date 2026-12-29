@@ -605,7 +605,7 @@ def test_typing_during_a_save_that_met_the_agents_edit(tmp_path: Path, fmt: str,
             copies = list(coordinator.conflicts.iterdir())
             assert len(copies) == 1 and "귤" in entries(copies[0].read_bytes())[MAIN[fmt]][1].decode("utf-8")
             href = page.run("return document.querySelector('#native-band a').getAttribute('href')")
-            with urllib.request.urlopen(page.base + href) as reply:
+            with urllib.request.urlopen(f"{page.base}/{href}") as reply:
                 assert reply.read() == copies[0].read_bytes()
         else:
             wait_until(lambda: "햔귤" in page.text(), 30)
@@ -1239,7 +1239,7 @@ def test_a_conflict_copy_is_announced_until_it_is_seen_to(tmp_path: Path, fmt: s
         assert len(wait_until(lambda: page.run(KEPT))) == 1
         name = next(page.coordinator().conflicts.iterdir()).name
         href = page.run("return document.querySelector('#native-copies-list a').getAttribute('href')")
-        with urllib.request.urlopen(page.base + href) as reply:
+        with urllib.request.urlopen(f"{page.base}/{href}") as reply:
             assert "귤" in entries(reply.read())[MAIN[fmt]][1].decode("utf-8")
         page.run("window.asked = []; window.confirm = (words) => { window.asked.push(words); return window.asked.length > 1; };")
         page.button("#native-copies-list", "Delete")

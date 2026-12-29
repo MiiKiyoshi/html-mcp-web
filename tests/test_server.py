@@ -43,7 +43,7 @@ async def test_the_page_has_the_project_logo_as_its_icon(client):
     that is not there."""
     tc, server = client
     page = await (await tc.get("/")).text()
-    assert f'<link rel="icon" type="image/png" href="/static/{server.static_tag()}/favicon.png">' in page
+    assert f'<link rel="icon" type="image/png" href="static/{server.static_tag()}/favicon.png">' in page
     icon = await tc.get(f"/static/{server.static_tag()}/favicon.png")
     assert icon.status == 200 and icon.content_type == "image/png"
     assert (await icon.read()).startswith(b"\x89PNG\r\n\x1a\n")
@@ -125,9 +125,9 @@ async def test_artifact_injects_project_base(client) -> None:
     assert response.status == 200
     text = await response.text()
     assert '<html data-html-mcp-layout="slides">' in text
-    assert '<base href="/project/">' in text
+    assert '<base href="../../project/">' in text
     # A hard reload does not revalidate the iframe document, so the link carries the mtime
-    assert re.search(r'<link rel="stylesheet" href="/static/artifact\.css\?v=\d+">', text)
+    assert re.search(r'<link rel="stylesheet" href="../static/artifact\.css\?v=\d+">', text)
     assert '@page { size: 13.333in 7.5in; margin: 0; }' in text
 
 
@@ -156,7 +156,7 @@ async def test_review_page_loads_large_embedded_data_by_address(client) -> None:
     assert len(addresses) == 3 and len(set(addresses)) == 2
     assert f"data:image/png;base64,{icon}" in shared
     assert f'const kept = "data:image/png;base64,{image}";' in shared
-    image_address = re.search(r'<img src="(/artifacts/slides/asset/[0-9a-f]{40})"', shared).group(1)
+    image_address = re.search(r'<img src="\.\.(/artifacts/slides/asset/[0-9a-f]{40})"', shared).group(1)
     response = await test_client.get(image_address)
     assert response.status == 200 and response.content_type == "image/png"
     assert await response.read() == base64.b64decode(image)
@@ -232,7 +232,7 @@ async def test_viewer_shell_includes_pages_and_comments_tabs(client) -> None:
     assert 'data-view="source"' in text
     assert 'id="source-editor"' in text
     assert 'id="split-grip"' in text
-    assert '/static/' in text and '/ace/ace.js' in text
+    assert '"static/' in text and '/ace/ace.js' in text
     assert f'<meta name="html-mcp-home" content="{Path.home()}">' in text
     assert 'id="reload-btn"' not in text
 
@@ -1747,12 +1747,12 @@ async def test_the_shell_names_its_assets_under_a_tag_that_moves(client) -> None
     newest = max(int(path.stat().st_mtime) for folder in (review.static_dir, review.static_dir / "shared",
                                                           review.static_dir / "page")
                  for path in folder.iterdir() if path.is_file())
-    assert f'src="/static/v{newest}/viewer.js"' in text
-    assert f'href="/static/v{newest}/style.css"' in text
+    assert f'src="static/v{newest}/viewer.js"' in text
+    assert f'href="static/v{newest}/style.css"' in text
     # The files the review pages share are named under the same tag.
-    assert f'href="/static/v{newest}/shared/look.css"' in text and f'src="/static/v{newest}/shared/look-early.js"' in text
-    assert f'href="/static/v{newest}/shared/comment-panel.css"' in text
-    assert '"/static/viewer.js"' not in text and '"/static/style.css"' not in text
+    assert f'href="static/v{newest}/shared/look.css"' in text and f'src="static/v{newest}/shared/look-early.js"' in text
+    assert f'href="static/v{newest}/shared/comment-panel.css"' in text
+    assert '"static/viewer.js"' not in text and '"static/style.css"' not in text
     # The tag names a moment, not a directory: under it the files themselves are served.
     tagged = await test_client.get(f"/static/v{newest}/shared/comment-panel.js")
     assert tagged.status == 200
