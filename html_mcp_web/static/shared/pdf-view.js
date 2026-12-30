@@ -11,7 +11,7 @@
 // Shared by the review pages. It is written in tex-mcp-web, and scripts/share_page.py copies
 // it to the others. A copy is never edited by hand.
 
-import EmbedPDF from "../embedpdf/embedpdf.js?v=canvas-pages";
+import EmbedPDF from "../embedpdf/embedpdf.js";
 import { $, clear } from "./dom.js";
 import { viewerTheme, viewerStyle } from "./pdf-theme.js";
 import { attachPdfPresses } from "./pdf-touch.js";

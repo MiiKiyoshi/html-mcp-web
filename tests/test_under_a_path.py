@@ -19,6 +19,11 @@ from tests.test_comment_panel_browser import available_port, wait_until
 STATIC = Path(__file__).resolve().parent.parent / "html_mcp_web" / "static"
 DOT = b"\x89PNG\r\n\x1a\n" + base64.b64decode(
     "AAAADUlIRFIAAAABAAAAAQgGAAAAHxXEiQAAAA1JREFUeNpjZGD4XwAAAoIBgPqhFz0AAAAASUVORK5CYII=")
+# The modules the page's head names, and those it loaded, without the scripts that are no modules.
+MODULES = r"""const classic = [...document.querySelectorAll("script[src]:not([type=module])")].map((script) => script.src);
+  return [[...document.querySelectorAll("link[rel=modulepreload]")].map((link) => link.href),
+          performance.getEntriesByType("resource").map((entry) => entry.name)
+            .filter((url) => /\.m?js$/.test(url) && !classic.includes(url))].map((urls) => urls.sort());"""
 
 
 def test_the_page_names_no_address_from_the_top() -> None:
@@ -36,7 +41,8 @@ def test_the_page_names_no_address_from_the_top() -> None:
 @needs_browser
 def test_a_deck_works_under_a_path(tmp_path: Path) -> None:
     """The deck with its styles, its pictures, one from the project and one the server serves by
-    address, its source, and the socket all come through the path."""
+    address, its source, and the socket all come through the path. The page's head names each module
+    the page loads, so none waits for the one that imports it, and each is loaded once."""
     shared_picture = base64.b64encode(DOT + bytes(2000)).decode("ascii")
     (tmp_path / "loaf.png").write_bytes(DOT)
     (tmp_path / "slides.html").write_text(
@@ -54,6 +60,8 @@ def test_a_deck_works_under_a_path(tmp_path: Path) -> None:
         pictures = wait_until(lambda: run(f"""const pictures = [...{frame}.contentDocument.images];
           return pictures.length === 2 && pictures.every((picture) => picture.complete) && pictures.map((picture) => picture.naturalWidth);"""))
         assert pictures == [1, 1]
+        named, loaded = run(MODULES)
+        assert named == loaded and len(named) == len(set(named)) > 1
         # The review's own style sheet sizes the page.
         assert run(f"return {frame}.contentDocument.querySelector('link[href*=\"artifact.css\"]').sheet !== null")
         run("""document.querySelector('[data-view="source"]').click()""")

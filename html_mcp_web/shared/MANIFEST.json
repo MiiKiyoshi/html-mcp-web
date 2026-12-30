@@ -1,5 +1,5 @@
 {
-  "source": "tex-mcp-web 3118b67",
+  "source": "tex-mcp-web 6313c16",
   "files": {
     "__init__.py": "daf1d0858bd36a89669cf6dafe5fbea74c1d4689d9f3e6185cd746fa8caf67bc",
     "accounts.py": "2968c9f4752de8692eefc10b581a1ace15cc0db62ed9bf5dd70330a0348cf7d7",
@@ -10,6 +10,7 @@
     "listening.py": "2531d98a491efe6ac93ff3d6fdbb60ec9369bfb8d094d497cc9cd0377089ec3a",
     "monitor.py": "b1b53ba600e866f5ab15d3c0299e6cb912782286da3d863ba04379bae4633baf",
     "own_pages.py": "4acb9451a2fddd6744d2903836811284e514e1e0b2ea9f099271055f12af8495",
+    "page_modules.py": "99d9873c2374ce93b9d593fba69f1023a2f6e2d7d27e6f54e9ca448028ac27b1",
     "plugin_monitor.py": "b9323e129aae914a52967636806264fcbb0a293d76e4b9bae5292c305a7d7de5",
     "relay.py": "61c0fe2e12705f32f0e27adaf12fa8cfd5c152283af421776357c9835e5c0e7a",
     "shared_file.py": "6da5267dc743b5b568ae31749f7f094ab85dbc2db3a25dfbaf30f1f42979292c",

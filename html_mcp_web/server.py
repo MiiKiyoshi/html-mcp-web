@@ -82,6 +82,7 @@ from .shared import accounts, shared_file
 from .shared.calls import Calls
 from .shared.files_panel import FilesPanel
 from .shared.own_pages import only_its_own_pages
+from .shared.page_modules import module_links
 from .shared.update import Update
 from .tool import TOOL
 from .space import (
@@ -1535,7 +1536,9 @@ class HtmlReviewServer:
                             f'<meta charset="utf-8">\n'
                             f'  <meta name="html-mcp-static" content="{tag}">\n'
                             f'  <meta name="html-mcp-home" content="{html.escape(str(Path.home()), quote=True)}">', 1)
-        return web.Response(text=page.replace('"static/', f'"static/{tag}/'),
+        page = page.replace('"static/', f'"static/{tag}/')
+        links = await asyncio.to_thread(module_links, self.static_dir, tag, "viewer.js")
+        return web.Response(text=page.replace("</head>", f"{links}</head>", 1),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 

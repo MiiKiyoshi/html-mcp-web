@@ -13,7 +13,7 @@
 // it to the others. A copy is never edited by hand.
 
 // The same specifier as pdf-view.js's, so that both have the one module.
-import { PdfAnnotationBorderStyle, PdfAnnotationSubtype } from "../embedpdf/embedpdf.js?v=canvas-pages";
+import { PdfAnnotationBorderStyle, PdfAnnotationSubtype } from "../embedpdf/embedpdf.js";
 
 function bboxToRect([x1, y1, x2, y2]) {
   return {
