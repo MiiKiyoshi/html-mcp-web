@@ -1,5 +1,5 @@
 {
-  "source": "tex-mcp-web 6313c16",
+  "source": "tex-mcp-web c5e1736",
   "files": {
     "chrome.py": "14eadb9cfb49a49ce262248991bcb49231279a61903ff0e8fb20ac9d68c56432",
     "path_proxy.py": "18ad7a7a30444dbb10a543e2b538b1ccbacb6bb8d17ec4ac12679f744977a59f"

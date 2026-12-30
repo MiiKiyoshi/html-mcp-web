@@ -58,10 +58,15 @@ async def files(tmp_path: Path):
     await client.close()
 
 
-async def listing(client) -> dict:
-    response = await client.get("/files")
+async def listing(client, folder: str = "") -> dict:
+    """What the panel lists with every folder open, each folder followed by what it holds."""
+    response = await client.get("/files", params={"dir": folder} if folder else {})
     assert response.status == 200
-    return await response.json()
+    data = await response.json()
+    entries = []
+    for entry in data["entries"]:
+        entries += [entry, *((await listing(client, entry["path"]))["entries"] if entry["dir"] else [])]
+    return {**data, "entries": entries}
 
 
 async def test_the_panel_lists_the_watched_files_pictures_and_pdfs_and_marks_the_artifacts_files(files) -> None:

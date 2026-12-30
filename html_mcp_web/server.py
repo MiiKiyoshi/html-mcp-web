@@ -3416,7 +3416,7 @@ class HtmlReviewServer:
         self.review.add_routes(app)
         self.update.add_routes(app)
         FilesPanel(self.project_dir, self.broadcast, noun="project", trash=Path(".html-mcp-web") / "trash",
-                   listed=self.panel_lists, source=lambda path: path in self.named_files(),
+                   listed=self.panel_lists, source=lambda: self.named_files().__contains__,
                    named=self.named_files, rename_off=lambda: None, named_moving=self.named_stay).add_routes(app)
         app.router.add_get("/ws", self.websocket)
         app.router.add_get("/account", self.account)

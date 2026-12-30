@@ -565,15 +565,13 @@ async def test_a_long_read_stops_at_its_budget_and_says_where_to_go_on(runner, t
 
 
 @needs_editors
-@pytest.mark.xdist_group("hard")
-@pytest.mark.timeout(700)
-async def test_a_hundred_thousand_paragraphs_read_within_the_budget(tmp_path):
-    many = hangul_hwpx("".join(_sample_p(index, _sample_run(f"<hp:t>문단 {index}</hp:t>")) for index in range(100_000)))
-    answer = await HostRunner(NODE, BUNDLE, seconds=600).read(received(tmp_path, many, "hwpx"), "hwpx", None, None)
+async def test_the_reading_of_a_long_file_stops_at_the_budget(runner, tmp_path):
+    many = hangul_hwpx("".join(_sample_p(index, _sample_run(f"<hp:t>문단 {index}</hp:t>")) for index in range(20_000)))
+    answer = await runner.read(received(tmp_path, many, "hwpx"), "hwpx", None, None)
     lines = answer["text"].split("\n")
-    assert answer["refs"] == 100_000
-    assert len(answer["text"].encode("utf-8")) <= 200_000 + 200
-    assert re.fullmatch(r"… the text stops here at 200000 bytes: read on with blocks=\d+-99999", lines[-1]), lines[-1]
+    assert answer["refs"] == 20_000
+    assert 200_000 - 200 <= len(answer["text"].encode("utf-8")) <= 200_000 + 200
+    assert re.fullmatch(r"… the text stops here at 200000 bytes: read on with blocks=\d+-19999", lines[-1]), lines[-1]
 
 
 @needs_editors

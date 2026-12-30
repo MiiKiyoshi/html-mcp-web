@@ -2,7 +2,8 @@
 // button in the top bar, which the browser keeps open or closed for next time. On a wide screen
 // the panel is a column of its own. On a narrow or upright one the page's style lays it over the
 // workspace, and it closes once a file is chosen. The server lists the folder's own files and
-// folders and nothing else in it (shared/files_panel.py). A file the page opens itself, as its
+// folders and nothing else in it (shared/files_panel.py), one folder at a time: the panel asks for
+// the folders it shows open, and for a search by name once the reader has typed it. A file the page opens itself, as its
 // editor opens a source, goes to the page, an image or a PDF to a preview over the page, and any
 // other file to a tab of its own. Each row's ⋯ (or a right click) renames, downloads or deletes it into the trash, and the
 // head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
@@ -41,15 +42,18 @@ const ITEM = '[role="treeitem"]';
 // The panel's width as the page's style reads it.
 const WIDTH = "--files-width";
 const NARROWEST = 160;
+// How long after the last letter of a search the server is asked, in milliseconds.
+const TYPED = 250;
 
 export function createFiles({ prefix, noun, example, openSource, refreshSources, unsaved, letGo, resized }) {
   // Where the browser keeps the folders open, whether the panel is open, and its width.
   const KEPT = { open: `${prefix}FilesOpen`, panel: `${prefix}FilesPanel`, width: `${prefix}FilesWidth` };
-  // The files listed, by path too; the folders open; the menu shown; the row the keys are on;
-  // why rename and move are off, or null while they are on; and the trash, with the days it
-  // keeps a file.
-  const state = { entries: [], byPath: new Map(), open: openFolders(), menu: null, active: null, renameOff: null,
-    trash: null, trashDays: null };
+  // What each folder read holds, by its path, with how many more it has than are listed; what the
+  // search found, or null without one; the entries of both by path; the folders open; the menu
+  // shown; the row the keys are on; why rename and move are off, or null while they are on; and
+  // the trash, with the days it keeps a file.
+  const state = { folders: new Map(), found: null, byPath: new Map(), open: openFolders(), menu: null, active: null,
+    renameOff: null, trash: null, trashDays: null };
 
   function openFolders() {
     try { return new Set(JSON.parse(localStorage.getItem(KEPT.open) || "[]")); } catch { return new Set(); }
@@ -97,6 +101,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
 
   async function changed() {
     await refresh();
+    if (searched()) await search();
     await refreshSources();
   }
 
@@ -158,43 +163,120 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
     return bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   }
 
-  async function refresh() {
-    if (!$(".layout").classList.contains("files-open")) return;
-    const response = await fetch("files");
+  function shown() {
+    return $(".layout").classList.contains("files-open");
+  }
+
+  function searched() {
+    return $("#files-search").value.trim();
+  }
+
+  // The folder *top* and the folders shown open in it: those open in folders that are open.
+  function openIn(top) {
+    const within = (path) => path === top || (path !== "" && state.open.has(path) && within(parentOf(path)));
+    return [top, ...[...state.open].filter((path) => path !== top && within(path))];
+  }
+
+  // The folder *path* read from the server, and forgotten when it is not there any more.
+  async function readFolder(path) {
+    const response = await fetch(path ? `files?dir=${encodeURIComponent(path)}` : "files");
     if (!response.ok) return;
     const data = await response.json();
-    state.entries = data.entries;
-    state.byPath = new Map(data.entries.map((entry) => [entry.path, entry]));
+    if (data.entries) state.folders.set(path, data);
+    else state.folders.delete(path);
+    if (path) return;
     state.renameOff = data.rename_off;
     state.trash = data.trash;
     state.trashDays = data.trash_days;
     $("#files-root").textContent = data.root || "Files";
-    render();
+  }
+
+  // The folders shown open read again. Asked for while they are read, they are read once more
+  // after, however often that was: files that change all the time never have two reads at once.
+  let reading = null, next = null;
+  function refresh() {
+    if (!shown()) return Promise.resolve();
+    if (!reading) {
+      reading = Promise.all(openIn("").map(readFolder)).then(render).finally(() => { reading = null; });
+      return reading;
+    }
+    next ??= reading.catch(() => {}).then(() => {
+      next = null;
+      return refresh();
+    });
+    return next;
+  }
+
+  // The files with the words of the search in their name. A search no longer wanted is given up,
+  // and the server stops looking.
+  let looking = null, typed = null;
+  async function search() {
+    looking?.abort();
+    looking = null;
+    const words = searched();
+    if (!words || !shown()) {
+      state.found = null;
+      render();
+      return;
+    }
+    const mine = looking = new AbortController();
+    try {
+      const response = await fetch(`files?find=${encodeURIComponent(words)}`, { signal: mine.signal });
+      if (!response.ok) throw new Error(await responseError(response));
+      state.found = await response.json();
+      render();
+    } catch (error) {
+      if (!mine.signal.aborted) throw error;
+    }
+  }
+
+  // The tree of what a search found: each file and folder in the folders it lies in.
+  function foundTree() {
+    const folders = new Map([["", []]]);
+    const listed = new Map(state.found.entries.map((entry) => [entry.path, entry]));
+    const place = (entry) => {
+      const parent = parentOf(entry.path);
+      if (!folders.has(parent)) {
+        folders.set(parent, []);
+        place(listed.get(parent) ?? { path: parent, dir: true, link: false });
+      }
+      if (!folders.get(parent).includes(entry)) folders.get(parent).push(entry);
+    };
+    for (const entry of listed.values()) place(entry);
+    for (const entries of folders.values()) {
+      entries.sort((one, other) => other.dir - one.dir || nameOf(one.path).localeCompare(nameOf(other.path)));
+    }
+    return new Map([...folders].map(([path, entries]) => [path, { entries, more: 0 }]));
   }
 
   function render() {
-    const children = new Map();
-    for (const entry of state.entries) {
-      const parent = parentOf(entry.path);
-      if (!children.has(parent)) children.set(parent, []);
-      children.get(parent).push(entry);
-    }
-    const query = $("#files-search").value.trim().toLocaleLowerCase();
-    // With a search, a folder shows when anything under it matches, and opens to show it.
-    const matches = (entry) => nameOf(entry.path).toLocaleLowerCase().includes(query)
-      || (entry.dir && (children.get(entry.path) ?? []).some(matches));
-    const nodes = (folder, depth) => (children.get(folder) ?? [])
-      .filter((entry) => !query || matches(entry))
-      .map((entry) => node(entry, depth, query ? entry.dir : state.open.has(entry.path), nodes));
-    const top = nodes("", 0);
-    $("#files-count").textContent = String((children.get("") ?? []).length);
+    const folders = state.found ? foundTree() : state.folders;
+    state.byPath = new Map([...state.folders.values(), ...folders.values()]
+      .flatMap(({ entries }) => entries.map((entry) => [entry.path, entry])));
+    // A folder a search found shows what was found in it, or once the reader opens it all it holds.
+    const expanded = (path) => (state.found ? folders.has(path) || (state.open.has(path) && state.folders.has(path))
+      : state.open.has(path));
+    const note = (text) => h("p", { class: "files-note", text });
+    // What the folder *path* holds, or that it is still being read.
+    const inside = (path, depth) => {
+      const held = folders.get(path) ?? state.folders.get(path);
+      if (!held) return [note("Reading…")];
+      const nodes = held.entries.map((entry) => node(entry, depth, entry.dir && expanded(entry.path), inside));
+      if (held.more) nodes.push(note(`${held.more.toLocaleString("en")} more. Search by name to find one.`));
+      return nodes.length ? nodes : [note("Empty folder")];
+    };
+    const top = state.folders.get("");
+    $("#files-count").textContent = top ? String(top.entries.length + top.more) : "";
     const tree = $("#files-tree");
     const scroll = tree.scrollTop;
     // The keys stay on their row when the tree is drawn again, and stay away from it when they
     // are elsewhere, as in the editor.
     const focused = tree.contains(document.activeElement);
-    tree.replaceChildren(...(top.length ? top
-      : [h("p", { class: "files-empty", text: query ? "No file names match." : "This folder is empty." })]));
+    const empty = !folders.get("")?.entries.length;
+    tree.replaceChildren(...(empty && folders.has("")
+      ? [h("p", { class: "files-empty", text: state.found ? "No file names match." : "This folder is empty." })]
+      : inside("", 0)));
+    if (state.found?.more) tree.append(note(`Only the first ${state.found.entries.length} are shown.`));
     tree.scrollTop = scroll;
     const active = [...tree.querySelectorAll(ITEM)].find((item) => item.dataset.path === state.active);
     select(active ?? tree.querySelector(ITEM), focused);
@@ -202,7 +284,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
 
   // Each row is a tree item that holds the group of its folder's rows. The chevron and the ⋯
   // answer the pointer, and the keys do what they do from the row.
-  function node(entry, depth, expanded, nodes) {
+  function node(entry, depth, expanded, inside) {
     const kind = kindOf(entry);
     const row = h("div", {
       class: "files-row",
@@ -222,11 +304,7 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
       "aria-level": String(depth + 1), "aria-selected": "false", data: { path: entry.path },
       ...(entry.dir ? { "aria-expanded": String(expanded) } : {}),
     }, row);
-    if (entry.dir && expanded) {
-      const inside = nodes(entry.path, depth + 1);
-      item.append(h("div", { class: "files-children", role: "group" },
-        ...(inside.length ? inside : [h("p", { class: "files-note", text: "Empty folder" })])));
-    }
+    if (expanded) item.append(h("div", { class: "files-children", role: "group" }, ...inside(entry.path, depth + 1)));
     return item;
   }
 
@@ -278,10 +356,11 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
 
   async function choose(entry) {
     if (entry.dir) {
-      if (state.open.has(entry.path)) state.open.delete(entry.path);
-      else state.open.add(entry.path);
+      const opened = !state.open.delete(entry.path);
+      if (opened) state.open.add(entry.path);
       keepOpenFolders();
       render();
+      if (opened) await Promise.all(openIn(entry.path).map(readFolder)).then(render, console.error);
       return;
     }
     if (entry.source) {
@@ -554,7 +633,8 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
     $("#files-btn").setAttribute("aria-pressed", String(open));
     try { localStorage.setItem(KEPT.panel, open ? "1" : "0"); } catch { /* per-viewer only */ }
     resized();
-    if (open) refresh().catch((error) => console.error(error));
+    if (open) Promise.all([refresh(), search()]).catch((error) => console.error(error));
+    else looking?.abort();
   }
 
   // ----- the panel's width -----
@@ -609,7 +689,10 @@ export function createFiles({ prefix, noun, example, openSource, refreshSources,
     // A press by keys, which clicks with no pointer, gives the menu the keys.
     $("#files-root-more").addEventListener("click", (event) =>
       openMenu({ root: true }, event.currentTarget, event.detail === 0 ? event.currentTarget : null));
-    $("#files-search").addEventListener("input", render);
+    $("#files-search").addEventListener("input", () => {
+      clearTimeout(typed);
+      typed = setTimeout(() => search().catch(report), searched() ? TYPED : 0);
+    });
     $(".files-head .files-icon").append(icon("folder"));
     $(".files-search .files-icon").append(icon("search"));
     const tree = $("#files-tree");

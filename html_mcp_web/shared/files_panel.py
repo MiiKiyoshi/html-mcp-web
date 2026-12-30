@@ -34,6 +34,7 @@ import shutil
 import tempfile
 import time
 import unicodedata
+from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 
@@ -43,6 +44,9 @@ from . import shared_file
 
 TRASH_DAYS = 7
 MAX_UPLOAD = 200 * 1024 * 1024
+# The most of one folder the panel lists, and the most a search by name finds.
+LISTED_MOST = 1000
+FOUND_MOST = 300
 # What the page shows itself rather than downloads. A page, a script or a style sheet is not
 # among them: shown, it would run as the review page's own.
 VIEWABLE = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf", ".txt", ".log", ".csv"}
@@ -65,9 +69,9 @@ class FilesPanel:
 
     *noun* names the folder in what the panel answers, as "paper". *trash* is the folder, inside
     *root*, that deleted files go to. *listed(path)* says whether a file, by its path in *root*,
-    is one of the folder's own files, beside the rule every tool keeps (handles), and
-    *source(path)* whether the page opens it itself, as its editor opens a source. *named()* gives the files the tool's
-    settings name, each with what it is to them, as "the main file the paper is built from".
+    is one of the folder's own files, beside the rule every tool keeps (handles). *source()*
+    gives the rule, as it stands now, for whether the page opens the file at a path itself, as
+    its editor opens a source. *named()* gives the files the tool's settings name, each with what it is to them, as "the main file the paper is built from".
     *rename_off()* says why rename and move are off, or None while they are on.
     *named_moving(moves)* is told of a rename or move that takes named files elsewhere, old path
     to new, before it is made: it raises an HTTP error to refuse it, or gives what names them at
@@ -75,7 +79,7 @@ class FilesPanel:
     is undone."""
 
     def __init__(self, root: Path, broadcast: Callable[[dict], Awaitable[None]], *, noun: str, trash: Path,
-                 listed: Callable[[str], bool], source: Callable[[str], bool], named: Callable[[], dict[str, str]],
+                 listed: Callable[[str], bool], source: Callable[[], Callable[[str], bool]], named: Callable[[], dict[str, str]],
                  rename_off: Callable[[], str | None],
                  named_moving: Callable[[dict[str, str]], Callable[[], Awaitable[None]]]):
         self.root = root.resolve()
@@ -87,6 +91,7 @@ class FilesPanel:
         self.named = named
         self.rename_off = rename_off
         self.named_moving = named_moving
+        self._searching = asyncio.Lock()
         self._empty_trash()
 
     def add_routes(self, app: web.Application) -> None:
@@ -154,48 +159,81 @@ class FilesPanel:
     # ----- handlers -----
 
     async def _list(self, request: web.Request) -> web.Response:
-        """The folder's own folders and files, each file marked with whether the page opens it
-        itself, why rename and move are off, or None while they are on, and where the trash is
-        and how many days it keeps what is deleted."""
-        self._empty_trash()
-        # A folder that holds a project's data may hold a few hundred thousand files, and the
-        # walk then takes seconds, which the page's other requests do not wait out.
-        entries = await asyncio.get_running_loop().run_in_executor(None, self._walk)
-        return web.json_response({"root": self.root.name, "entries": entries, "rename_off": self.rename_off(),
-                                  "trash": self._relative(self.trash), "trash_days": TRASH_DAYS})
+        """What the folder ``?dir=``, or the whole folder without it, holds itself: its folders and
+        files, each file marked with whether the page opens it itself, and how many more there are
+        past LISTED_MOST. The page asks for each folder it shows open, so a project's data is read
+        only where the reader looks. ``entries`` is None for a folder that is not there any more.
+        The whole folder comes with why rename and move are off, or None while they are on, and
+        where the trash is and how many days it keeps what is deleted. With ``?find=`` words, the
+        files and folders anywhere below that have them in their name (_found)."""
+        words = request.query.get("find", "").strip()
+        if words:
+            return web.json_response(await self._found(request, words))
+        folder = self._path(request.query.get("dir", ""), exists=None, folder=True, allow_root=True)
+        entries, more = None, 0
+        if folder.is_dir():
+            entries, more = await asyncio.to_thread(self._held, folder)
+        answer = {"entries": entries, "more": more}
+        if folder == self.root:
+            self._empty_trash()
+            answer |= {"root": self.root.name, "rename_off": self.rename_off(),
+                       "trash": self._relative(self.trash), "trash_days": TRASH_DAYS}
+        return web.json_response(answer)
 
-    def _walk(self) -> list[dict]:
-        """The entries _list gives, folders first and then by name, each folder followed by what
-        it holds. A folder is walked only once it is one the panel handles, so of each path only
-        its last name is left to judge (handles)."""
-        entries: list[dict] = []
+    def _shown(self, folder: str, inside: str) -> list[os.DirEntry]:
+        """What the panel lists of *folder*, folders first and then by name. Its path in the panel's
+        folder is *inside*, which ends with a slash. The panel handles the folder, so of each path
+        only its last name is left to judge (handles)."""
+        try:
+            with os.scandir(folder) as found:
+                children = [child for child in found if not _hidden(child.name)]
+        except OSError:
+            return []
+        return [child for child in sorted(children, key=lambda child: (not child.is_dir(), child.name.lower()))
+                if child.is_dir(follow_symlinks=False) or self.listed(f"{inside}{child.name}")]
 
-        def walk(folder: str, inside: str) -> None:
+    @staticmethod
+    def _entry(child: os.DirEntry, inside: str, source: Callable[[str], bool]) -> dict:
+        path, is_dir = f"{inside}{child.name}", child.is_dir(follow_symlinks=False)
+        entry = {"path": path, "dir": is_dir, "link": child.is_symlink()}
+        if not is_dir:
+            entry["source"] = source(path)
             try:
-                with os.scandir(folder) as found:
-                    children = sorted(found, key=lambda child: (not child.is_dir(), child.name.lower()))
+                entry["size"] = child.stat().st_size
             except OSError:
-                return
-            for child in children:
-                if _hidden(child.name):
-                    continue
-                link = child.is_symlink()
-                is_dir = child.is_dir() and not link
-                relative = f"{inside}{child.name}"
-                if not (is_dir or self.listed(relative)):
-                    continue
-                entry = {"path": relative, "dir": is_dir, "link": link}
-                if not is_dir:
-                    entry["source"] = self.source(relative)
-                    try:
-                        entry["size"] = child.stat().st_size
-                    except OSError:
-                        entry["size"] = None
-                entries.append(entry)
-                if is_dir:
-                    walk(child.path, f"{relative}/")
+                entry["size"] = None
+        return entry
 
-        walk(str(self.root), "")
+    def _held(self, folder: Path) -> tuple[list[dict], int]:
+        """The entries of *folder* itself, LISTED_MOST of them at most, and how many more it holds."""
+        inside = "" if folder == self.root else f"{self._relative(folder)}/"
+        shown, source = self._shown(str(folder), inside), self.source()
+        return [self._entry(child, inside, source) for child in shown[:LISTED_MOST]], max(0, len(shown) - LISTED_MOST)
+
+    async def _found(self, request: web.Request, words: str) -> dict:
+        """The files and folders with *words* in their name, in either case of letters, FOUND_MOST
+        of them at most, and whether there may be more. This walks every folder, which takes
+        minutes where a project keeps its data on a slow disk, so one search runs at a time and
+        ends once the page that asked has gone or asked for other words."""
+        def left() -> bool:
+            return request.transport is None or request.transport.is_closing()
+
+        async with self._searching:
+            entries = await asyncio.to_thread(self._walk, words.lower(), left)
+        return {"entries": entries[:FOUND_MOST], "more": len(entries) > FOUND_MOST}
+
+    def _walk(self, words: str, left: Callable[[], bool]) -> list[dict]:
+        """The entries _found gives and one more when there are, a folder's own before what the
+        folders in it hold, so the nearest come first."""
+        entries: list[dict] = []
+        source, folders = self.source(), deque([(str(self.root), "")])
+        while folders and len(entries) <= FOUND_MOST and not left():
+            folder, inside = folders.popleft()
+            for child in self._shown(folder, inside):
+                if words in child.name.lower():
+                    entries.append(self._entry(child, inside, source))
+                if child.is_dir(follow_symlinks=False):
+                    folders.append((child.path, f"{inside}{child.name}/"))
         return entries
 
     async def _raw(self, request: web.Request) -> web.StreamResponse:
