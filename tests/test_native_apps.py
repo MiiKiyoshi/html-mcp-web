@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 from lxml import etree
 from pptx.enum.chart import XL_CHART_TYPE
-from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.by import By
@@ -232,6 +231,23 @@ class Held:
         click.perform()
         time.sleep(0.5)
 
+    def double_click(self, x: int, y: int) -> None:
+        """A double click at a point of the window; the driver ends in the editor's frame. Where the
+        machine is so busy that the driver's two presses reach the editor as two clicks, half a
+        second apart, it is made again."""
+        self.enter()
+        self.script("""if (!window.presses) addEventListener('pointerdown',
+              (event) => presses.push([event.timeStamp, performance.now()]), true);
+            window.presses = [];""")
+        gap = 1000
+        while gap > 400:
+            click = ActionBuilder(self.driver)
+            click.pointer_action.move_to_location(x, y).double_click()
+            click.perform()
+            first, second = self.script("return presses.slice(-2)")
+            gap = max(second[0] - first[0], second[1] - first[1])
+            time.sleep(0.7 if gap > 400 else 0)
+
     def drop(self, path: Path, x: int, y: int) -> None:
         """A file dragged from the desktop and let go at a point of the window."""
         data = {"items": [], "files": [str(path)], "dragOperationsMask": 1}
@@ -291,14 +307,10 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held):
     driver = held.driver
     driver.switch_to.frame("editor-frame")
     if held.kind == "docx":
-        def chosen() -> bool:
-            word = driver.find_element(By.XPATH, "//*[contains(@class, 'layout-run-text')][contains(., 'budget')]")
-            try:
-                ActionChains(driver).move_to_element_with_offset(word, word.size["width"] / 2 - 20, 0).double_click().perform()
-            except StaleElementReferenceException:  # the page was drawn once more meanwhile
-                return False
-            return True
-        held.until(chosen)
+        driver.switch_to.default_content()
+        held.double_click(*held.script("""const words = [...document.getElementById('editor-frame').contentDocument.querySelectorAll('.layout-run-text')];
+            const box = words.find((word) => word.textContent.includes('budget')).getBoundingClientRect();
+            return [Math.round(box.right - 20), Math.round(box.top + box.height / 2)];"""))
         told = {"quote": "budget", "prefix": "A centred paragraph about the ", "suffix": ".", "block": "b2"}
     else:
         driver.switch_to.default_content()
@@ -323,13 +335,14 @@ def test_the_words_the_owner_selects_are_told_with_their_block(held):
     assert len(held.said("selection")) == seen
 
     # And when it goes away, once.
+    seen = len(held.said("selection"))
     driver.switch_to.frame("editor-frame")
     if held.kind == "hwpx":
         driver.switch_to.frame(driver.find_element(By.TAG_NAME, "iframe"))
     ActionChains(driver).send_keys(Keys.ARROW_RIGHT).perform()
     driver.switch_to.default_content()
-    held.until(lambda: held.said("selection")[-1] == NOTHING)
-    assert held.said("selection").count(NOTHING) == 1
+    held.until(lambda: len(held.said("selection")) > seen)
+    assert held.said("selection")[seen:] == [NOTHING]
     assert not held.said("dirty")
 
 
@@ -906,10 +919,7 @@ class HeldDeck(Held):
         x, y = self.script(f"""const piece = [...{SLIDE}.querySelectorAll('text, tspan')]
               .filter((one) => one.textContent.includes(arguments[0])).at(-1).getBoundingClientRect();
             return [Math.round(piece.left + piece.width / 2), Math.round(piece.top + piece.height / 2)];""", words)
-        self.enter()
-        click = ActionBuilder(self.driver)
-        click.pointer_action.move_to_location(x, y).double_click()
-        click.perform()
+        self.double_click(x, y)
         time.sleep(0.3)
         ActionChains(self.driver).send_keys(Keys.END).perform()
 
