@@ -497,11 +497,11 @@ def _with_entry(text: str, alias: str, artifact: dict[str, Any]) -> str | None:
     return "".join(lines)
 
 
-def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: int = DEFAULT_PORT) -> Path:
-    """Add an artifact to the config at config_path, creating the config when there is none.
+def config_with_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: int = DEFAULT_PORT) -> str:
+    """The text of the config at config_path with an artifact added, or of a new config when there
+    is none; an artifact the project cannot take raises ValueError.
 
-    The whole config is validated first; nothing is written when it is refused. An existing
-    config gets the entry as new lines under its `artifacts:` block and keeps every other byte
+    An existing config gets the entry as new lines under its `artifacts:` block and keeps every other byte
     (a config whose artifacts are not in block style is written whole instead, losing its
     comments). Each of the artifact's files sits strictly inside the project folder, in a
     folder of its own: not the project folder, `artifacts/` itself or another artifact's
@@ -555,6 +555,14 @@ def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: 
                                  "writing the whole file again, which loses them: write artifacts: in block style, "
                                  "one entry under another, or add the entry by hand")
             out = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    return out
+
+
+def add_artifact(config_path: Path, alias: str, artifact: dict[str, Any], port: int = DEFAULT_PORT) -> Path:
+    """Write the config at config_path with the artifact added, as config_with_artifact gives it;
+    nothing is written when that refuses it."""
+    config_path = Path(config_path)
+    out = config_with_artifact(config_path, alias, artifact, port)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_bytes_atomically(config_path, out.encode("utf-8"))
     return config_path

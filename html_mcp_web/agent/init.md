@@ -32,8 +32,9 @@ separately.
   If the config belongs to the requested project, reuse it or make only the authorized
   changes. If it is in a parent directory and belongs to a different project, propose a
   config in the setup directory that takes precedence for this session without changing the
-  parent config. If a config already exists in the setup directory, do not run init over it.
-  Resolve any requested changes to that config first.
+  parent config. If a config already exists in the setup directory, do not run init over it:
+  add an artifact to it as section 7 says, and resolve any other requested change to that config
+  first.
 - HTML files already in the setup directory or the subfolder the user named: `ls *.html *.htm`.
 - Port to recommend: the first free one from 8765 (`ss -ltn`, or `lsof -iTCP -sTCP:LISTEN -P -n` on macOS), also skipping the port in a
   `.tex-mcp-web.yaml` in this folder, since both tools default to 8765.
@@ -185,3 +186,20 @@ content differently, so the content is rewritten, not reconfigured:
 4. Call `guide()` and `layout()` again and confirm that `edit_file` names the new content file
    and that the build has no `build_error`. Keep the old files until the user has seen the new
    page, then remove them.
+
+## 7. Add an artifact to an existing project
+
+A project that is set up takes another artifact with `add`, run in the config's folder or below it.
+Confirm the kind as section 2 says, unless the request names it, and take the name from the
+request:
+
+    html-mcp-web add --name <name> --layout <document|slides|paper> --template <name>
+
+It makes `artifacts/<name>/` with a starter `content.html` and the page built from it, and adds the
+artifact to the config. The other artifacts, the port and the guideline stay as they are. Give
+`--content` and `--main`, relative to the config's folder, to keep the files elsewhere; a content
+file that is already there is kept and built. `add` refuses a name the project already has, a
+folder another artifact uses, and a template of another kind than `--layout`.
+
+Then call `guide()` for the new artifact and confirm that `edit_file` names its content file. A
+running review page shows the artifact without a restart.

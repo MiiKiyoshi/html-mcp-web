@@ -403,6 +403,13 @@ ignore: []
 port: 8765
 ```
 
+Ask your agent for another deck, document or paper in the same project, or add one yourself. It
+starts from a starter file in `artifacts/<name>/`:
+
+```bash
+html-mcp-web add --name notes --layout document --template neutral-document
+```
+
 | Field | Effect |
 |---|---|
 | `artifacts.<alias>` | The artifact's one name. The review page shows it on the artifact's tab, the agent's tools take it or the path of the artifact's `main` or `content` file, and the artifact's comments are kept in `.html-mcp-web/comments/<alias>.json`, a slash in the alias written `%2F`. Any name without a space at either end. |

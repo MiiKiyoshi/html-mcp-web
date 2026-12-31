@@ -16,6 +16,9 @@ from .config import (
     LAYOUT_OF_KIND,
     NEUTRAL,
     Config,
+    add_artifact,
+    alias_file_name,
+    config_with_artifact,
     create_config,
     find_config,
     get_guideline_files,
@@ -47,38 +50,41 @@ def _build_main(builder: Path, content: Path, main: Path, project: Path | None =
 STARTERS = {layout: Path(__file__).resolve().parent / layout / "starter.html" for layout in ("document", "report")}
 
 
-def cmd_init(args: argparse.Namespace) -> int:
-    target = Path.cwd() / DEFAULT_CONFIG_NAME
-    layout = LAYOUT_OF_KIND[args.layout]
-    try:
-        if args.template is not None and args.content is not None:
-            proposed = Config.from_dict({"artifacts": {args.name: {
-                "layout": layout, "main": args.main,
-                "template": args.template, "content": args.content,
-            }}}, config_path=target)
-            builder = get_template_dir(proposed, args.name) / "build.py"
-            if not builder.is_file():
-                raise FileNotFoundError(f"template builder not found: {builder}")
-            built = template_layout(builder.parent)
-            if built is not None and built != layout:
-                raise ValueError(f"the template {args.template!r} makes a {KIND_NAMES[built]} (layout {built}), not "
-                                 f"a {KIND_NAMES[layout]}: give --template {NEUTRAL[layout]} for a "
-                                 f"{KIND_NAMES[layout]}, or --layout {KIND_NAMES[built]} for this template")
-            if get_main_file(proposed, args.name).exists() and not get_content_file(proposed, args.name).exists():
-                raise ValueError("existing main file requires an existing template content file")
-        created = create_config(name=args.name, layout=layout, main=args.main, port=args.port, output_path=target,
-                                template=args.template, content=args.content, guideline=args.guideline)
-        config = load_config(created)
-        main = get_main_file(config, args.name)
-        content = get_content_file(config, args.name)
-        source = content if content is not None else main
-        main.parent.mkdir(parents=True, exist_ok=True)
-        source.parent.mkdir(parents=True, exist_ok=True)
-        if not source.exists():
-            if content is not None and layout in STARTERS:
-                document = STARTERS[layout].read_text(encoding="utf-8")
-            elif content is not None:
-                document = '''<!doctype html>
+def _template_builder(config: Config, alias: str) -> Path | None:
+    """The build.py of the template the new artifact names, which must make the artifact's layout,
+    or None without a template."""
+    artifact = config.artifacts[alias]
+    folder = get_template_dir(config, alias)
+    if folder is None:
+        return None
+    builder = folder / "build.py"
+    if not builder.is_file():
+        raise FileNotFoundError(f"template builder not found: {builder}")
+    built = template_layout(folder)
+    if built is not None and built != artifact.layout:
+        kind = KIND_NAMES[artifact.layout]
+        raise ValueError(f"the template {artifact.template!r} makes a {KIND_NAMES[built]} (layout {built}), not "
+                         f"a {kind}: give --template {NEUTRAL[artifact.layout]} for a {kind}, or "
+                         f"--layout {KIND_NAMES[built]} for this template")
+    if get_main_file(config, alias).exists() and not get_content_file(config, alias).exists():
+        raise ValueError("existing main file requires an existing template content file")
+    return builder
+
+
+def _create_files(config: Config, alias: str, builder: Path | None) -> None:
+    """The new artifact's missing files: a starter for its source, and its main file built from
+    that by *builder*. A file that is there stays as it is."""
+    layout = config.artifacts[alias].layout
+    main = get_main_file(config, alias)
+    content = get_content_file(config, alias)
+    source = content if content is not None else main
+    main.parent.mkdir(parents=True, exist_ok=True)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    if not source.exists():
+        if content is not None and layout in STARTERS:
+            document = STARTERS[layout].read_text(encoding="utf-8")
+        elif content is not None:
+            document = '''<!doctype html>
 <meta charset="utf-8">
 <title>Untitled</title>
 <body data-author="" data-meta="">
@@ -87,9 +93,9 @@ def cmd_init(args: argparse.Namespace) -> int:
 </section>
 </body>
 '''
-            else:
-                width, height = ("1280px", "720px") if layout == "slides" else ("210mm", "297mm")
-                document = f'''<!doctype html>
+        else:
+            width, height = ("1280px", "720px") if layout == "slides" else ("210mm", "297mm")
+            document = f'''<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -106,14 +112,54 @@ def cmd_init(args: argparse.Namespace) -> int:
 </body>
 </html>
 '''
-            with source.open("x", encoding="utf-8") as stream:
-                stream.write(document)
-        if content is not None and not main.exists():
-            _build_main(builder, content, main)
+        with source.open("x", encoding="utf-8") as stream:
+            stream.write(document)
+    if builder is not None and not main.exists():
+        _build_main(builder, content, main)
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = Path.cwd() / DEFAULT_CONFIG_NAME
+    layout = LAYOUT_OF_KIND[args.layout]
+    try:
+        builder = None
+        if args.template is not None and args.content is not None:
+            builder = _template_builder(Config.from_dict({"artifacts": {args.name: {
+                "layout": layout, "main": args.main, "template": args.template, "content": args.content,
+            }}}, config_path=target), args.name)
+        created = create_config(name=args.name, layout=layout, main=args.main, port=args.port, output_path=target,
+                                template=args.template, content=args.content, guideline=args.guideline)
+        _create_files(load_config(created), args.name, builder)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 1
     print(created)
+    return 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    """Add an artifact to the project found from here, with a starter for what it lacks."""
+    config_path = find_config(Path.cwd())
+    if config_path is None:
+        print(f"{DEFAULT_CONFIG_NAME} was not found; html-mcp-web init sets a folder up with its first artifact",
+              file=sys.stderr)
+        return 1
+    layout = LAYOUT_OF_KIND[args.layout]
+    folder = f"artifacts/{alias_file_name(args.name)}"
+    entry = {"layout": layout, "main": args.main or f"{folder}/{layout}.html"}
+    if args.template is not None or args.content is not None:
+        entry |= {"template": args.template, "content": args.content or f"{folder}/content.html"}
+    try:
+        # Refused before any file is made, and written to the config once the files are, so a review
+        # server watching the project finds the artifact built and does not build it at the same time.
+        config_with_artifact(config_path, args.name, entry)
+        proposed = Config.from_dict({"artifacts": {args.name: entry}}, config_path=config_path.resolve())
+        _create_files(proposed, args.name, _template_builder(proposed, args.name))
+        add_artifact(config_path, args.name, entry)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(config_path)
     return 0
 
 
@@ -349,6 +395,17 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--content", help="content file the template compiles into --main")
     init.add_argument("--guideline", help="guideline name, from ~/.config/html-mcp-web/guidelines or the built-in guidelines")
     init.set_defaults(handler=cmd_init)
+
+    added = subcommands.add_parser("add", help="add an artifact to a project that is set up, with a starter file")
+    added.add_argument("--name", required=True, help="the new artifact's name")
+    added.add_argument("--layout", required=True, choices=["document", "slides", "paper", "report"],
+                       help="what the artifact is, as for init")
+    added.add_argument("--template", help="template directory name; without it the main file is written by hand")
+    added.add_argument("--content", help="content file the template compiles into --main, relative to the config's "
+                                         "folder; artifacts/<name>/content.html by default")
+    added.add_argument("--main", help="relative to the config's folder; slides.html, document.html or report.html in "
+                                      "artifacts/<name>/ by default")
+    added.set_defaults(handler=cmd_add)
 
     received = subcommands.add_parser(
         "import", help="make a document artifact from a received .docx, .hwpx, .pptx or .hwp, which exports back "

@@ -354,6 +354,100 @@ def test_init_rejects_missing_template_before_creating_files(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == []
 
 
+PROJECT = """# The bakery's pages.
+artifacts:
+  talk:
+    layout: slides   # shown on Friday
+    main: artifacts/talk/slides.html
+guideline: neutral-slides
+port: 9010
+"""
+
+
+@pytest.mark.parametrize("layout, main_name", [("slides", "slides.html"), pytest.param(
+    "document", "document.html", marks=pytest.mark.skipif(CHROME is None, reason="a document is set in Chrome")),
+    pytest.param("paper", "report.html", marks=pytest.mark.skipif(CHROME is None, reason="a paper is set in Chrome"))])
+def test_add_gives_a_project_another_artifact_with_a_starter(tmp_path, monkeypatch, layout, main_name):
+    """A second artifact had to be written into the config by hand: init refuses a folder that has a
+    config, and config sets only the keys that are there. add makes the starter and the page built
+    from it in the artifact's own folder, from a folder below the config too, and keeps every other
+    line of the config."""
+    import yaml
+
+    (tmp_path / ".html-mcp-web.yaml").write_text(PROJECT, encoding="utf-8")
+    (tmp_path / "artifacts/talk").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "artifacts/talk")
+    template = {"slides": "neutral-slides", "document": "neutral-document", "paper": "neutral-report"}[layout]
+    assert main(["add", "--name", "rye", "--layout", layout, "--template", template]) == 0
+    text = (tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8")
+    entry = {"layout": "report" if layout == "paper" else layout, "main": f"artifacts/rye/{main_name}",
+             "template": template, "content": "artifacts/rye/content.html"}
+    assert yaml.safe_load(text)["artifacts"]["rye"] == entry
+    assert [line for line in text.splitlines() if line in PROJECT.splitlines()] == PROJECT.splitlines()
+    assert sorted(path.name for path in (tmp_path / "artifacts/rye").iterdir()) == sorted(["content.html", main_name])
+
+
+def test_add_keeps_the_files_that_are_there_and_takes_paths(tmp_path, monkeypatch):
+    import yaml
+
+    (tmp_path / ".html-mcp-web.yaml").write_text(PROJECT, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bread").mkdir()
+    written = '<!doctype html><title>Rye</title><body data-author="" data-meta=""><section data-title="Rye"><p>Rest it.</p></section></body>'
+    (tmp_path / "bread/rye.html").write_text(written, encoding="utf-8")
+    assert main(["add", "--name", "rye", "--layout", "slides", "--template", "neutral-slides",
+                 "--content", "bread/rye.html", "--main", "bread/built.html"]) == 0
+    assert (tmp_path / "bread/rye.html").read_text(encoding="utf-8") == written
+    assert "Rest it." in (tmp_path / "bread/built.html").read_text(encoding="utf-8")
+    # Without a template the page itself is the source, as init makes it.
+    assert main(["add", "--name", "plain", "--layout", "slides"]) == 0
+    artifacts = yaml.safe_load((tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8"))["artifacts"]
+    assert list(artifacts) == ["talk", "rye", "plain"]
+    assert artifacts["plain"] == {"layout": "slides", "main": "artifacts/plain/slides.html"}
+    assert "1280px" in (tmp_path / "artifacts/plain/slides.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("options, said", [
+    (["--name", "talk", "--layout", "slides", "--template", "neutral-slides"], "artifact 'talk' already exists"),
+    (["--name", "rye", "--layout", "document", "--template", "neutral-slides"], "makes a slides"),
+    (["--name", "rye", "--layout", "slides", "--template", "no-such-template"], "template builder not found"),
+    (["--name", "rye", "--layout", "slides", "--content", "rye/content.html"], "template and content must be set together"),
+    (["--name", "rye", "--layout", "slides", "--main", "artifacts/talk/rye.html"], "keep their files in one folder"),
+    (["--name", "a/b", "--layout", "slides"], "cannot name an artifact"),
+])
+def test_add_refuses_before_it_writes_anything(tmp_path, monkeypatch, capsys, options, said):
+    (tmp_path / ".html-mcp-web.yaml").write_text(PROJECT, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["add", *options]) == 1
+    assert said in capsys.readouterr().err
+    assert [path.name for path in tmp_path.iterdir()] == [".html-mcp-web.yaml"]
+    assert (tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8") == PROJECT
+
+
+def test_add_needs_a_project(tmp_path, monkeypatch, capsys):
+    from html_mcp_web import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_config", lambda start: None)
+    assert main(["add", "--name", "rye", "--layout", "slides"]) == 1
+    assert "html-mcp-web init" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_add_names_the_artifact_in_the_config_only_once_it_is_built(tmp_path, monkeypatch):
+    """A review server watching the project builds what the config names, so an entry written first
+    had two builds write one file."""
+    from html_mcp_web import cli
+
+    (tmp_path / ".html-mcp-web.yaml").write_text(PROJECT, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    monkeypatch.setattr(cli, "_build_main", lambda builder, content, main_file: seen.append(
+        (content.is_file(), (tmp_path / ".html-mcp-web.yaml").read_text(encoding="utf-8") == PROJECT)))
+    assert main(["add", "--name", "rye", "--layout", "slides", "--template", "neutral-slides"]) == 0
+    assert seen == [(True, True)]
+
+
 def _own_calls():
     """Each call in the package's own modules, with the file it is in. The modules shared with
     the other review tools are checked where they are written."""
