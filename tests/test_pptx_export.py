@@ -520,6 +520,29 @@ def test_a_footnote_box_reaches_into_the_room_at_its_right(tmp_path: Path) -> No
 
 
 @needs_browser
+def test_several_footnotes_are_a_text_box_each_from_one_left_edge(tmp_path: Path) -> None:
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text('''<!doctype html>
+<meta charset="utf-8"><title>Footnotes</title>
+<body data-author="A" data-meta="B">
+<section data-title="Bread"><p>Rest the dough.<sup class="fn">*</sup> Bake it.<sup class="fn">†</sup></p>
+<p class="footnote"><sup class="fn">*</sup> For an hour, or two in a cold kitchen.</p>
+<p class="footnote"><sup class="fn">†</sup> Hot.</p></section></body>
+''', encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, NEUTRAL)
+    out = tmp_path / "deck.pptx"
+    export_pptx(html.as_uri(), out, tmp_path, None)
+    slide = pptx.Presentation(str(out)).slides[1]
+    first, second = sorted((shape for shape in slide.shapes if shape.has_text_frame and shape.text[:1] in ("*", "†")),
+                           key=lambda shape: shape.top)
+    assert first.text.startswith("* For an hour") and second.text == "† Hot."
+    assert first.left == second.left and second.top > first.top
+
+
+@needs_browser
 def test_a_caption_keeps_its_middle_under_its_picture(tmp_path: Path) -> None:
     """A text box is 6px wider than its words' box, room for PowerPoint's wider letters. A
     centred caption takes that room half on each side and keeps its middle under its picture."""

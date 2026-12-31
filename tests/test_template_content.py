@@ -373,9 +373,16 @@ def test_a_footnote_mark_may_stand_anywhere_on_its_page(tmp_path: Path) -> None:
     ('<p>Rest it.</p><p class="footnote"><sup class="fn">*</sup> An hour.</p>',
      'the footnote \\* marks nothing on the page "Bread"'),
     ('<p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p><p>Bake it.</p>',
-     "a p.footnote is the last block of the body or of a column of two"),
+     "a p.footnote stands outside any card, among the last blocks of the body or of a column of two"),
+    ('<p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p><p>Bake it.<sup class="fn">**</sup></p>'
+     '<p class="footnote"><sup class="fn">**</sup> Hot.</p>', "a p.footnote stands outside any card, among the last blocks of the body or of a column of two"),
+    ('<div class="two"><div class="card"><p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p></div>'
+     '<div><p>Bake it.</p></div></div>', "a p.footnote stands outside any card, among the last blocks of the body or of a column of two"),
+    ('<p>Rest it.<sup class="fn">*</sup> Bake it.<sup class="fn">**</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p>'
+     '<p class="footnote"><sup class="fn">†</sup> Hot.</p>',
+     'the mark \\*\\* has no footnote and the footnote † marks nothing on the page "Bread"'),
     ('<div class="card"><p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p></div>',
-     "a p.footnote is the last block of the body or of a column of two"),
+     "a p.footnote stands outside any card, among the last blocks of the body or of a column of two"),
     ('<p>Rest it.<sup class="fn">*</sup></p><p class="footnote">* An hour.</p>',
      'a p.footnote opens with its mark, as <sup class="fn">'),
     ('<div class="two"><div><p>Rest it.<sup class="fn">*</sup></p><p class="footnote"><sup class="fn">*</sup> An hour.</p></div>'

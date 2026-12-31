@@ -347,20 +347,24 @@ ul.notes li { margin-bottom: 3px; }
    math takes a pitch that leaves the math the gap text has. */
 ul.notes li:has(.katex) { line-height: 1.8; }
 /* A footnote, the last block of the body or of a column of two, stands at that box's bottom
-   right in the references' type. The box spreads its other blocks as before: an empty first
-   item and space between leave the same room above the first block, between the blocks and
-   above the footnote, and none under it. */
-:is(.body > .rest, .two > div):has(> .footnote:last-child) { justify-content: space-between; }
-:is(.body > .rest, .two > div):has(> .footnote:last-child)::before { content: ""; }
+   right in the references' type. Several stand there in one box the build puts them in, a line
+   each from one left edge. The box spreads its other blocks as before: an empty first item and
+   space between leave the same room above the first block, between the blocks and above the
+   footnotes, and none under them. */
+:is(.body > .rest, .two > div):has(> :is(.footnote, .footnotes):last-child) { justify-content: space-between; }
+:is(.body > .rest, .two > div):has(> :is(.footnote, .footnotes):last-child)::before { content: ""; }
 /* A column that stacks from the top (a picture, a drawing or a table in it, below) keeps
-   doing so, and its footnote alone goes to the bottom. */
-.two > div:has(> :is(img, svg, figure, table, .svg-html)):has(> .footnote:last-child) { justify-content: flex-start; }
-.two > div:has(> :is(img, svg, figure, table, .svg-html)) > .footnote:last-child { margin-top: auto; }
-.footnote {
+   doing so, and its footnotes alone go to the bottom. */
+.two > div:has(> :is(img, svg, figure, table, .svg-html)):has(> :is(.footnote, .footnotes):last-child) { justify-content: flex-start; }
+.two > div:has(> :is(img, svg, figure, table, .svg-html)) > :is(.footnote, .footnotes):last-child { margin-top: auto; }
+.footnote, .footnotes {
   flex: none;
   align-self: flex-end;
   max-width: 100%;
   margin: 6px 0 0;
+}
+.footnotes > .footnote { margin-top: 0; }
+.footnote {
   color: var(--ink-soft);
   font-size: 11px;
   line-height: 1.35;

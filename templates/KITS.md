@@ -198,7 +198,24 @@ Each outer `<li>` is a part, set large and bold after a square marker. One `<ul>
 </div>
 ```
 
-The mark is any text, such as `*`, `†` or `1`. The footnote is the last block of a column of `two` or of the body, before any takeaway, and stands at that box's bottom right in the references' small type, as wide as its words up to the box's width, its lines aligned left. The box spreads its other blocks as before, with the same room above the footnote as between them. A footnote may hold inline math. A mark may stand anywhere on its page, the lead and the takeaway included. Each mark on a page has one footnote on that page and each footnote a mark there, or the build stops, naming the page; a footnote that is not the last block of a column or of the body, does not open with its mark, or shares its mark with another on the page also stops the build, as does a mark or a footnote in a script or on a cover, contents, divider, outline or closing page.
+The mark is any text, such as `*`, `†` or `1`. The footnote is the last block of a column of `two` or of the body, before any takeaway, and stands at that box's bottom right in the references' small type, as wide as its words up to the box's width, its lines aligned left. The box spreads its other blocks as before, with the same room above the footnote as between them. Several footnotes follow one another there, each a `p.footnote` with its own mark, and stand a line each from one left edge. A footnote on words in a card stands outside the card, at the end of the body:
+
+```html
+<div class="two">
+  <div class="card">
+    <ul>
+      <li>Proof until the dough doubles.<sup class="fn">*</sup></li>
+      <li>Bake until it sounds hollow.<sup class="fn">**</sup></li>
+    </ul>
+  </div>
+  <div>…</div>
+</div>
+<p class="footnote"><sup class="fn">*</sup> About an hour in a warm kitchen.</p>
+<p class="footnote"><sup class="fn">**</sup> Tapped on its bottom crust.</p>
+<p class="takeaway">Time follows the dough.</p>
+```
+
+A footnote may hold inline math. A mark may stand anywhere on its page, the lead and the takeaway included. Each mark on a page has one footnote on that page and each footnote a mark there, or the build stops, naming the page; a footnote in a card or with another block after it, one that does not open with its mark, and one that shares its mark with another on the page also stop the build, as does a mark or a footnote in a script or on a cover, contents, divider, outline or closing page.
 
 9.16 **A caption stands under its picture.** A `figure` holds one picture, an `img` or an `svg`, and its `figcaption` after it:
 

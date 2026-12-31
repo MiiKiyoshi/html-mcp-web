@@ -1386,6 +1386,54 @@ return {gaps: items.slice(1).map((item, at) => item.top - items[at].bottom), ove
 
 
 @needs_browser
+def test_several_footnotes_stand_a_line_each_from_one_left_edge(tmp_path: Path) -> None:
+    """Footnotes that follow one another at the end of the body stand together at its bottom right,
+    outside the card their marks are in and above the takeaway, in the references' small type. Those
+    of a column stand so at the column's foot."""
+    from html_mcp_web.slides import build
+
+    content = tmp_path / "content.html"
+    content.write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>Footnotes</title>\n'
+        '<body data-author="A" data-meta="B">\n'
+        '<section data-title="Body"><div class="two"><div class="card" id="card"><ul><li>Rest it.<sup class="fn">*</sup></li>'
+        '<li>Bake it.<sup class="fn">**</sup></li></ul></div><div><p>Weigh it.</p></div></div>\n'
+        '<p class="footnote"><sup class="fn">*</sup> For an hour, or two in a cold kitchen.</p>\n'
+        '<p class="footnote"><sup class="fn">**</sup> Hot.</p>\n'
+        '<p class="takeaway">Time follows the dough.</p></section>\n'
+        '<section data-title="Column"><div class="two"><div id="column"><p>Rest it.<sup class="fn">*</sup> Bake it.<sup class="fn">†</sup></p>'
+        '<p class="footnote"><sup class="fn">*</sup> For an hour.</p><p class="footnote"><sup class="fn">†</sup> As hot as the oven goes.</p>'
+        '</div><div style="height: 420px; background: #eee"></div></div></section>\n'
+        "</body>\n", encoding="utf-8")
+    html = tmp_path / "slides.html"
+    build(content, html, Path(__file__).resolve().parents[1] / "templates" / "neutral-slides")
+
+    browser = None
+    try:
+        browser = launch()
+        browser.navigate(html.as_uri())
+        wait_until(lambda: browser.execute_script("return document.fonts.status === 'loaded' && !!document.getElementById('column')"))
+        body, column = browser.execute_script("""
+const box = (el) => { const r = el.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom}; };
+return [document.getElementById('card').closest('.rest'), document.getElementById('column')].map((holder) => ({
+  holder: box(holder), notes: Array.from(holder.querySelectorAll('.footnote')).map(box),
+  sizes: Array.from(holder.querySelectorAll('.footnote')).map((note) => getComputedStyle(note).fontSize),
+  card: box(document.getElementById('card')), takeaway: box(document.querySelector('.takeaway'))}));
+""")
+        for place in (body, column):
+            first, second = place["notes"]
+            assert place["sizes"] == ["11px", "11px"], place
+            assert first["left"] == second["left"] and abs(second["top"] - first["bottom"]) < 1, place
+            assert abs(place["holder"]["right"] - first["right"]) < 1 and abs(place["holder"]["bottom"] - second["bottom"]) < 1, place
+            assert first["bottom"] - first["top"] < 20, place
+        assert body["card"]["bottom"] <= body["notes"][0]["top"], body
+        assert body["notes"][1]["bottom"] <= body["takeaway"]["top"], body
+    finally:
+        if browser is not None:
+            browser.quit()
+
+
+@needs_browser
 def test_a_column_with_a_figure_keeps_its_bullets_under_it(tmp_path: Path) -> None:
     """Two columns of two, each a panel label, a drawing and the bullets that read it, spread
     their blocks over the row's height like a stack of cards: the shorter one put room above

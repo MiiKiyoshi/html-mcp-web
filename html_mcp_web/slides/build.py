@@ -604,23 +604,39 @@ def mark_of(inner_html: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", inner_html)).strip()
 
 
+def is_footnote(node: Element | str) -> bool:
+    return isinstance(node, Element) and node.tag == "p" and "footnote" in classes_of(node)
+
+
+def stack_footnotes(node: Element) -> bool:
+    """The footnotes at the end of the body or of a column put in one box where there are several,
+    so that they start at one left edge, and whether any were."""
+    stacked = [stack_footnotes(child) for child in node.children if isinstance(child, Element)]
+    at = [index for index, child in enumerate(node.children) if is_footnote(child)]
+    if len(at) > 1:
+        node.children[at[0]:at[-1] + 1] = [Element("div", {"class": "footnotes"}, node.children[at[0]:at[-1] + 1])]
+    return len(at) > 1 or any(stacked)
+
+
 def check_footnotes(root: Element, left_out: set[int], page_html: str, title: str) -> None:
     """A body page's footnotes against their marks. A footnote is a p.footnote that opens with
-    its mark, a sup.fn, and stands as the last block of the body or of a column of two; the
-    same sup.fn marks the words it is about, anywhere on the page. Each mark has one footnote
-    and each footnote a mark, or the build stops, naming the page. *root* is the page's
-    content under its lead, *left_out* the blocks taken out of it, its takeaway, and
+    its mark, a sup.fn. Footnotes are the last blocks of the body or of a column of two that is
+    no card; the same sup.fn marks the words one is about, anywhere on the page. Each mark has
+    one footnote and each footnote a mark, or the build stops, naming the page. *root* is the
+    page's content under its lead, *left_out* the blocks taken out of it, its takeaway, and
     *page_html* the page's content whole."""
     page = f'on the page "{title}"'
     notes: list[str] = []
 
     def walk(node: Element, parent: Element | None) -> None:
         children = [child for child in node.children if isinstance(child, Element) and id(child) not in left_out]
-        for child in children:
-            if child.tag == "p" and "footnote" in classes_of(child):
-                in_column = node.tag == "div" and parent is not None and "two" in classes_of(parent)
-                if not (node is root or in_column) or child is not children[-1]:
-                    raise ValueError(f"a p.footnote is the last block of the body or of a column of two, {page}")
+        for at, child in enumerate(children):
+            if is_footnote(child):
+                in_column = (node.tag == "div" and "card" not in classes_of(node)
+                             and parent is not None and "two" in classes_of(parent))
+                if not (node is root or in_column) or not all(is_footnote(later) for later in children[at:]):
+                    raise ValueError("a p.footnote stands outside any card, among the last blocks of the body "
+                                     f"or of a column of two, {page}")
                 opening = next((part for part in child.children if not (isinstance(part, str) and part.strip() == "")), None)
                 if not isinstance(opening, Element) or opening.tag != "sup" or "fn" not in classes_of(opening):
                     raise ValueError(f'a p.footnote opens with its mark, as <sup class="fn">*</sup>, {page}')
@@ -784,7 +800,7 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
         blocks = [child for child in body.root.children if isinstance(child, Element)]
         takeaways = [child for child in blocks
                      if "class" in child.attributes and "takeaway" in child.attributes["class"].split()]
-        takeaway = ""
+        takeaway, left_out = "", {id(one) for one in takeaways}
         if takeaways:
             if len(takeaways) != 1 or takeaways[0] is not blocks[-1] or takeaways[0].tag != "p":
                 raise ValueError("a body takeaway must be one final p.takeaway")
@@ -794,9 +810,11 @@ def build(content_path: Path, out_path: Path, skin_dir: Path) -> None:
                 classes.insert(0, "lead")
             closing.attributes["class"] = " ".join(classes)
             takeaway = closing.to_html()
-            rest = body.root.inner_html({id(closing)})
-        check_footnotes(body.root, {id(takeaways[0])} if takeaways else set(), content_html, section.title)
+            rest = body.root.inner_html(left_out)
+        check_footnotes(body.root, left_out, content_html, section.title)
         check_figures(body.root, section.title)
+        if stack_footnotes(body.root):
+            rest = body.root.inner_html(left_out)
         refs = ""
         if cited:
             entries = "".join(f"<span>[{numbers[key]}] {content.references[key]}</span>" for key in cited)
