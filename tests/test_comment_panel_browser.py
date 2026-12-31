@@ -6,11 +6,13 @@ Settings for the key letters and the editor's cursor."""
 import json
 import os
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -1005,12 +1007,70 @@ def test_a_comments_place_scrolls_the_deck_and_leaves_the_review_page_where_it_i
         script('const room = document.createElement("div"); room.style.height = "2000px"; document.body.append(room);')
         script("document.activeElement.blur()")
         press(browser, "j", " ")
-        page = f'{frame}.contentDocument.querySelectorAll("main.pages > section.page")[3]'
-        wait_until(lambda: script(f'return Math.abs({page}.getBoundingClientRect().top) < 1'))
+
+        def page_4_is_shown() -> bool:
+            seen = script(f"""const frame = {frame}, doc = frame.contentDocument;
+              return {{top: doc.querySelectorAll("main.pages > section.page")[3].getBoundingClientRect().top,
+                       revision: doc.documentElement.dataset.htmlMcpRevision, frames: document.querySelectorAll(".artifact-frame").length,
+                       ringed: document.querySelectorAll("#comments-list .cmt.is-focused").length, focus: document.activeElement.id}};""")
+            assert abs(seen["top"]) < 1, seen
+            return True
+
+        wait_until(page_4_is_shown)
         moved = script(f'''const moved = [];
           for (let box = {frame}; box !== null; box = box.parentElement) if (box.scrollTop !== 0 || box.scrollLeft !== 0) moved.push(box.tagName + "#" + box.id);
           return moved;''')
         assert moved == []
+
+
+@needs_browser
+def test_a_place_gone_to_while_an_edit_loads_is_kept(tmp_path: Path) -> None:
+    """An edit that changes more than the deck's pages loads the new deck behind the one on screen,
+    which the reader goes on using. The reader's place was read as the edit was announced, so one
+    who pressed a comment before the new deck came was taken back to the page they had left."""
+    let_go = threading.Event()
+
+    class Held(BaseHTTPRequestHandler):
+        """A picture that comes when it is let go."""
+
+        def do_GET(self) -> None:
+            let_go.wait(60)
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args) -> None:
+            pass
+
+    pictures = ThreadingHTTPServer(("127.0.0.1", 0), Held)
+    threading.Thread(target=pictures.serve_forever, daemon=True).start()
+    deck = ('<!doctype html><html><head><meta charset="utf-8"><title>Slides</title></head><body><main class="pages">'
+            + "".join(f'<section class="page" style="height: 900px"><h1>Page {n}</h1></section>' for n in range(1, 7))
+            + '</main></body></html>')
+    CommentStore(store_of(tmp_path, "slides")).add(PageAnchor(number=4, title="Page 4"), "Shorten the last page.")
+    try:
+        with review_page(tmp_path, deck=deck) as (browser, base):
+            page_4 = ('document.querySelector("#artifact-frame").contentDocument'
+                      '.querySelectorAll("main.pages > section.page")[3]')
+            top = lambda: browser.execute_script(f"return {page_4}.getBoundingClientRect().top")
+            frames = lambda: browser.execute_script(
+                'return [...document.querySelectorAll(".artifact-frame")].map((frame) => frame.contentDocument?.readyState ?? null)')
+            wait_until(lambda: len(listed(browser)) == 1 and frames() == ["complete"])
+            (tmp_path / "slides/slides.html").write_text(deck.replace(
+                "</main>", f'</main><img src="http://127.0.0.1:{pictures.server_port}/held.png" alt="">'), encoding="utf-8")
+            wait_until(lambda: len(frames()) == 2)
+            browser.execute_script("document.activeElement.blur()")
+            press(browser, "j", " ")
+            wait_until(lambda: abs(top()) < 1)
+            assert len(frames()) == 2
+            let_go.set()
+            wait_until(lambda: frames() == ["complete"] and browser.execute_script(
+                'return document.querySelector("#artifact-frame").contentDocument.querySelector("body > img") !== null'))
+            assert abs(top()) < 1, top()
+    finally:
+        let_go.set()
+        pictures.shutdown()
+        pictures.server_close()
 
 
 @needs_browser

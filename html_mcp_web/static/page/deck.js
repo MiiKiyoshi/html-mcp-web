@@ -180,7 +180,7 @@ export function createDeck({ project, showing, pagesChanged }) {
     if (!preserveView || showing() || pendingViews[alias] !== undefined) return;
     if (iframe.id !== "artifact-frame" || iframe.contentDocument?.body == null) return;
     const place = readingPlace();
-    if (place !== null) pendingViews[alias] = { page: deckPages().indexOf(place.page), y: place.y };
+    if (place !== null) pendingViews[alias] = { page: deckPages().indexOf(place.page), y: place.y, readIn: iframe.contentDocument };
   }
 
   // A deck on screen takes a revision by changing the pages that differ, at the reader's place,
@@ -276,6 +276,13 @@ export function createDeck({ project, showing, pagesChanged }) {
       old.remove();
       delete next.dataset.revision;
       return;
+    }
+    // The reader may have moved in the deck on screen while this one loaded, by a scroll or a press
+    // on a comment, and was taken back to where they were as the edit was announced. A view that
+    // deck itself still waits for is not its place on screen, and stays.
+    if (pendingViews[alias]?.readIn === old.contentDocument) {
+      delete pendingViews[alias];
+      keepView(old, true);
     }
     old.classList.remove("active");
     old.removeAttribute("id");
