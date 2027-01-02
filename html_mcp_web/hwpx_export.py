@@ -21,10 +21,12 @@ template never shows through. Nothing is written unless the file passes python-h
 validation and Hangul's open check.
 """
 import collections
+import contextlib
 import dataclasses
 import io
 import itertools
 import math
+import threading
 import unicodedata
 import warnings
 from pathlib import Path
@@ -160,6 +162,25 @@ def _gif_whole(data: bytes) -> bool:
     return False
 
 
+# Pillow's limit is one setting for the whole process.
+_LIMIT = threading.Lock()
+
+
+@contextlib.contextmanager
+def _without_pillows_limit():
+    """Pillow's own limit on pixels lifted while a picture's header is read: its JPEG reader
+    stops there since 13.1, at 179 million pixels, and a 200 MP phone photo has more. What is
+    decoded after is held to MAX_PIXELS."""
+    from PIL import Image
+
+    with _LIMIT:
+        limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None
+        try:
+            yield
+        finally:
+            Image.MAX_IMAGE_PIXELS = limit
+
+
 def _passed_whole(data: bytes, name: str) -> bool:
     """Whether an image passed as it is holds all its bytes, checked without decoding its pixels:
     a PNG by Pillow's verify (its chunks and their checksums to IEND), a JPEG by its markers to
@@ -170,7 +191,9 @@ def _passed_whole(data: bytes, name: str) -> bool:
 
     readers = {"png": PngImagePlugin.PngImageFile, "jpg": JpegImagePlugin.JpegImageFile,
                "gif": GifImagePlugin.GifImageFile, "bmp": BmpImagePlugin.BmpImageFile}
-    with readers[name](io.BytesIO(data)) as image:
+    with _without_pillows_limit():
+        image = readers[name](io.BytesIO(data))
+    with image:
         if name == "png":
             image.verify()
             return True
@@ -190,10 +213,12 @@ def _turned(data: bytes, name: str) -> tuple[bytes, str]:
     come after its pixels."""
     from PIL import ImageOps, JpegImagePlugin, PngImagePlugin
 
-    # The format's own reader, as _passed_whole uses, which does not stop at Pillow's limit.
+    # The format's own reader, as _passed_whole uses.
     reader = PngImagePlugin.PngImageFile if name == "png" else JpegImagePlugin.JpegImageFile
     try:
-        with reader(io.BytesIO(data)) as image:
+        with _without_pillows_limit():
+            image = reader(io.BytesIO(data))
+        with image:
             big = image.width * image.height > MAX_PIXELS
             if big and name == "png":
                 return data, name

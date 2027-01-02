@@ -1307,6 +1307,25 @@ def test_a_picture_over_the_pixel_limit_without_a_tag_is_embedded_as_it_is():
     assert image_format(plain.getvalue()) == (plain.getvalue(), "jpg")
 
 
+def test_pillows_own_limit_leaves_out_no_photo():
+    """A 200 MP phone photo is over Pillow's limit, at which its JPEG reader stops since 13.1, and
+    was left out as no image. It is kept, and one with a tag turned from a reduced decode. The
+    limit, the whole process's, stands again after."""
+    from PIL import Image
+
+    limit = Image.MAX_IMAGE_PIXELS
+    plain = _jpeg_claiming(16320, 12240, orientation=1)
+    assert image_format(plain) == (plain, "jpg")
+    photo = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("L", (16320, 12240), 40).save(photo, format="JPEG", exif=exif.tobytes())
+    data, name = image_format(photo.getvalue())
+    with Image.open(io.BytesIO(data)) as turned:
+        assert (name, turned.size) == ("jpg", (6120 // 2, 8160 // 2))
+    assert Image.MAX_IMAGE_PIXELS == limit is not None
+
+
 def test_a_converted_picture_shares_the_bytes_it_became(tmp_path):
     webp = image("WEBP")
     png, _ = image_format(webp)
