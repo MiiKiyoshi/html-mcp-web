@@ -272,6 +272,8 @@ The figure stands where a picture alone may, directly in the body, as a column o
 
 11.6 **Overfull wrapped and fitted labels are reported.** A wrapped label past `data-max-lines` reports `needs N lines, box allows M`. A fitted label past `data-fit-stretch` reports such as `is loose in 196x92 at 12px`, and one no size fits such as `does not fit 196x92 at 10px`.
 
+11.7 **Words a guideline bans are errors.** When a guideline the artifact follows has a `banned-words.yaml`, the check reports each of its words a page shows, such as `page 3 text uses "부풀린" in "다시 부풀린 반죽". Write "발효" instead`. Rewrite the line with the words it gives. Put `data-allow-banned` on an element only when the requester wants the word kept there.
+
 ## Article 12. Documents
 
 12.1 **A document is one column on A4.** A document is one column on A4 (210 × 297 mm) with margins of 25.4 mm on every side, set as a word processor sets one. A paragraph cut at a page's foot goes on at the head of the next, and a list is cut between its items. A head stays with two lines of what follows it. A table and a figure move to the next page whole. Nothing floats, and no page is stretched to end on its foot. An imported document takes the received file's page size and margins, 12.6.

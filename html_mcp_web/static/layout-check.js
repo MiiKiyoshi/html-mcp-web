@@ -215,6 +215,97 @@ export function createLayoutChecks(dependencies) {
       + "Write separate statements instead";
   }
 
+  // What is read under `root`, one text per block, so words that an inline element such as
+  // bold splits, or a line a report or a document was set in (.ln), are whole. Text that is
+  // not prose or that `counts` leaves out stands as one character, and keeps the words on its
+  // two sides apart.
+  function proseBlocks(root, counts) {
+    const GAP = "\ufffc";
+    const blocks = [];
+    const read = (element, block) => {
+      const counted = counts(element);
+      for (const node of element.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) block.text += counted ? node.data : GAP;
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(NOT_PROSE)) block.text += GAP;
+        else if (node.matches("br")) block.text += " ";
+        else if (node.matches(".ln") || ["inline", "contents"].includes(frameWindow().getComputedStyle(node).display)) {
+          // A tspan with an x of its own starts a line of a label.
+          if (node.matches("tspan[x]")) block.text += " ";
+          read(node, block);
+        } else {
+          block.text += GAP;
+          start(node);
+        }
+      }
+    };
+    const start = (element) => {
+      const block = { element, text: "" };
+      blocks.push(block);
+      read(element, block);
+      block.text = block.text.normalize("NFC").replace(/\s+/g, " ").trim();
+    };
+    start(root);
+    return blocks;
+  }
+
+  // The lists of banned words the artifact's guidelines carry (banned_words.py), each word's
+  // pattern ready to search with, and what is wrong with a list that cannot be used.
+  function bannedLists() {
+    const problems = [];
+    const lists = [];
+    for (const list of state.artifact?.banned_words ?? []) {
+      if (list.problem !== undefined) {
+        problems.push(list.problem);
+        continue;
+      }
+      const words = [];
+      for (const { pattern, use } of list.words) {
+        const named = `banned-words.yaml of ${list.guideline}: the pattern "${pattern}"`;
+        try {
+          const search = new RegExp(pattern.normalize("NFC"), "giu");
+          if (search.test("")) problems.push(`${named} also matches no text at all`);
+          else words.push({ search, use });
+        } catch (error) {
+          problems.push(`${named} is not a regular expression: ${error.message}`);
+        }
+      }
+      lists.push({ guideline: list.guideline, scripts: list.scripts, words });
+    }
+    return { lists, problems };
+  }
+
+  // One finding for each word of `lists` that `blocks` hold, as it is written there.
+  function bannedWordsIn(where, blocks, lists) {
+    const findings = [];
+    for (const { guideline, words } of lists) {
+      for (const { search, use } of words) {
+        const found = new Map();
+        for (const { element, text } of blocks) {
+          for (const match of text.matchAll(search)) {
+            const first = found.get(match[0]);
+            if (first !== undefined) {
+              first.count += 1;
+              continue;
+            }
+            const end = match.index + match[0].length;
+            const quote = text.slice(Math.max(0, match.index - 20), end + 20).replace(/\ufffc+/g, "…");
+            found.set(match[0], { element, quote, count: 1 });
+          }
+        }
+        for (const [word, { element, quote, count }] of found) {
+          const times = count === 1 ? "in" : `${count} times, first in`;
+          const advice = use === undefined ? "Word it another way" : `Write "${use}" instead`;
+          findings.push({
+            element,
+            message: `${where} uses "${word}" ${times} "${quote}". ${advice} (banned-words.yaml of ${guideline})`,
+          });
+        }
+      }
+    }
+    return findings;
+  }
+
   // How far an arrowhead reaches back along its line from the end it sits on, in the
   // line's user units, or null when its direction does not follow the line. A marker's
   // own children report an empty box, since a marker is never drawn where it is
@@ -336,10 +427,20 @@ export function createLayoutChecks(dependencies) {
     // paragraph with nothing in it is only spacing. Both are rules of the neutral
     // guideline rather than defects of any rendering, so they hold only where it applies.
     const neutral = state.artifact?.neutral_guideline === true;
-    for (const block of neutral ? root.querySelectorAll(":scope > .script-block") : []) {
+    const { lists: banned, problems: unusable } = bannedLists();
+    errors.push(...unusable);
+    const spoken = banned.filter((list) => list.scripts);
+    // An element marked data-allow-banned keeps its words, as a quotation does.
+    const allowed = (element) => element.closest("[data-allow-banned]") !== null;
+    for (const block of neutral || spoken.length > 0 ? root.querySelectorAll(":scope > .script-block") : []) {
       let owner = block.previousElementSibling;
       while (owner !== null && !owner.matches("section.page")) owner = owner.previousElementSibling;
       const where = `page ${owner === null ? 0 : pages.indexOf(owner) + 1} script`;
+      if (spoken.length > 0) {
+        const blocks = proseBlocks(block, (element) => !allowed(element));
+        errors.push(...bannedWordsIn(where, blocks, spoken).map(({ message }) => message));
+      }
+      if (!neutral) continue;
       const empty = Array.from(block.querySelectorAll("p")).filter((paragraph) =>
         paragraph.textContent.replace(/[\s\u00a0]/g, "") === "" && paragraph.querySelector("img, svg") === null);
       if (empty.length > 0) {
@@ -624,6 +725,11 @@ export function createLayoutChecks(dependencies) {
       }
       const marked = neutral ? semicolonsIn(page, true).filter((entry) => !received(entry.element)) : [];
       if (marked.length > 0) addError(semicolonNote(`page ${index + 1} text`, marked), marked[0].element);
+      if (banned.length > 0) {
+        const blocks = proseBlocks(page, (element) => seen(element) && !received(element) && !allowed(element));
+        errors.push(...bannedWordsIn(`page ${index + 1} text`, blocks, banned)
+          .map(({ message, element }) => withRef(message, element)));
+      }
       // A grid or flex row stretches its items to the row's height unless told otherwise, so
       // a boxed panel beside a taller one drew its border or background far past its content,
       // a height added only to match the neighbour. The panel's own height is read by setting
@@ -1861,6 +1967,8 @@ export function createLayoutChecks(dependencies) {
   // drawing's fault from a page that overflows or a line set badly: each kind has its own
   // colour and name in the list. A warning keeps its kind and takes a pale ground.
   const PROBLEM_KINDS = [
+    // First, as its message quotes the page, where any of the words below can stand.
+    ["wording", /banned-words\.yaml|uses \d+ semicolons?, first in /],
     ["figure", /<svg|<img|arrowhead|HTML "/],
     ["table", /<table/],
     ["overflow", /exceeds|overflow|clipped|outside|over an image|runs past|beyond/],

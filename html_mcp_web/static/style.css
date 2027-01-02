@@ -569,6 +569,7 @@ button.download-btn.busy { color: #8a867d; cursor: progress; }
 .problem.kind-table .problem-kind { background: #2c7a52; }
 .problem.kind-overflow .problem-kind { background: #c2561c; }
 .problem.kind-text .problem-kind { background: #2f63a8; }
+.problem.kind-wording .problem-kind { background: #96336b; }
 .problem.kind-other .problem-kind { background: #5f5b55; }
 .problem.warning { border-color: #e6d39c; background: #fffaeb; color: #4a3f22; }
 .problem.warning.clickable:hover { border-color: #cdb15c; background: #fff3d1; }

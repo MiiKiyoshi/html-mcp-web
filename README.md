@@ -423,6 +423,7 @@ html-mcp-web add --name notes --layout document --template neutral-document
 | `ignore` | Patterns excluded even when they match `watch`. |
 | `port` | This folder's review page port. Any free port works. Init picks the first free one from 8765, so each folder can have its own. |
 | `agents` | Agents the bell can call beside the session that is listening. See [Calling a second agent](#calling-a-second-agent). |
+| `banned_words` | `true` unless set to `false`: `layout()` reports the words the guideline bans. See [Words your guideline bans](#words-your-guideline-bans). |
 | `update_check` | `true` unless set to `false`: the page asks once a day whether GitHub has commits this install lacks, which the ⋯ menu then offers as **Update**. |
 | `share` | Account names on this machine, such as `[kim, lee]`, that may open the page beside you. Once set, even as `[]`, the page answers only you and those accounts, and the page token is not used. Linux only. **Share** in Settings writes it. See [Working with others on this machine](#working-with-others-on-this-machine). |
 | `page_token` | `true` makes the page answer only a browser that opened its link, which `html-mcp-web link` prints with a token kept in `~/.config/html-mcp-web/page-token` for your account alone, and the agent's tools, which read the token there. It is for a machine other people log in to, where any account can reach the page's port. A browser keeps the token after the first visit, so the plain address goes on opening the page there and serves as a bookmark. Unset means anyone on this machine can open the page. |
@@ -463,6 +464,30 @@ Other keys in the front matter are left alone, so `GUIDELINE.md` can be a link t
 skill's `SKILL.md`, which opens with the skill's `name` and `description`.
 
 A name you use replaces the built-in one of the same name. `do html init` offers both.
+
+### Words your guideline bans
+
+Put the words you do not want on a page in `banned-words.yaml`, beside your `GUIDELINE.md`:
+
+```yaml
+words:
+  - pattern: 부풀(린|려)
+    use: 발효
+  - pattern: \bvery\b
+```
+
+`pattern` is a JavaScript regular expression, matched without regard to case, so one entry can
+take every ending of a Korean verb. `use` is what to write instead and may be left out. Where a
+page shows such a word, `layout()` and the sidebar's **Problems** tab give an error with the
+page, the word, the text around it and the words to use, and the agent rewrites the line.
+
+- The speaker scripts are checked only with `scripts: true` on a line of its own in the file.
+- Code, math and hidden text are not checked. To keep a word in one place, such as a quotation,
+  put `data-allow-banned` on its element: `<p data-allow-banned>…</p>`.
+- A guideline without the file bans nothing, and no built-in guideline has one. A guideline that
+  extends yours takes your list along with your rules.
+- `html-mcp-web config banned_words false` turns the check off for a project, and `true` turns it
+  on again.
 
 ## See also
 

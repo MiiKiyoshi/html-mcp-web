@@ -3466,6 +3466,96 @@ def test_semicolons_and_stretching_are_reported_and_normal_cases_are_not(tmp_pat
 
 
 @needs_browser
+def test_layout_reports_the_words_a_guideline_bans(tmp_path: Path, monkeypatch) -> None:
+    """The words in a guideline's banned-words.yaml are errors wherever a reader sees them,
+    each with its page, the words around it and what to write instead. They are found across
+    bold, a set line and a label's lines, in any case, and not in code, math, hidden text or
+    an element marked data-allow-banned. A script is read only when the list asks. A list
+    saved anew, and the config's switch, count from the next answer on without an edit."""
+    import urllib.request
+
+    user = tmp_path / "user"
+    monkeypatch.setattr("html_mcp_web.config.USER_CONFIG_DIR", user)
+    bakery = user / "guidelines" / "bakery"
+    bakery.mkdir(parents=True)
+    (bakery / "GUIDELINE.md").write_text("# Bakery\n", encoding="utf-8")
+    banned = bakery / "banned-words.yaml"
+    words = "words:\n  - pattern: 부풀(린|려)\n    use: 발효\n  - pattern: \\byummy\\b\n"
+    banned.write_text(words, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "slides.html").write_text('''<!doctype html>
+<html><head><meta charset="utf-8"><title>Bread</title></head><body><main class="pages">
+  <section class="page"><div>
+    <p>한 시간 부<b>풀린</b> 반죽을 다시 부풀린 뒤 굽는다.</p>
+    <p><code>yummy</code> and <span class="katex">yummy</span> and yum<code>x</code>my and yummyish</p>
+    <p data-allow-banned>"Yummy", said the baker.</p>
+    <p style="display: none">yummy</p>
+    <svg width="200" height="60"><text x="5" y="20"><tspan x="5">Last column</tspan><tspan x="5" dy="20">Yummy</tspan></text></svg>
+  </div></section>
+  <div class="script-block" style="display: none"><div class="script-text"><p>A yummy loaf.</p></div></div>
+  <section class="page"><p><span class="ln" style="display: block">반죽을 부</span><span class="ln" style="display: block">풀려 둔다.</span></p></section>
+</main></body></html>''', encoding="utf-8")
+    port = available_port()
+    config_path = project / ".html-mcp-web.yaml"
+
+    def configure(**more) -> None:
+        config_path.write_text(yaml.safe_dump({
+            "artifacts": {"slides": {"layout": "slides", "main": "slides.html"}},
+            "watch": ["*.html"], "port": port, "guideline": "bakery", **more}, sort_keys=False), encoding="utf-8")
+
+    def answer() -> dict:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/artifacts/slides/layout",
+                                    timeout=LAYOUT_CHECK_SECONDS + CHECK_MARGIN) as response:
+            return json.loads(response.read())
+
+    def found() -> list[str]:
+        return [error for error in answer()["errors"] if "banned-words.yaml" in error]
+
+    on_pages = [
+        'page 1 text uses "부풀린" 2 times, first in "한 시간 부풀린 반죽을 다시 부풀린 뒤 굽는다.". '
+        'Write "발효" instead (banned-words.yaml of bakery) [p1:0.0]',
+        'page 1 text uses "Yummy" in "Last column Yummy". Word it another way (banned-words.yaml of bakery) [p1:0.4.0]',
+        'page 2 text uses "부풀려" in "반죽을 부풀려 둔다.". Write "발효" instead (banned-words.yaml of bakery) [p2:0]',
+    ]
+    configure()
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        first = answer()
+        assert [error for error in first["errors"] if "banned-words.yaml" in error] == on_pages
+        browser = launch()
+        browser.navigate(f"http://127.0.0.1:{port}")
+        listed = wait_until(lambda: browser.execute_script('''
+          return Array.from(document.querySelectorAll("#problems-list .problem"))
+            .filter((problem) => problem.textContent.includes("banned-words.yaml"))
+            .map((problem) => problem.querySelector(".problem-kind").textContent)'''), timeout=30)
+        assert listed == ["wording"] * 3
+        banned.write_text("scripts: true\n" + words, encoding="utf-8")
+        assert found() == ['page 1 script uses "yummy" in "A yummy loaf.". '
+                           "Word it another way (banned-words.yaml of bakery)", *on_pages]
+        banned.write_text("words:\n  - pattern: (loaf\n  - pattern: x*\n", encoding="utf-8")
+        unusable = found()
+        assert len(unusable) == 2 and unusable[0].startswith(
+            'banned-words.yaml of bakery: the pattern "(loaf" is not a regular expression: ')
+        assert unusable[1] == 'banned-words.yaml of bakery: the pattern "x*" also matches no text at all'
+        banned.write_text(words, encoding="utf-8")
+        assert found() == on_pages
+        configure(banned_words=False)
+        deadline = time.monotonic() + 30
+        while found() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        last = answer()
+        assert [error for error in last["errors"] if "banned-words.yaml" in error] == []
+        assert last["revision"] == first["revision"]
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_a_panel_stretched_far_past_its_content_is_reported_under_the_neutral_guideline(tmp_path: Path) -> None:
     """Grid and flex rows stretch their items to the row's height by default, so a boxed
     panel beside a taller one drew its border far past its content and the check passed it.

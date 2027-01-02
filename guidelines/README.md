@@ -4,11 +4,11 @@ Content conventions for presentation material. The built-in `neutral-slides`,
 `neutral-report` and `neutral-document` are the neutral guidelines of the three layouts, and
 `neutral-document` extends `neutral-report`. A guideline that extends one of them applies to
 that layout's artifacts, and an artifact of another layout follows its own neutral guideline
-instead. Each package lives at
-`guidelines/<name>/GUIDELINE.md`. Related references, fixtures, and scripts stay in the
-same package when they exist. Page geometry belongs to template documentation. Shared
-components belong to `templates/KITS.md` and production rules to
-`templates/PRODUCTION.md`.
+instead. Each package lives at `guidelines/<name>/GUIDELINE.md`. A `banned-words.yaml` beside it
+lists words for `layout()` to report ([README.md](../README.md#words-your-guideline-bans)).
+Related references, fixtures, and scripts stay in the same package when they exist. Page
+geometry belongs to template documentation. Shared components belong to `templates/KITS.md` and
+production rules to `templates/PRODUCTION.md`.
 
 Public packages belong in this directory. User-owned packages belong under
 `~/.config/html-mcp-web/guidelines/<name>/` and remain outside the repository.

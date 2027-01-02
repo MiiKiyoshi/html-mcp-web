@@ -75,6 +75,17 @@ def test_init_requires_a_name(tmp_path: Path, monkeypatch) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_config_turns_the_banned_words_off_and_on(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["init", "--name", "talk", "--layout", "report"]) == 0
+    for value in ("false", "true"):
+        assert main(["config", "banned_words", value]) == 0
+        capsys.readouterr()
+        assert main(["config", "banned_words"]) == 0
+        assert capsys.readouterr().out.strip().lower() == value
+    assert main(["config", "banned_words", "off"]) == 1
+
+
 def test_mcp_command_starts_without_project_config(tmp_path: Path, monkeypatch) -> None:
     """The relay's child starts the MCP server and knows a relay runs it. The flag is this
     test's own, so the tests after it see a server no relay runs."""

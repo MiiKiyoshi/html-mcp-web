@@ -28,7 +28,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterator
+from typing import Any, Awaitable, Callable, Iterable, Iterator
 from urllib.parse import quote, unquote, urlencode
 
 import yaml
@@ -59,6 +59,7 @@ from .config import (
     get_content_file,
     NEUTRAL,
     guideline_files_for,
+    guideline_folders_for,
     now_a_file,
     get_main_file,
     get_project_dir,
@@ -71,6 +72,7 @@ from .config import (
     with_file,
     write_bytes_atomically,
 )
+from . import banned_words
 from . import chrome
 from . import page_token
 from .pdf_export import print_artifact_pdf, print_figure_pdf
@@ -790,6 +792,8 @@ class ArtifactRuntime:
     # and a result kept after it changed went on answering for a revision nobody edited:
     # a deck saved seconds before new rules arrived reported no errors under them.
     layout_static: str | None = None
+    # The lists of banned words the stored result was made with.
+    layout_banned: list[dict[str, Any]] = field(default_factory=list)
     # The token of the server's own layout check while it runs. Only a report carrying it
     # is recorded: browsers measure a few pixels apart, and a review page on another engine
     # or pixel ratio turned the same content's result from overflowing to clean and back.
@@ -1323,6 +1327,13 @@ class HtmlReviewServer:
     def artifact_guideline(self, alias: str) -> list[Path]:
         return guideline_files_for(self.config, self.config.artifacts[alias].layout)
 
+    def banned_words(self, alias: str) -> list[dict[str, Any]]:
+        """The lists of banned words of the guidelines this artifact follows, none while the
+        config has them off."""
+        if not self.config.banned_words:
+            return []
+        return banned_words.read_lists(guideline_folders_for(self.config, self.config.artifacts[alias].layout))
+
     @staticmethod
     def _native_revision(coordinator: Any) -> dict[str, Any]:
         """The current revision of a native artifact and its sha256, or None for both while its
@@ -1354,6 +1365,8 @@ class HtmlReviewServer:
             "guideline": [str(path) for path in guidelines],
             # The checks that carry a neutral guideline's own rules run only where it applies.
             "neutral_guideline": bool(guidelines) and guidelines[0].parent.name in NEUTRAL.values(),
+            # The words the layout check reports wherever a reader sees them.
+            "banned_words": self.banned_words(runtime.alias),
         }
 
     def project_state(self) -> dict[str, Any]:
@@ -1483,8 +1496,11 @@ class HtmlReviewServer:
             runtime.reset_layout()
             runtime.note_files()
         await self.broadcast({"type": "artifacts_changed", "path": changed.relative_to(self.project_dir).as_posix(), **self.project_state()})
-        # A review page shows the server's check, so a revision one is looking at is checked now.
-        for runtime in affected:
+        self._check_shown(affected)
+
+    def _check_shown(self, runtimes: Iterable[ArtifactRuntime]) -> None:
+        """A review page shows the server's check, so what one is looking at is checked now."""
+        for runtime in runtimes:
             host = self.review_host(runtime.alias)
             if host is not None:
                 asyncio.ensure_future(self._ensure_layout_checked(runtime, host))
@@ -2420,8 +2436,11 @@ class HtmlReviewServer:
         self.watch_natives()
         self.watcher.set_roots(self._artifact_roots())
         await self._close_unshared()
+        # Turning the banned words on or off changes what the check finds.
+        self.drop_stale_layout()
         state = self.project_state()
         await self.broadcast({"type": "config_reloaded", **state})
+        self._check_shown(self.artifacts.values())
 
     async def update_layout(self, request: web.Request) -> web.Response:
         runtime = self.runtime(request)
@@ -2494,6 +2513,8 @@ class HtmlReviewServer:
             if runtime.space_revision == runtime.revision:
                 return
             runtime.check_token = secrets.token_urlsafe(16)
+            # Read before the page reads them, so a list saved in between leaves this result stale.
+            runtime.layout_banned = self.banned_words(runtime.alias)
             profile = chrome.profile("html_mcp_check_")
             address = f"http://{host}/?{urlencode({'artifact': runtime.alias, 'check': runtime.check_token})}"
             # A page that asks for its token gets it as a cookie, which the browser takes once
@@ -3356,10 +3377,11 @@ class HtmlReviewServer:
     def drop_stale_layout(self) -> None:
         # A stored result holds for the checker code that made it. Once the served page
         # code changes, every result made with the old code is dropped and the next read
-        # checks again.
+        # checks again. So is one made with other lists of banned words.
         tag = self.static_tag()
-        for runtime in self.artifacts.values():
-            if runtime.layout_static is not None and runtime.layout_static != tag:
+        for alias, runtime in self.artifacts.items():
+            if runtime.layout_static is not None and (
+                    runtime.layout_static != tag or runtime.layout_banned != self.banned_words(alias)):
                 runtime.reset_layout()
 
     def create_app(self) -> web.Application:

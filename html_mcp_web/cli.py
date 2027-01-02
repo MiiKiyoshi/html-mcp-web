@@ -214,8 +214,9 @@ def cmd_config(args: argparse.Namespace) -> int:
         print("config sets a key to a value, or several keys each followed by its value", file=sys.stderr)
         return 1
     data = config.to_dict()
-    # Written only when on, and read and set like the keys always written.
+    # Written only when set otherwise, and read and set like the keys always written.
     data.setdefault("page_token", False)
+    data.setdefault("banned_words", True)
     data.setdefault("share", None)
     data.setdefault("node", None)
     data.setdefault("frame_hosts", [])
@@ -251,9 +252,9 @@ def cmd_config(args: argparse.Namespace) -> int:
             target[leaf] = _parse_list(value)
         elif key == "port":
             target[leaf] = int(value)
-        elif key == "page_token":
+        elif key in {"page_token", "banned_words"}:
             if value not in ("true", "false"):
-                print("page_token is true or false", file=sys.stderr)
+                print(f"{key} is true or false", file=sys.stderr)
                 return 1
             target[leaf] = value == "true"
         elif len(resolved_parts) == 3 and resolved_parts[0] == "artifacts" and leaf == "layout":

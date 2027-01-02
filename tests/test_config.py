@@ -311,6 +311,57 @@ def test_the_update_check_is_on_unless_the_config_turns_it_off() -> None:
         Config.from_dict({"artifacts": {"slides": artifact()}, "update_check": "no"})
 
 
+def test_the_banned_words_are_checked_unless_the_config_turns_them_off() -> None:
+    assert Config.from_dict({"artifacts": {"slides": artifact()}}).banned_words is True
+    assert "banned_words" not in Config.from_dict({"artifacts": {"slides": artifact()}}).to_dict()
+    off = Config.from_dict({"artifacts": {"slides": artifact()}, "banned_words": False})
+    assert off.banned_words is False and off.to_dict()["banned_words"] is False
+    with pytest.raises(ValueError, match="banned_words must be true or false"):
+        Config.from_dict({"artifacts": {"slides": artifact()}, "banned_words": "no"})
+
+
+def test_each_guideline_of_a_chain_brings_its_own_list_of_banned_words(tmp_path: Path, monkeypatch) -> None:
+    """A list stands beside its guideline's GUIDELINE.md, also where that file is a link to a
+    skill kept elsewhere. A guideline without one bans nothing, as every built-in one does,
+    and one of another layout's is not followed, its list included."""
+    from html_mcp_web.banned_words import read_lists
+    from html_mcp_web.config import guideline_folders_for
+
+    user_config = tmp_path / ".config" / "html-mcp-web"
+    monkeypatch.setattr(config_module, "USER_CONFIG_DIR", user_config)
+    built_in = Path(config_module.__file__).resolve().parent.parent / "guidelines"
+    assert list(built_in.rglob("banned-words.yaml")) == []
+    skill = tmp_path / "skills" / "bakery"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: bakery\nextends: kitchen\n---\n", encoding="utf-8")
+    for name in ("bakery", "kitchen"):
+        (user_config / "guidelines" / name).mkdir(parents=True)
+    (user_config / "guidelines" / "bakery" / "GUIDELINE.md").symlink_to(skill / "SKILL.md")
+    (user_config / "guidelines" / "kitchen" / "GUIDELINE.md").write_text("---\nextends: neutral-slides\n---\n", encoding="utf-8")
+    bakery = user_config / "guidelines" / "bakery" / "banned-words.yaml"
+    kitchen = user_config / "guidelines" / "kitchen" / "banned-words.yaml"
+    config = Config.from_dict({"artifacts": {"slides": artifact()}, "guideline": "bakery"})
+    assert read_lists(guideline_folders_for(config, "slides")) == []
+
+    bakery.write_text("words:\n  - pattern: 부풀(린|려)\n    use: 발효\n  - pattern: yummy\n", encoding="utf-8")
+    kitchen.write_text("scripts: true\nwords: []\n", encoding="utf-8")
+    assert read_lists(guideline_folders_for(config, "slides")) == [
+        {"guideline": "kitchen", "scripts": True, "words": []},
+        {"guideline": "bakery", "scripts": False, "words": [{"pattern": "부풀(린|려)", "use": "발효"}, {"pattern": "yummy"}]},
+    ]
+    assert read_lists(guideline_folders_for(config, "report")) == []
+
+    for text, said in (("- yummy\n", "the file holds words"), ("words: []\nword: []\n", "the file holds words"),
+                       ("words: []\nscripts: some\n", "scripts must be true or false"),
+                       ("words:\n  - pattern: 250\n", "entry 1 of words needs a pattern"),
+                       ("words:\n  - use: dough\n", "entry 1 of words needs a pattern"),
+                       ("words: [\n", "while parsing")):
+        kitchen.write_text(text, encoding="utf-8")
+        broken, whole = read_lists(guideline_folders_for(config, "slides"))
+        assert broken["guideline"] == "kitchen" and broken["problem"].startswith(f"{kitchen}: ") and said in broken["problem"]
+        assert whole["guideline"] == "bakery" and len(whole["words"]) == 2
+
+
 def test_a_document_is_an_artifact_kind() -> None:
     config = Config.from_dict({"artifacts": {"memo": artifact("document", "memo.html")}})
     assert config.artifacts["memo"].layout == "document"

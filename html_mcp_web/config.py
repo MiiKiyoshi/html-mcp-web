@@ -199,6 +199,8 @@ class Config:
     agents: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # Whether the page asks once a day whether this install is behind (shared/update.py).
     update_check: bool = True
+    # Whether layout() reports the words a guideline bans (banned_words.py).
+    banned_words: bool = True
     # Whether the page answers only a browser that opened its link with the reviewer's token,
     # for a machine other people log in to (page_token.py).
     page_token: bool = False
@@ -216,7 +218,7 @@ class Config:
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
         unknown = set(data) - {"artifacts", "guideline", "watch", "ignore", "port", "agents", "update_check",
-                                "page_token", "share", "frame_hosts", "node"}
+                                "banned_words", "page_token", "share", "frame_hosts", "node"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
         if "artifacts" not in data or not isinstance(data["artifacts"], dict) or not data["artifacts"]:
@@ -276,6 +278,9 @@ class Config:
         update_check = data.get("update_check", True)
         if not isinstance(update_check, bool):
             raise ValueError("update_check must be true or false")
+        banned_words = data.get("banned_words", True)
+        if not isinstance(banned_words, bool):
+            raise ValueError("banned_words must be true or false")
         page_token = data.get("page_token", False)
         if not isinstance(page_token, bool):
             raise ValueError("page_token must be true or false")
@@ -285,7 +290,7 @@ class Config:
             raise ValueError("node must be the absolute path of a Node program, or a name found on PATH")
         return cls(artifacts=artifacts, guideline=guideline, watch=watch, ignore=ignore,
                    port=port, agents=agents.parse(data.get("agents")), update_check=update_check,
-                   page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),
+                   banned_words=banned_words, page_token=page_token, share=_share(data), frame_hosts=_frame_hosts(data),
                    node=node, config_path=config_path)
 
     def shared_uids(self) -> frozenset[int] | None:
@@ -305,6 +310,8 @@ class Config:
             data["agents"] = self.agents
         if not self.update_check:
             data["update_check"] = False
+        if not self.banned_words:
+            data["banned_words"] = False
         if self.page_token:
             data["page_token"] = True
         if self.share is not None:
@@ -749,11 +756,14 @@ def list_choices(kind: str) -> dict[str, Any]:
     return {**choices, "used": used, "incomplete": incomplete}
 
 
-def _guideline_file(name: str) -> Path:
+def _guideline_folder(name: str) -> Path:
     roots = _roots("guidelines")
-    if (roots["user"] / name).is_dir():
-        return (roots["user"] / name / "GUIDELINE.md").resolve()
-    return roots["built_in"] / name / "GUIDELINE.md"
+    return roots["user"] / name if (roots["user"] / name).is_dir() else roots["built_in"] / name
+
+
+def _guideline_file(folder: Path) -> Path:
+    """The rules in a guideline's folder, which may be a link to a Claude skill's SKILL.md."""
+    return (folder / "GUIDELINE.md").resolve()
 
 
 def _extended_name(path: Path) -> str | None:
@@ -777,23 +787,25 @@ def _extended_name(path: Path) -> str | None:
 
 
 def _guideline_chain(name: str) -> list[Path]:
-    """The guideline called name and every guideline it extends, base first, so an agent
-    reads the general rules before the ones that add to or override them."""
-    files: list[Path] = []
+    """The folders of the guideline called name and of every guideline it extends, base
+    first, so an agent reads the general rules before the ones that add to or override them."""
+    folders: list[Path] = []
     while name is not None:
-        path = _guideline_file(name)
-        if path in files:
+        folder = _guideline_folder(name)
+        if folder in folders:
             raise ValueError(f"guideline {name} extends itself")
-        files.insert(0, path)
+        folders.insert(0, folder)
+        path = _guideline_file(folder)
         if not path.is_file():
             break
         name = _extended_name(path)
-    return files
+    return folders
 
 
 def get_guideline_files(config: Config) -> list[Path]:
     """The configured guideline and every guideline it extends, base first."""
-    return _guideline_chain(config.guideline) if config.guideline is not None else []
+    return [_guideline_file(folder) for folder in _guideline_chain(config.guideline)] \
+        if config.guideline is not None else []
 
 
 # The neutral guideline of each layout. They share their principles and the numbers of
@@ -801,16 +813,21 @@ def get_guideline_files(config: Config) -> list[Path]:
 NEUTRAL = {"slides": "neutral-slides", "report": "neutral-report", "document": "neutral-document"}
 
 
-def guideline_files_for(config: Config, layout: str) -> list[Path]:
-    """The guideline files an artifact of layout follows, base first. A chain whose last
-    neutral guideline is another layout's is for that layout's documents, as a meeting
+def guideline_folders_for(config: Config, layout: str) -> list[Path]:
+    """The folders of the guidelines an artifact of layout follows, base first. A chain whose
+    last neutral guideline is another layout's is for that layout's documents, as a meeting
     guideline built on neutral-slides is for decks, and an artifact of this layout in the
     same project follows its own neutral guideline instead."""
-    files = get_guideline_files(config)
-    neutral = [path.parent.name for path in files if path.parent.name in NEUTRAL.values()]
+    folders = _guideline_chain(config.guideline) if config.guideline is not None else []
+    neutral = [folder.name for folder in folders if folder.name in NEUTRAL.values()]
     if neutral and neutral[-1] != NEUTRAL[layout]:
         return _guideline_chain(NEUTRAL[layout])
-    return files
+    return folders
+
+
+def guideline_files_for(config: Config, layout: str) -> list[Path]:
+    """The guideline files an artifact of layout follows, base first."""
+    return [_guideline_file(folder) for folder in guideline_folders_for(config, layout)]
 
 
 def get_template_dir(config: Config, alias: str) -> Path | None:
