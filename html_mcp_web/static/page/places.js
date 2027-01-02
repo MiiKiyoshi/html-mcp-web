@@ -6,7 +6,8 @@
 //
 // createPlaces takes workspace (view(), show(view)); source (load(force), showAnchor(anchor,
 // focus), showPlace(place)); marks (flash(id), showRange(range)); anchors (resolveAnchor(anchor),
-// rangeFromShown(shown)); showComment(id), which opens a comment's card in the panel; ringed(),
+// rangeFromShown(shown)); deckStands(), true once the deck on screen is set up, or false when the
+// reader left it first; showComment(id), which opens a comment's card in the panel; ringed(),
 // the ringed comment's id; and showTab(name), which shows a tab of the sidebar. It gives
 // showComment(comment), a comment's place shown with the keys left in the list;
 // enterComment(comment), for K, which takes the keys to a comment's words in the source;
@@ -18,7 +19,10 @@ import { $, scrollToShow } from "../shared/dom.js";
 import { setSidebarCollapsed } from "../shared/sidebar.js";
 import { deckPages, frameDocument } from "./deck-dom.js";
 
-export function createPlaces({ workspace, source, marks, anchors, showComment, ringed, showTab }) {
+export function createPlaces({ workspace, source, marks, anchors, deckStands, showComment, ringed, showTab }) {
+  // How many comments were shown, so an earlier one still waiting for the deck gives way.
+  let asked = 0;
+
   // A comment's words in the source, selected, the editor taking the keys unless told to leave
   // them where they are.
   async function openSourceLocation(anchor, focus = true) {
@@ -30,10 +34,21 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
   // Where a comment is, shown from the comments: the page scrolls to it, or the source selects its
   // words, and the keys stay with the comments, where the reader clicked or pressed Space.
   async function showCommentPlace(comment) {
+    const turn = ++asked;
+    const inSource = comment.anchor.kind === "source";
+    if (inSource) await openSourceLocation(comment.anchor, false);
+    // The keys come back to the list, unless a box in it took them while the jump went on, as r
+    // pressed right after Space opens the reply box.
+    if (!document.activeElement?.matches?.("#comments-list textarea")) {
+      $("#comments-list").focus({ preventScroll: true });
+    }
+    // Of the comments pressed while the deck arrives, the last is shown.
+    if (!inSource && await deckStands() && turn === asked) showOnPage(comment);
+  }
+
+  function showOnPage(comment) {
     const id = comment.id;
-    if (comment.anchor.kind === "source") {
-      await openSourceLocation(comment.anchor, false);
-    } else if (comment.anchor.kind === "page") {
+    if (comment.anchor.kind === "page") {
       const page = deckPages()[comment.anchor.number - 1];
       if (page) scrollToShow(page, { behavior: "smooth", block: "start" });
     } else if (comment.anchor.kind === "area") {
@@ -51,11 +66,6 @@ export function createPlaces({ workspace, source, marks, anchors, showComment, r
           : range.startContainer.parentElement);
       if (element) scrollToShow(element, { behavior: "smooth", block: "center" });
       marks.flash(id);
-    }
-    // The keys come back to the list, unless a box in it took them while the jump went on, as r
-    // pressed right after Space opens the reply box.
-    if (!document.activeElement?.matches?.("#comments-list textarea")) {
-      $("#comments-list").focus({ preventScroll: true });
     }
   }
 

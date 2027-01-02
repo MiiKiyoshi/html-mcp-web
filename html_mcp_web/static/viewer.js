@@ -104,6 +104,7 @@ const places = createPlaces({
   source,
   marks,
   anchors,
+  deckStands: () => deck.stands(),
   showComment: (id) => panel.showComment(id),
   ringed: () => panel.ringed(),
   showTab: (name) => strip.show(name),

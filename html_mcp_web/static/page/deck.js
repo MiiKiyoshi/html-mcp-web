@@ -10,7 +10,8 @@
 // createDeck takes project (alias(), revision(), url()); showing(), whether the slide show is
 // on, which keeps its own page; and pagesChanged(), which holds the show's page within the pages
 // an edit leaves. It gives open(alias), the artifact's frame made ready to show; shows(revision),
-// whether the frame on screen shows that revision; showOrLoad(); load(preserveView); forget(),
+// whether the frame on screen shows that revision; stands(), true once its document is set up, or
+// false when the reader leaves the artifact first; showOrLoad(); load(preserveView); forget(),
 // the frame on screen counted as showing nothing; pendingView(alias), the place an artifact's
 // next document opens at, as { page, y }, or undefined; and what happens to the frame on screen,
 // each of which hands in a function called when it does: following(listener), as it is brought
@@ -44,6 +45,8 @@ export function createDeck({ project, showing, pagesChanged }) {
   const pendingViews = {};
   // The documents set up already.
   const ready = new WeakSet();
+  // Who waits for an artifact's document to be set up, each with the artifact's alias.
+  const waiting = [];
   // The revision the frame on screen shows, or null.
   let loadedRevision = null;
 
@@ -79,6 +82,22 @@ export function createDeck({ project, showing, pagesChanged }) {
       if (active) other.id = "artifact-frame";
       else other.removeAttribute("id");
     }
+    tellWaiting((alias) => alias !== frame.dataset.artifact, false);
+  }
+
+  function tellWaiting(whose, stands) {
+    for (const one of waiting.filter(({ alias }) => whose(alias))) {
+      waiting.splice(waiting.indexOf(one), 1);
+      one.tell(stands);
+    }
+  }
+
+  // True once the document on screen stands as it is set up, at once when it does already, and
+  // false when the reader goes to another artifact first. A page shown before the deck's style
+  // sheets were in was left where it had stood without them, pages further on or back.
+  function stands() {
+    if (loadedRevision === null || ready.has(frameDocument())) return Promise.resolve(true);
+    return new Promise((tell) => waiting.push({ alias: project.alias(), tell }));
   }
 
   // A frame shown again is already loaded: what the switch has to do is set the page up for it.
@@ -108,6 +127,8 @@ export function createDeck({ project, showing, pagesChanged }) {
     doc.documentElement.dataset.htmlMcpRevision = frame.dataset.revision;
     loaded.tell(doc, win);
     putBack(doc, win);
+    // After the frame in which the place a reload or an edit left the reader at is put back.
+    win.requestAnimationFrame(() => tellWaiting((alias) => alias === frame.dataset.artifact, true));
   }
 
   // A document is set up as soon as its pages are in, and its first page is shown at its size
@@ -306,6 +327,7 @@ export function createDeck({ project, showing, pagesChanged }) {
       loadedRevision = frame.dataset.revision === undefined ? null : Number(frame.dataset.revision);
     },
     shows: (revision) => loadedRevision === revision,
+    stands,
     showOrLoad() {
       // A deck rebuilt while the reader was on another tab opens where they left it, as an edit
       // does while it is shown: loading it from the top sent them back to page 1.

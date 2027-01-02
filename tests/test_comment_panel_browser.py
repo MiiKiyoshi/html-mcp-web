@@ -1024,6 +1024,55 @@ def test_a_comments_place_scrolls_the_deck_and_leaves_the_review_page_where_it_i
 
 
 @needs_browser
+def test_a_comment_pressed_before_the_decks_style_is_in_is_shown_once_it_is(tmp_path: Path) -> None:
+    """On a slow line the comments are in the list before the deck's style sheets. A comment
+    pressed then was shown where its page stood without them, and the reader was left pages
+    further on once they came. The keys stay with the list meanwhile, and of two comments
+    pressed the last is shown."""
+    let_go = threading.Event()
+
+    class Held(BaseHTTPRequestHandler):
+        """A style sheet that comes when it is let go."""
+
+        def do_GET(self) -> None:
+            let_go.wait(60)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args) -> None:
+            pass
+
+    sheets = ThreadingHTTPServer(("127.0.0.1", 0), Held)
+    threading.Thread(target=sheets.serve_forever, daemon=True).start()
+    deck = ('<!doctype html><html><head><meta charset="utf-8"><title>Slides</title>'
+            f'<link rel="stylesheet" href="http://127.0.0.1:{sheets.server_port}/held.css"></head><body><main class="pages">'
+            + "".join(f'<section class="page" style="height: 900px"><h1>Page {n}</h1></section>' for n in range(1, 7))
+            + '</main></body></html>')
+    store = CommentStore(store_of(tmp_path, "slides"))
+    for number in (3, 4):
+        store.add(PageAnchor(number=number, title=f"Page {number}"), f"Shorten page {number}.")
+    try:
+        with review_page(tmp_path, deck=deck) as (browser, base):
+            pages = 'document.querySelector("#artifact-frame").contentDocument.querySelectorAll("main.pages > section.page")'
+            wait_until(lambda: len(listed(browser)) == 2 and browser.execute_script(f"return {pages}.length") == 6)
+            browser.execute_script("document.activeElement.blur()")
+            press(browser, "j", " ", "j", " ")
+            assert browser.execute_script("return document.activeElement.id") == "comments-list"
+            number = browser.execute_script(
+                'return Number(/Shorten page (\\d)/.exec(document.querySelector("#comments-list .cmt.is-focused").textContent)[1])')
+            let_go.set()
+            wait_until(lambda: browser.execute_script(
+                'return document.querySelector("#artifact-frame").contentDocument.documentElement.dataset.htmlMcpRevision') == "1")
+            wait_until(lambda: abs(browser.execute_script(f"return {pages}[{number - 1}].getBoundingClientRect().top")) < 1)
+    finally:
+        let_go.set()
+        sheets.shutdown()
+        sheets.server_close()
+
+
+@needs_browser
 def test_a_place_gone_to_while_an_edit_loads_is_kept(tmp_path: Path) -> None:
     """An edit that changes more than the deck's pages loads the new deck behind the one on screen,
     which the reader goes on using. The reader's place was read as the edit was announced, so one

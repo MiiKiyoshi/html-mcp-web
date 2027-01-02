@@ -63,7 +63,7 @@ def test_a_deck_works_under_a_path(tmp_path: Path) -> None:
         named, loaded = run(MODULES)
         assert named == loaded and len(named) == len(set(named)) > 1
         # The review's own style sheet sizes the page.
-        assert run(f"return {frame}.contentDocument.querySelector('link[href*=\"artifact.css\"]').sheet !== null")
+        wait_until(lambda: run(f"return {frame}.contentDocument.querySelector('link[href*=\"artifact.css\"]').sheet !== null"))
         run("""document.querySelector('[data-view="source"]').click()""")
         wait_until(lambda: any("/ace/mode-html.js" in path for path in proxy.passed))
         # A change to the file is told on the socket, and the page takes it.
