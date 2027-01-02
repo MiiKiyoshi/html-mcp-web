@@ -38,9 +38,9 @@ Size the figure's box for readable detail and the relationships it must show, wi
 
 ## Article 3. Check an edit
 
-3.1 **Read pages from `image()`, in order.** A page counts as read only from its `image()` render. For a new or rebuilt document, and whenever the renders are no longer in your context, as in a new session or after compaction, call `image()` for every page from the first, in order, and read each one before judging any page or reporting on the document. For a smaller edit, render the affected pages with `image()`, with `grayscale=false` when colour is in question, and perform the content guideline's checks in the scope and order of neutral clauses 2.4 *Checks before handover*, 2.5 *Read from page one*, 2.8 *Done* and 3.6 *Reread after a change* (report Article 7).
+3.1 **Read pages from `image()`, in order.** A page counts as read only from its `image()` render. For a new or rebuilt document, and whenever the renders are no longer in your context, as in a new session or after compaction, call `image()` for every page from the first, in order, and read each one before judging any page or reporting on the document. For a smaller edit, render the affected pages with `image()`, with `grayscale=false` when colour is in question, and perform the content guideline's checks in the scope and order of neutral clauses 2.4 *Checks before handover*, 2.5 *Read from page one*, 2.8 *Done* and 3.5 *Reread after a change* (report Article 7).
 
-3.2 **Check affected pages for layout errors.** Use `layout(artifact=..., page=...)` to check each affected page's errors. Consult [layout check reports](KITS.md#article-11-layout-check-reports) to interpret the result. Read the returned blocks and free space only when the rendered page leaves a placement or spacing question unresolved. Clear the errors under neutral clause 3.12 *Layout error* (report 6.5). To make content fit, combine labels, make clear which column each thing belongs to, or move blocks, and change type size or padding only after that.
+3.2 **Check affected pages for layout errors.** Use `layout(artifact=..., page=...)` to check each affected page's errors. Consult [layout check reports](KITS.md#article-11-layout-check-reports) to interpret the result. Read the returned blocks and free space only when the rendered page leaves a placement or spacing question unresolved. Clear the errors under neutral clause 3.11 *Layout error* (report 6.5). To make content fit, combine labels, make clear which column each thing belongs to, or move blocks, and change type size or padding only after that.
 
 3.3 **Carry applied suggestions into sources before regenerating.** A suggestion applied from the viewer is written only into the edit file. Regenerating from a script or an earlier copy loses it unless that source also contains the change. Before regenerating a page, carry applied review changes into its source and check that they survive regeneration.
 
@@ -49,7 +49,7 @@ Size the figure's box for readable detail and the relationships it must show, wi
 4.1 **Run an independent review round when the requester asks.** A deck is reviewed by an independent reader only when the requester asks for it (neutral clause 2.7 *Independent reader*). A report is reviewed once before handing off a new document or a revision across the document. Before a round, bring all of the following to hold:
 
 1. `layout()` returns an empty `errors` list,
-2. the checks of neutral clauses 2.4 *Checks before handover*, 2.5 *Read from page one*, 2.8 *Done* and 3.6 *Reread after a change* (report Article 7) pass,
+2. the checks of neutral clauses 2.4 *Checks before handover*, 2.5 *Read from page one*, 2.8 *Done* and 3.5 *Reread after a change* (report Article 7) pass,
 3. for work answering a review request, the requirements gathered under neutral clause 9.1 *Read the comments together* (report 8.1) are met.
 
 When one cannot be brought to hold, run the round anyway and report what remains under neutral clause 9.4 *Handing over* (report 9.1). Run another round only at the requester's direction.
